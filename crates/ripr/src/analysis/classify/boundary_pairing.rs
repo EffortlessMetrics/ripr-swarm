@@ -36,7 +36,12 @@ mod literal_cast;
 /// A whole returned comparison with a sibling gate needs an observed call on
 /// which the old and new Boolean results differ. Read both results from the
 /// same asserted operands so another call cannot lend its input or oracle.
+///
+/// `grouped` also reads a comparison in parentheses, `!(x > 100) || flag`
+/// (#21403). The caller asks that only of a finding that would read `exposed`,
+/// so a gap stays the gap it was.
 pub(in crate::analysis) fn unpaired_return_gate(
+    grouped: bool,
     probe: &Probe,
     owner: &FunctionSummary,
     tests: &[&TestSummary],
@@ -49,8 +54,16 @@ pub(in crate::analysis) fn unpaired_return_gate(
     {
         return None;
     }
-    let after = ShortCircuitTail::parse(&owner.body, &probe.expression)?;
-    let before = after.with_chain(probe.before.as_deref()?)?;
+    let old = probe.before.as_deref()?;
+    let (after, before) = if grouped {
+        let after = ShortCircuitTail::parse_grouped(&owner.body, &probe.expression)?;
+        let before = after.with_grouped_chain(old)?;
+        (after, before)
+    } else {
+        let after = ShortCircuitTail::parse(&owner.body, &probe.expression)?;
+        let before = after.with_chain(old)?;
+        (after, before)
+    };
     let change = after.comparison_gate(&before)?;
     let paired = tests.iter().any(|test| {
         test.assertions.iter().any(|assertion| {
@@ -110,6 +123,57 @@ pub(in crate::analysis) fn unpaired_return_gate(
 /// separates the old and new comparison (`assert!(!thr(101))`). The input and
 /// the asserted call are one text, so a bare call or a far pin elsewhere
 /// cannot lend either side.
+/// #20914: a moved comparison constant (`CAP` from 10 to 12 beside `n > CAP`
+/// to `n >= CAP`) pairs when one test holds an admitted discriminating
+/// oracle on an owner call whose literal input separates the two versions
+/// when each side is read with its own constant (`assert!(!over(11))`).
+pub(in crate::analysis) fn moved_constant_oracle_pairs(
+    moved: &super::MovedConstant,
+    view: &Probe,
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+    index: &RustIndex,
+    admitted: impl Fn(&TestSummary, &OracleFact) -> bool,
+    pinned: impl Fn(&TestSummary, &OracleFact) -> Option<Vec<usize>>,
+) -> bool {
+    tests.iter().any(|test| {
+        let sole = sole_owner_call(test, &owner.name);
+        test.assertions.iter().any(|assertion| {
+            if (test.start_line..=test.end_line).contains(&assertion.line)
+                && admitted(test, assertion)
+                && super::call_identity::boundary_owner_calls_resolve(
+                    index,
+                    owner,
+                    test,
+                    &assertion.text,
+                    assertion.line,
+                )
+                && !compared_operands_mask_owner_call(test, owner, assertion, index)
+                && moved.assertion_call_separates_in_test(
+                    view,
+                    owner,
+                    test,
+                    &assertion.text,
+                    assertion.line,
+                    false,
+                )
+            {
+                return true;
+            }
+            sole.as_ref().is_some_and(|(call, line, reads)| {
+                pinned(test, assertion).is_some_and(|pin_lines| {
+                    !reads.is_empty()
+                        && reads.iter().all(|read| pin_lines.contains(read))
+                        && pin_lines.iter().all(|pin| pin > line)
+                }) && super::call_identity::boundary_owner_calls_resolve(
+                    index, owner, test, call, *line,
+                ) && !compared_operands_mask_owner_call(test, owner, assertion, index)
+                    && moved.assertion_call_separates_in_test(view, owner, test, call, *line, true)
+            })
+        })
+    })
+}
+
 pub(in crate::analysis) fn threshold_move_oracle_pairs(
     view: &Probe,
     owner: &FunctionSummary,
@@ -160,7 +224,7 @@ pub(in crate::analysis) fn threshold_move_oracle_pairs(
 
 /// Byte offsets of `name` as a whole identifier token in `text`.
 fn token_positions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let ident = |ch: char| ch == '_' || ch.is_alphanumeric();
+    let ident = |ch: char| ch == '_' || crate::analysis::is_name_letter(ch);
     text.match_indices(name).filter_map(move |(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + name.len()..].chars().next();
@@ -599,8 +663,8 @@ fn path_qualified_whole_call<'a>(subject: &'a str, name: &str) -> Option<&'a str
             let mut chars = segment.chars();
             chars
                 .next()
-                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .is_some_and(|first| first.is_alphabetic() || first == '_')
+                && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_')
         });
     if !plain_path {
         return None;
@@ -972,6 +1036,32 @@ fn asserted_result_operands(
 /// reading of what an operand may hold. A for-bound name may hold the owner's
 /// output (it fails closed in `expected_reaches_owner`), which is no reason
 /// to skip an operand that folds the owner's value away (#19523).
+/// Whether the assertion's compared operands fold the owner's call result to a
+/// constant so the oracle does not observe the boundary (#19523, #20914).
+fn compared_operands_mask_owner_call(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+) -> bool {
+    let scope = super::argument_fold::FoldScope::of_test(test, index);
+    let calls_resolve = |text: &str, line: usize| {
+        super::call_identity::boundary_owner_calls_resolve(index, owner, test, text, line)
+    };
+    let operands = pairing_assertion_subject_text(assertion, &owner.name, test);
+    let qualified = test.body.contains(&format!("::{}", owner.name))
+        && calls_resolve(&operands, assertion.line)
+        && calls_resolve(&test.body, test.start_line);
+    let bound = if test.body.contains(['*', '&', '%', '|']) {
+        folded_operand::result_bindings(&test.body, &owner.name, qualified, scope)
+    } else {
+        folded_operand::Bindings::default()
+    };
+    compared_assertion_operands(&assertion.text)
+        .iter()
+        .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
+}
+
 fn compared_assertion_operands(assertion_text: &str) -> Vec<String> {
     match assertion_comparison_operands(assertion_text) {
         Some(compared) => compared.iter().map(|operand| operand.to_string()).collect(),
@@ -1727,7 +1817,7 @@ fn assertion_column(
         return Some(None);
     };
     let masked_line = masked.text.lines().nth(offset).unwrap_or(line);
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // Occurrences that are code: not inside a comment or string, and not the
     // tail of a longer name (`debug_assert_eq!(`).
     let places: Vec<usize> = line
@@ -1789,7 +1879,7 @@ fn assertion_observes_boundary_local(
 
 /// The ASCII identifier words of `text`, the unit [`contains_ident`] finds.
 fn identifier_words(text: &str) -> std::collections::BTreeSet<&str> {
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .collect()
 }
@@ -2120,7 +2210,7 @@ fn mutable_let_names(masked: &str) -> std::collections::BTreeSet<String> {
         let name: String = after_mut
             .trim_start()
             .chars()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '#')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '#')
             .collect();
         if !name.is_empty() {
             names.insert(name.trim_start_matches("r#").to_string());
@@ -2211,7 +2301,7 @@ fn place_pattern_assigns_bound_name(segment: &str, name: &str) -> bool {
     // directly before an opening bracket (a call or an index).
     let mut previous_is_name = false;
     for ch in left.chars() {
-        let is_name = ch.is_alphanumeric() || ch == '_';
+        let is_name = crate::analysis::is_name_letter(ch) || ch == '_';
         if !(is_name || ch.is_whitespace() || matches!(ch, ',' | '(' | ')' | '[' | ']')) {
             return false;
         }
@@ -2235,7 +2325,7 @@ fn let_binding_name(line: &str) -> Option<String> {
     if rest
         .chars()
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     {
         return None;
     }
@@ -2243,7 +2333,7 @@ fn let_binding_name(line: &str) -> Option<String> {
     let rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
     let name: String = rest
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect();
     if name.is_empty() || name == "_" || name.starts_with(|ch: char| ch.is_ascii_digit()) {
         return None;
@@ -2306,7 +2396,7 @@ fn mutably_borrowed_before(segment: &str, at: usize) -> bool {
     if before_mut
         .as_bytes()
         .last()
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .is_some_and(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_')
     {
         return false;
     }
@@ -2319,8 +2409,8 @@ fn mutably_borrowed_before(segment: &str, at: usize) -> bool {
         && let Some(name) = trimmed.get(tick + 1..)
         && !name.is_empty()
         && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && !trimmed[..tick].ends_with('\'')
     {
         trimmed = trimmed[..tick].trim_end();
@@ -2624,6 +2714,22 @@ fn argument_list_activates_boundary(
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
 ) -> bool {
+    // One part of a condition with several changed: the operands below are
+    // read from the first comparison, whichever one the edit touched.
+    if let Some(before) = probe.before.as_deref()
+        && ["&&", "||"]
+            .iter()
+            .any(|connective| probe.expression.contains(connective))
+        && crate::analysis::test_grip_evidence::condition_edit_separates_at(
+            owner,
+            (before.trim(), probe.expression.trim()),
+            test,
+            arguments,
+            &|name| scope.owner_constant(owner, name),
+        )
+    {
+        return true;
+    }
     let arg_values: Vec<Vec<String>> = arguments
         .iter()
         .map(|argument| pairing_argument_values(test, argument, scope))
@@ -2706,7 +2812,7 @@ fn argument_list_activates_boundary(
         && !field.is_empty()
         && field
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
         && let Some(argument) = arguments.get(index)
         && let Some(initializer) =
             super::activation::record_field_argument(owner, parameter, field, argument)
@@ -2819,7 +2925,7 @@ fn owner_call_argument_lists(text: &str, name: &str) -> Vec<(usize, Vec<String>)
         let abs = from + rel;
         if abs > 0 {
             let before = masked.as_bytes()[abs - 1];
-            if before.is_ascii_alphanumeric() || before == b'_' {
+            if (before.is_ascii_alphanumeric() || !before.is_ascii()) || before == b'_' {
                 from = abs + name.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
@@ -2846,12 +2952,12 @@ fn find_ident_at(text: &str, name: &str) -> Option<usize> {
         let abs = from + rel;
         let before_ok = abs == 0 || {
             let before = text.as_bytes()[abs - 1];
-            !(before.is_ascii_alphanumeric() || before == b'_')
+            !((before.is_ascii_alphanumeric() || !before.is_ascii()) || before == b'_')
         };
         let end = abs + name.len();
         let after_ok = end >= text.len() || {
             let after = text.as_bytes()[end];
-            !(after.is_ascii_alphanumeric() || after == b'_')
+            !((after.is_ascii_alphanumeric() || !after.is_ascii()) || after == b'_')
         };
         if before_ok && after_ok {
             return Some(abs);
@@ -2868,7 +2974,7 @@ fn find_marker(text: &str, marker: &str) -> Option<usize> {
         let abs = from + rel;
         let before_ok = abs == 0 || {
             let before = text.as_bytes()[abs - 1];
-            !(before.is_ascii_alphanumeric() || before == b'_')
+            !((before.is_ascii_alphanumeric() || !before.is_ascii()) || before == b'_')
         };
         if before_ok {
             return Some(abs);
@@ -3026,7 +3132,7 @@ fn argument_is_plain_identifier(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 fn argument_is_whole_scalar_literal(argument: &str) -> bool {

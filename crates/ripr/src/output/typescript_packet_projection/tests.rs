@@ -124,6 +124,7 @@ pub(crate) fn complete_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -2412,4 +2413,161 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
         Err(error) if error.contains("boundary operand `user`") => Ok(()),
         Err(error) => Err(format!("the reason must name the local: {error}")),
     }
+}
+
+/// #22023: the exact check ripr can read is named before one it cannot.
+#[test]
+fn a_readable_check_on_a_computed_local_is_the_blocker_that_is_named() {
+    let blocker = |checks: Option<&str>| {
+        let mut finding =
+            boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+        finding.evidence.extend([
+            "actionability_category: incomplete_repair_packet".to_string(),
+            "typescript_boundary_local: user".to_string(),
+            "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at test/a.test.ts:4".to_string(),
+        ]);
+        finding
+            .evidence
+            .extend(checks.map(|checks| format!("typescript_boundary_local_checks: {checks}")));
+        typescript_advisory_blocker(&finding)
+    };
+    for (checks, expected) in [
+        (
+            Some("1 at a.ts:9"),
+            "; the exact check it can read is at `a.ts:9`",
+        ),
+        (
+            Some("2 at a.ts:9, a.ts:4"),
+            "; the exact checks it can read are at `a.ts:9` and `a.ts:4`",
+        ),
+        (
+            Some("5 at a.ts:9, a.ts:4, a.ts:2"),
+            "; the exact checks it can read are at `a.ts:9`, `a.ts:4`, `a.ts:2` and 2 more",
+        ),
+        (
+            Some("2 at a, b/c.ts:9, a, b/c.ts:4"),
+            "; the exact checks it can read are at `a, b/c.ts:9` and `a, b/c.ts:4`",
+        ),
+        (None, "the test at `test/a.test.ts:4` covers"),
+        (Some("0 at a.ts:9"), "the test at `test/a.test.ts:4` covers"),
+        (Some("unread"), "the test at `test/a.test.ts:4` covers"),
+    ] {
+        let text = blocker(checks).unwrap_or_default();
+        assert!(text.contains(expected), "{checks:?}: {text}");
+    }
+}
+
+/// #22023: the surfaces that send the reader to the existing tests first do so
+/// for a readable check on a computed local, and only because of it.
+#[test]
+fn a_readable_check_on_a_computed_local_counts_as_an_existing_check() {
+    use crate::output::gap_vocabulary::existing_check_unread;
+    let mut finding = boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+    assert!(!existing_check_unread(&finding));
+    finding
+        .evidence
+        .push("typescript_boundary_local_checks: 1 at a.ts:9".to_string());
+    assert!(existing_check_unread(&finding));
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// #22328: structural evidence from a sibling related test, not only the
+// target row's own oracle.
+// ──────────────────────────────────────────────────────────────────────
+
+fn projection_shape(finding: &Finding) -> Option<String> {
+    typescript_gap_record_for(finding)
+        .and_then(|record| record.repair_route)
+        .and_then(|route| route.assertion_shape)
+}
+
+fn sibling_related_test(line: usize, name: &str, oracle: &str) -> RelatedTest {
+    RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/discount.test.ts"),
+        line,
+        oracle_strength: OracleStrength::Weak,
+        oracle_kind: OracleKind::ExactValue,
+        oracle: Some(oracle.to_string()),
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
+}
+
+#[test]
+fn sibling_to_contain_promotes_to_equal_when_target_compares_a_wrapped_primitive() {
+    let mut finding = complete_finding();
+    let baseline = projection_shape(&finding);
+    finding
+        .related_tests
+        .push(sibling_related_test(10, "h", "expect(...).toContain(...)"));
+    assert_eq!(
+        baseline.as_deref(),
+        Some("expect(applyDiscount(100, 100)).toBe(expected)"),
+        "baseline shape"
+    );
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(applyDiscount(100, 100)).toEqual(expected)")
+    );
+}
+
+#[test]
+fn sibling_object_matchers_promote_to_equal_for_the_boundary_call() {
+    for oracle in [
+        "expect(...).toMatchObject(...)",
+        "expect(...).toHaveProperty(...)",
+        "expect(...).toEqual(...)",
+    ] {
+        let mut finding = complete_finding();
+        finding
+            .related_tests
+            .push(sibling_related_test(10, "struct", oracle));
+        assert_eq!(
+            projection_shape(&finding).as_deref(),
+            Some("expect(applyDiscount(100, 100)).toEqual(expected)"),
+            "{oracle}"
+        );
+    }
+}
+
+#[test]
+fn sibling_local_to_contain_promotes_to_equal_on_the_local() {
+    let mut finding = complete_finding();
+    finding.evidence.retain(|line| {
+        !line.starts_with("typescript_oracle_observed: ")
+            && !line.starts_with("typescript_repair_witness: ")
+    });
+    finding
+        .evidence
+        .push("typescript_oracle_observed: made".to_string());
+    finding
+        .evidence
+        .push("typescript_repair_witness: applyDiscount = made".to_string());
+    finding.related_tests.push(sibling_related_test(
+        10,
+        "local",
+        "expect(...).toContain(...)",
+    ));
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(made).toEqual(expected)")
+    );
+}
+
+#[test]
+fn primitive_return_without_structural_siblings_keeps_to_be() {
+    let mut finding = complete_finding();
+    finding.related_tests.push(sibling_related_test(
+        10,
+        "other",
+        "expect(...).toBeGreaterThan(...)",
+    ));
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(applyDiscount(100, 100)).toBe(expected)")
+    );
 }

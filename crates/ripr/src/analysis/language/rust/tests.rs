@@ -5083,6 +5083,7 @@ fn subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests() 
             index,
             &owner,
             mentions.subprocess_package_filter(&owner),
+            || mentions.always_built(index),
         ) {
             limit.record(&mut finding);
         }
@@ -5443,6 +5444,7 @@ fn no_path_finding_with_infection_summary(summary: &str, evidence: Vec<String>) 
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

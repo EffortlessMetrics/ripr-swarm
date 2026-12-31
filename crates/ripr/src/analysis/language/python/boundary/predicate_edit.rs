@@ -5,16 +5,19 @@
 
 use super::{
     BoundaryActivation, CallRow, PythonAssertionFocus, PythonBoundaryEvidence, PythonOwner,
-    PythonRelatedCandidate, ValueContext, ValueFact, candidate_call_rows, literal_value,
-    strong_owner_call_rows_with_gaps, unrebound_constants,
+    PythonRelatedCandidate, PythonTest, ValueContext, ValueFact, candidate_call_rows,
+    literal_value, strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use crate::analysis::language::python::{
-    connective_swap, guard_activation, guard_atoms, source_facts, truthiness_swap,
+    connective_swap, expr_full_name, fixtures::is_literal_argument, guard_activation, guard_atoms,
+    module_constants::visit_exprs_in_statements, source_facts, source_utils::test_body,
+    truthiness_swap,
 };
-use rustpython_parser::ast::{Mod, Ranged, Stmt};
+use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use std::collections::BTreeSet;
 
 mod condition_truth;
-mod equality_order;
+pub(super) mod equality_order;
 pub(in crate::analysis::language::python) mod same_order;
 
 #[derive(Clone, Copy)]
@@ -77,7 +80,8 @@ pub(in crate::analysis::language::python) fn comparison_evidence(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     if sole_line
-        && let Some(evidence) = equality_order::evidence(edit, owner, source, candidates, focus)
+        && let Some(evidence) =
+            equality_order::evidence(edit, (owner, owners), source, candidates, focus)
     {
         return Some(evidence);
     }
@@ -86,6 +90,105 @@ pub(in crate::analysis::language::python) fn comparison_evidence(
             .then(|| same_order::evidence((edit.1, edit.2), owner, owners, candidates))
             .flatten()
     })
+}
+
+/// A generic missing equality need not separate the edit (for example
+/// changing == to <=). Retain advice beside a None pin only for a moved
+/// threshold on an input the test can vary (#21964).
+pub(in crate::analysis::language::python) fn moved_validator_input(
+    (new, old): (&str, &str),
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    all_tests: &[PythonTest],
+) -> bool {
+    let read = |line| if_condition(line).and_then(Comparison::parse);
+    let (Some(new), Some(old)) = (read(new), read(old)) else {
+        return false;
+    };
+    let Some(bound) = super::moved_bound::MovedBound::read(
+        new.op,
+        (new.left, new.right),
+        old.op,
+        (old.left, old.right),
+    ) else {
+        return false;
+    };
+    !bound.same_on_integers()
+        && bound.splits(bound.separating_bound()) == Some(true)
+        && owner.parameters.iter().any(|p| p.name == bound.variable)
+        // The row reader removes numeric separators, so a parameter
+        // spelled like "_1" can also look like the literal 1.
+        && literal_value(&bound.variable).is_none()
+        && literal_validator_calls(owner, candidates, all_tests, &bound)
+}
+
+/// A comment before the opening parenthesis can hide an entire call from
+/// the argument scanner, even in another file importing the same function.
+/// Require the parsed calls and the scanner to agree at each source offset.
+fn literal_validator_calls(
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    all_tests: &[PythonTest],
+    bound: &super::moved_bound::MovedBound,
+) -> bool {
+    // A call can already fail the test by raising, even when its return
+    // goes unread. Check all rows before the boundary reader's filtering.
+    let constants = unrebound_constants(owner, candidates);
+    let mut related = BTreeSet::new();
+    for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
+        let Some(rows) = super::owner_call_rows_for_candidate(owner, &constants, candidate) else {
+            return false;
+        };
+        if rows.iter().any(|row| {
+            row.bindings
+                .get(&bound.variable)
+                .and_then(|binding| bound.splits(&binding.value))
+                != Some(false)
+        }) {
+            return false;
+        }
+        related.insert((&candidate.test.file, candidate.test.line));
+    }
+    for test in all_tests {
+        let eligible = related.remove(&(&test.file, test.line));
+        let names = if eligible {
+            super::owner_call_names(owner, test, false)
+        } else {
+            super::owner_module_callees(test, owner)
+        };
+        if names.is_empty() {
+            continue;
+        }
+        let mut offsets: BTreeSet<_> = names
+            .iter()
+            .flat_map(|name| super::call_arglists_with_offsets(&test.body_text, name, false))
+            .map(|(offset, _)| offset)
+            .collect();
+        if eligible && offsets.is_empty() {
+            return false;
+        }
+        let Some(body) = test_body(test) else {
+            return false;
+        };
+        let mut placed = true;
+        visit_exprs_in_statements(&body, &mut |expr| {
+            if let Expr::Call(call) = expr
+                && expr_full_name(&call.func).is_some_and(|name| names.contains(&name))
+            {
+                placed &= eligible
+                    && offsets.remove(&usize::from(call.start()))
+                    && call.args.iter().all(is_literal_argument)
+                    && call
+                        .keywords
+                        .iter()
+                        .all(|k| k.arg.is_some() && is_literal_argument(&k.value));
+            }
+        });
+        if !placed || !offsets.is_empty() {
+            return false;
+        }
+    }
+    related.is_empty()
 }
 
 /// True when some call gives the old and the new comparison different results
@@ -142,7 +245,8 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     let constants = unrebound_constants(owner, candidates);
     let mut calls = (Vec::new(), false);
     for candidate in candidates {
-        let (rows, gaps, _) = candidate_call_rows(owner, &constants, candidate, false, 0, false);
+        let (rows, gaps, _) =
+            candidate_call_rows(owner, &constants, candidate, false, 0, false, None);
         calls.0.extend(rows);
         calls.1 |= gaps;
     }

@@ -22,10 +22,13 @@
 //!
 //! Every shape that cannot be read keeps the earlier placement.
 
-mod readers;
+pub(super) mod readers;
+#[cfg(test)]
+mod tests;
 
 use super::exception_variant::{
-    CONSTRUCTOR_CHECKED_EXCEPTIONS, builtin_chain, deferred_body, raised_type_name,
+    CONSTRUCTOR_CHECKED_EXCEPTIONS, builtin_chain, deferred_body, inert_raise_argument,
+    raised_type_name,
 };
 use super::module_constants::{mentions_identifier, visit_statements};
 use super::source_facts::parse_module_result;
@@ -36,8 +39,9 @@ use crate::domain::{ExposureClass, Finding, PYTHON_NEW_TEST_BESIDE, ProbeFamily}
 pub(super) use readers::UnnamedUses;
 use readers::{Target, exception_check_may_exist, is_test_source};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
-use std::collections::{BTreeSet, HashMap};
-use std::ops::RangeInclusive;
+use rustpython_parser::{Mode, Tok, lexer::lex};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const ACTION: &str = "suggested_repair_action: ";
@@ -161,7 +165,6 @@ fn placement(finding: &Finding, raise: &ChangedRaise<'_>) -> Option<Placement> {
     }
     let source = raise.sources.get(&raise.owner.file)?;
     if !raise_leaves_the_function(raise, source)
-        || !gives_the_message(raise, source, message)
         || !shows_its_message(class, raise.sources)
         || !names_the_same_class(class, raise.owner, source)
         || !fails_before_the_edit(raise, source, class, message)
@@ -238,29 +241,89 @@ fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
         && raise_is_open(&function.body, &text, raise.line, &mut Vec::new()) == Some(true)
 }
 
-/// Whether the changed `raise` hands `message` to its exception as text. The
+/// The line of the text that gives the changed `raise` its `message`. The
 /// check names the first quoted text on the line, which may also stand in a
-/// comment, in a `%` format or in a lookup of the text.
-fn gives_the_message(raise: &ChangedRaise<'_>, source: &str, message: &str) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(&raise.owner.file, source) else {
-        return false;
+/// comment, in a `%` format or in a lookup of the text. The raise holds the
+/// text itself, or names a local that the statement just before it sets.
+fn message_line(file: &Path, source: &str, raise_line: usize, message: &str) -> Option<usize> {
+    let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+        return None;
     };
     let text = SourceText::new(source);
-    let mut gives = false;
+    let mut line = None;
+    let mut before: Option<ast::StmtAssign> = None;
     visit_statements(&module.body, &mut |stmt| {
         if let Stmt::Raise(node) = stmt
-            && line_for_range_start(&text, node.range) == raise.line
+            && line_for_range_start(&text, node.range) == raise_line
             && let Some(Expr::Call(call)) = node.exc.as_deref()
         {
-            gives |= call.args.iter().any(|argument| match argument {
-                Expr::JoinedStr(joined) => {
-                    joined.values.iter().any(|part| is_text_with(part, message))
-                }
-                _ => is_text_with(argument, message),
+            let set = before
+                .as_ref()
+                .filter(|assign| runs_just_before(source, bytes(*assign), bytes(node)));
+            let shown = call.args.iter().find_map(|argument| match argument {
+                Expr::Name(name) => set
+                    .filter(|assign| local_set(assign) == Some(name.id.as_str()))
+                    .map(|assign| assign.value.as_ref())
+                    .filter(|value| gives_text(value, message)),
+                _ => Some(argument).filter(|argument| gives_text(argument, message)),
             });
+            line = shown.map(|shown| line_for_range_start(&text, shown.range()));
         }
+        before = match stmt {
+            Stmt::Assign(assign) if is_text(&assign.value) => Some(assign.clone()),
+            _ => None,
+        };
     });
-    gives
+    line
+}
+
+/// The one name an assignment sets.
+fn local_set(assign: &ast::StmtAssign) -> Option<&str> {
+    match assign.targets.as_slice() {
+        [Expr::Name(name)] => Some(name.id.as_str()),
+        _ => None,
+    }
+}
+
+/// A text that is there without running code: `f"{h.name}"` may fail first.
+fn is_text(expr: &Expr) -> bool {
+    match expr {
+        Expr::JoinedStr(_) => inert_raise_argument(expr),
+        _ => is_text_with(expr, ""),
+    }
+}
+
+fn bytes(node: &impl Ranged) -> Range<usize> {
+    let range = node.range();
+    range.start().to_usize()..range.end().to_usize()
+}
+
+/// Whether the statement at `first` and the one at `then` start lines of the
+/// same block with no other code in between, so they run one after the other.
+fn runs_just_before(source: &str, first: Range<usize>, then: Range<usize>) -> bool {
+    let mut rest = source.get(first.end..).unwrap_or_default().trim_start();
+    while rest.starts_with('#') {
+        rest = rest
+            .split_once('\n')
+            .map_or("", |(_, next)| next)
+            .trim_start();
+    }
+    source.len() - rest.len() == then.start
+        && indentation(source, first.start)
+            .is_some_and(|indent| indentation(source, then.start) == Some(indent))
+}
+
+/// The white space before the statement at `start`, when it starts its line.
+fn indentation(source: &str, start: usize) -> Option<&str> {
+    let line = source.get(..start)?.rsplit('\n').next()?;
+    line.trim_start().is_empty().then_some(line)
+}
+
+fn gives_text(expr: &Expr, message: &str) -> bool {
+    match expr {
+        Expr::JoinedStr(joined) => joined.values.iter().any(|part| is_text_with(part, message)),
+        _ => is_text_with(expr, message),
+    }
 }
 
 fn is_text_with(expr: &Expr, message: &str) -> bool {
@@ -270,7 +333,7 @@ fn is_text_with(expr: &Expr, message: &str) -> bool {
 
 /// Whether the module binds `name` in another way than one `def`: an import
 /// (a compiled twin), an assignment or a `del`.
-fn bound_again(module: &[Stmt], name: &str) -> bool {
+pub(super) fn bound_again(module: &[Stmt], name: &str) -> bool {
     let mut definitions = 0;
     let mut again = false;
     visit_statements(module, &mut |stmt| match stmt {
@@ -411,7 +474,7 @@ fn leaves(body: &[Stmt]) -> bool {
 
 /// Whether nothing after `stmt` in its block can run. A `try`, a `match` or an
 /// endless loop that may leave counts as one that does.
-fn always_leaves(stmt: &Stmt) -> bool {
+pub(super) fn always_leaves(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Return(_) | Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_) => true,
         Stmt::If(node) => leaves(&node.body) && leaves(&node.orelse),
@@ -541,7 +604,10 @@ fn fails_before_the_edit(
         .values()
         .map(|source| occurrences(source, message))
         .sum();
-    let here = (raise.owner.file.as_path(), raise.line);
+    let Some(line) = message_line(&raise.owner.file, source, raise.line, message) else {
+        return false;
+    };
+    let here = (raise.owner.file.as_path(), line);
     if occurrences(&owner_text(raise.owner, source), message) != 1
         || everywhere != 1
         || raise
@@ -576,94 +642,184 @@ fn fails_before_the_edit(
                 .is_some_and(|shown| shown.iter().all(|text| occurrences(text, message) == 0))
 }
 
-/// Whether the edit to production Python is this function's raises alone: the
-/// `raise` itself, or a text it reads from a local, and an import it needs. A
-/// changed condition, a raise that was not there or a changed helper sends
-/// inputs to the raise that met something else before: Python's own error, or
-/// the helper's, with the same message.
+/// Whether the edit to production Python is this function's raises alone, and
+/// an import they need: with those raises left out, the old file and the new
+/// one are the same. So an input that reaches the raise now reached the old
+/// one. Any other change may send inputs to it that met something else before:
+/// Python's own error, or a helper's, with the same message.
 fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str) -> bool {
-    let within = raise.owner.start_line..=raise.owner.end_line;
-    let messages = message_lines(raise, source, old_text);
-    let text_line = |text: &str| {
-        let text = text.trim_start_matches(['f', 'r', 'u']);
-        text.starts_with(['"', '\'']) && text.ends_with(['"', '\'', ',', ')'])
+    let file = &raise.owner.file;
+    let another_file = raise.changed.iter().any(|changed| {
+        changed.path != *file
+            && changed.path.extension().is_some_and(|kind| kind == "py")
+            && !is_test_source(&changed.path)
+            && !raise
+                .sources
+                .get(&changed.path)
+                .is_some_and(|source| same_code(changed, source))
+    });
+    let mut own = raise.changed.iter().filter(|changed| changed.path == *file);
+    let (false, Some(own), None) = (another_file, own.next(), own.next()) else {
+        return false;
     };
-    let inert = |text: &str| text.is_empty() || text.starts_with('#');
-    raise.changed.iter().all(|changed| {
-        let own_file = changed.path == raise.owner.file;
-        let python = changed
-            .path
-            .extension()
-            .is_some_and(|extension| extension == "py");
-        if !python || !own_file && is_test_source(&changed.path) {
-            return true;
-        }
-        let added = changed
-            .added_lines
-            .iter()
-            .map(|line| (line.line, line, true));
-        let removed = changed
-            .removed_lines
-            .iter()
-            .map(|line| (line.new_side_line, line, false));
-        added.chain(removed).all(|(at, line, added)| {
-            let text = line.text.trim();
-            if inert(text) {
-                return true;
-            }
-            if !own_file || !within.contains(&at) {
-                return own_file
-                    && added
-                    && (text.starts_with("import ") || text.starts_with("from "));
-            }
-            messages.iter().any(|lines| lines.contains(&at))
-                && (text == ")"
-                    || text.starts_with("raise ")
-                    || text_line(text)
-                    || text.split_once(" = ").is_some_and(|(name, value)| {
-                        (mentions_identifier(raise.text, name)
-                            || mentions_identifier(old_text, name))
-                            && (value == "(" || text_line(value))
-                    }))
-        })
-    })
+    let added: BTreeSet<usize> = own.added_lines.iter().map(|line| line.line).collect();
+    let source: String = source.lines().flat_map(|line| [line, "\n"]).collect();
+    let before = source_before(own, &added, &source);
+    let (Some(new), Some(old)) = (
+        Outline::read(file, &source, &raise.owner.name, &added),
+        Outline::read(file, &before, &raise.owner.name, &BTreeSet::new()),
+    ) else {
+        return false;
+    };
+    let old_raise = new
+        .raises
+        .iter()
+        .position(|line| *line == raise.line)
+        .and_then(|index| old.raises.get(index))
+        .and_then(|line| before.lines().nth(line.saturating_sub(1)));
+    new.code == old.code
+        && new.locals == old.locals
+        && old_raise.is_some_and(|line| line.trim() == old_text.trim())
 }
 
-/// The lines of each `raise`, and of each text bound to a name the changed
-/// one reads. The line after each counts too: a line removed from the end of
-/// the statement stands there. A string elsewhere may be part of a condition.
-fn message_lines(
-    raise: &ChangedRaise<'_>,
-    source: &str,
-    old_text: &str,
-) -> Vec<RangeInclusive<usize>> {
-    let Ok(Mod::Module(module)) = parse_module_result(&raise.owner.file, source) else {
-        return Vec::new();
+/// Whether the edit changed only comments, blank lines and line ends.
+fn same_code(changed: &ChangedFile, source: &str) -> bool {
+    let added = changed.added_lines.iter().map(|line| line.line).collect();
+    let before = source_before(changed, &added, source);
+    let source: String = source.lines().flat_map(|line| [line, "\n"]).collect();
+    let code = |source: &str| -> Option<Vec<Tok>> {
+        lex(source, Mode::Module)
+            .map(|token| token.ok().map(|(token, _)| token))
+            .collect()
     };
-    let text = SourceText::new(source);
-    let mut lines = Vec::new();
-    visit_statements(&module.body, &mut |stmt| {
-        let message = match stmt {
-            Stmt::Raise(_) => true,
-            Stmt::Assign(assign) => {
-                let is_text = match assign.value.as_ref() {
-                    Expr::Constant(constant) => matches!(constant.value, Constant::Str(_)),
-                    Expr::JoinedStr(_) => true,
-                    _ => false,
-                };
-                is_text
-                    && matches!(assign.targets.as_slice(), [Expr::Name(name)]
-                        if mentions_identifier(raise.text, &name.id)
-                            || mentions_identifier(old_text, &name.id))
-            }
-            _ => false,
+    code(&source).is_some_and(|now| code(&before) == Some(now))
+}
+
+/// The file before the edit: each removed line at its old place, and the lines
+/// that were not added around them.
+fn source_before(changed: &ChangedFile, added: &BTreeSet<usize>, source: &str) -> String {
+    let removed: HashMap<usize, &str> = changed
+        .removed_lines
+        .iter()
+        .map(|line| (line.line, line.text.trim_end_matches('\r')))
+        .collect();
+    let mut kept = source
+        .lines()
+        .enumerate()
+        .filter(|(index, _)| !added.contains(&(index + 1)))
+        .map(|(_, line)| line);
+    let mut before = String::new();
+    for number in 1.. {
+        let Some(line) = removed.get(&number).copied().or_else(|| kept.next()) else {
+            break;
         };
-        if message {
-            let range = stmt.range();
-            lines.push(line_for_range_start(&text, range)..=line_for_range_end(&text, range) + 1);
+        before.push_str(line);
+        before.push('\n');
+    }
+    before
+}
+
+/// The code of a file, token by token, with one mark for each `raise` that
+/// leaves the function. The text that the statement just before the raise puts
+/// in a local belongs to the raise: nothing reads the local after that.
+struct Outline {
+    /// `None` is a mark. Comments and blank lines are no tokens.
+    code: Vec<Option<Tok>>,
+    /// The line of each marked raise.
+    raises: Vec<usize>,
+    /// The names set in the marks. A name that is set only there in one
+    /// version may mean a name of the module in the other.
+    locals: BTreeSet<String>,
+}
+
+impl Outline {
+    /// Module imports that stand on `added` lines alone are left out.
+    fn read(file: &Path, source: &str, function: &str, added: &BTreeSet<usize>) -> Option<Self> {
+        let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+            return None;
+        };
+        let body = module.body.iter().find_map(|stmt| match stmt {
+            Stmt::FunctionDef(node) if node.name.as_str() == function => Some(&node.body),
+            _ => None,
+        })?;
+        let text = SourceText::new(source);
+        let mut outer = BTreeSet::new();
+        let mut texts: Vec<(Range<usize>, String)> = Vec::new();
+        let mut marks: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+        visit_statements(body, &mut |stmt| match stmt {
+            Stmt::Global(node) => outer.extend(node.names.iter().map(ToString::to_string)),
+            Stmt::Nonlocal(node) => outer.extend(node.names.iter().map(ToString::to_string)),
+            Stmt::Assign(assign) if is_text(&assign.value) => {
+                texts.extend(local_set(assign).map(|name| (bytes(assign), name.to_string())));
+            }
+            Stmt::Raise(node) => {
+                let line = line_for_range_start(&text, node.range);
+                let raised = bytes(node);
+                if indentation(source, raised.start).is_some()
+                    && raise_is_open(body, &text, line, &mut Vec::new()) == Some(true)
+                {
+                    marks.insert(raised.start, (raised.end, line));
+                }
+            }
+            _ => {}
+        });
+        let mut locals = BTreeSet::new();
+        for (set, name) in texts {
+            let Some((&start, &(end, line))) = marks.range(set.end..).next() else {
+                continue;
+            };
+            if !outer.contains(&name) && runs_just_before(source, set.clone(), start..end) {
+                marks.remove(&start);
+                marks.insert(set.start, (end, line));
+                locals.insert(name);
+            }
         }
-    });
-    lines
+        let mut imports: BTreeMap<usize, usize> = BTreeMap::new();
+        for stmt in &module.body {
+            let range = stmt.range();
+            if matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_))
+                && (line_for_range_start(&text, range)..=line_for_range_end(&text, range))
+                    .all(|line| added.contains(&line))
+            {
+                let range = bytes(stmt);
+                imports.insert(range.start, range.end);
+            }
+        }
+        let mut code = Vec::new();
+        let mut left_out = 0;
+        let mut import_ended = false;
+        for token in lex(source, Mode::Module) {
+            let (token, range) = token.ok()?;
+            let start = range.start().to_usize();
+            // The end of the line goes with the import.
+            if std::mem::take(&mut import_ended) && matches!(token, Tok::Newline) {
+                continue;
+            }
+            if start < left_out {
+                import_ended = imports.values().any(|end| *end == range.end().to_usize());
+                continue;
+            }
+            // An indent or a line end starts nothing itself.
+            let layout = matches!(token, Tok::Indent | Tok::Dedent | Tok::Newline);
+            if let Some(end) = imports.get(&start)
+                && !layout
+            {
+                left_out = *end;
+            } else if let Some((end, _)) = marks.get(&start)
+                && !layout
+            {
+                left_out = *end;
+                code.push(None);
+            } else {
+                code.push(Some(token));
+            }
+        }
+        Some(Self {
+            code,
+            raises: marks.values().map(|(_, line)| *line).collect(),
+            locals,
+        })
+    }
 }
 
 /// The text a one-line raise gives its exception, when every argument is a

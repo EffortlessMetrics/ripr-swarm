@@ -17,6 +17,9 @@ pub(in crate::analysis) use constant_tail_change::{
     is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
+mod removed_call;
+#[cfg(feature = "lang-rust")]
+pub(in crate::analysis) use removed_call::name_test_calling_removed_function;
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
@@ -33,7 +36,9 @@ mod derived_value;
 mod diff_touched;
 mod discarded_owner_value;
 mod display_text_flow;
+mod from_str_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
+pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::{
     refine_changed_guard, seam_boundary_no_call_decides,
@@ -96,6 +101,7 @@ mod owner_prelude;
 mod owner_shape;
 mod owner_value;
 mod owner_value_sink;
+mod panic_text_change;
 mod pinned_shape;
 mod poll_helper;
 mod propagation_witness;
@@ -130,11 +136,13 @@ mod variant_field_pattern;
 mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
+pub(in crate::analysis) use activation::assertion_call_leaves_before_line;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
+pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
-    LocalBoundary, TestValueFacts, UnselectedArm, activation_and_boundary_input,
+    LocalBoundary, MovedThreshold, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,
     assigned_field_read_confirms, assigned_field_seed_is_visible, assigned_field_weak_read_start,
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
@@ -153,6 +161,7 @@ pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
 };
+pub(in crate::analysis) use arm_selection::match_layout::read_layout;
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
@@ -166,8 +175,9 @@ pub(in crate::analysis) use binding_return_flow::{
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
     every_owner_call_casts_an_argument, has_same_test_boundary_oracle_pairing,
-    observed_owner_call_rows_on_line, same_test_pairing_missing_summary,
-    threshold_move_oracle_pairs, unpaired_return_gate, wrapper_return_boundary_pinned,
+    moved_constant_oracle_pairs, observed_owner_call_rows_on_line,
+    same_test_pairing_missing_summary, threshold_move_oracle_pairs, unpaired_return_gate,
+    wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,
@@ -213,7 +223,9 @@ pub(in crate::analysis) use facade_reach::{
 pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
-pub(in crate::analysis) use field_read_tail::{FieldReadTail, added_field_read_tail};
+pub(in crate::analysis) use field_read_tail::{
+    FieldReadTail, added_field_read_tail, adds_owner, has_namesake,
+};
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
     predicate_line_arms_all_agree, propagation_evidence_with_witness,
@@ -282,7 +294,7 @@ pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
-    AssertionRefusal, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
+    AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,
     equality_condition_operands, expected_operand_value, function_declaration_is_async,
     helper_pins_owner_call, literal_matches_assertion_operands, matches_owner_ok,
@@ -301,10 +313,16 @@ pub(in crate::analysis) use owner_value_sink::{
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
 };
+pub(in crate::analysis) use panic_text_change::{
+    PANIC_TEXT_NEXT_STEP, PanicTextChange, panic_text_change,
+};
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
 pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
+pub(in crate::analysis) use propagation_witness::{
+    ENTERED_EXIT_LIMITATION, PathCompleteness, entered_exit_witness,
+};
 pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
@@ -357,6 +375,8 @@ pub(in crate::analysis) use related_tests::{
 pub(in crate::analysis) use removed_owner_lines::{
     one_line_tail_change, whole_body_tail_lost_its_old_return,
 };
+pub(crate) use reveal::HELPER_VALUE_REACH_ONLY;
+pub(in crate::analysis) use reveal::HELPER_VALUE_REACH_ONLY_NEXT_STEP;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
@@ -373,7 +393,7 @@ pub(in crate::analysis) use reveal::{
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
-pub(in crate::analysis) use reveal::{LineReach, line_reach};
+pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
     MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
     owner_returns_record, predicate_initialized_field,

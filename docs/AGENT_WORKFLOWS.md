@@ -221,8 +221,9 @@ claim-essential source proof or a material finding prevents that source
 judgment. Missing hosted evidence prevents merge readiness, not publication to
 obtain that evidence. Follow the provider's source-attestation procedure and
 the [installed review marker](MERGE_FLOW.md#review-marker-read-by-admission);
-keep evidence-only follow-ups in Conversation comments so they do not replace
-the current native review carrier.
+keep evidence-only follow-ups in the PR's one
+[record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled)
+so they do not replace the current native review carrier.
 On the author's own PR, use a `COMMENT` review with explicit disposition; the
 platform's author-review constraint is not approval.
 
@@ -344,10 +345,12 @@ packet` remains the full-detail compatibility route. See
 To go from one Rust `ripr check` finding to a test in one step, run
 `ripr agent stub --root . --at FILE:LINE --kind FAMILY` as the finding prints
 it (or `--seam-id ID`). When the change moved a limit or added a condition,
-add the old one (`--was 'value >= 10'`, or `--was false` for an added guard),
-so the suggested input gives the two conditions different answers (#21814). For
-a constant whose value changed, write its old value in the condition. `--kind`
-is the finding's probe family; only seams of that kind are tried, so it picks the seam the finding reported when its line
+the printed command also carries the old one (`--was 'value >= 10'`, or
+`--was false` for an added guard), so the suggested input gives the two
+conditions different answers (#21814). Add it yourself when you write the
+command by hand; for a constant whose value changed, write its old value in the
+condition. `--kind` is the finding's probe family; only seams of that kind
+are tried, so it picks the seam the finding reported when its line
 holds several, and two separate seams of that kind on one line are refused
 with their seam IDs. With `--at` and `--kind`, selection reads that one file's seams without using
 classification to pick the seam. The exact classified entry then owns
@@ -394,6 +397,9 @@ feeds: human output prints `Next repair: ripr agent repair --root <root>
 admitted `allowed_edit_surface`, and — when the stub's placement differs from
 that surface — a `placement_divergence` naming both files. The `next_repair`
 block was introduced in schema `0.3` (#8727) and is retained in schema `0.4`.
+It is absent once the stub is in its file, because the repair starts from the
+committed test file (#20912): start the repair before `--write`, or finish the
+stub by hand.
 `--at --kind` retains shape selection and ambiguity checks, then reuses the
 exact classified gap entry when available for placement and the divergence
 write guard. No route is invented when the packet cannot be established. A

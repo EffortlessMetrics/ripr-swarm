@@ -104,12 +104,14 @@ const TEST_CALL_NAMES: [&str; 13] = [
 /// test name and still be another runner's test.
 const NAMESPACED_TEST_CALLS: [&str; 4] = ["Deno.test", "QUnit.test", "QUnit.module", "Bun.test"];
 /// Module specifiers that mark a file as test code.
-const TEST_MODULES: [&str; 17] = [
+const TEST_MODULES: [&str; 19] = [
     "node:test",
     "tap",
     "tape",
     "ava",
     "uvu",
+    "ubqtest",
+    "@japa/runner",
     "zora",
     "vitest",
     "mocha",

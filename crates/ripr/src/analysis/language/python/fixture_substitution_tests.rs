@@ -131,6 +131,7 @@ fn an_attribute_store_the_owner_cannot_reach_keeps_its_credit() -> Result<(), St
     for conftest in [
         "import sqlite3\n\n\ndef pytest_configure(config):\n    real = sqlite3.connect\n\n    def logging(*args, **kwargs):\n        return real(*args, **kwargs)\n\n    sqlite3.connect = logging\n",
         "import sqlite3\n\nsqlite3.connect = None\n",
+        "import sqlite3\n\nsqlite3.connect = None\n\n\ndef close(conn: sqlite3.Connection) -> None:\n    conn.close()\n",
         "def pytest_configure(config):\n    import sqlite3\n\n    real = sqlite3.connect = None\n",
         "import db\n\ndb.LIMIT, x = 1, 2\n",
         "import pytest\nimport smtplib\n\n\n@pytest.fixture(autouse=True)\ndef _no_mail():\n    real = smtplib.SMTP\n    smtplib.SMTP = None\n    yield\n    smtplib.SMTP = real\n",
@@ -272,6 +273,23 @@ fn a_store_that_other_code_can_read_keeps_the_limit() -> Result<(), String> {
         (
             plain,
             "import pytest\nimport sqlite3\n\nsqlite3.connect = None\nconnect = sqlite3.connect\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    connect(\"x\")\n".to_string(),
+        ),
+        // A lambda default and an `except` type run while the file loads.
+        (
+            plain,
+            format!("{store}def close(conn: sqlite3.connect(\"x\")):\n    pass\n"),
+        ),
+        (
+            plain,
+            format!("{store}def run(code: exec):\n    pass\n"),
+        ),
+        (
+            plain,
+            format!("{store}cached = lambda conn=sqlite3.connect(\"x\"): conn\n"),
+        ),
+        (
+            plain,
+            format!("{store}try:\n    pass\nexcept sqlite3.connect(\"x\"):\n    pass\n"),
         ),
         // Another module may read the store in any way; a helper does.
         (plain, "import db\n\ndb.LIMIT = 1\n".to_string()),
@@ -1407,4 +1425,174 @@ fn an_xfail_raised_by_a_fixture_or_hook_controls_the_test() -> Result<(), String
         )?;
     }
     Ok(())
+}
+
+/// Each hook beside each kind of class, as pytest 9 runs it (#21955).
+#[test]
+fn a_setup_hook_that_nothing_calls_for_the_test_keeps_the_credit() -> Result<(), String> {
+    const CLASSES: [(&str, &str); 3] = [
+        ("pytest class", "TestP"),
+        ("TestCase", "TestP(unittest.TestCase)"),
+        ("other base", "TestP(Base)"),
+    ];
+    for (hook, runs) in [
+        ("setup_method", [true, true, true]),
+        ("setup_class", [true, true, true]),
+        ("setUp", [false, true, true]),
+        ("setUpClass", [false, true, true]),
+        ("asyncSetUp", [false, false, true]),
+        ("setUpTestData", [false, false, true]),
+        ("setup", [false, false, false]),
+    ] {
+        for ((kind, class), runs) in CLASSES.into_iter().zip(runs) {
+            let source = format!(
+                "import calc\nimport pytest\nimport unittest\nfrom base import Base\n\n\nclass {class}:\n    def {hook}(self):\n        {SKIPS}\n\n    def test_p(self):\n        assert calc.price(3) == 6\n"
+            );
+            let files = [("tests/test_calc.py", source.as_str())];
+            let label = format!("{hook} in a {kind}");
+            if runs {
+                assert_setup_skip(&files, &label)?;
+            } else {
+                assert_credited(&files, &label)?;
+            }
+        }
+    }
+    let in_class = "class TestP:\n    def test_p(self):\n        assert calc.price(3) == 6\n";
+    for (hook, plain, method) in [
+        ("setup_module", true, true),
+        ("setUpModule", true, true),
+        ("setup_function", true, false),
+        ("setup", false, false),
+        ("asyncSetUpModule", false, false),
+    ] {
+        for (test, runs) in [(PLAIN_TEST, plain), (in_class, method)] {
+            let source = format!("{TEST_HEAD}def {hook}():\n    {SKIPS}\n\n\n{test}");
+            let files = [("tests/test_calc.py", source.as_str())];
+            let label = format!("{hook} before {test}");
+            if runs {
+                assert_setup_skip(&files, &label)?;
+            } else {
+                assert_credited(&files, &label)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A hook that pytest does not call itself still keeps the test from running
+/// when another hook, a fixture, an alias or the test calls it (#21955).
+#[test]
+fn a_skipping_hook_that_the_file_names_elsewhere_still_controls_the_test() -> Result<(), String> {
+    const CHECK: &str = "        assert calc.price(3) == 6\n";
+    let own = format!("    def setUp(self):\n        {SKIPS}\n\n");
+    let class = |members: &str, body: &str| {
+        format!("{TEST_HEAD}class TestP:\n{own}{members}    def test_p(self):\n{body}{CHECK}")
+    };
+    let module =
+        |rest: &str| format!("{TEST_HEAD}def setup():\n    {SKIPS}\n\n\n{rest}{PLAIN_TEST}");
+    for (label, source) in [
+        (
+            "called by setup_method",
+            class("    def setup_method(self):\n        self.setUp()\n\n", ""),
+        ),
+        (
+            "aliased in the class",
+            class("    setup_method = setUp\n\n", ""),
+        ),
+        (
+            "called by an autouse fixture",
+            class(
+                "    @pytest.fixture(autouse=True)\n    def prepare(self):\n        self.setUp()\n\n",
+                "",
+            ),
+        ),
+        ("called by the test", class("", "        self.setUp()\n")),
+        (
+            "aliased in the module",
+            module("setup_module = setup\n\n\n"),
+        ),
+        (
+            "called by setup_module",
+            module("def setup_module():\n    setup()\n\n\n"),
+        ),
+        (
+            "setup_function called in a class",
+            format!(
+                "{TEST_HEAD}def setup_function():\n    {SKIPS}\n\n\nclass TestP:\n    def setup_method(self):\n        setup_function()\n\n    def test_p(self):\n{CHECK}"
+            ),
+        ),
+        (
+            "TestCase bound twice",
+            format!(
+                "{TEST_HEAD}from unittest import TestCase\nfrom asynctest import TestCase\n\n\nclass TestP(TestCase):\n    async def asyncSetUp(self):\n        {SKIPS}\n\n    def test_p(self):\n{CHECK}"
+            ),
+        ),
+    ] {
+        assert_setup_skip(&[("tests/test_calc.py", source.as_str())], label)?;
+    }
+    // Two classes that each define the hook do not call it.
+    let source = format!(
+        "{}\n\nclass TestQ:\n    def setUp(self):\n        self.rate = 1\n",
+        class("", "")
+    );
+    assert_credited(&[("tests/test_calc.py", source.as_str())], "defined twice")
+}
+
+/// A conftest above the test may call the hook through the request (#21955).
+#[test]
+fn a_skipping_hook_that_a_conftest_names_still_controls_the_test() -> Result<(), String> {
+    let class = format!(
+        "{TEST_HEAD}class TestP:\n    def setUp(self):\n        {SKIPS}\n\n    def test_p(self):\n        assert calc.price(3) == 6\n"
+    );
+    let module = format!("{TEST_HEAD}def setup():\n    {SKIPS}\n\n\n{PLAIN_TEST}");
+    let calling = |call: &str| {
+        format!("import pytest\n\n\n@pytest.fixture(autouse=True)\ndef go(request):\n    {call}\n")
+    };
+    let instance = calling("request.instance.setUp()");
+    for (label, conftest, source) in [
+        ("beside the test", "tests/conftest.py", &class),
+        ("at the root", "conftest.py", &class),
+    ] {
+        assert_setup_skip(
+            &[(conftest, &instance), ("tests/test_calc.py", source)],
+            label,
+        )?;
+    }
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", &calling("request.module.setup()")),
+            ("tests/test_calc.py", &module),
+        ],
+        "module hook",
+    )?;
+    for (label, path, conftest) in [
+        (
+            "another hook",
+            "tests/conftest.py",
+            calling("request.instance.setUpAll()"),
+        ),
+        (
+            "a def of the same name",
+            "tests/conftest.py",
+            "def setUp():\n    return 1\n".to_string(),
+        ),
+        (
+            "a conftest of another folder",
+            "other/conftest.py",
+            instance.clone(),
+        ),
+    ] {
+        assert_credited(&[(path, &conftest), ("tests/test_calc.py", &class)], label)?;
+    }
+    // The conftest names a hook of another class only.
+    let other = format!(
+        "{TEST_HEAD}class TestQ:\n    def setUp(self):\n        {SKIPS}\n\n\nclass TestP:\n    def test_p(self):\n        assert calc.price(3) == 6\n"
+    );
+    assert_credited(
+        &[
+            ("tests/conftest.py", &instance),
+            ("tests/test_calc.py", &other),
+        ],
+        "a hook of another class",
+    )
 }

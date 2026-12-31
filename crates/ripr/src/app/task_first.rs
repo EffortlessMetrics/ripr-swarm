@@ -466,7 +466,7 @@ fn opaque_reach_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<Stri
         format!(
             "a related test is `{}` ({}:{}), but ripr cannot show that it runs this code",
             test.test_name,
-            crate::analysis::stable_path_text(&test.file),
+            printed_path(&test.file),
             test.line
         )
     } else {
@@ -704,7 +704,7 @@ fn reaching_test_guidance(
         return Some(format!(
             "`{}` ({}:{}) calls this code, but ripr cannot show that its input reaches the changed branch. Check by hand that it does and asserts on the result there, and add a test input only if the existing one does not",
             test.test_name,
-            crate::analysis::stable_path_text(file),
+            printed_path(file),
             test.line
         ));
     }
@@ -734,7 +734,7 @@ fn reaching_test_guidance(
     Some(format!(
         "`{}` ({}:{}) calls this code, but ripr cannot follow the changed value to an assertion on it. Check by hand that it exercises the changed branch and asserts on its result, and add the assertion there",
         test.test_name,
-        crate::analysis::stable_path_text(file),
+        printed_path(file),
         test.line
     ))
 }
@@ -780,7 +780,7 @@ fn owner_call_absent_guidance(
     Some(format!(
         "ripr observed no direct test call of this code; the closest related test is `{}` ({}:{}). If it runs the changed code through a public call, add the assertion there, otherwise write a new test",
         test.test_name,
-        crate::analysis::stable_path_text(file),
+        printed_path(file),
         test.line
     ))
 }
@@ -878,7 +878,7 @@ pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> O
     Some(format!(
         "{} Related test: {}:{} {}",
         step,
-        crate::analysis::stable_path_text(&test.file),
+        printed_path(&test.file),
         test.line,
         test.test_name
     ))
@@ -1182,6 +1182,19 @@ pub(crate) fn resolve_repair_start(
 /// under the shared repo-scope progress stages `ripr pilot` uses, so the
 /// caller can show it is working instead of staying silent.
 pub(crate) fn resolve_repair_start_with_progress(
+    root: &Path,
+    base: Option<&str>,
+    progress: Option<&dyn super::AnalysisProgressSink>,
+) -> Result<ResolvedRepairStart, String> {
+    // Selection asks each candidate's stub route about the same cache base,
+    // often once per seam (#21874). The tracked answer cannot change within
+    // this selection, so every worker shares one scoped Git probe.
+    crate::analysis::seam_cache::with_one_answer_per_cache_base(|| {
+        resolve_repair_start_with_progress_uncached(root, base, progress)
+    })
+}
+
+fn resolve_repair_start_with_progress_uncached(
     root: &Path,
     base: Option<&str>,
     progress: Option<&dyn super::AnalysisProgressSink>,
@@ -1775,10 +1788,12 @@ fn check_recommended_start(
     output: &super::CheckOutput,
     candidates: &[(String, RepairCandidateNote)],
 ) -> Option<String> {
-    recommended_seam(
-        check_repair_route(root, config, output, &mut None),
-        candidates,
-    )
+    let mut seam_index = None;
+    let mut route = check_repair_route(root, config, output, &mut seam_index);
+    if let Some(displaced) = displaced_repair_route(root, config, output, &route, &mut seam_index) {
+        route = crate::app::CheckRepairRoute::Route(displaced);
+    }
+    recommended_seam(route, candidates)
 }
 
 fn recommended_seam(
@@ -2235,6 +2250,12 @@ fn seam_reads_changed_const(
     }
 }
 
+/// A path as a refusal or selection line prints it: the stable spelling, kept
+/// on one line. Matching uses [`normalized_relative_path`], never this.
+fn printed_path(path: &Path) -> String {
+    crate::output::path::prose_path_text(&crate::analysis::stable_path_text(path))
+}
+
 fn normalized_relative_path(path: &Path) -> String {
     let text = crate::analysis::stable_path_text(path);
     text.strip_prefix("./").unwrap_or(&text).to_string()
@@ -2243,7 +2264,7 @@ fn normalized_relative_path(path: &Path) -> String {
 /// `the code at src/lib.rs:6 `acc``: where a refused seam is and its own code, so a
 /// whole-seam reason is never read as the verdict on another line.
 fn seam_label(entry: &crate::analysis::ClassifiedSeam) -> String {
-    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let file = printed_path(entry.seam.file());
     format!(
         "the code at {file}:{} `{}`",
         entry.seam.display_line(),
@@ -2271,7 +2292,8 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
     if !root.join(&crate_root).is_file() {
         return None;
     }
-    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let raw = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let source = crate::analysis::rust_source_text(raw.as_bytes()).text;
     let mut files = crate::analysis::governed_cfg_test_modules(&source)?
         .into_iter()
         .filter(|module| {
@@ -2286,10 +2308,7 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
             .find(|candidate| root.join(candidate).is_file())
         });
     let only = files.next()?;
-    files
-        .next()
-        .is_none()
-        .then(|| crate::analysis::stable_path_text(&only))
+    files.next().is_none().then(|| printed_path(&only))
 }
 
 /// The two-sentence refusal for a seam whose repair has no test file ripr can
@@ -2309,7 +2328,7 @@ pub(crate) fn no_test_route_refusal(
             "ripr did not start a repair for `{seam_id}`: it found no test file it can safely edit, and no gap with that id exists in the current code. Run `ripr check` to list the current findings, then write the test by hand or run `ripr agent stub --root {root_arg} --at FILE:LINE --kind KIND` with the location and kind it prints."
         );
     };
-    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let file = printed_path(entry.seam.file());
     let line = entry.seam.display_line();
     let inline: Vec<String> = source
         .and_then(crate::analysis::governed_cfg_test_modules)
@@ -2451,7 +2470,7 @@ fn calling_test_place(root: &Path, entry: &crate::analysis::ClassifiedSeam) -> O
     Some(format!(
         "beside `{}` ({}:{}), which already calls this code",
         test.test_name,
-        crate::analysis::stable_path_text(file),
+        printed_path(file),
         test.line
     ))
 }
@@ -2631,7 +2650,7 @@ fn describe_candidate(
     entry: &crate::analysis::ClassifiedSeam,
     bound_root_display: &str,
 ) -> RepairCandidateNote {
-    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let file = printed_path(entry.seam.file());
     let code = collapsed_code(entry.seam.expression());
     RepairCandidateNote {
         location: format!("{file}:{}", entry.seam.display_line()),
@@ -3492,7 +3511,7 @@ impl RepairStartGate {
             .map(|entry| {
                 format!(
                     "{}:{}",
-                    crate::analysis::stable_path_text(entry.seam.file()),
+                    printed_path(entry.seam.file()),
                     entry.seam.display_line()
                 )
             })
@@ -3631,6 +3650,7 @@ pub(crate) fn held_external_test_start_file(
 /// one repair the focused test file holds the new test until it is
 /// committed, so the refusal says that is the usual cause (#15265).
 pub(crate) fn uncommitted_test_start_refusal_message(rerun: &str, file: &str) -> String {
+    let file = &crate::output::path::prose_path_text(file);
     start_refusal_with_next(
         &format!(
             "No repair attempt started. The test file `{file}` has uncommitted changes (after an earlier repair, usually the test it added). Commit or stash `{file}`, then run `{rerun}`. A repair adds tests to an existing test file only from its committed copy"
@@ -3644,6 +3664,7 @@ pub(crate) fn uncommitted_test_start_refusal_message(rerun: &str, file: &str) ->
 /// `rerun` is the start command to repeat, from
 /// [`crate::app::repair_attempt::seam_start_command`].
 pub(crate) fn uncommitted_start_refusal_message(rerun: &str, file: &str) -> String {
+    let file = &crate::output::path::prose_path_text(file);
     start_refusal_with_next(
         &format!(
             "No repair attempt started. Commit or stash `{file}`, then run `{rerun}`. A repair confined to its inline `#[cfg(test)]` module starts only from the committed file"
@@ -3706,6 +3727,7 @@ fn start_refusal_with_next(reason: &str, next: &str) -> String {
 /// `ripr repair`, the agent card and the MCP admission so every surface names
 /// the same cause (#11397).
 pub(crate) fn held_inline_reason(file: &str) -> String {
+    let file = crate::output::path::prose_path_text(file);
     format!("{HELD_INLINE_OPENING}{file}{HELD_INLINE_CLOSING}")
 }
 
@@ -3787,7 +3809,7 @@ pub(crate) fn repair_start_refusal_for_entry(
         format!(
             "`{}` ({}:{})",
             test.test_name,
-            file.to_string_lossy().replace('\\', "/"),
+            crate::output::path::prose_path_text(&file.to_string_lossy().replace('\\', "/")),
             test.line
         )
     });
@@ -4126,7 +4148,8 @@ pub(crate) fn check_repair_route(
     seam_index: &mut Option<crate::analysis::FileSeamIndex>,
 ) -> crate::app::CheckRepairRoute {
     use super::navigation::{CheckRepairRoute, RepairRouteRefusal};
-    let route = repair_route_lookup(root, check_config, output, seam_index);
+    let selected = crate::output::human::selected_triage_finding(output, check_config);
+    let route = repair_route_lookup(root, check_config, output, selected, seam_index);
     // `ripr check` runs this lookup under what is left of its time budget. A
     // lookup that deadline stopped is named as such, whatever it had read by
     // then: neither a start nor a refusal built on partial evidence is shown.
@@ -4140,14 +4163,45 @@ pub(crate) fn check_repair_route(
     route
 }
 
+/// The repair start of the gap the selected finding leads ahead of only because
+/// no test reaches it (#21212), when the selected finding has no start itself.
+/// Without it the order of two findings would take a start away. A refusal of
+/// this second lookup is not reported: the screen explains its own finding.
+pub(crate) fn displaced_repair_route(
+    root: &Path,
+    check_config: &crate::config::RiprConfig,
+    output: &super::CheckOutput,
+    selected: &crate::app::CheckRepairRoute,
+    seam_index: &mut Option<crate::analysis::FileSeamIndex>,
+) -> Option<crate::app::RepairRoute> {
+    use super::navigation::CheckRepairRoute;
+    if matches!(
+        selected,
+        CheckRepairRoute::Route(_) | CheckRepairRoute::GapRoute(_)
+    ) {
+        return None;
+    }
+    let gap = crate::output::human::displaced_gap_in(output, check_config)?;
+    let route = repair_route_lookup(root, check_config, output, Some(gap), seam_index);
+    match route {
+        CheckRepairRoute::Route(route)
+            if crate::analysis::cancellation::current_abort_kind().is_none() =>
+        {
+            Some(route)
+        }
+        _ => None,
+    }
+}
+
 fn repair_route_lookup(
     root: &Path,
     check_config: &crate::config::RiprConfig,
     output: &super::CheckOutput,
+    finding: Option<&crate::domain::Finding>,
     seam_index: &mut Option<crate::analysis::FileSeamIndex>,
 ) -> crate::app::CheckRepairRoute {
     use super::navigation::{CheckRepairRoute, RepairRouteRefusal};
-    let Some(finding) = crate::output::human::selected_triage_finding(output, check_config) else {
+    let Some(finding) = finding else {
         return CheckRepairRoute::Silent;
     };
     // #8166 residual (F3): a static-limited finding never gets a runnable
@@ -4519,7 +4573,12 @@ fn repair_route_lookup(
     if let Some(refusal) = seam_commit_step_refusal(output, &uncommitted_files) {
         return CheckRepairRoute::Refused(refusal);
     }
-    if let Some(refusal) = subdirectory_refusal() {
+    // A commit step already checks for a nested root in `path_commit_refusal`
+    // before the edit cage verifies the root independently. Only a start
+    // without a commit step needs a separate root check here (#21209).
+    if uncommitted_files.is_empty()
+        && let Some(refusal) = subdirectory_refusal()
+    {
         return refusal;
     }
     // #16518: the commit step must record the files as the user has them.
@@ -4620,6 +4679,7 @@ fn seam_start_uncommitted_files(
 }
 
 fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) -> String {
+    let item = crate::output::path::prose_path_text(item);
     let list = format!(
         "`ripr pilot --root {}`",
         shell_arg(&bound_root(&root.to_string_lossy()))
@@ -5185,6 +5245,8 @@ pub(crate) fn unknown_repair_item_is_terminal(item: &str) -> bool {
 /// already relative to its workspace root, passes `None` and so shares the
 /// cause text without an emitted root (#10718).
 pub(crate) fn unknown_repair_item_reason(root: Option<&Path>, item: &str) -> String {
+    // Often a path pasted from another report: echo it on one line.
+    let item = &crate::output::path::prose_path_text(item);
     if let Some(language) = non_rust_item_language(item) {
         return format!(
             "repair item `{item}` names no gap in the selected root: {}{}",
@@ -5231,13 +5293,14 @@ fn describe_ambiguous_seam(entry: &crate::analysis::ClassifiedSeam) -> String {
         "{} ({} `{expression}` in {}, line {})",
         entry.seam.id().as_str(),
         entry.seam.kind().as_str(),
-        entry.seam.owner(),
+        crate::output::path::prose_path_text(entry.seam.owner()),
         entry.seam.display_line()
     )
 }
 
 fn ambiguous_gap_item(root: &Path, item: &str, matches: &[&str]) -> String {
     const MAX_LISTED: usize = 8;
+    let item = crate::output::path::prose_path_text(item);
     let mut listed: Vec<&str> = matches.iter().take(MAX_LISTED).copied().collect();
     listed.sort_unstable();
     let mut message = format!(

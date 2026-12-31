@@ -2,6 +2,7 @@ use super::super::rust_index::{FunctionSummary, TestSummary};
 use super::boundary_pairing::SAME_TEST_PAIRING_MISSING;
 use super::mask_pin::MASK_BITS_UNEXERCISED;
 use super::operand_pin::FIELD_PINNED_EQUAL_TO_OPERAND;
+use super::panic_text_change::PANIC_TEXT_UNREAD;
 use super::reveal::wrapper_error_seam_expression;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
@@ -151,11 +152,18 @@ pub(in crate::analysis) fn missing_evidence(
     {
         missing.push("No detected boundary input for the changed predicate".to_string());
     }
-    if observe.state != StageState::Yes && !refused_context {
+    // #5334: a helper-value-only route names its own gap below; its oracle
+    // was found, so "no oracle was detected" would be false.
+    if observe.state != StageState::Yes
+        && !refused_context
+        && observe.summary != super::reveal::HELPER_VALUE_REACH_ONLY_OBSERVE
+    {
         missing.push("No relevant oracle was detected".to_string());
     }
     if discriminate.state != StageState::Yes {
-        if matches!(
+        if discriminate.summary == super::reveal::HELPER_VALUE_REACH_ONLY {
+            missing.push(super::reveal::HELPER_VALUE_REACH_ONLY_MISSING.to_string());
+        } else if matches!(
             probe.family,
             ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
         ) && wrapper_error_seam_expression(&[probe.expression.as_str()])
@@ -174,6 +182,7 @@ pub(in crate::analysis) fn missing_evidence(
         } else if discriminate.summary.contains(SAME_TEST_PAIRING_MISSING)
             || discriminate.summary.contains(FIELD_PINNED_EQUAL_TO_OPERAND)
             || discriminate.summary.contains(MASK_BITS_UNEXERCISED)
+            || discriminate.summary.contains(PANIC_TEXT_UNREAD)
         {
             missing.push(discriminate.summary.clone());
         } else {
@@ -214,7 +223,7 @@ pub(super) fn is_compile_time_assertion(expression: &str) -> bool {
     }
     let name = text.strip_prefix("static_assertions::").unwrap_or(text);
     let ident_end = name
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(name.len());
     matches!(
         &name[..ident_end],
@@ -319,7 +328,7 @@ impl AssertKind {
     fn matches_in_expression(expression: &str) -> bool {
         let masked = crate::analysis::extract::mask_comments_and_strings(expression);
         masked
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .flat_map(name_segments)
             .any(|segment| {
                 segment.eq_ignore_ascii_case("asyncio")
@@ -428,7 +437,7 @@ fn contains_macro_invocation(expression: &str) -> bool {
         if before_bang
             .chars()
             .last()
-            .is_some_and(|ch| ch == '_' || ch == ')' || ch.is_ascii_alphanumeric())
+            .is_some_and(|ch| ch == '_' || ch == ')' || crate::analysis::is_name_letter(ch))
         {
             return true;
         }
@@ -785,7 +794,7 @@ fn whole_path_call(operand: &str, owner: &str) -> Option<Vec<String>> {
             !segment.is_empty()
                 && segment
                     .chars()
-                    .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+                    .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
         })
         // The call's own parenthesis closes the operand, so
         // `owner(a) && other` or `owner(a).not()` is not this shape.

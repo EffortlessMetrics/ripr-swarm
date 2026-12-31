@@ -7,8 +7,9 @@ use super::language::PythonAdapter;
 #[cfg(feature = "lang-typescript")]
 use super::language::TypeScriptAdapter;
 use super::language::{
-    LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope, RustAdapter,
-    diff_limit_env, is_script_language, positive_limit_from_env, route, unanalyzed_source_language,
+    DiffCoverage, LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope,
+    RustAdapter, diff_limit_env, is_script_language, positive_limit_from_env, route,
+    unanalyzed_source_language,
 };
 use super::{
     AnalysisOptions, AnalysisResult, LanguageRun, LanguageRunStatus, PreviewLanguageAdvisory, diff,
@@ -404,6 +405,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
     // cannot ride the scope destructor through an early error return.
     let probe_base = loaded.effective_base.clone();
     let loaded_base_commit = loaded.resolved_base_commit.clone();
+    let loaded_head_commit = loaded.resolved_head_commit.clone();
     let probe_token = cancellation::current_token();
     std::thread::scope(|scope| {
         let probes = probe_base.as_deref().map(|base| {
@@ -422,6 +424,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
                         options.git_timeout,
                         loaded_base_commit.as_deref(),
                         None,
+                        loaded_head_commit.as_deref(),
                     )
                 })
             })
@@ -452,13 +455,13 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
             drop_never_analyzed_untracked_paths(&mut result, language_config);
         }
         result.analyzed_revisions = analyzed_revisions;
+        diff::merge_head_commit_naming_limitation(&mut result)?;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
     })
 }
 
-/// Build the committed-content overlay for a committed-history diff and
-/// disclose the dirty paths it cannot place back into discovery.
+/// Build the committed-content overlay for a committed-history diff.
 fn committed_history_overlay(
     options: &AnalysisOptions,
 ) -> Result<Option<std::sync::Arc<committed_source::CommittedSourceOverlay>>, CoreError> {
@@ -468,11 +471,6 @@ fn committed_history_overlay(
     if crate::stderr_diagnostics()
         && let Some(message) =
             committed_dirty_disclosure(&overlay.dirty_paths().collect::<Vec<_>>())
-    {
-        eprintln!("{}", terminal_safe(message));
-    }
-    if let Some(message) =
-        committed_paths_missing_disclosure(&overlay.committed_paths_missing_on_disk())
     {
         eprintln!("{}", terminal_safe(message));
     }
@@ -486,34 +484,14 @@ fn committed_dirty_disclosure(dirty: &[&str]) -> Option<String> {
         format!(
             "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
             dirty.len(),
-            dirty.join(", ")
+            // Each name stays on this one stderr line.
+            dirty
+                .iter()
+                .map(|path| crate::terminal_text::prose_path_text(path))
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     })
-}
-
-/// Tracked files that exist at HEAD but were deleted from the working tree
-/// cannot be discovered by the working-tree walk; name them so the
-/// committed-history result is not read as covering them.
-fn committed_paths_missing_disclosure(paths: &[String]) -> Option<String> {
-    const MAX_NAMED_PATHS: usize = 3;
-    if paths.is_empty() {
-        return None;
-    }
-    let mut named = paths
-        .iter()
-        .take(MAX_NAMED_PATHS)
-        .map(|path| crate::terminal_text::prose_path_text(path))
-        .collect::<Vec<_>>();
-    if paths.len() > MAX_NAMED_PATHS {
-        named.push(format!("{} more", paths.len() - MAX_NAMED_PATHS));
-    }
-    Some(format!(
-        "ripr: {} tracked file(s) exist at HEAD but are deleted in the working tree ({}); \
-         the committed-history analysis could not discover them. Restore them or commit the \
-         deletion, then re-run.",
-        paths.len(),
-        named.join(", ")
-    ))
 }
 
 pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
@@ -596,6 +574,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     // through an early error return.
     let probe_base = loaded.effective_base.clone();
     let loaded_base_commit = loaded.resolved_base_commit.clone();
+    let loaded_head_commit = loaded.resolved_head_commit.clone();
     let loaded_merge_base = loaded.merge_base_origin.clone();
     let probe_token = cancellation::current_token();
     // #7716 review: capture THIS invocation's test observer on the invoking
@@ -633,6 +612,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
                         options.git_timeout,
                         loaded_base_commit.as_deref(),
                         loaded_merge_base.as_deref(),
+                        loaded_head_commit.as_deref(),
                     )
                 });
                 (excluded, analyzed)
@@ -667,6 +647,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
         result.ignored_source_paths = ignored;
         drop_never_analyzed_untracked_paths(&mut result, language_config);
         result.analyzed_revisions = analyzed;
+        diff::merge_head_commit_naming_limitation(&mut result)?;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
     })
@@ -1812,6 +1793,8 @@ fn run_pipeline_for_diff_text_with_language_config(
     let renamed_file_count = parsed_diff.renamed_file_count;
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
+    let renames = parsed_diff.renames;
+    let renamed_from = diff::stated_old_paths(&renames);
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -1831,14 +1814,32 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the parser set aside is not in `changed_files`, so the adapter cannot
     // tell that file was edited; a credit that reads an unseen file as
     // unchanged must refuse. Any limitation or non-text section also clears it.
-    let diff_is_whole = limitations.is_empty()
-        && deleted_file_count == 0
-        && binary_paths.is_empty()
+    let every_text_edit_is_seen = limitations.is_empty()
         && submodule_file_count == 0
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
-        && own_artifact_files.is_empty();
+        && own_artifact_files.is_empty()
+        && !diff::has_a_rust_binary_patch(diff_text);
+    let diff_coverage = DiffCoverage {
+        // #22414: a deleted document or non-`.rs` binary does not hide Rust
+        // source; a deleted or binary `.rs` file may have held what the
+        // before-diff readings need.
+        whole: every_text_edit_is_seen
+            && !diff::rust_source_hidden_by_deleted_or_binary(
+                &deleted_paths,
+                &binary_paths,
+                diff_text,
+            ),
+        // #21350: a deleted file is on no path in the new sources, and an
+        // image holds no name.
+        every_source_edit: every_text_edit_is_seen
+            && !binary_paths.iter().any(|path| {
+                path.extension()
+                    .is_none_or(|extension| extension == "rs" || extension == "toml")
+            }),
+        renames,
+    };
     // #22006: a changed file that is not in `changed_files`, or that the diff
     // names by one of its two sides only. Read here, where every limitation
     // is about such a file.
@@ -1893,7 +1894,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
-                diff_is_whole,
+                &diff_coverage,
                 &|| diff::every_changed_file(diff_text, &options.root),
                 languages,
                 rust_config,
@@ -2772,6 +2773,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
         some_files_unread,
     );
+    name_old_paths(&mut findings, &renamed_from, &options.root);
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
@@ -2820,6 +2822,15 @@ fn run_pipeline_for_diff_text_with_language_config(
             super::stable_path_text(&file.path),
             file.added_lines.iter().map(|line| line.new_side_line),
         );
+        // Only the Rust stub route reads these (#21814).
+        if file.path.extension().is_some_and(|ext| ext == "rs") {
+            changed_line_index.record_removed_lines(
+                super::stable_path_text(&file.path),
+                file.removed_lines
+                    .iter()
+                    .map(|line| (line.new_side_line, line.text.clone())),
+            );
+        }
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);
@@ -2980,6 +2991,27 @@ fn run_pipeline_for_diff_text_with_language_config(
         changed_lines: Some(changed_line_index),
         preview_fact_caches,
     })
+}
+
+/// #18014: a finding that names an old-file line in a file the diff renamed
+/// also names the old path that line counts in. Every adapter's findings pass
+/// here, and a finding with no old line or no stated rename is left alone.
+fn name_old_paths(
+    findings: &mut [Finding],
+    renamed_from: &std::collections::BTreeMap<PathBuf, PathBuf>,
+    root: &std::path::Path,
+) {
+    if renamed_from.is_empty() {
+        return;
+    }
+    for finding in findings {
+        if finding.base_line.is_none() {
+            continue;
+        }
+        let file = &finding.probe.location.file;
+        let relative = file.strip_prefix(root).unwrap_or(file);
+        finding.base_file = renamed_from.get(relative).cloned();
+    }
 }
 
 /// Distinct finding lines on the candidate side. A base-side record (a

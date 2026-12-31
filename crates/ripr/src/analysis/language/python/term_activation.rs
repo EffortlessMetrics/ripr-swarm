@@ -28,6 +28,7 @@
 //! the verdict to the other rules.
 
 use super::assertion_selection::PythonAssertionFocus;
+use super::boundary::discarded_call::{joined_statement, makes_assertion};
 use super::boundary::{
     PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
     unrebound_constants,
@@ -111,6 +112,20 @@ pub(super) struct PythonTermFacts {
     /// and facts read from an older cache carry none.
     #[serde(default)]
     first_mention_lines: Vec<(String, usize)>,
+    /// The bare name this function hands its own parameters to: it is
+    /// undecorated, synchronous and nothing but `return name(p1, .., pn)`
+    /// with every parameter in order (#21491).
+    #[serde(default)]
+    forwards_to: Option<ForwardedCall>,
+}
+
+/// The one call a pure forwarder makes (#21491).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ForwardedCall {
+    pub(super) callee: String,
+    /// How many leading parameters are passed by position. The rest are passed
+    /// by keyword under their own names (`size=size`).
+    pub(super) positional: usize,
 }
 
 impl PythonTermFacts {
@@ -122,6 +137,15 @@ impl PythonTermFacts {
             .iter()
             .find(|(parameter, _)| parameter == name)
             .map(|(_, line)| *line)
+    }
+
+    pub(super) fn forwards_to(&self) -> Option<&ForwardedCall> {
+        self.forwards_to.as_ref()
+    }
+
+    pub(super) fn with_forwards_to(mut self, call: Option<ForwardedCall>) -> Self {
+        self.forwards_to = call;
+        self
     }
 
     pub(super) fn returns_no_value(&self) -> bool {
@@ -234,7 +258,7 @@ pub(super) fn term_facts(
         .collect();
     let statement_unreadable: Vec<bool> = statement_texts
         .iter()
-        .map(|text| code_holds_non_ascii(text) || code_reader_stops_short(text))
+        .map(|text| code_may_fold_a_name(text) || code_reader_stops_short(text))
         .collect();
     let first_mention_lines = parameters
         .iter()
@@ -244,7 +268,7 @@ pub(super) fn term_facts(
             // in code may spell the parameter under such a normalization or a
             // confusable, so abstain for that parameter; non-ASCII string
             // data or comment text cannot name it.
-            if !parameter.name.is_ascii() {
+            if !parameter.name.chars().all(crate::analysis::folds_to_itself) {
                 return None;
             }
             let mut first = None;
@@ -285,7 +309,73 @@ pub(super) fn term_facts(
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
         first_mention_lines,
+        forwards_to: None,
     }
+}
+
+/// The call of a body that is one `return name(p1, .., pn)`, a docstring
+/// aside, where `p1 .. pn` are all of `args`, plain and without defaults, in
+/// order. A parameter may be passed under its own name (`size=size`), and the
+/// result may be held in a local first (`out = name(size)`, `return out`).
+pub(super) fn forwarded_call(args: &ast::Arguments, body: &[Stmt]) -> Option<ForwardedCall> {
+    let plain = args.posonlyargs.is_empty()
+        && args.kwonlyargs.is_empty()
+        && args.vararg.is_none()
+        && args.kwarg.is_none()
+        && args.args.iter().all(|arg| arg.default.is_none());
+    let body = match body {
+        [Stmt::Expr(docstring), rest @ ..]
+            if matches!(
+                docstring.value.as_ref(),
+                Expr::Constant(constant) if matches!(constant.value, ast::Constant::Str(_))
+            ) =>
+        {
+            rest
+        }
+        body => body,
+    };
+    let (held, returned) = match body {
+        [Stmt::Return(returned)] => (None, returned),
+        [Stmt::Assign(held), Stmt::Return(returned)] => (Some(held), returned),
+        _ => return None,
+    };
+    let returned = returned.value.as_deref()?;
+    let value = match held {
+        None => returned,
+        Some(held) => match (held.targets.as_slice(), returned) {
+            ([Expr::Name(target)], Expr::Name(returned)) if target.id == returned.id => {
+                held.value.as_ref()
+            }
+            _ => return None,
+        },
+    };
+    let Expr::Call(call) = value else {
+        return None;
+    };
+    let Expr::Name(callee) = call.func.as_ref() else {
+        return None;
+    };
+    let own = |value: &Expr, parameter: &ast::ArgWithDefault| matches!(value, Expr::Name(name) if name.id == parameter.def.arg);
+    let (positional, named) = args.args.split_at_checked(call.args.len())?;
+    let handed_on = call
+        .args
+        .iter()
+        .zip(positional)
+        .all(|(argument, parameter)| own(argument, parameter))
+        && call.keywords.len() == named.len()
+        && named.iter().all(|parameter| {
+            call.keywords.iter().any(|keyword| {
+                keyword.arg.as_ref() == Some(&parameter.def.arg) && own(&keyword.value, parameter)
+            })
+        });
+    let own_name = args.args.iter().any(|arg| arg.def.arg == callee.id)
+        || held.is_some_and(|held| {
+            matches!(held.targets.as_slice(), [Expr::Name(target)] if target.id == callee.id)
+        });
+    (plain && handed_on && !own_name).then(|| ForwardedCall {
+        callee: callee.id.to_string(),
+        positional: positional.len(),
+    })
 }
 
 /// Whether `text` holds `token` as code, not in a string, docstring or
@@ -294,14 +384,14 @@ fn code_mentions(text: &str, token: &str) -> bool {
     code_mention_count(text, token) > 0
 }
 
-/// Whether `text` holds a non-ASCII character outside strings and comments:
-/// such a character may spell an identifier in code, and Python may
+/// Whether `text` holds a character outside strings and comments that does not
+/// fold to itself: it may spell an identifier in code, and Python may
 /// normalize it onto another name (`K` is `K`), so a raw-text scan cannot
 /// safely read past it (#16221).
-fn code_holds_non_ascii(text: &str) -> bool {
+fn code_may_fold_a_name(text: &str) -> bool {
     let mut hidden = PythonHiddenCode::new(text);
     text.char_indices()
-        .any(|(offset, ch)| !ch.is_ascii() && !hidden.hides(offset))
+        .any(|(offset, ch)| !crate::analysis::folds_to_itself(ch) && !hidden.hides(offset))
 }
 
 /// Whether `text` holds a single-line f-string whose quote pairing cannot be
@@ -316,7 +406,7 @@ fn code_reader_stops_short(text: &str) -> bool {
 
 /// How many times `text` holds `token` as code (see `code_mentions`).
 pub(super) fn code_mention_count(text: &str, token: &str) -> usize {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let word = token.chars().all(is_word);
     let mut hidden = PythonHiddenCode::new(text);
     text.match_indices(token)
@@ -443,31 +533,29 @@ fn changed_call_term<'a>(old_line: &'a str, new_line: &'a str) -> Option<CallTer
     let before = longer.get(..prefix)?.trim_end();
     let after = longer.get(prefix + middle.len()..)?.trim_start();
     let last_word = before
-        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .next()
         .unwrap_or_default();
-    let operand_ends = before
-        .chars()
-        .last()
-        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '"' | '\''))
-        && !matches!(
-            last_word,
-            "return"
-                | "yield"
-                | "in"
-                | "is"
-                | "and"
-                | "or"
-                | "not"
-                | "if"
-                | "else"
-                | "lambda"
-                | "await"
-                | "raise"
-                | "assert"
-                | "del"
-                | "except"
-        );
+    let operand_ends = before.chars().last().is_some_and(|ch| {
+        crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']' | '"' | '\'')
+    }) && !matches!(
+        last_word,
+        "return"
+            | "yield"
+            | "in"
+            | "is"
+            | "and"
+            | "or"
+            | "not"
+            | "if"
+            | "else"
+            | "lambda"
+            | "await"
+            | "raise"
+            | "assert"
+            | "del"
+            | "except"
+    );
     // At the end of the line the expression must end too: an open bracket or
     // a `\` continuation can carry a `* 2` on the next line.
     let line_ends_expression =
@@ -482,7 +570,11 @@ fn changed_call_term<'a>(old_line: &'a str, new_line: &'a str) -> Option<CallTer
     let call = term.strip_prefix(['+', '-'])?.trim_start();
     let open = call.find('(')?;
     let callee = &call[..open];
-    if callee.is_empty() || !callee.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+    if callee.is_empty()
+        || !callee
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+    {
         return None;
     }
     let arguments = call[open + 1..].strip_suffix(')')?;
@@ -710,10 +802,19 @@ fn call_observation(
     row: &PythonOwnerCallValues,
     no_store: bool,
 ) -> CallObservation {
-    let Some(candidate) = candidate_for_row(related_candidates, row.line) else {
+    let Some(candidate) = candidate_for_row(related_candidates, row) else {
         return CallObservation::Unclear;
     };
     let strong = strong_admitted_assertions(candidate.test, focus);
+    if let Some(statement) = joined_statement(candidate.test, row.line, row.start) {
+        return joined_call_observation(
+            owner,
+            candidate.test,
+            &strong,
+            (row.line, statement),
+            no_store,
+        );
+    }
     if strong.iter().any(|assertion| assertion.line == row.line) {
         return CallObservation::Observed;
     }
@@ -721,14 +822,47 @@ fn call_observation(
         .unwrap_or(CallObservation::Unclear)
 }
 
+/// The same for a call whose `statement` shares its line with others: each is
+/// read as if it had a line of its own (#21506).
+fn joined_call_observation(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    strong: &[&PythonAssertion],
+    (line, statement): (usize, &str),
+    no_store: bool,
+) -> CallObservation {
+    if strong
+        .iter()
+        .any(|assertion| assertion.line == line && makes_assertion(statement, assertion))
+    {
+        return CallObservation::Observed;
+    }
+    let Ok(Mod::Module(module)) = parse(statement, Mode::Module, "<python-joined-call>") else {
+        return CallObservation::Unclear;
+    };
+    if owner_call_count_on_line(statement, owner, test) > 1 {
+        return CallObservation::Unclear;
+    }
+    match module.body.as_slice() {
+        [Stmt::Expr(expr)] if no_store && is_owner_call_expr(&expr.value, owner, test) => {
+            CallObservation::Discarded
+        }
+        // An assertion on the same line stands after the binding it reads.
+        [Stmt::Assign(assign)] => bound_owner_result(assign, owner, test, strong, line - 1),
+        [Stmt::AnnAssign(assign)] => annotated_owner_result(assign, owner, test, strong, line - 1),
+        _ => CallObservation::Unclear,
+    }
+}
+
 fn candidate_for_row<'a>(
     related_candidates: &'a [PythonRelatedCandidate<'a>],
-    line: usize,
+    row: &PythonOwnerCallValues,
 ) -> Option<&'a PythonRelatedCandidate<'a>> {
+    // Tests of two files can stand on the same lines.
     related_candidates.iter().find(|candidate| {
         let start = candidate.test.line;
         let end = start + candidate.test.body_text.lines().count().saturating_sub(1);
-        line >= start && line <= end
+        candidate.test.file == row.file && (start..=end).contains(&row.line)
     })
 }
 
@@ -782,12 +916,7 @@ fn classify_body_call(
             }
         }
         Stmt::Assign(assign) => bound_owner_result(assign, owner, test, strong, row.line),
-        Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
-            (Expr::Name(name), Some(value)) if is_owner_call_expr(value, owner, test) => {
-                later_strong_assertion_reads(strong, row.line, name.id.as_str())
-            }
-            _ => CallObservation::Unclear,
-        },
+        Stmt::AnnAssign(assign) => annotated_owner_result(assign, owner, test, strong, row.line),
         _ => CallObservation::Unclear,
     })
 }
@@ -833,6 +962,21 @@ fn bound_owner_result(
         return CallObservation::Unclear;
     }
     later_strong_assertion_reads(strong, row_line, name.id.as_str())
+}
+
+fn annotated_owner_result(
+    assign: &ast::StmtAnnAssign,
+    owner: &PythonOwner,
+    test: &PythonTest,
+    strong: &[&PythonAssertion],
+    row_line: usize,
+) -> CallObservation {
+    match (assign.target.as_ref(), assign.value.as_deref()) {
+        (Expr::Name(name), Some(value)) if is_owner_call_expr(value, owner, test) => {
+            later_strong_assertion_reads(strong, row_line, name.id.as_str())
+        }
+        _ => CallObservation::Unclear,
+    }
 }
 
 fn later_strong_assertion_reads(
@@ -909,7 +1053,7 @@ fn return_line_is_value_expression(line: &str) -> bool {
         return false;
     }
     let ident_len = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
         .unwrap_or(rest.len());
     ident_len == 0 || !rest[ident_len..].trim_start().starts_with('(')
 }

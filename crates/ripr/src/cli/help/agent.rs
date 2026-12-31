@@ -196,14 +196,15 @@ Options:
                    that kind on one line are refused with their seam IDs.
                    `ripr check` prints it. Without it, --at considers only
                    the file's reported gaps; when existing tests already pin
-                   the seam, the refusal says no reported gap is in the
-                   function. Pass --kind FAMILY or --seam-id ID instead.
+                   the seam, the refusal says no gap ripr can stub is in
+                   the function. Pass --kind FAMILY or --seam-id ID instead.
   --was CONDITION  The old condition a changed comparison replaced, such as
                    'value >= 10', so the inputs tell the two apart. Pass
                    `false` when the change added the comparison as a guard
                    or `||` operand, and `true` for an `&&` operand.
-                   Without it the inputs sit on the new condition's
-                   boundary, which can pass on both versions.
+                   `ripr check` prints it when the inputs depend on it.
+                   Without it they sit on the new condition's boundary,
+                   which can pass on both versions.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -223,7 +224,8 @@ Options:
                    start command, the repair packet's admitted edit
                    surface, and — when the stub's placement differs from
                    that surface — a `placement_divergence` naming both
-                   files.
+                   files. It is absent once the stub is in its file: a
+                   repair starts from the committed test file.
 
 Stub generation supports Rust `.rs` paths only. Other --at paths receive
 `unsupported_language` (exit `3`), including with --write. For a reported

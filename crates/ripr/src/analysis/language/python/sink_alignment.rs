@@ -351,7 +351,7 @@ fn function_local_assignment_target<'a>(
     }
     let trimmed = line_text.trim_start();
     let name_end = trimmed
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(trimmed.len());
     let name = &trimmed[..name_end];
     if name.is_empty() || name.starts_with(|ch: char| ch.is_ascii_digit()) {
@@ -421,7 +421,10 @@ pub(super) fn owner_global_names(owner_source: &str, owner: &PythonOwner) -> Vec
                 .split(',')
                 .map(str::trim)
                 .take_while(|name| {
-                    !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 })
                 .map(str::to_string),
         );
@@ -640,7 +643,7 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
 /// any identifier boundary (`build()\tor ok`, `build()or ok`), and a backslash
 /// line continuation does not end the operand.
 fn leading_operand(text: &str) -> Option<&str> {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut depth = 0usize;
     // Where the operand ends once an `and` conjunct follows; later conjuncts
     // may compare, but an `or` or conditional still bypasses the equality.
@@ -712,7 +715,7 @@ fn strip_string_prefixes(operand: &str) -> String {
     let mut out = String::with_capacity(operand.len());
     let mut word = String::new();
     for c in operand.chars() {
-        if c.is_alphanumeric() || c == '_' {
+        if crate::analysis::is_name_letter(c) || c == '_' {
             word.push(c);
             continue;
         }
@@ -759,14 +762,14 @@ fn display_reads_other_data(display: &str) -> bool {
                 .trim_end()
                 .chars()
                 .next_back()
-                .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']'))
+                .is_some_and(|p| crate::analysis::is_name_letter(p) || matches!(p, '_' | ')' | ']'))
     });
     calls
         || display.contains(".get")
         || display.char_indices().any(|(i, c)| {
             c == '['
                 && display[..i].chars().next_back().is_some_and(|p| {
-                    p.is_alphanumeric() || matches!(p, '_' | ']' | ')' | '"' | '\'')
+                    crate::analysis::is_name_letter(p) || matches!(p, '_' | ']' | ')' | '"' | '\'')
                 })
         })
 }
@@ -816,7 +819,7 @@ pub(super) fn oracle_contains_value_literal(oracle: &str, value: &str) -> bool {
     if !numeric {
         return oracle.contains(literal);
     }
-    let adjacent = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let adjacent = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '.';
     oracle.match_indices(literal).any(|(start, found)| {
         let before = oracle[..start].chars().next_back();
         let after = oracle[start + found.len()..].chars().next();
@@ -2337,6 +2340,12 @@ pub(super) fn sink_alignment_and_rows(
                         !super::effect_alignment::test_may_read_effect(effect, test, owner)
                     })
     };
+    // Code outside the test may put a stand-in where the owner was: what the
+    // test then reads says nothing about the owner (#22176, #22236).
+    let replaced_in_setup = per_related_test(|unit: &AlignmentUnit<'_>| {
+        unit.test
+            .is_some_and(|test| super::bound_receiver_guard::setup_replaces_owner(test, owner))
+    });
     // The branches that read the call's result (name, method, alias, protocol
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
@@ -2344,6 +2353,7 @@ pub(super) fn sink_alignment_and_rows(
         !result_cannot_observe_write
             && !changed_local_unread
             && !unread_by_test(unit)
+            && !replaced_in_setup(unit)
             && gates_ok(unit)
     };
     // What each related test can read of the changed effect, with its owner
@@ -2370,6 +2380,10 @@ pub(super) fn sink_alignment_and_rows(
             && field_construction_credit_ok(unit)
             && fstring_credit_ok(unit)
             && !assertion_calls_stand_in(unit, owner)
+            // A stand-in can store the field too (#22236).
+            && !unit.test.is_some_and(|test| {
+                super::bound_receiver_guard::setup_replaces_storing_owner(test, owner)
+            })
     };
     // A route handler returning a changed dict literal is observed by an
     // identified client's response (#13869, #10237 gap 5): the JSON body of
@@ -2552,6 +2566,8 @@ pub(super) fn sink_alignment_and_rows(
                         && observes_body_scoped(unit, &fallback_parameter_tokens))
                     || global_target_read(unit))
                     && change_only_credit_ok(unit)
+                    // A stand-in can return the changed text too (#22176).
+                    && !replaced_in_setup(unit)
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
@@ -2592,7 +2608,7 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
     let needle = format!(".{attr}");
     for (dot, _) in text.match_indices(&needle) {
         let after = &text[dot + needle.len()..];
-        if after.starts_with(|ch: char| ch == '_' || ch.is_ascii_alphanumeric()) {
+        if after.starts_with(|ch: char| ch == '_' || crate::analysis::is_name_letter(ch)) {
             continue;
         }
         let before = text[..dot].trim_end();
@@ -2602,14 +2618,14 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
             let start = head
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.'))
+                .find(|(_, ch)| !(*ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.'))
                 .map_or(0, |(idx, ch)| idx + ch.len_utf8());
             format!("{}()", &head[start..])
         } else {
             let start = before
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.'))
+                .find(|(_, ch)| !(*ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.'))
                 .map_or(0, |(idx, ch)| idx + ch.len_utf8());
             before[start..].to_string()
         };
@@ -2626,7 +2642,7 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
         let first_arg: String = rest
             .trim_start()
             .chars()
-            .take_while(|ch| *ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.')
+            .take_while(|ch| *ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.')
             .collect();
         if !first_arg.is_empty() && !receivers.contains(&first_arg) {
             receivers.push(first_arg);
@@ -2873,12 +2889,12 @@ pub(super) fn binds_by_walrus(body_text: &str, name: &str) -> bool {
         let before_ok = body_text[..idx]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'));
         let rest = &body_text[idx + name.len()..];
         let after_ok = rest
             .chars()
             .next()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
         before_ok && after_ok && rest.trim_start().starts_with(":=")
     })
 }
@@ -2908,6 +2924,8 @@ pub(super) fn pattern_binds_name(pattern: &ast::Pattern, name: &str) -> bool {
 }
 
 pub(super) fn parse_test_function_scope(body_text: &str) -> Option<(Vec<String>, Vec<Stmt>)> {
+    #[cfg(test)]
+    UNCACHE_TEST_BODY_PARSES.with(|count| count.set(count.get() + 1));
     let source = dedent_python(body_text);
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<python-test-body>"), &source)
     else {
@@ -2925,7 +2943,7 @@ pub(super) fn parse_test_function_scope(body_text: &str) -> Option<(Vec<String>,
     }
 }
 
-fn argument_names(args: &ast::Arguments) -> Vec<String> {
+pub(super) fn argument_names(args: &ast::Arguments) -> Vec<String> {
     args.posonlyargs
         .iter()
         .chain(&args.args)
@@ -3083,6 +3101,22 @@ pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;
+
+#[cfg(test)]
+thread_local! {
+    static UNCACHE_TEST_BODY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Real [`parse_test_function_scope`] calls on this thread (memo misses).
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn uncached_test_body_parses() -> usize {
+    UNCACHE_TEST_BODY_PARSES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn reset_uncached_test_body_parses() {
+    UNCACHE_TEST_BODY_PARSES.with(|count| count.set(0));
+}
 
 #[cfg(test)]
 mod helper_origin_tests;

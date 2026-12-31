@@ -12,6 +12,8 @@
 mod actix_async_test_attribute;
 #[path = "added_field_read_owner.rs"]
 mod added_field_read_owner;
+#[path = "added_module_owner.rs"]
+mod added_module_owner;
 #[path = "agent_command_journey.rs"]
 mod agent_command_journey;
 #[path = "agent_compact_navigation.rs"]
@@ -84,6 +86,8 @@ mod block_on_async_block_typed_receiver_reach;
 mod block_path_mod_libtest_credit;
 #[path = "block_value_item_owner_name.rs"]
 mod block_value_item_owner_name;
+#[path = "bool_assertion_of_parsed_value.rs"]
+mod bool_assertion_of_parsed_value;
 #[path = "bool_owner_next_step.rs"]
 mod bool_owner_next_step;
 #[path = "bool_truth_table_infection.rs"]

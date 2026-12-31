@@ -103,12 +103,12 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
         text = text.strip_prefix(prefix).map_or(text, str::trim_start);
     }
     let Some(rest) = text.strip_prefix("function") else {
-        return line_text;
+        return one_line_method_body(line_text).unwrap_or(line_text);
     };
     // `functionality(a) { ... }` and `functionHandler = ...` are not a
     // `function` declaration: the keyword ends at whitespace or `*`.
     if !rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*') {
-        return line_text;
+        return one_line_method_body(line_text).unwrap_or(line_text);
     }
     let Some(open) = rest.find('(') else {
         return line_text;
@@ -139,6 +139,124 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
         Some(body) if !body.is_empty() => body,
         _ => line_text,
     }
+}
+
+/// `text` up to the comments it ends with.
+fn without_trailing_comment(text: &str) -> &str {
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(text);
+    match text.split_at_checked(masked.trim_end().len()) {
+        Some((code, rest)) if rest.trim_start().starts_with("//") => code,
+        Some((code, rest)) if rest.trim_start().starts_with("/*") => code,
+        _ => text,
+    }
+}
+
+/// The expression of a function whose whole body is `return <expression>;` on
+/// the line that declares it, with the text before the body (#22299):
+/// `function ok(a, b) { return a + 1 <= b; }` or `const ok = (a, b) => {
+/// return a + 1 <= b; };`. `None` for an `async` function, a generator and
+/// any other body.
+pub(crate) fn one_line_sole_return(line_text: &str) -> Option<(&str, &str)> {
+    let line = without_trailing_comment(line_text.trim());
+    let body = one_line_function_body(line);
+    let body = if body.len() < line.len() {
+        body
+    } else {
+        let masked = super::classifier::ts_mask_keeping_byte_offsets(line);
+        let (head, _) = masked.split_once("=>")?;
+        let after = line.get(head.len() + 2..)?;
+        if masked.get(head.len() + 2..)?.contains("=>") {
+            return None;
+        }
+        after.trim_start().strip_prefix('{')?.trim_start()
+    };
+    let head = line.get(..line.len() - body.len())?;
+    let plain = !head.contains('*')
+        && !head
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+            .any(|word| word == "async");
+    let statements = body.trim_end_matches(';').trim_end().strip_suffix('}')?;
+    let statements = without_trailing_comment(statements.trim());
+    let expression = statements.strip_prefix("return ")?.trim();
+    let expression = expression.strip_suffix(';').unwrap_or(expression).trim();
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(expression);
+    (plain && !expression.is_empty() && !masked.contains([';', '{', '}']))
+        .then_some((head, expression))
+}
+
+/// The body of a method written on one line (`ok(a: number) { return a > 1; }`,
+/// also with a trailing comma in an object literal), with its closing brace,
+/// as [`one_line_function_body`] gives a function's (#21726).
+///
+/// Only a body that is one `return` of a `<`, `<=`, `>` or `>=` comparison of
+/// two simple operands is read. Every other body keeps its parsed shape: a
+/// guard or conditional read apart from what follows it would credit an exact
+/// result that both versions give (`if (a >= 3) { return 3 } return a`).
+fn one_line_method_body(line_text: &str) -> Option<&str> {
+    let text = line_text.trim();
+    let text = text.strip_suffix(',').map_or(text, str::trim_end);
+    // `return total(a) { ...` and `if (a) { ... }` are not method heads: every
+    // word before the name is a modifier, and the name is not a keyword.
+    let open = text.find(['(', '<'])?;
+    let mut words = text.get(..open)?.split_whitespace().rev();
+    let name = words
+        .next()?
+        .trim_start_matches('*')
+        .trim_start_matches('#');
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+        || matches!(
+            name,
+            "if" | "for" | "while" | "switch" | "catch" | "with" | "function" | "super" | "return"
+        )
+        || !words.all(|word| {
+            matches!(
+                word,
+                "public"
+                    | "private"
+                    | "protected"
+                    | "static"
+                    | "override"
+                    | "readonly"
+                    | "async"
+                    | "get"
+                    | "set"
+                    | "*"
+            )
+        })
+    {
+        return None;
+    }
+    let mut params = text.get(open..)?;
+    if params.starts_with('<') {
+        let end = closing_delimiter(params, '<', '>')?;
+        params = params.get(end + 1..)?.trim_start();
+    }
+    if !params.starts_with('(') {
+        return None;
+    }
+    let after = params
+        .get(closing_delimiter(params, '(', ')')? + 1..)?
+        .trim_start();
+    // A return type that is itself written with braces is left unread.
+    let block = match after.strip_prefix(':') {
+        Some(annotated) => {
+            let brace = annotated.find('{')?;
+            if annotated.get(..brace)?.trim().is_empty() {
+                return None;
+            }
+            annotated.get(brace..)?
+        }
+        None => after,
+    };
+    if !block.starts_with('{') || closing_delimiter(block, '{', '}')? + 1 != block.len() {
+        return None;
+    }
+    let body = block.get(1..)?.trim();
+    let statements = body.strip_suffix('}')?.trim_end();
+    return_relational_comparison(statements).map(|_| body)
 }
 
 /// Syntax-first probe-family classifier for a changed line of TypeScript
@@ -543,6 +661,22 @@ pub(crate) fn should_ignore_typescript_changed_line(line_text: &str) -> bool {
         || text.chars().all(|ch| {
             matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
         })
+}
+
+/// A line that changes only block punctuation (`{`, `}`, `});`, …). Such a
+/// line is excluded from replacement counts but can still alter control flow
+/// (#22006 / throw-class repair admission). JSDoc/block comments can contain
+/// `{` / `}` without moving control flow, so ignore comment-only lines here.
+pub(crate) fn is_brace_structure_changed_line(line_text: &str) -> bool {
+    let text = line_text.trim();
+    !text.is_empty()
+        && !text.starts_with("//")
+        && !text.starts_with("/*")
+        && !text.starts_with("*/")
+        && text.chars().all(|ch| {
+            matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
+        })
+        && text.chars().any(|c| matches!(c, '{' | '}'))
 }
 
 #[cfg(test)]
@@ -1150,7 +1284,14 @@ pub(crate) fn typescript_return_value_discriminator(line_text: &str) -> Option<S
 }
 
 fn typescript_error_path_discriminator(line_text: &str) -> Option<String> {
-    let text = line_text.trim().trim_end_matches(';').trim();
+    let text = one_line_function_first_statement(line_text)
+        .trim()
+        .trim_end_matches(';')
+        .trim();
+    if super::throw_boundary_guard::line_is_guarded_throw(text) {
+        let operand = super::throw_boundary_guard::guarded_throw_operand(text)?;
+        return typescript_error_value("throws", &operand);
+    }
     if text.starts_with("throw ") || text.starts_with("throw(") {
         let raised = text
             .strip_prefix("throw ")

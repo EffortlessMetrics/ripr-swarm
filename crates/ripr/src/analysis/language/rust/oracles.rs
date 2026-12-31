@@ -200,6 +200,9 @@ pub(in crate::analysis) struct PropertyMacroMentionIndex<'a> {
             crate::analysis::facts::WorkspaceFileAuthority,
         >,
     >,
+    /// #21323: read on the first finding that asks, then a lookup.
+    program_runs: std::sync::OnceLock<super::program_tests::ProgramRuns>,
+    always_built: std::sync::OnceLock<super::program_tests::AlwaysBuilt>,
 }
 
 struct PropertyMacroLocation<'a> {
@@ -240,6 +243,8 @@ impl<'a> PropertyMacroMentionIndex<'a> {
                 .workspace_authority
                 .as_ref()
                 .map(|authority| &authority.files),
+            program_runs: std::sync::OnceLock::new(),
+            always_built: std::sync::OnceLock::new(),
         }
     }
 
@@ -314,6 +319,52 @@ impl<'a> PropertyMacroMentionIndex<'a> {
             .ok()
             .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())?;
         self.known_package(relative)
+    }
+
+    /// Whether the owner's file and an indexed file have one known manifest in
+    /// common. An unknown package, or the manifestless directory fallback,
+    /// answers `false`.
+    pub(super) fn same_known_package(
+        &self,
+        owner_file: &std::path::Path,
+        indexed_file: &std::path::Path,
+    ) -> bool {
+        self.owner_package(owner_file)
+            .filter(|package| !package.starts_with("directory:"))
+            .is_some_and(|package| self.known_package(indexed_file) == Some(package))
+    }
+
+    /// The tests that start a built program and are in every test build.
+    pub(super) fn always_built(&self, index: &RustIndex) -> &super::program_tests::AlwaysBuilt {
+        self.always_built.get_or_init(|| match self.captured_root {
+            Some(root) => super::program_tests::always_built_program_tests(index, root),
+            None => Default::default(),
+        })
+    }
+
+    /// Whether a property macro ripr can't read names the owner.
+    pub(super) fn mentions(&self, owner_name: &str, owner_file: &std::path::Path) -> bool {
+        self.selected(owner_name, owner_file, false).is_some()
+    }
+
+    /// Where the integration tests of `owner_file`'s own package name its built
+    /// program, when `owner_file` is in that package's `src/`. An unknown
+    /// package, or the manifestless directory fallback, gives nothing.
+    pub(super) fn program_run(
+        &self,
+        index: &RustIndex,
+        owner_file: &std::path::Path,
+    ) -> Option<&super::program_tests::ProgramRun> {
+        if !super::program_tests::is_library_or_program_source(owner_file) {
+            return None;
+        }
+        let package = self.owner_package(owner_file)?;
+        let root = self.captured_root?;
+        self.program_runs
+            .get_or_init(|| {
+                super::program_tests::program_runs(index, root, |file| self.known_package(file))
+            })
+            .get(package)
     }
 
     /// A test from a different known manifest cannot supply a local
@@ -630,9 +681,9 @@ fn only_credited_local_macros_supply_an_oracle(finding: &Finding) -> bool {
         }
         let macro_call = oracle.split_once('!').is_some_and(|(name, rest)| {
             !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+                && name.chars().all(|c| {
+                    crate::analysis::name_letter::is_settled_name_letter(c) || c == '_' || c == ':'
+                })
                 && rest.trim_start().starts_with(['(', '[', '{'])
         });
         if !(macro_call
@@ -953,10 +1004,11 @@ fn first_executed_in_masked(masked: &str) -> Option<String> {
                 // enough.
                 after_macro_rules = u8::from(masked[..index].trim_end().ends_with("macro_rules"));
             }
-            c if c.is_ascii_alphanumeric() || c == b'_' => {
+            c if (c.is_ascii_alphanumeric() || !c.is_ascii()) || c == b'_' => {
                 let start = index;
                 while index + 1 < bytes.len()
-                    && (bytes[index + 1].is_ascii_alphanumeric() || bytes[index + 1] == b'_')
+                    && ((bytes[index + 1].is_ascii_alphanumeric() || !bytes[index + 1].is_ascii())
+                        || bytes[index + 1] == b'_')
                 {
                     index += 1;
                 }
@@ -1127,7 +1179,7 @@ fn macro_arguments_call(masked: &str, after_bang: usize, owner_name: &str) -> bo
             .trim_end()
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.'));
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':' | '.'));
         let after = &arguments[start + owner_name.len()..];
         !qualified_or_ident && after.trim_start().starts_with('(')
     })
@@ -1146,7 +1198,7 @@ fn macro_input_ranges(text: &str) -> Option<Vec<std::ops::Range<usize>>> {
         let invoked = before
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             && after.starts_with(['(', '[', '{']);
         if !invoked {
             continue;
@@ -1184,7 +1236,7 @@ fn macro_name_before_bang(line: &str, bang: usize) -> Option<String> {
     }
     let mut start = end;
     for (idx, ch) in prefix.char_indices().rev() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == ':' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':' {
             start = idx;
         } else {
             break;
@@ -1213,13 +1265,13 @@ fn assertion_macro_import_aliases(source: &str) -> Vec<String> {
         let boundary = rest[..found]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
         let after = &rest[found + 4..];
         let end = after.find(';').unwrap_or(after.len());
         if boundary {
             let statement = &after[..end];
             let words: Vec<&str> = statement
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .filter(|word| !word.is_empty())
                 .collect();
             for pair in words.windows(3) {
