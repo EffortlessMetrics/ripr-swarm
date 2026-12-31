@@ -429,6 +429,7 @@ mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;
 mod version_run;
+mod weaker_checks;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 #[cfg(test)]
