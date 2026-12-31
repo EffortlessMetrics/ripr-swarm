@@ -1343,7 +1343,7 @@ fn a_promise_is_compared_by_what_it_holds() {
         throws: false,
     };
     budget::start();
-    let promise = |flag| [Value::Promise(Rc::new(Value::Bool(flag)))];
+    let promise = |flag| [Value::Promise(std::rc::Rc::new(Value::Bool(flag)))];
     assert!(observed.agree(&promise(true), &promise(true)));
     assert!(!observed.agree(&promise(false), &promise(true)));
     assert!(observed.very_one(&promise(false), &promise(true)).is_none());
