@@ -404,9 +404,8 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
     .flatten()
 }
 
-/// The first assertion, by its file and its place there, that passes on the new
-/// version and fails on the old one, with the built-in globals its reading
-/// used. Each `Observed` holds an equality and its expected side in `computed`.
+/// The first assertion, by its file and its place there, that passes on one
+/// version and fails on the other, with the built-in globals its reading used. Each `Observed` holds an equality and its expected side in `computed`.
 ///
 /// This answer grants credit, so every doubt ends the reading of one
 /// assertion: a test that may not run it, a file that replaces a module, a
@@ -479,9 +478,11 @@ fn notices(
     let both = observed.with_expected()?;
     let before = outcomes(&test, &both, observed.by_content, &mut old, load, allocator)?;
     let after = outcomes(&test, &both, observed.by_content, &mut new, load, allocator)?;
-    let passes_now = !after.is_empty() && after.iter().all(|row| row.passes);
-    let failed_before = before.iter().any(|row| row.fails);
-    (passes_now && failed_before)
+    let holds = |rows: &[Outcome]| !rows.is_empty() && rows.iter().all(|row| row.passes);
+    let fails = |rows: &[Outcome]| rows.iter().any(|row| row.fails);
+    // A test written with the change fails without it; one that is older fails
+    // with it (#23586).
+    (holds(&after) && fails(&before) || holds(&before) && fails(&after))
         .then(|| old.run.globals.union(&new.run.globals).copied().collect())
 }
 
