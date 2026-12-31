@@ -337,6 +337,8 @@ fn is_python_builtin_name(token: &str) -> bool {
 
 pub(super) mod field_apart;
 use field_apart::FieldsApart;
+mod file_import_tie;
+use file_import_tie::may_use_the_owner_module;
 
 /// The plain name a function or method owner's changed line assigns
 /// (`code = ...`, `code: int = ...`), which is a local of that owner. `None`
@@ -2101,10 +2103,11 @@ pub(super) fn sink_alignment_and_rows(
                 .test
                 .zip(owner_class_token.as_ref())
                 .is_none_or(|(test, class)| {
-                    !owner_class_locals(test, owner, class).is_empty()
+                    (!owner_class_locals(test, owner, class).is_empty()
                         || test.imports.iter().any(|import| {
                             import_source_module_matches_owner(import, owner, &test.file)
-                        })
+                        }))
+                        && may_use_the_owner_module(test, owner)
                 })
     });
     // A coroutine owner's result is what `await` hands back.

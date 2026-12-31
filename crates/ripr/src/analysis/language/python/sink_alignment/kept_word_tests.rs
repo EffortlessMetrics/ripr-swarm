@@ -68,3 +68,36 @@ fn a_test_with_a_tie_to_the_class_keeps_its_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The module of the class is imported for another test of the file (#23007).
+#[test]
+fn an_import_that_the_test_does_not_use_is_no_tie() -> Result<(), String> {
+    let graph = "    app = Graph()\n    assert app.stream({\"mode\": 0}) == [{\"mode\": 0}]\n";
+    let row = "@pytest.mark.parametrize(\"mode\", [0])\ndef test_graph(mode):\n    app = Graph()\n    assert app.stream({\"mode\": mode}) == [{\"mode\": 0}]\n";
+    let plain = format!("def test_graph():\n{graph}");
+    let helper = "def test_graph():\n    app = build()\n    assert app.stream({\"mode\": 0}) == [{\"mode\": 0}]\n";
+    let handed = "def test_graph(app):\n    assert app.stream({\"mode\": 0}) == [{\"mode\": 0}]\n";
+    let module = "def test_graph():\n    app = seq.make(mode=0)\n    assert app.stream({\"mode\": 0}) == [{\"mode\": 0}]\n";
+    let table = "@pytest.mark.parametrize(\"app\", [make()])\ndef test_graph(app):\n    assert app.stream({\"mode\": 0}) == [{\"mode\": 0}]\n";
+    for (import, test, credited) in [
+        ("import pkg.seq", plain.as_str(), false),
+        ("from pkg import seq", plain.as_str(), false),
+        ("from pkg.seq import make", plain.as_str(), false),
+        ("from pkg.seq import Seq", plain.as_str(), false),
+        ("from pkg.seq import Seq", row, false),
+        // Named by the test, or a name this file may have made with it.
+        ("from pkg import seq", module, true),
+        ("from pkg.seq import make", helper, true),
+        ("from pkg.seq import make", handed, true),
+        ("from pkg.seq import make", table, true),
+    ] {
+        let source = format!("import pytest\n{import}\nfrom pkg.graph import Graph\n\n\n{test}");
+        let finding = classify_mode_edit(&source)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            credited,
+            "{import}: {test}"
+        );
+    }
+    Ok(())
+}

@@ -4028,7 +4028,7 @@ fn imports_owner_class(import: &PythonImport, owner: &PythonOwner, class: &str) 
 /// `src/cachetools/__init__.py`, `import attr` for `src/attr/_make.py`. The
 /// full dotted path must match: `from other import cache` binds a different
 /// `cache` module.
-fn imports_owner_module(import: &PythonImport, owner: &PythonOwner) -> bool {
+pub(super) fn imports_owner_module(import: &PythonImport, owner: &PythonOwner) -> bool {
     if import.imported == "*" {
         return false;
     }
