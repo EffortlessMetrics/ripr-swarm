@@ -839,16 +839,31 @@ fn without_quoted_text(text: &str) -> String {
     out
 }
 
+/// `line_text` from its first code on: the block comments it opens with, and
+/// the end of one opened above it, are left out (#22886). Empty when a comment
+/// runs past the line. U+FEFF is whitespace in JavaScript.
+pub(crate) fn code_after_leading_comments(line_text: &str) -> &str {
+    fn trimmed(text: &str) -> &str {
+        text.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
+    }
+    let text = trimmed(line_text.trim_end());
+    let mut code = trimmed(text.strip_prefix("*/").unwrap_or(text));
+    while let Some(comment) = code.strip_prefix("/*") {
+        code = comment
+            .split_once("*/")
+            .map_or("", |(_, rest)| trimmed(rest));
+    }
+    code
+}
+
 /// Returns `true` for an added TypeScript/JavaScript line that carries no
 /// behavior of its own: blank, comment-only, or punctuation-only (`}`, `});`,
 /// `)`, `],`). Mirrors the Rust `should_ignore_changed_line` filter; such a
 /// line would otherwise become an ambiguous-fallback probe.
 pub(crate) fn should_ignore_typescript_changed_line(line_text: &str) -> bool {
-    let text = line_text.trim();
+    let text = code_after_leading_comments(line_text);
     text.is_empty()
         || text.starts_with("//")
-        || text.starts_with("/*")
-        || text.starts_with("*/")
         || text.chars().all(|ch| {
             matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
         })

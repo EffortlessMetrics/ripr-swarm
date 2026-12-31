@@ -7495,8 +7495,7 @@ pub(super) fn owner_module_names_owner_once_beside_properties(
 /// Read the analyzed snapshot (HEAD under a committed-history diff), the
 /// same text `owner.source_text` came from.
 pub(super) fn owner_module_source(owner: &TypeScriptOwner, root: &Path) -> Option<String> {
-    let bytes = crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??;
-    super::decode_source_bytes(bytes).map(super::bounded_read::normalize_crlf)
+    super::read_judged_source(root, &owner.file).map(super::bounded_read::normalize_crlf)
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -14153,10 +14152,7 @@ fn classify_resolved_owner_once(
         });
     let error_facts = if matches_rejected_object {
         error_facts.with_moved_error_keys(&owner.file, line, old_line_text, line_text, || {
-            crate::analysis::committed_source::read_source_bytes(workspace_root?, &owner.file)
-                .ok()
-                .flatten()
-                .and_then(super::decode_source_bytes)
+            super::read_judged_source(workspace_root?, &owner.file)
         })
     } else {
         error_facts
@@ -14206,11 +14202,8 @@ fn classify_resolved_owner_once(
     // (committed history reads HEAD), so the file checks see the same text
     // as the test bodies.
     if let (true, Some(root)) = (reads_mock_payload, workspace_root) {
-        let module_source = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-            .ok()
-            .flatten()
-            .and_then(super::decode_source_bytes)
-            .map(super::bounded_read::normalize_crlf);
+        let module_source =
+            super::read_judged_source(root, &owner.file).map(super::bounded_read::normalize_crlf);
         mock_facts.read_module_object_calls(
             line_text,
             owner_body,

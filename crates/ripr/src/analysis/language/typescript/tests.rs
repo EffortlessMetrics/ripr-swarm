@@ -17288,6 +17288,21 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
             "`{ignored}` carries no behavior"
         );
     }
+    // #22886: a comment in front of code hides none of it.
+    for (line, code) in [
+        ("  /* a */ if (x) {", "if (x) {"),
+        ("\u{feff}/* a *//* b */\u{feff} return 1; ", "return 1;"),
+        ("  end of note */ x = 1;", "end of note */ x = 1;"),
+        ("  */ x = 1;", "x = 1;"),
+        ("  /* a */ // b", "// b"),
+        ("  /* a */ }", "}"),
+        ("  /* runs on", ""),
+        ("  /* a */", ""),
+    ] {
+        assert_eq!(code_after_leading_comments(line), code, "{line}");
+        let empty = matches!(code, "" | "}" | "// b");
+        assert_eq!(should_ignore_typescript_changed_line(line), empty, "{line}");
+    }
     for kept in [
         "  if (x) {",
         "  } else {",
