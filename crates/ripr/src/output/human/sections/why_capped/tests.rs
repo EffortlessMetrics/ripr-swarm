@@ -42,8 +42,11 @@ fn a_reason_the_next_line_gives_is_not_printed_twice() {
 /// that claims more than the cap all keep the reason.
 #[test]
 fn a_reason_no_other_line_gives_stays() {
-    let generic =
-        "Why weak: a related test reaches this change but does not observe the exact changed value";
+    let generic = format!(
+        "Why weak: {}",
+        crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+    );
+    let generic = generic.as_str();
     for (cap, why, reason) in [
         (
             ConfidenceCap::NoRelatedTest,
