@@ -3853,6 +3853,24 @@ fn reach_evidence(
     )
 }
 
+/// #21834: whether `test` has assertions and none of them can fail it. Such a
+/// test runs the owner, if at all, without checking anything.
+fn only_unheard_assertions(test: &TestSummary, context: &CompactGripContext<'_>) -> bool {
+    !test.assertions.is_empty()
+        && context
+            .pin_syntax()
+            .unheard_part(test, context.index)
+            .assertions
+            .len()
+            == test.assertions.len()
+}
+
+/// #21834: the lines of `test` whose inputs reach the owner in no run, or in
+/// one whose failure nobody hears.
+fn unheard_lines(test: &TestSummary, context: &CompactGripContext<'_>) -> BTreeSet<usize> {
+    context.pin_syntax().unheard_part(test, context.index).lines
+}
+
 /// Activation evidence.
 ///
 /// Returns `(stage, observed_values, missing_discriminators)`. The
@@ -3881,6 +3899,10 @@ fn activate_evidence(
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
         .collect();
     let withheld_activation_tests = related.len() - activation_credited.len();
+    let activation_credited: Vec<&CompactTest<'_>> = activation_credited
+        .into_iter()
+        .filter(|indexed| !only_unheard_assertions(indexed.test, context))
+        .collect();
     let observed_argument_selection = owner_fn
         .filter(|owner| !owner.name.is_empty())
         .map(|owner| observed_argument_selection(seam, owner));
@@ -3955,7 +3977,15 @@ fn activate_evidence(
             boundary_row_credited,
         )
     });
-    let boundary_equality_observed = boundary_equality_observed && boundary_guard_unheld.is_none();
+    // #21839: a clamp gives its limit on both sides there, so a test at the
+    // limit does not check the comparison and none is asked for.
+    let boundary_sides_agree = seam.kind() == SeamKind::PredicateBoundary
+        && !related.is_empty()
+        && owner_fn.is_some_and(|owner_fn| {
+            super::classify::sides_agree_at_the_limit(owner_fn.body.as_str(), seam.expression())
+        });
+    let boundary_equality_observed =
+        boundary_equality_observed && boundary_guard_unheld.is_none() && !boundary_sides_agree;
     // A constant whose value ripr cannot see and whose declaration it
     // cannot pin to the owner's file can never be matched by a test, so
     // it routes to the unresolved-operand limitation instead of an
@@ -3973,6 +4003,7 @@ fn activate_evidence(
     let boundary_activation_operands_unresolved = boundary_constant_unresolved
         || boundary_local_unresolved
         || boundary_guard_unheld.is_some()
+        || boundary_sides_agree
         || observed_argument_selection
             .as_ref()
             .is_some_and(|selection| {
@@ -4045,6 +4076,7 @@ fn activate_evidence(
         || boundary_constant_unresolved
         || boundary_local_unresolved
         || boundary_guard_unheld.is_some()
+        || boundary_sides_agree
     {
         StageState::Unknown
     } else if !observed.is_empty()
@@ -4063,6 +4095,7 @@ fn activate_evidence(
         if !boundary_constant_unresolved
             && !boundary_local_unresolved
             && boundary_guard_unheld.is_none()
+            && !boundary_sides_agree
             && (!observed.is_empty()
                 || direct_value_insensitive_owner_call
                 || helper_value_insensitive_owner_call)
@@ -4087,6 +4120,17 @@ fn activate_evidence(
                     .next()
                     .unwrap_or(seam.expression()),
                 constant.1
+            )
+        } else if boundary_sides_agree {
+            static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);
+            format!(
+                "{}: `{}` {}, so a test there checks nothing; ripr can't judge one past it yet",
+                BOUNDARY_INPUT_LIMIT.as_str(),
+                seam.expression()
+                    .lines()
+                    .next()
+                    .unwrap_or(seam.expression()),
+                super::classify::SIDES_AGREE_AT_THE_LIMIT
             )
         } else if boundary_local_unresolved && !related.is_empty() {
             static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);
@@ -4485,7 +4529,11 @@ fn observed_value_facts_for_test(
     let value_facts = indexed.value_facts(index);
     let env = super::value_resolution::ValueEnv::new(seam, value_facts);
     let mut expanded_lines: Vec<usize> = Vec::new();
+    let unheard = unheard_lines(indexed.test, context);
     for call in indexed.test.body_calls() {
+        if unheard.contains(&call.line) {
+            continue;
+        }
         if expanded_lines.contains(&call.line) {
             continue;
         }
@@ -5147,7 +5195,11 @@ fn boundary_equality_overlap_score(
     };
 
     let mut score = 0;
+    let unheard = unheard_lines(indexed.test, context);
     for call in indexed.test.body_calls() {
+        if unheard.contains(&call.line) {
+            continue;
+        }
         let is_alias = call.name != owner_fn.name;
         // The alias names a free function; an associated owner's boundary
         // can only be closed by its own calls (#14508 review).
@@ -5285,6 +5337,7 @@ fn compact_activate_evidence(
         .iter()
         .copied()
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
+        .filter(|indexed| !only_unheard_assertions(indexed.test, context))
         .collect();
     let target_affinity_tokens =
         (!requires_concrete_activation_values(seam)).then(|| assertion_target_tokens(seam));

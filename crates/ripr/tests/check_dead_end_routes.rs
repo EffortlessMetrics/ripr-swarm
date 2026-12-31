@@ -163,9 +163,9 @@ fn async_case() -> Result<Repo, String> {
 
 fn generic_case() -> Result<Repo, String> {
     Repo::create(
-        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> T {\n    if a > b { a } else { b }\n}\n",
-        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> T {\n    if a >= b { a } else { b }\n}\n",
-        "use dd::pick;\n\n#[test]\nfn t() {\n    assert_eq!(pick(1, 2), 2);\n    assert_eq!(pick(3, 2), 3);\n}\n",
+        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> (T, bool) {\n    if a > b { (a, true) } else { (b, false) }\n}\n",
+        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> (T, bool) {\n    if a >= b { (a, true) } else { (b, false) }\n}\n",
+        "use dd::pick;\n\n#[test]\nfn t() {\n    assert_eq!(pick(1, 2), (2, false));\n    assert_eq!(pick(3, 2), (3, true));\n}\n",
     )
 }
 

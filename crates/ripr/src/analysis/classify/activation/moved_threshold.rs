@@ -201,6 +201,21 @@ impl ThresholdMove {
         .find(|value| self.separates(*value) && keep(*value))
     }
 
+    /// An input the two lines treat differently, other than the new
+    /// threshold: the first one beside a threshold that does. None when only
+    /// the new threshold itself tells them apart (`>` against `>=`).
+    pub(super) fn input_past_the_limit(&self) -> Option<i128> {
+        [
+            Some(self.old),
+            self.old.checked_add(1),
+            self.old.checked_sub(1),
+            self.new.checked_add(1),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|value| *value != self.new && self.separates(*value))
+    }
+
     /// The new comparison with its threshold replaced by `value`.
     pub(super) fn comparison_at(&self, value: i128) -> String {
         format!("{} {} {value}", self.left, self.new_operator)

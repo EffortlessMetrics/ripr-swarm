@@ -86,6 +86,8 @@ mod check_to_gate_chain;
 mod checkout_anchored_locations;
 #[path = "ci_summary_code_span_breakout.rs"]
 mod ci_summary_code_span_breakout;
+#[path = "clamp_limit_repair.rs"]
+mod clamp_limit_repair;
 #[path = "cli_error_message_snapshots.rs"]
 mod cli_error_message_snapshots;
 #[path = "cli_exit_code_contract.rs"]

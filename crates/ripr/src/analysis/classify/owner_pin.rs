@@ -1121,6 +1121,14 @@ fn withheld_crate_root(path: &Path) -> Option<PathBuf> {
         .then(|| path.to_path_buf())
 }
 
+/// The assertions of a test that cannot fail it, and the lines of the parts
+/// they sit in (#21834).
+#[derive(Default)]
+pub(in crate::analysis) struct UnheardPart<'a> {
+    pub(in crate::analysis) assertions: Vec<&'a OracleFact>,
+    pub(in crate::analysis) lines: BTreeSet<usize>,
+}
+
 impl OwnerPinSyntax {
     /// #8051: the bare `debug_assert_eq!` calls of `file` from `start_line`
     /// to `end_line`, from a per-file parse kept for the run.
@@ -3508,6 +3516,48 @@ impl OwnerPinSyntax {
         self.file_admissions(test, &facts, index, false)
             .function_refusal((test.start_line, test.end_line, &test.name))
             .is_some_and(|refusal| AssertionRefusal::Syntax(refusal.clone()).withholds_repo_grip())
+    }
+
+    /// #21834: what the repo seam grip withholds from `test` because it never
+    /// runs or fails unheard. Nothing for a proptest or doctest, and nothing
+    /// for a file with no clean parse. Reads the test's own file only.
+    pub(in crate::analysis) fn unheard_part<'a>(
+        &self,
+        test: &'a TestSummary,
+        index: &RustIndex,
+    ) -> UnheardPart<'a> {
+        if index.proptest_source(test).is_some() || index.doctest_source(test).is_some() {
+            return UnheardPart::default();
+        }
+        let Some(facts) = index
+            .files()
+            .get(&test.file)
+            .filter(|facts| !facts.used_lexical_fallback)
+        else {
+            return UnheardPart::default();
+        };
+        let admissions = self.file_admissions(test, &facts, index, false);
+        let function = (test.start_line, test.end_line, test.name.as_str());
+        if !admissions.holds_silent_assertion(function) {
+            return UnheardPart::default();
+        }
+        UnheardPart {
+            assertions: test
+                .assertions
+                .iter()
+                .filter(|oracle| {
+                    admissions.assertion_is_silent(
+                        function,
+                        &test.body,
+                        (oracle.line, &oracle.text),
+                    )
+                })
+                .collect(),
+            lines: admissions
+                .silent_lines(function, &test.body)
+                .cloned()
+                .unwrap_or_default(),
+        }
     }
 
     fn context_refusal_inner(
