@@ -1,0 +1,9 @@
+diff --git a/app/svc.py b/app/svc.py
+index 1111111..2222222 100644
+--- a/app/svc.py
++++ b/app/svc.py
+@@ -1,3 +1,3 @@
+ def notify(client, user):
+-    client.send(user, timeout=5)
++    client.send(user, timeout=10)
+     return True

@@ -2451,6 +2451,16 @@ mutant calibrates the rule; ripr reports only the static shape.
       statement (it carries a comment or assigns the result) cannot be
       compared and does not credit; a call to another callee, or a line
       with no old counterpart, does.
+      A check of the call's result beside it earns no credit either
+      (`effect_alignment/mock_call_count.rs`, #23232) when the result cannot
+      carry the changed argument (#17962) and the test reads only that the
+      mock was called: `L` is bound once, to `Mock()`, `MagicMock()` or
+      `AsyncMock()` of `unittest.mock` without arguments, and is otherwise
+      only an argument of the owner's call, `L.m.assert_called_once()`,
+      `L.m.assert_called()`, `L.m.assert_not_called()`, `L.m.called`,
+      `L.m.call_count` or the target of `L.m.return_value = ..`. Any other use
+      (`call_args`, `side_effect`, `spec`, a helper `L` is handed to) keeps
+      the credit.
     - `self.a = ...` or an augmented assignment in a method owner:
       `L.a`, where `L` is a local bound to the owner's class whose
       method the test calls (rule 9's bound receiver).
