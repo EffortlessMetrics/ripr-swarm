@@ -254,8 +254,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
     pub(super) pytest_import_unshadowed: bool,
-    /// Workspace sources for unread reach checks on package `__all__` and
-    /// `__getattr__` (#22149).
+    /// Workspace sources for unread reach checks on package `__all__` star exports
+    /// (#22149).
     pub(super) workspace_sources: Option<&'a std::collections::HashMap<std::path::PathBuf, String>>,
     /// The changed line edits one literal of a `raise HTTPException(...)` in a
     /// route handler, and the workspace scan found a value only that raise can
