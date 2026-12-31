@@ -1721,7 +1721,8 @@ for the credit and `respell_awaited` in
   verify command is offered for it.
 - `node:assert` / chai `assert`: `strictEqual` and `deepStrictEqual` are
   `exact_value` / strong; `equal` is strong only under a strict module or
-  the `strict` export; `deepEqual` is strong unless the module is legacy
+  the `strict` export, and is there the same check as `strictEqual`
+  (#23538); `deepEqual` is strong unless the module is legacy
   `node:assert`; a loose `equal` / `deepEqual` against a literal coercion
   cannot reach is strong (RIPR-SPEC-0247 rule 2); the other equality forms and `match` are
   `relational_check` / weak; `ok`, chai `is*` and a callable `assert(x)`
