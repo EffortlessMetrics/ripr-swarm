@@ -2723,12 +2723,44 @@ calls through or is on another object. So do, wherever they stand:
 - a mock value given to a name that is bound to `cart[name]` or by a function's
   parameters;
 - `spyOn` read as a value;
-- `resetAllMocks()`, after which a spy returns nothing in Jest and in Vitest
-  before version 3. The same option in a configuration file is not read.
+- a spy that calls through on this class in a file that calls `resetAllMocks()`,
+  after which it returns nothing in Jest and in Vitest before version 3. The same option in a configuration file is not read.
 
 Not seen: a method that is read by key, or by `Reflect.get` with a receiver, and
 passed on in another way before it is faked (`const { [name]: one } = cart`,
 `for (const one of [proto[name]])`).
+
+A value given to the method of another class does not withhold it either
+(#22377): `jest.spyOn(repo, "save").mockResolvedValue(..)`, `repo.save = jest.fn()`
+or `vi.mocked(repo.save)` replaces the `save` of `repo`, not that of the service
+under test. The object is of another class when it is `Repo.prototype`, or a
+variable whose every binding of that name in the file is one of:
+
+- given `new Repo(..)`, `createMock<Repo>()`, a TypeORM or Mongoose repository
+  (`getRepositoryToken(..)`, `getRepository(..)`) or an object literal;
+- given `module.get(Repo)` (also `resolve`, `inject` and `createInstance`) when
+  the file shows the provider of `Repo`, as `providers: [Repo]` or
+  `{ provide: Repo, .. }`. What it gives for `Repo` (`useClass`, `useExisting`,
+  `useValue`, also after `overrideProvider(Repo)`) counts too, and `useFactory`
+  places nothing. A provider in another
+  file may give the object under test, so it places nothing either;
+- given another variable that is placed;
+- declared as a class which the file also uses as a value (`Repo`,
+  `jest.Mocked<Repo>`, `Repo | undefined`; not `Store<Repo>`). An interface
+  places nothing, since the changed class may implement it. The type of one
+  declaration says nothing about another declaration of the same name that has
+  no type.
+
+Every binding of a named class in the file is an import or a class declaration: a
+parameter or a destructured `C` in `C.prototype` or `new C()` may be any class.
+None of the named classes may be the changed one, another import from its module,
+a subclass the test builds or a `const` alias. A member of the object under test
+(`users["repo"]`) is taken to be another object. A parameter, a destructured name, a
+loop variable, a `Proxy` and a member of anything else are not placed, and the test stays withheld.
+
+Not seen: the changed class when another module exports it again as its default
+and the test imports it from there under another name, and a variable declared as
+one class that is given an instance of another through an untyped value.
 
 The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read
