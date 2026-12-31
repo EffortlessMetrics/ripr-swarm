@@ -2478,6 +2478,9 @@ mutant calibrates the rule; ripr reports only the static shape.
       `assert_called_once_with` keeps the credit it has under the text rule.
       For the other checks a condition or an unread default then does not
       credit, and any other argument keeps the text rule.
+      Those other checks do not credit in a test with an `if` or a `try`, or
+      on a mock made with a signature (`create_autospec`, `spec=`), which takes
+      `5` and `timeout=5` for one call.
     - `self.a = ...` or an augmented assignment in a method owner:
       `L.a`, where `L` is a local bound to the owner's class whose
       method the test calls (rule 9's bound receiver).

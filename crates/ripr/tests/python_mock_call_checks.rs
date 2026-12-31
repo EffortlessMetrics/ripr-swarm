@@ -378,3 +378,35 @@ fn one_value_under_two_names_earns_no_credit() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The check under the `if` never runs, and a mock with a signature takes both
+/// spellings for one call.
+#[test]
+fn a_check_that_may_not_tell_the_calls_apart_earns_no_credit() -> Result<(), String> {
+    for (old, new, lines) in [
+        (
+            "client.send(n)",
+            "client.send(n + 1)",
+            vec![
+                "f(c, 1)",
+                "if c.send.called is None:\n        c.send.assert_called_with(2)",
+            ],
+        ),
+        (
+            "client.send(5)",
+            "client.send(n=5)",
+            vec![
+                "k = mock.create_autospec(Client, instance=True)",
+                "f(k, 1)",
+                "k.send.assert_called_with(5)",
+            ],
+        ),
+    ] {
+        assert_eq!(
+            class_in(("client, n", TEST), old, new, "", &lines)?,
+            "weakly_exposed",
+            "{new}"
+        );
+    }
+    Ok(())
+}
