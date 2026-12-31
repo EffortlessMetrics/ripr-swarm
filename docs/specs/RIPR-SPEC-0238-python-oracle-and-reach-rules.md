@@ -384,7 +384,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    matches such a message when it matches inside one literal run, and matches
    neither when no match can cover a literal character (its outcome then
    depends on the values alone, which the edit does not change); a pattern
-   that may straddle a value and the literal text fails open. If EVERY
+   that may straddle a value and the literal text fails open. When a `raise`
+   has several arguments and the edit changes the text of one of them and
+   nothing else of the statement, also over several lines, the other
+   arguments are unknown text around that message in the same way (#22772:
+   `raise ValueError("invalid statement", text)` shows
+   `('invalid statement', 'x')`, and a project class builds a text of its
+   own). A message that `repr` would escape is not read there, and neither
+   is a test that names the caught exception again after the `with` header.
+   If EVERY
    strong `exact_error_variant` assertion of the strong related tests is a
    `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
    literal pattern made of literal characters (`.` is read as the regex
@@ -749,6 +757,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `test` segment, or a module under a directory that holds a test. A reader in a file RIPR did not read is not
    seen, nor an unrelated test reaching the container through a production
    function that looks the module up by string.
+   A changed argument that the class of the error only stores
+   (`self.status = status` in its `__init__`, which gives its base other
+   arguments) leaves the class, `str()`, `repr()` and `args` as they were
+   (#21907). When every strong error assertion on a direct call of the owner
+   reads nothing else of the caught error, the finding is `weakly_exposed`
+   and names the attribute as the missing check. The class and
+   its bases must be readable in the owner's file and use the parameter and the
+   attribute nowhere else; a caught error that is kept in a local, passed on or
+   read by any other name keeps the credit, and so does a test of a function
+   that calls the owner.
 3. **A fluent helper chain is a custom helper.** A call statement whose
    callee chain contains a call whose last segment starts with `assert_`
    or equals `assert_that` (`assert_that(x).is_equal_to(y)`) assigns
@@ -1682,9 +1700,17 @@ the module's name, and a `from app.status import code` copy do not observe
 it, and `nonlocal` state, which no test can name, is not credited. The fallback also leaves out the
 owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
-ran (#17434). An exact error-variant assertion still reads the parameter
+ran (#17434). It leaves out every other name the owner's body binds in its own
+scope too, such as a loop index: with `if idx == 0:` changed, `{"idx": 0}` in
+the data of a test reads nothing of the owner (#22963). A body with a nested
+function or class, or with bindings ripr cannot list, keeps those names. An
+exact error-variant assertion still reads the parameter and local
 names, because it observes whether the guarded raise fired; the argument-raise
-gate (#18850) then checks the message it expects. A changed plain local store
+gate (#18850) then checks the message it expects. For a changed method the fallback also needs a tie to its class: the
+test calls the method on an object bound to the class, names the class, or
+imports from its module. `Graph().stream({"mode": 0})` reads nothing of a
+changed `if self.mode == 0:` in `Seq.stream` (#22966). An error assertion needs
+no such tie. A changed plain local store
 that the owner rebinds before any read (`code = 20` to `code = 21`, then
 `code = 7` and `return {"stable": code}`) reaches no result, so no branch
 that reads the call's result credits it (#18742). The proof is narrow and
@@ -1790,6 +1816,20 @@ which passes whatever the warning says. The expressions of an f-string are code.
 keeps its word, because it reads which branch ran, and a line or an assertion
 whose quotes do not close keeps the credit it had.
 
+A field that a changed `return` only reads is an input of the method, not its
+result (#22887). For `return self.spec + "!"`, `assert box.spec == "a"` earns no
+credit when the test calls the method on that same `box`: it holds whatever the
+method returns. The reader covers `self.x` and `cls.x` under operators,
+comparisons, conditions, tuples, lists and f-strings. A field inside a call or a
+subscript keeps the credit, because the call may change it. So does a field of
+another object (`other = box.label()`, `other.spec`). The credit is withheld only
+where the result cannot reach the object: the test builds the object once from a
+class, uses it outside its checks only to run the method, and leaves the result
+alone or puts it in a name that only checks read. A test that stores the result
+(`box.spec = box.label()`), passes it on (`box.apply(box.label())`), changes it in
+place (`box.label().append(2)`), or gets the object from a helper or fixture keeps
+the credit.
+
 No branch credits a changed constructor argument from a field it does not
 decide (#21283). When the changed line is `ctx = Context("server")` or
 `return Context("server")`, an assertion that compares only fields of the
@@ -1825,6 +1865,29 @@ is not counted as an owner call unless it is itself wrapped, so a foreign
 same-named call neither supplies nor cancels the refusal. Pinned by the
 `opaque_wrapper_*` and `value_preserving_wrapper_*` classify tests and the
 `wrapped_call` unit table.
+
+A whole-dict `==` on a changed dict-literal return also credits nothing when
+the compared dict no longer holds the owner's value under a changed key
+(#21905): a local bound to the result that the test writes or drops there
+before the assertion (`r["size"] = 6`, `del r["size"]`,
+`r.pop("size")`, `r.update(size=6)`, `r.update({"size": 6})`), or a compared
+operand that puts its own value there (`{**f(2), "size": 6}`,
+`f(2) | {"size": 6}`, `dict(f(2), size=6)`) or leaves the key out
+(`{k: v for k, v in f(2).items() if k != "size"}` or `k not in (...)`).
+An augmented write (`r["size"] += 1`) or a write whose value reads the local
+(`r["size"] = r["size"] + 1`) still reads the owner's value. Only a key both
+versions of the line spell, with only its value changed, is read; after a
+renamed, added or dropped key the key names are what changed. Only a compared
+side that carries the owner's value counts: an owner call in it, or a local
+bound once to one, so `info(2) == {**BASE, "size": 5}` keeps its credit.
+Writing or dropping a key that did not change, a write after the assertion, and
+a key spelled before the `**` unpacking keep the earlier reading. The rule only
+withholds. A comparison of the keys alone credits nothing either (#21906):
+`list(..)`, `set(..)`, `frozenset(..)`, `sorted(..)` or `tuple(..)` of the
+owner's dict or of its `.keys()`, or `.keys()` itself, where the dict is an
+owner call or a local the test binds once, before the assertion, to an owner
+call (`r = info(2)`). `.values()`, `.items()` and a local bound to anything
+else keep the earlier reading. Pinned by the `key_overridden` unit table.
 
 9. **A method owner's class token is not identity alone.** For a method
    or class-method owner, the class name in the assertion does not
@@ -1935,6 +1998,22 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
    removed only).
+   An assertion that reads the owner's result only through other members than
+   the one the changed line stores earns no credit through any branch, for a
+   function or a method, called inline or through a result local (#17865):
+   `headers_for(500)["Content-Type"]` does not observe a changed
+   `headers["Cache-Control"] = ..`. The proof fails open to the existing
+   credit. Both versions of the line store to the same literal key or
+   attribute of one local, and the new value cannot raise or call anything
+   the old one did not. The local is a dict display, `dict(..)`,
+   `SimpleNamespace(..)` or an instance of a same-file class with no base,
+   property or attribute hook, and the undecorated owner mentions it only to
+   build it, store literal members and return it bare, and does not name
+   itself (a recursive call can read the stored member back). The test uses a
+   result local nowhere but in its bind and its assertions, reads no dunder of
+   the result (`__dict__`), and compares with no name taken from the result.
+   Known limit: a property the test itself assigns to the class
+   (`m.Out.c = property(..)`) is not read, so its credit is withheld. The missing-check text names the stored member.
    The bound-receiver credit reads the method's return value, so two shapes
    withhold it (#19409). A changed `self.<field>` store (`self.f = v`,
    `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a tuple
@@ -2985,7 +3064,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     marker or base class from a project module, also star-imported, that has
     the keyword or that this read cannot follow, the test's, class's, file's
     or a folder's own name, or a conftest or project plugin whose
-    `add_marker` may add it. A filter applies only to tests under the same
+    `add_marker` may add it or that ends inside an open bracket. A filter
+    applies only to tests under the same
     pytest configuration folder, and only when `testpaths`, `norecursedirs`
     and `--ignore` let pytest load its conftest. A test folder with its own
     configuration file is therefore not covered by a filter above it, though
@@ -3005,8 +3085,44 @@ mutant calibrates the rule; ripr reports only the static shape.
     implementation of that hook and keeps every collector returned, so it can
     add items for another file type and cannot stop a test module from being
     collected. A decorated one (a hook wrapper may replace the combined
-    result), an assigned one or one held by a class still withholds credit. The detailed report directs the
-    reader to check collection with `python -m pytest --collect-only -q`.
+    result), an assigned one or one held by a class still withholds credit. An `addopts` `-m` or `-k`
+    expression is evaluated against the marks the test file states (on the
+    function, its classes, their same-file base classes and `pytestmark`)
+    and the names pytest matches keywords against (including attributes
+    assigned onto the test function); a test it rejects is controlled by
+    `pytest.collection(-m)` or `pytest.collection(-k)`. A decorator, a base
+    class from another project file, a computed `pytestmark` element or a
+    parametrize row that is not a plain literal is followed through the
+    project's own files, and only a sign of the name found there leaves the
+    answer unevaluated; a library's decorator or base class
+    (`unittest.skipIf`, `IsolatedAsyncioTestCase`) counts as carrying none.
+    An answer that depends on a mark a conftest adds, or on an expression
+    longer than 256 tokens, is unevaluated, and so is a test inherited from
+    another module (#17852), whose marks two files state. A later `pytestmark` assignment
+    replaces an earlier one. A chain
+    conftest's `pytest_collection_modifyitems` hook that can skip, xfail
+    or remove items, or adds a mark other than a literal ordinary
+    `pytest.mark.<name>` (a hoisted `OFF = pytest.mark.skip(..)`, a
+    `getattr(pytest.mark, ..)`), controls the tests it singles out, or
+    every test below it. It singles out tests only when every action on an
+    item stands in the body of an `if` that compares `item.name`, `nodeid`,
+    `originalname` or `keywords` with string literals by `==` or `in`, or
+    looks a mark up by a literal name (an `or` of those, or an `and` with
+    one), or after an `if` on the opposite whose body is `continue`. A
+    condition on the run (`config.getoption`, `os.environ.get`), around the
+    loop or inside it, can only leave actions out and changes nothing here.
+    The collected list may be replaced by a comprehension or a local list
+    that keeps every other item (the keep and drop split of the pytest
+    documentation). An action on the opposite items, an item method such as
+    `startswith`, any other write to the collected list, a second unguarded
+    action or a redefined hook
+    affects every test (#18887 review); a hook that only reorders or adds ordinary marks
+    changes nothing unless a `-m` expression reads the added mark, a hook
+    whose one statement removes the items of a file or keyword (#18521)
+    withholds only those, and a
+    conftest that names the hook only in a comment has no hook (#17966). The
+    detailed report directs the reader to check collection with
+    `python -m pytest --collect-only -q`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
@@ -3023,6 +3139,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     `tox.ini` or `load_tests`) or only a CI workflow file names reads this
     control although it runs, and a docstring that names the module and the
     class keeps the prior reading.
+    A `[tool.pytest.ini_options]` table makes `[tool.pytest]` a table too; with
+    nothing else in it, that is one section, so a `python_files` it sets
+    decides, as it does in `pytest.ini` (#22812).
     A class that replaces the check is controlled too (#20122): when the
     test's class, or a base in the same module that Python looks up before
     `TestCase`, defines an assertion the test uses, `fail` or another method
@@ -3069,8 +3188,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     that body, before any `yield`, calls `pytest.skip(...)`,
     `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
     not always present. The finding is `static_unknown` with
-    `test_activation_unresolved`. A skip under an `if`, in a `try` or in a helper
-    the setup code calls, a hook inherited from a base class, and a fixture
+    `test_activation_unresolved`. The call may be a statement or the value of an
+    assignment, an annotated assignment, a `:=` or a `return`. It may also sit
+    in a `with` whose managers all come from a closed list that lets an
+    exception out (`contextlib.nullcontext`, `open`,
+    `tempfile.TemporaryDirectory`, ...), or in a `try` whose `finally` does not
+    return and whose handlers name only builtin exceptions a skip is not
+    (`except ValueError`); with a handler, the skip must be the first statement
+    of the `try`, and neither the file nor the setup body may bind `open` or
+    that exception's name (#21610). In an annotated assignment, a `:=`, a `with` or
+    a `try`, `importorskip` counts for nothing, since the module may be installed,
+    and `pytest`, `unittest` or the manager's module must be imported once at the
+    top of the file. A skip under an `if`, under `contextlib.suppress`,
+    `pytest.raises` or another manager, before a handler that may catch it, in a
+    `finally`, or in a helper the setup code calls, a hook inherited from a base class, and a fixture
     the test does not run under control nothing. A test inherited from a mixin
     in another module is read under the module that collects it: the setup
     code of the module that writes the body does not run for it.
@@ -3452,12 +3583,46 @@ mutant calibrates the rule; ripr reports only the static shape.
     Each collapser applies only to the bare owner call (`sorted(f(x))`, not
     `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
     case edit counts only when every literal on the line is returned text,
-    not a key, call argument or f-string field (`d['Key']` to `d['key']`),
-    and no `%` operator sits on the line (`'%s-a' % x` to `'%S-A' % x`
-    changes a format spec, #19496),
+    not a key or call argument (`d['Key']` to `d['key']`). A format string
+    that is the whole value (`"..." % args`, `"...".format(args)`, `f"..."`)
+    counts when only letters outside its fields change (#20313): `'%s has
+    items' % x` to `'%s has Items' % x`, not `'%s-a' % x` to `'%S-A' % x`
+    or `f'{k} a'` to `f'{K} a'`, whose case picks another conversion or name
+    (#19496). Any other line with a `%` operator is not a case edit,
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
+    A function owner whose changed line is one argument of its `return
+    <Class>(..)` builds an object, and a member of that object which cannot
+    read the argument shows nothing of the edit (#20390). An assertion earns
+    no credit when it reads the result, by call or by a local bound once to
+    it, only through such members (`user.label()`, `user.name` for a changed
+    `role=`). The class must be a top-level one of the owner's module with
+    no base and its own `__init__` that stores the argument as it is, a
+    `@dataclass` without `__post_init__`, or a pydantic `BaseModel` without
+    a validator when the new value is a literal of the declared type. A
+    method counts as reading the argument when it names the attribute, uses
+    a member that does, or passes `self` on. Both values must be names,
+    literals or `and`/`or`/`if` over them, so the edit cannot make the call
+    fail. A class from another module keeps its reading. The credit also
+    stays when any test of the run may notice the edit: it reads a member
+    that reads the argument, names a function that runs the owner, or uses
+    the owner's result in another way.
+    A builtin over one element of the result (`sum(f(x)[0])`, or two
+    constant subscripts for a deeper part) is coarse for an edit inside one
+    element of the returned display, comprehension or dict value (#20425),
+    when the subscripts reach exactly the part that changed: `len` when the
+    part keeps its element count or the subscripts stop above it, `sum` (at
+    most a numeric start) and `sorted` (with or without `reverse=`) when the
+    part's elements only change order, `min`, `max`, `set` and `frozenset`
+    when it keeps the same distinct elements. An index that picks another
+    element reads what did not change. The part's elements must run no code.
+    `sorted`, `min` and `max` keep the credit when an element or an
+    asserted argument holds a set or dict display, and a `sum` of three or
+    more keeps it when the call passes a float literal, whose rounding can
+    follow the order. Known gaps, still `exposed`: a changed value that the
+    builtin happens not to show (`min((a, b + 1))` when `a` is smaller), and
+    a top-level change of length read through an unchanged element.
     `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
     still counts repeats. A permutation counts only when every element runs
     no code of its own (no call, subscript, `await`, `yield`, `:=` or
@@ -3588,6 +3753,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     receiver to the class and not assert the method on a foreign receiver),
     and the class and method names are not identity tokens of the nested
     function itself.
+    A test that uses the nested function's name as the module's own function,
+    class or object (`lib.app()` beside a nested `app`) is no test of it
+    (#21882). The relation stays when the module's name may run the nested
+    function: `app = make()`, a function that calls the factory, an object
+    the module fills with its result, or a binding that cannot be followed
+    (a relative or star import, `getattr`, `globals`). It also stays when
+    that name reads a value or class in which the enclosing definition may
+    leave the nested function (`CACHE['x'] = app`, `global INNER`, a
+    registering decorator, a base class), and when the test binds the name
+    itself, looks a name up at run time or uses another name that may lead
+    there.
 32. **An assertion helper called as a module attribute reads like an
     imported helper only when the module binding is provably stable**
     (#13629). A call statement `module.helper(args)` substitutes `helper`'s
@@ -3720,7 +3896,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     rebinding inside a loop around it, and any rebinding after a `while`
     comparison places no input. A plain `val = val in (...)` assigns after
     the comparison reads the call input, so it keeps the input. Every altered
-    member needs a hit, or the change reads `weakly_exposed` with the first
+    member needs a hit (one of the two, when the edit writes a single member
+    over another at the same place, #21441), or the change reads
+    `weakly_exposed` with the first
     unhit member named as the boundary discriminator (`val == "y"`),
     including when no strong row binds a literal, some strong call goes
     unread, or the rebinding is not modelled. A changed line that holds
@@ -3826,7 +4004,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     types, the missing line of a `weakly_exposed` finding names the types only
     one side has and asks for a test whose input raises one (#20890). Which
     exception an input raises is not modeled, so it also says the finding may
-    stay after that test. The class does not change.
+    stay after that test. A type that both sides catch is left out, by
+    Python's built-in hierarchy and older names (`KeyError` beside
+    `LookupError`, `IOError` beside `OSError`); when no type is left, the line
+    says that the edit may change nothing (#21981). The class does not change.
 
 35. **A literal environment fallback depends on a known key state** (#13723).
     For a single changed string default returned by `os.environ.get`, a test
@@ -3885,7 +4066,10 @@ mutant calibrates the rule; ripr reports only the static shape.
 No finding is produced for docstring, comment or blank changes, header-only
 lines of a multi-line `def`, annotation-only changes (of a one-line `def`
 header, or of one line directly in a multi-line header's parameter list or
-its closing `) -> T:` line, #20545), a new `def` header
+its closing `) -> T:` line, #20545), a statement that only gains, drops or
+retypes a `typing.cast` whose type is a string or names bound outside an
+`if` (#21934; outside every function, a class body included, only a string
+or a builtin type counts), a new `def` header
 whose body is also added, and module-scope annotation-only variables. Then
 the first matching row wins (reach / observe / discriminate):
 

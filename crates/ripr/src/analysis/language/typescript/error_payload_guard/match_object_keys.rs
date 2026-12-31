@@ -13,9 +13,12 @@
 //! the owner may catch again: the test then sees whatever the handler throws.
 
 mod argument_reads;
+mod error_class_use;
+mod throwing_call;
 
 use super::*;
 use argument_reads::{Condition, Proof, Reads};
+use error_class_use::ErrorClassUse;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentTarget, CallExpression, Class, ClassElement, Function,
     MethodDefinitionKind, NewExpression, Program, TryStatement,
@@ -23,6 +26,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::BTreeSet;
+use throwing_call::{CalledFunction, calls_a_throwing_function};
 
 /// The error properties the edit of one thrown expression can change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,6 +91,25 @@ pub(super) fn moved_error_keys(
     let keys = parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        // The old argument is seen to throw an error of its own (#21589).
+        if edit
+            .old_calls
+            .iter()
+            .any(|call| calls_a_throwing_function(&parsed.program, call))
+        {
+            return None;
+        }
+        // Building the error is seen to throw another one, or a listed
+        // property comes from outside the constructor (#21589).
+        let built = ErrorClassUse::read(&parsed.program, &edit.class);
+        if built.writes_prototype
+            || built
+                .stored_calls
+                .iter()
+                .any(|call| calls_a_throwing_function(&parsed.program, call))
+        {
             return None;
         }
         let mut finder = ClassFinder {
@@ -235,9 +258,10 @@ impl<'a> Visit<'a> for ThrowRoute {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let settles = match &call.callee {
-            Expression::StaticMemberExpression(member) => {
-                matches!(member.property.name.as_str(), "then" | "catch" | "finally")
-            }
+            Expression::StaticMemberExpression(member) => matches!(
+                member.property.name.as_str(),
+                "then" | "catch" | "finally" | "allSettled"
+            ),
             Expression::ComputedMemberExpression(_) => true,
             _ => false,
         };
@@ -262,6 +286,8 @@ struct ArgumentEdit {
     class: String,
     /// The positions of the arguments the edit changed.
     positions: Vec<usize>,
+    /// The functions whose result was a whole changed argument before the edit.
+    old_calls: Vec<CalledFunction>,
 }
 
 /// `None` unless both sides construct the same class with the same number
@@ -291,6 +317,7 @@ fn argument_edit(
     };
     let mut positions = Vec::new();
     let mut edited = Vec::new();
+    let mut old_calls = Vec::new();
     for (position, (old, new)) in old.arguments.iter().zip(&new.arguments).enumerate() {
         let (old, new) = (old.as_expression()?, new.as_expression()?);
         let (old_text, new_text) = (written(old.span())?, written(new.span())?);
@@ -299,7 +326,9 @@ fn argument_edit(
         if old_text == new_text {
             continue;
         }
-        let (before, after) = (Reads::of(old, text), Reads::of(new, text));
+        let before = Reads::of(old, text);
+        old_calls.extend(CalledFunction::of(old));
+        let after = Reads::of(new, text);
         proof.new_reads |= !after.reads_only_from(old_text);
         proof.new_in |= after.asks_new_in(&before);
         positions.push(position);
@@ -314,6 +343,7 @@ fn argument_edit(
     (!positions.is_empty()).then(|| ArgumentEdit {
         class: new_class.name.to_string(),
         positions,
+        old_calls,
     })
 }
 

@@ -18,7 +18,7 @@
 //! alias, a mention inside an f-string) is a possible write. The scan reads
 //! tokens, so a lexing error marks every mentioned name unsafe.
 
-use rustpython_parser::{Mode, Tok, lexer::lex};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use std::collections::BTreeSet;
 
 /// One lex of a source, shared by the table scans and the foreign index's
@@ -36,6 +36,15 @@ impl LexedSource {
         let mut tokens = Vec::new();
         let mut depths = Vec::new();
         let mut depth = 0usize;
+        if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+            return Self {
+                tokens,
+                depths,
+                complete: false,
+            };
+        }
+        #[cfg(test)]
+        super::rustpython_substrate::record_substrate_lex_invocation();
         for token in lex(source, Mode::Module) {
             match token {
                 Ok((Tok::Indent, _)) => depth += 1,
@@ -67,6 +76,58 @@ impl LexedSource {
     pub(super) fn tokens(&self) -> &[(Tok, usize, usize)] {
         &self.tokens
     }
+}
+
+/// [`unsafe_table_uses`] in a file other than the table's own module. A name
+/// the file itself binds to a dict literal at module scope, and never imports
+/// or reads through another object, is the file's own table: nothing it does
+/// there touches a same-named table elsewhere (#21439). A star import may
+/// bring the other table in before the binding, so a file with one keeps
+/// every use.
+pub(super) fn unsafe_foreign_table_uses(
+    source: &str,
+    lexed: &LexedSource,
+    watched: &dyn Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    let mut unsafe_names = unsafe_table_uses_lexed(source, lexed, watched, None);
+    if !unsafe_names.is_empty() {
+        let own = own_table_names(source, lexed);
+        unsafe_names.retain(|name| !own.contains(name));
+    }
+    unsafe_names
+}
+
+/// See [`unsafe_foreign_table_uses`].
+fn own_table_names(source: &str, lexed: &LexedSource) -> BTreeSet<String> {
+    let mut own = dict_literal_names_lexed(lexed);
+    if !lexed.complete || own.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut import = false;
+    let mut line_start = true;
+    let mut previous_is_dot = false;
+    for (tok, start, end) in &lexed.tokens {
+        if line_start && !matches!(tok, Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent) {
+            line_start = false;
+            import = matches!(tok, Tok::From | Tok::Import);
+        }
+        match tok {
+            Tok::Newline | Tok::Semi | Tok::Colon => line_start = true,
+            Tok::Star if import => return BTreeSet::new(),
+            Tok::Name { name } if import || previous_is_dot => {
+                own.remove(name.as_str());
+            }
+            // A name spelled as data can reach another module's attribute.
+            Tok::String { .. } => {
+                for word in all_mentioned(&source[*start..*end], &|_| true) {
+                    own.remove(&word);
+                }
+            }
+            _ => {}
+        }
+        previous_is_dot = matches!(tok, Tok::Dot);
+    }
+    own
 }
 
 /// The names of `watched` that `source` may mutate or alias. `defining_line`

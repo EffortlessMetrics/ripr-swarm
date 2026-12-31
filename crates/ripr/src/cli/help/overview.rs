@@ -146,7 +146,7 @@ Editor & Agent:
   ripr agent brief --root PATH (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [options]   [advanced]
   ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json [--out PATH]   [advanced]
   ripr agent card --root PATH --seam-id ID [--json]   [advanced]
-  ripr agent stub --root PATH (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--was CONDITION] [--write] [--json]   [advanced]
+  ripr agent stub --root PATH (--seam-id ID | --at FILE:LINE [--kind FAMILY] [--nearest]) [--was CONDITION] [--write] [--json]   [advanced]
   ripr agent verify --root PATH --before PATH --after PATH [--gap-id ID] --json [--out PATH]   [advanced]
   ripr agent verify-execute --root PATH --packet PATH --result-json PATH --authorize [--cancel-after-ms MS] --json   [advanced]
   ripr agent receipt --root PATH --verify-json PATH --seam-id ID --json [options]   [advanced]
@@ -198,7 +198,7 @@ Policy & Gate:
 
 Reports:
   ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--out PATH] [options]
-  ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+  ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet] [--suppression-policy PATH]
   ripr reports ci-summary [--root PATH] [--base-ref REF] [options] >> "$GITHUB_STEP_SUMMARY"
   ripr reports gap-ledger (--records PATH | --repo-exposure PATH | --check-output PATH) [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]

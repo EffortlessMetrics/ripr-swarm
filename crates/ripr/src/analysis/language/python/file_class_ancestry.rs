@@ -9,6 +9,11 @@
 use super::module_constants::visit_statements;
 use rustpython_parser::ast::{self, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// A class of a file, by the last segment of its name, and the names its bases
+/// lead to.
+pub(super) type Descendant = (String, Arc<Vec<String>>);
 
 /// For each class name of the file (last segment), every name its bases lead to
 /// through the file's own classes, or `None` when one of them cannot be read.
@@ -19,6 +24,19 @@ pub(super) fn file_class_ancestors(module: &[Stmt]) -> BTreeMap<String, Option<V
     file.bases
         .keys()
         .map(|name| (name.clone(), file.ancestors(name)))
+        .collect()
+}
+
+/// The classes that descend from `class`, in name order.
+pub(super) fn descendants_of(
+    class: &str,
+    ancestors: &BTreeMap<String, Option<Arc<Vec<String>>>>,
+) -> Vec<Descendant> {
+    ancestors
+        .iter()
+        .filter(|(name, _)| name.as_str() != class)
+        .filter_map(|(name, above)| Some((name.clone(), above.clone()?)))
+        .filter(|(_, above)| above.iter().any(|ancestor| ancestor == class))
         .collect()
 }
 

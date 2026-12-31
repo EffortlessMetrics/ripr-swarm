@@ -1,0 +1,6 @@
+# Pilot and the agent brief read an edited function's unchanged end as check does (#16230).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/cli/commands_agent_support/tests.rs::an_edited_functions_unchanged_end_is_no_changed_line",
+]

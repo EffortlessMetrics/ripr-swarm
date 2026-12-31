@@ -128,6 +128,13 @@ pub(crate) fn explain_finding_with_config_navigation_mode_and_progress(
     // uncommitted edits were never excluded, and a worktree retry cannot
     // replay the supplied patch, so the clause stays silent there.
     let committed_history = input.diff_file.is_none() && input.git_candidate.is_none();
+    // Like context, select from the full findings without preparing the
+    // human check report. Its unlinked Python test note costs a workspace
+    // walk (#6340, #17656). ExplainFormat renders only the selected finding.
+    let input = CheckInput {
+        format: super::OutputFormat::Json,
+        ..input
+    };
     let output = if worktree {
         check_with_progress(input, config, AnalysisProgressScope::Worktree, sink)?
     } else {

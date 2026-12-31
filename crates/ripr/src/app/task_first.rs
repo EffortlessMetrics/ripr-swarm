@@ -2441,14 +2441,15 @@ pub(crate) fn no_test_route_refusal(
     // refuse this seam's shape. Without the source the answer is unknown and
     // the command stays, as before. So does it for a class the classified
     // lookup does not call a gap: the printed `--at ... --kind` form reads
-    // the file's shape and does not ask the class.
+    // the file's shape and does not ask the class; it is withheld when that
+    // shape would send `--at` to another line's seam (#11978).
     let stub_refuses = source.is_some_and(|text| {
         crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text, None)
             .is_err_and(|refusal| {
                 refusal.reason() != crate::analysis::test_stub::TestStubRefusal::NotAGap.reason()
             })
     });
-    if stub_refuses {
+    if stub_refuses || super::test_stub::stub_selector_is_off_target(root, &entry.seam, family) {
         format!(
             "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand {place}; no repair attempt was started."
         )
@@ -4901,8 +4902,20 @@ pub(crate) fn non_rust_repair_guidance(
         // `root_display` is shell-quoted for the message only.
         let mut names: Vec<&str> = Vec::new();
         let mut build_steps = String::new();
-        if crate::domain::rust_markers_at(root) {
+        if crate::domain::enablement_tip_keeps_rust(root) {
             names.push("rust");
+        }
+        // The list replaces detection, so a language that is on here already
+        // stays in it (#22768).
+        if let Ok(config) = crate::config::load_for_root(root) {
+            names.extend(
+                config
+                    .languages()
+                    .enabled()
+                    .iter()
+                    .filter(|id| **id != crate::domain::LanguageId::Rust)
+                    .map(crate::domain::LanguageId::as_str),
+            );
         }
         for entry in &off {
             // The TypeScript adapter also analyzes JavaScript files.

@@ -459,11 +459,13 @@ fn owner_name_call_text<'text>(
 /// so quoted or commented calls cannot contribute arguments; retain raw bytes
 /// for the existing argument reader. Nested calls are separate rows, not an
 /// evaluation of the outer argument. Identity remains the caller's authority.
-/// Associated owners keep their existing single-site reading: a repeated name
-/// alone does not establish that two receivers have the same type.
+/// A repeated name alone does not establish that two receivers have the same
+/// type, so a method's further calls count only on the same receiver (#22962).
 fn owner_call_argument_rows(text: &str, name: &str, free_owner: bool) -> Vec<Vec<String>> {
     if !free_owner {
-        return call_arguments(text, name).into_iter().collect();
+        let mut rows: Vec<_> = call_arguments(text, name).into_iter().collect();
+        rows.extend(further_method_call_rows(text, name));
+        return rows;
     }
     if name.is_empty() {
         return Vec::new();
@@ -2638,6 +2640,21 @@ impl ExpectedOperand {
     }
 }
 
+/// Whether two texts are literals of one value, however each is spelled.
+pub(in crate::analysis) fn are_one_literal(left: &str, right: &str) -> bool {
+    ExpectedOperand::read(left).shown_equal_to(&ExpectedOperand::read(right))
+}
+
+/// Whether two texts are literals of one kind and of different values.
+pub(in crate::analysis) fn are_two_literals(left: &str, right: &str) -> bool {
+    match (ExpectedLiteral::parse(left), ExpectedLiteral::parse(right)) {
+        (Some(left), Some(right)) => {
+            std::mem::discriminant(&left) == std::mem::discriminant(&right) && left != right
+        }
+        _ => false,
+    }
+}
+
 /// A literal with one certain value, however it is spelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExpectedLiteral {
@@ -3122,7 +3139,12 @@ pub(super) fn initializer_constants(
                 && !name_imported_in_file(&facts.source, name)
         })
         .filter_map(|name| {
-            let constant = crate::analysis::value_resolution::named_constant(&facts.source, &name);
+            let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &facts.source,
+                &name,
+                owner.start_line,
+                crate::analysis::value_resolution::ConstantSpelling::of(&name, initializer),
+            );
             if !constant.is_declared_once() {
                 return None;
             }
@@ -14468,7 +14490,14 @@ fn boundary_constant(
         .or_else(|| crate::analysis::value_resolution::constant_offset_operand(operand))?;
     let lookup = index.files().get(&owner.file).map_or(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
-        |facts| crate::analysis::value_resolution::named_constant(&facts.source, name),
+        |facts| {
+            crate::analysis::value_resolution::owner_scoped_constant(
+                &facts.source,
+                name,
+                owner.start_line,
+                crate::analysis::value_resolution::ConstantSpelling::of(name, operand),
+            )
+        },
     );
     Some(BoundaryConstant {
         name: name.to_string(),
@@ -15134,7 +15163,11 @@ fn split_top_level_args(text: &str) -> Vec<String> {
     let mut depth = 0i32;
     let mut in_string = false;
     let mut escaped = false;
+    let mut resume = 0usize;
     for (idx, ch) in text.char_indices() {
+        if idx < resume {
+            continue;
+        }
         if in_string {
             if escaped {
                 escaped = false;
@@ -15146,7 +15179,20 @@ fn split_top_level_args(text: &str) -> Vec<String> {
             continue;
         }
         match ch {
-            '"' => in_string = true,
+            // A raw string (`r#"'"'"#`) is one unit, like a char literal.
+            '"' => match crate::analysis::extract::mask::raw_string_close(text.as_bytes(), idx) {
+                Some(close) => resume = close + 1,
+                None => in_string = true,
+            },
+            // A char or byte literal (`','`, `b')'`, `'"'`) is one unit,
+            // never a delimiter (#7990); a lifetime is not closed here.
+            '\'' => {
+                if let Some(close) =
+                    crate::analysis::extract::mask::char_literal_close(text.as_bytes(), idx)
+                {
+                    resume = close + 1;
+                }
+            }
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth -= 1,
             ',' if depth == 0 => {
@@ -16066,6 +16112,8 @@ mod moved_threshold;
 
 mod branch_agreement;
 mod mirrored_comparison;
+mod repeated_method_call;
+pub(in crate::analysis) use repeated_method_call::further_method_call_rows;
 
 #[cfg(test)]
 mod moved_threshold_tests;

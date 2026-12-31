@@ -51,7 +51,7 @@ pub(super) fn review_card_repair_start(
         Ok(report) => report,
         // Seam cards come from Rust seam analysis; a preview-language root
         // has no seam-level route to name.
-        Err(ArtifactReadError::Missing) if uses_check_output_gap_ledger(root) => {
+        Err(ArtifactReadError::Missing) if uses_check_output_gap_ledger(root, options) => {
             return Err(CardFallback::NoCard(None));
         }
         Err(ArtifactReadError::Missing) => {
@@ -314,7 +314,7 @@ pub(super) fn review_comments_regeneration_command(
     root: &Path,
     options: &FirstPrOptions,
 ) -> String {
-    if uses_check_output_gap_ledger(root) {
+    if uses_check_output_gap_ledger(root, options) {
         return format!(
             "ripr review-comments --root {} --base {} --head {} --gap-ledger {} --out {}",
             shell_arg(&options.command_root()),

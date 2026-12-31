@@ -388,6 +388,9 @@ pub(super) struct GateCandidate {
     pub(super) suppressed: bool,
     pub(super) configured_off: bool,
     pub(super) suppression_reason: Option<String>,
+    /// The guidance sentence naming the policy file and entry that suppressed
+    /// this item (#21201). `None` for any other suppression.
+    pub(super) suppression_detail: Option<String>,
     /// Producer-assigned reason why this item was placed in `summary_only` instead
     /// of an inline comment slot.  Closed vocabulary: `inline_comment_cap_reached`,
     /// `no_safe_changed_line_placement`, `navigation_only_cross_language_target`.
@@ -420,6 +423,9 @@ pub(super) struct GateRouteFacts {
     pub(super) verify_command: Option<String>,
     pub(super) receipt_command: Option<String>,
     pub(super) inspection_command: Option<String>,
+    /// The review card's boundary was read against its diff (#20561), so it
+    /// names a verify command that reads the diff and no receipt command.
+    pub(super) read_against_diff: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

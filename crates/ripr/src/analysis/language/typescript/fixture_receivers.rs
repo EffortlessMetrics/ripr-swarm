@@ -146,7 +146,7 @@ impl PlaywrightFixtures {
 fn file_is_unmerged(source: &str) -> bool {
     let uses_override = source.match_indices(".use").any(|(at, _)| {
         !source[at + ".use".len()..]
-            .starts_with(|ch: char| ch == '_' || ch == '$' || ch.is_ascii_alphanumeric())
+            .starts_with(|ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
     });
     source.matches(".extend").count() == 1
         && !source.contains("mergeTests")
@@ -203,7 +203,7 @@ fn test_is_only_registered(source: &str, name: &str) -> bool {
         if let Some(member) = rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) {
             let member = member.trim_start();
             let end = member
-                .find(|ch: char| !(ch == '_' || ch == '$' || ch.is_ascii_alphanumeric()))
+                .find(|ch: char| !(ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch)))
                 .unwrap_or(member.len());
             return REGISTRATION_MEMBERS.contains(&&member[..end]);
         }

@@ -153,10 +153,22 @@ fn dereferenced_reference_binding_is_not_credited() -> Result<(), String> {
 
 #[test]
 fn table_row_name_rebound_in_the_loop_body_is_not_credited() -> Result<(), String> {
-    assert_unresolved(
-        "        for (q, e) in [(10, true), (12, true)] {\n            let q = 11;\n            assert_eq!(over(q), e);\n        }\n",
-        "q",
-    )
+    // #21148: the rebound `let q = 11` is read, and `over(11)` is the same on
+    // both versions, so the test cannot notice the change. It is never
+    // `exposed`.
+    let test_body = "        for (q, e) in [(10, true), (12, true)] {\n            let q = 11;\n            assert_eq!(over(q), e);\n        }\n";
+    let (class, infect) = boundary_reading(test_body)?;
+    if class != "weakly_exposed" {
+        return Err(format!(
+            "a rebound `q` read as 11 must read weakly_exposed: class={class} infect={infect}\n{test_body}"
+        ));
+    }
+    if !infect.contains("evaluate to the same value") {
+        return Err(format!(
+            "the summary must say both versions agree at the read input: {infect}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -195,6 +207,28 @@ fn binding_copied_out_of_a_reference_is_not_credited() -> Result<(), String> {
         "        let r = &11;\n        let q = *r;\n        assert_eq!(over(q), true);\n",
         "q",
     )
+}
+
+/// #7990: a raw string holding the POSIX shell quote idiom is one unit. Read
+/// as plain quotes it left the call unclosed, so the call was dropped and the
+/// #19523 cast refusal went with it.
+#[test]
+fn a_raw_string_argument_keeps_the_cast_refusal_on_its_owner_call() -> Result<(), String> {
+    for note in [r##"r#"'"'"'"#"##, r##"r#"'it'"'"'s'"#"##] {
+        let source = format!(
+            "pub fn over(qty: u32, _note: &str) -> bool {{\n{}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn table() {{\n        assert_eq!(over(-1i64 as u32, {note}), true);\n    }}\n}}\n",
+            BOUNDARY.0
+        );
+        let fixture = Fixture::create(&source)?;
+        let finding = fixture.return_value_finding(&source, BOUNDARY)?;
+        let infect = &finding.ripr.infect.summary;
+        assert_eq!(finding.class.as_str(), "infection_unknown", "{infect}");
+        assert!(
+            infect.contains("a cast argument ripr does not resolve"),
+            "`{note}` dropped the owner call: {infect}"
+        );
+    }
+    Ok(())
 }
 
 // ---- controls: readable inputs keep their reading ----

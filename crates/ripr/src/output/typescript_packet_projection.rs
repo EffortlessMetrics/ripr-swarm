@@ -292,6 +292,7 @@ fn refuse_boundary_on_local(
     callable: Option<&str>,
 ) -> TargetAssertionShape {
     let Some(local) = evidence_value(finding, "typescript_boundary_local: ")
+        .or_else(|| evidence_value(finding, "typescript_boundary_inner_parameter: "))
         .or_else(|| evidence_value(finding, "typescript_boundary_unconfirmed: "))
     else {
         return shape;
@@ -1293,12 +1294,12 @@ fn typescript_related_check_reads_structure(
     callable: Option<&str>,
     observed: &str,
 ) -> bool {
-    let changed_return = ["return [", "return {"]
-        .iter()
-        .any(|built| finding.probe.expression.trim_start().starts_with(built))
-        && (is_plain_identifier(observed)
-            || parse_static_call_expression(observed.trim_start_matches("await "))
-                .is_some_and(|call| call_callee_is_owner(&call.callee, callable)));
+    let changed_return = assertion_style::changed_return_reads_structure(
+        &finding.probe.expression,
+        &finding.probe.family,
+    ) && (is_plain_identifier(observed)
+        || parse_static_call_expression(observed.trim_start_matches("await "))
+            .is_some_and(|call| call_callee_is_owner(&call.callee, callable)));
     if changed_return {
         return true;
     }
@@ -1673,8 +1674,8 @@ fn thrown_error_variant(discriminator: &str) -> Option<String> {
 /// that shape. A bare throw check carries no `typescript_oracle_expected`,
 /// but for an error-path change the missing discriminator itself names the
 /// thrown variant, so the repair target is concrete without borrowing an
-/// expected value from another assertion. For the generic `Error` class the
-/// target is the plain literal message instead (see `thrown_error_message`).
+/// expected value from another assertion. For `Error`, or a class already
+/// matched by the old throw, use only a distinguishing message.
 fn bare_throw_variant_target(
     finding: &Finding,
     related_test: &crate::domain::RelatedTest,
@@ -1693,13 +1694,18 @@ fn bare_throw_variant_target(
         return None;
     }
     let discriminator = &finding.activation.missing_discriminators.first()?.value;
-    thrown_error_variant(discriminator).or_else(|| {
-        thrown_error_message(
-            discriminator,
-            &finding.probe.expression,
-            evidence_value(finding, "typescript_error_message_pin: "),
-        )
-    })
+    let variant = thrown_error_variant(discriminator);
+    if let Some(class) = variant.as_deref()
+        && evidence_value(finding, "typescript_error_class_accepts_old: ") != Some(class)
+    {
+        return variant;
+    }
+    thrown_error_message(
+        discriminator,
+        variant.as_deref().unwrap_or("Error"),
+        &finding.probe.expression,
+        evidence_value(finding, "typescript_error_message_pin: "),
+    )
 }
 
 /// The class a test that already checks the message of the changed `throw` can
@@ -1722,13 +1728,10 @@ fn swapped_class_target(
 }
 
 /// The quoted message literal a bare `toThrow()` can be strengthened to pin
-/// when the throws discriminator names the generic `Error` class with a
-/// literal message (`throws Error matching 'division by zero'`).
+/// when the class accepts both versions (#13827, #22005).
 ///
-/// `toThrow(Error)` cannot discriminate, but `toThrow('<message>')` checks the
-/// thrown message, which the changed `new Error('<message>')` fixes. The
-/// discriminator's literal is only the first quoted string on the changed
-/// line, so the changed line itself must be exactly `throw new Error('<message>')`
+/// The discriminator's literal is only the first quoted string on the changed
+/// line, so the changed line itself must be exactly `throw new Class('<message>')`
 /// with that one literal as the whole argument: a lookup key
 /// (`new Error(t('key'))`), a ternary or a `||` fallback would pin a string
 /// the error may not carry. The message must be plain text (letters, digits,
@@ -1741,12 +1744,15 @@ fn swapped_class_target(
 /// Anything else stays `None`.
 fn thrown_error_message(
     discriminator: &str,
+    class: &str,
     changed_line: &str,
     pinned: Option<&str>,
 ) -> Option<String> {
     let rest = discriminator
         .trim()
-        .strip_prefix("throws Error matching ")?;
+        .strip_prefix("throws ")?
+        .strip_prefix(class)?
+        .strip_prefix(" matching ")?;
     let quote = rest.chars().next().filter(|c| *c == '\'' || *c == '"')?;
     let body = rest.strip_prefix(quote)?.strip_suffix(quote)?;
     let plain =
@@ -1760,7 +1766,9 @@ fn thrown_error_message(
     let statement = changed_line.trim();
     let statement = statement.strip_suffix(';').unwrap_or(statement).trim_end();
     let argument = statement
-        .strip_prefix("throw new Error(")?
+        .strip_prefix("throw new ")?
+        .strip_prefix(class)?
+        .strip_prefix('(')?
         .strip_suffix(')')?
         .trim();
     if argument != format!("{quote}{body}{quote}") || pinned != Some(body) {
