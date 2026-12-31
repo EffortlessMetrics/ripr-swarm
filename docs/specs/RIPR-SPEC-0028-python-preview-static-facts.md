@@ -3326,8 +3326,8 @@ can show:
   or `typing_extensions`, or an undecorated `def override(method): return
   method` (it may set `__override__` or `__final__` to `True` first), each at the top level or under an `if` or `try` there, and at least
   one is the import. A `global`, a walrus, a star import, a namespace write,
-  a module `__getattr__` or the words `f_globals`, `currentframe`, `_getframe`
-  or `modules` in that module, another file that writes to the name, or a top-level
+  a module `__getattr__` or the words `f_globals`, `f_locals`, `currentframe` or
+  `_getframe`, or the bare name `modules` in that module, another file that writes to the name, or a top-level
   workspace module named `typing` or `typing_extensions` keeps the limit, and
   so do the owner-file conditions above
 - a Django or Celery decorator that leaves a direct call as written is read

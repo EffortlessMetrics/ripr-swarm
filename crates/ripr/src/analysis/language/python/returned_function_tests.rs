@@ -184,6 +184,8 @@ fn given_a_typing_marker_handed_on_by_a_workspace_module_then_the_method_is_hand
         // The fallback sets what the typing modules' own marker sets.
         "try:\n    from typing import override\nexcept ImportError:\n    def override(method, /):\n        try:\n            method.__override__ = True\n        except (AttributeError, TypeError):\n            pass\n        return method\n".to_string(),
         "try:\n    from typing import override\nexcept ImportError:\n    def override(method):\n        method.__override__ = True\n        return method\n".to_string(),
+        // Prose that names a guarded word is no code.
+        format!("\"\"\"Shims for optional modules.\"\"\"\n{COMPAT}"),
         // Another function of the module does not count for the name.
         format!("{COMPAT}\ndef same(method):\n    return method\n"),
         "from typing import final as override\n".to_string(),
@@ -232,8 +234,13 @@ fn given_a_marker_module_that_may_bind_another_function_then_the_limit_stays() {
         // Writes behind the walk.
         format!("{COMPAT}\nimport sys\nsys.override = wrap\n"),
         "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from typing import override\nelse:\n    def __getattr__(name):\n        return wrap\n".to_string(),
-        format!("{COMPAT}\nimport inspect\ninspect.currentframe().f_globals['override'] = wrap\n"),
-        format!("{COMPAT}\nsys._getframe().f_globals['override'] = wrap\n"),
+        format!("{COMPAT}\nframe().f_globals['override'] = wrap\n"),
+        format!("{COMPAT}\nframe().f_locals['override'] = wrap\n"),
+        format!("{COMPAT}\nnamespace(inspect.currentframe())['override'] = wrap\n"),
+        format!("{COMPAT}\nnamespace(sys._getframe())['override'] = wrap\n"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError as method:\n            pass\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            pass\n        else:\n            method = wrap\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            pass\n        finally:\n            method = wrap\n        return method"),
         format!("{COMPAT}\nfrom sys import modules\nmodules[__name__] = Other()\n"),
         // A binding beside the accepted ones.
         format!("{COMPAT}\noverride = wrap\n"),

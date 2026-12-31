@@ -13,7 +13,7 @@
 //! typing modules do), and each stands at the top level or under an `if` / `try` there.
 //! At least one is the import. Nothing in the module may rebind the name
 //! behind the walk (a `global`, a walrus, a star import, a namespace write, a
-//! module `__getattr__`, a frame's globals, `modules`),
+//! module `__getattr__`, a frame's namespace, the name `modules`),
 //! and the workspace holds no top-level `typing` module of its own.
 
 use super::module_constants::ModuleBindingFacts;
@@ -25,9 +25,9 @@ const MARKERS: [&str; 2] = ["final", "override"];
 const OPAQUE_WORDS: [&str; 5] = [
     "__getattr__",
     "f_globals",
+    "f_locals",
     "currentframe",
     "_getframe",
-    "modules",
 ];
 /// What the typing modules' own markers set on the function.
 const MARKER_ATTRIBUTES: [&str; 2] = ["__final__", "__override__"];
@@ -53,6 +53,16 @@ pub(super) fn hands_on_typing_marker<'a>(
         .iter()
         .any(|word| super::module_constants::mentions_identifier(source, word))
     {
+        return false;
+    }
+    // `from sys import modules` and `modules[__name__] = ...`; the dotted
+    // `sys.modules` is a namespace write of the binding facts. A docstring
+    // that says the word is no code.
+    let mut names_modules = false;
+    super::module_constants::visit_exprs_in_statements(statements, &mut |expr| {
+        names_modules |= matches!(expr, Expr::Name(name) if name.id.as_str() == "modules");
+    });
+    if names_modules {
         return false;
     }
     let facts = ModuleBindingFacts::of(source, statements);
