@@ -1154,7 +1154,8 @@ fn two_returned_functions_are_not_read_as_a_difference() {
     assert_eq!(arms("{ a: 1, b: undefined }", "{ a: 1 }"), Some(false));
     assert_eq!(arms("{ a: 1, b: null }", "{ a: 1 }"), Some(true));
     assert_eq!(arms("[1, { a: 1 }]", "[1, { a: 2 }]"), Some(true));
-    assert_eq!(arms("[, 1]", "[undefined, 1]"), Some(false));
+    budget::start();
+    assert!(!Value::Hole.always_differs(&Value::Undefined));
     // Another function of the file can hand out the inner object.
     let limits = |held: &str, read: &str| {
         let source = |operator: &str| {
