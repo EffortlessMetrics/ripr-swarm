@@ -1,8 +1,8 @@
 //! Authority for runner configs read above a submodule's own Git worktree.
 
 use super::{
-    SNAPSHOT_PARENT_LIMIT, git_bytes, normalized_key, parent_snapshot_pathspecs, parse_ls_tree_z,
-    snapshot_input, status_records,
+    SNAPSHOT_PARENT_LIMIT, git_bytes, hidden_index_snapshot_configs, normalized_key,
+    parse_ls_tree_z, status_records,
 };
 use std::{
     path::{Path, PathBuf},
@@ -97,25 +97,12 @@ fn verified_parent(child: &Path, deadline: Option<Duration>) -> Option<(PathBuf,
                 .parent()
                 .is_some_and(|dir| directory.starts_with(dir))
     });
-    if changed || index_hides_configs(child_parent, directory_prefix, deadline)? {
+    if changed
+        || !hidden_index_snapshot_configs(child_parent, directory_prefix, true, false, deadline)
+            .ok()?
+            .is_empty()
+    {
         return None;
     }
     Some((parent, relative.components().count()))
-}
-
-/// `git status` reports nothing for a path the index marks skip-worktree
-/// (`ls-files -v` tag `S`, which sparse checkout sets by itself) or
-/// assume-unchanged (a lowercase tag), even when the file was edited or
-/// removed. Such a runner config cannot be compared with `HEAD`.
-fn index_hides_configs(directory: &Path, prefix: &str, deadline: Option<Duration>) -> Option<bool> {
-    let specs = parent_snapshot_pathspecs(prefix, true);
-    let mut args = vec!["--no-literal-pathspecs", "ls-files", "-v", "-z", "--"];
-    args.extend(specs.iter().map(String::as_str));
-    let listing = git_bytes(directory, &args, deadline).ok()?;
-    // Each record is `<tag> <path>`. The pathspecs also select names the
-    // snapshot reading never opens, such as `local.config.yaml`.
-    Some(listing.split(|byte| *byte == 0).any(|record| {
-        matches!(record, [tag, b' ', path @ ..]
-            if (*tag == b'S' || tag.is_ascii_lowercase()) && snapshot_input(path))
-    }))
 }

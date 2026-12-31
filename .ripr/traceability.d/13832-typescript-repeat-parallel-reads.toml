@@ -1,0 +1,9 @@
+# Stored facts and prototype-write candidates read on several threads (#13832).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/fact_prefetch_tests.rs::the_adapter_run_is_identical_with_and_without_the_lookahead",
+  "crates/ripr/src/analysis/language/typescript/fact_prefetch_tests.rs::mapping_in_parallel_keeps_the_order_and_a_small_batch_stays_on_the_caller",
+  "crates/ripr/src/analysis/language/typescript/fact_prefetch_tests.rs::a_parallel_search_finds_one_hit_anywhere_and_no_more",
+  "crates/ripr/src/analysis/language/typescript/loaded_module_prototype_writes/tests.rs::a_module_many_tests_load_is_resolved_once",
+]

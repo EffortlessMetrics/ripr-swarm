@@ -29,7 +29,7 @@ use super::owner_result_field::dedent;
 use super::owner_substitution::body_replaces_owner;
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, contains_call_name, cross_module_owner_binding,
-    helper_owner_is_unique_top_level_function, owner_module_callees,
+    helper_owner_is_unique_top_level_function, module_bindings_enumerated, owner_module_callees,
 };
 use super::static_limits::test_has_mocked_module;
 use super::test_activation::activation_control;
@@ -63,7 +63,8 @@ impl PythonForwarder<'_> {
 /// are read as calls of `owner`.
 ///
 /// Both functions are the one definition of their name in their file, which
-/// nothing there rebinds, and an import between them is exact
+/// nothing there rebinds, every binding of both files is known (a star import
+/// may replace either name), and an import between them is exact
 /// ([`cross_module_owner_binding`]). A test that patches anything, stores
 /// into either function, or runs under a fixture or setup hook that may patch
 /// is not read. A stand-in that an imported helper, a base class or
@@ -74,20 +75,23 @@ pub(super) fn imported_forwarder_candidates<'a>(
     all_tests: &'a [PythonTest],
     focus: &PythonAssertionFocus,
 ) -> Vec<PythonRelatedCandidate<'a>> {
-    if !helper_owner_is_unique_top_level_function(owner, owners) {
+    if !module_bindings_enumerated(owner)
+        || !helper_owner_is_unique_top_level_function(owner, owners)
+    {
         return Vec::new();
     }
     let hands_on = |caller: &PythonOwner| {
-        caller.term_facts.forwards_to().is_some_and(|call| {
-            let binding = if caller.file == owner.file {
-                Some(owner.name.as_str())
-            } else {
-                cross_module_owner_binding(caller, owner, owners)
-            };
-            binding == Some(call.callee.as_str())
-                && parameters_forwarded(caller, owner, call.positional)
-                && helper_owner_is_unique_top_level_function(caller, owners)
-        })
+        module_bindings_enumerated(caller)
+            && caller.term_facts.forwards_to().is_some_and(|call| {
+                let binding = if caller.file == owner.file {
+                    Some(owner.name.as_str())
+                } else {
+                    cross_module_owner_binding(caller, owner, owners)
+                };
+                binding == Some(call.callee.as_str())
+                    && parameters_forwarded(caller, owner, call.positional)
+                    && helper_owner_is_unique_top_level_function(caller, owners)
+            })
     };
     let mut found = Vec::new();
     for forwarder in owners.iter().filter(|caller| hands_on(caller)) {

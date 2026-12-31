@@ -30,12 +30,10 @@ use std::path::Path;
 /// Whether nothing from the statement at `line` to the end of its function
 /// can raise. `false` is "no opinion".
 pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
-    // The shared parse is read in place: one changed line reads a handful of
-    // statements, so a copy of the whole tree per line is the cost (#20592).
     let Ok(module) = parse_module_shared(Path::new("<later-raise>"), source) else {
         return false;
     };
-    let Mod::Module(module) = &*module else {
+    let Mod::Module(module) = module.as_ref() else {
         return false;
     };
     let indexed = SourceText::new(source);
@@ -118,7 +116,7 @@ fn line_can_raise(text: &str) -> bool {
             return true;
         }
         let name_start = head
-            .trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
             .len();
         let name = head.get(name_start..).unwrap_or("");
         !name.is_empty() && !NON_CALL_KEYWORDS.contains(&name)
@@ -175,7 +173,7 @@ const NON_CALL_KEYWORDS: &[&str] = &[
 ];
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 

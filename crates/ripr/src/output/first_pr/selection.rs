@@ -3,7 +3,7 @@
 use super::STATIC_EVIDENCE_BOUNDARY;
 use crate::domain::CommandSpec;
 use crate::output::start_here_state::{
-    START_HERE_PREVIEW_LIMITED, normalize_start_here_output_state,
+    START_HERE_MANUAL_REVIEW_NEEDED, START_HERE_PREVIEW_LIMITED, normalize_start_here_output_state,
 };
 use serde_json::{Value, json};
 
@@ -75,6 +75,20 @@ impl Selection {
         }
     }
 
+    pub(super) fn manual_review(
+        reason_code: &str,
+        message: String,
+        next_command: Option<String>,
+    ) -> Self {
+        Self::Blocked {
+            state: "manual_review".to_string(),
+            message,
+            next_command,
+            reason_code: Some(reason_code.to_string()),
+            withhold_gap_ledger_regeneration: false,
+        }
+    }
+
     pub(super) fn no_action(state: &str, reason: String, records_total: usize) -> Self {
         Self::NoAction {
             state: state.to_string(),
@@ -86,6 +100,7 @@ impl Selection {
     pub(super) fn status(&self) -> &'static str {
         match self {
             Self::TopGap(_) => "actionable",
+            Self::Blocked { state, .. } if state == "manual_review" => "manual_review",
             Self::MissingArtifact { .. } | Self::Blocked { .. } => "blocked",
             Self::NoAction { .. } => "no_action",
         }
@@ -96,7 +111,10 @@ impl Selection {
             Self::MissingArtifact { label, path, .. } => {
                 Some(format!("{label} is missing: {path}"))
             }
-            Self::Blocked { message, .. } => Some(message.clone()),
+            Self::Blocked { state, message, .. } if state != "manual_review" => {
+                Some(message.clone())
+            }
+            Self::Blocked { .. } => None,
             Self::TopGap(_) | Self::NoAction { .. } => None,
         }
     }
@@ -138,9 +156,14 @@ impl Selection {
                 reason_code,
                 ..
             } => {
+                let output_state = if state == "manual_review" {
+                    START_HERE_MANUAL_REVIEW_NEEDED
+                } else {
+                    normalize_start_here_output_state(state)
+                };
                 let mut value = json!({
                     "state": state,
-                    "output_state": normalize_start_here_output_state(state),
+                    "output_state": output_state,
                     "message": message,
                     "next_command": next_command
                 });

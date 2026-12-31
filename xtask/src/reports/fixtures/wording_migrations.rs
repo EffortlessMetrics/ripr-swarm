@@ -53,6 +53,22 @@ const MIN_OLD_LEN: usize = 24;
 
 /// Active migrations, oldest first.
 pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
+    // #17731 (PR #18169): the withheld-start line of a JavaScript finding
+    // names JavaScript in the reason it quotes. Each `old` starts at "this
+    // JavaScript finding (", so a TypeScript finding's line never matches.
+    // These come first: their old texts are still what the #17363 and #18347
+    // JavaScript entries below read, and those entries must not rewrite a
+    // JavaScript line that these already moved.
+    WordingMigration {
+        issue: 17731,
+        old: "this JavaScript finding (TypeScript preview ",
+        new: "this JavaScript finding (JavaScript preview ",
+    },
+    WordingMigration {
+        issue: 17731,
+        old: "this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route)",
+        new: "this JavaScript finding (no trusted related test or observer is available for a bounded JavaScript repair route)",
+    },
     // #17683: a removed-code-only run says what to check instead of
     // "never an edit target".
     WordingMigration {
