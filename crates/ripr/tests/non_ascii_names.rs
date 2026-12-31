@@ -19,6 +19,8 @@ const CASES: &[(&str, &str)] = &[
     ("typescript_effect_unrelated_state_assertion", "audit"),
     ("typescript_guard_skipped_beside_test_constants", "total"),
     ("typescript_replace_all_one_match", "slug"),
+    ("typescript_returned_field_same_length", "make"),
+    ("typescript_push_escaped_nondiscriminator", "nhi"),
     ("javascript_commonjs_untaken_branch", "price"),
     ("javascript_catch_json_parse_valid_input", "safeParse"),
     ("python_truthiness_swap_no_exposed_credit", "pick"),

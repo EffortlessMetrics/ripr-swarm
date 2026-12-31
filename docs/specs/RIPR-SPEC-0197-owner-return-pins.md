@@ -589,7 +589,8 @@ wrong credits.
    unlabeled `for` loop is on the path when the loop's iterable is a
    non-empty array, so its first iteration runs. The array is written inline
    (`for r in [..]`, `&[..]`) or bound once by a plain immutable,
-   unattributed `let` in the statement list that holds the loop, whose name
+   unattributed `let`, `const` or `static` in the statement list that holds
+   the loop, whose name
    (raw `r#` spelling included) has no other token in the test (no
    shadowing, mutation, alias or second use). No attribute may appear
    anywhere in the rows, since a `#[cfg]` can remove every element. A row
@@ -598,11 +599,22 @@ wrong credits.
    before the loop starts and refuses. Other calls in a row run before the
    loop as a call in a statement before the assertion does, and a panic
    there fails the test. An alias of a process exit in a row is not
-   recognised, as in a `let` initializer. Repeat arrays (`[r; n]`, whose
-   count may be zero), `vec![..]`, method chains and any other
-   iterable may be empty or hide their length and stay
-   refused. A `break` or `continue` anywhere in the loop before the
-   assertion refuses it, as for `loop`.
+   recognised, as in a `let` initializer. The rows may also be written
+   `vec![..]`, and the array, slice or `vec!` may be read with a plain
+   `.iter()` or `.into_iter()`, which yield every row (#21476). Repeat
+   arrays (`[r; n]` and `vec![r; n]`, whose count may be zero), any other
+   method (`.skip(1)`, `.filter(..)`), a part of a table (`rows[1..]`), a
+   table in an item outside the test function and any other iterable may be
+   empty or hide their length and stay refused. Rows written or read in one
+   of the #21476 forms (a `vec!`, a borrowed `let`, an item, `.iter()`,
+   `.into_iter()`) are accepted only where every check sees each row as it is
+   written: the loop is in no other loop or closure, its pattern binds the row
+   or its fields (`&` in front allowed), its body holds no `break`,
+   `continue`, `return`, `?`, branch, inner loop, closure, `&&` or `||`, and a
+   row name is only passed whole to a check or to one call in it (`f(a)`,
+   `f(*a)`), not projected (`row.0`) or converted (`f(g(a))`). A `break` or
+   `continue` anywhere in the loop before the assertion refuses any table, as
+   for `loop`.
    Non-empty literal ranges (#17829): the loop's iterable may also be a
    range written as two integer literals that holds at least one value,
    `a..b` with `a < b` or `a..=b` with `a <= b` (`for base in 1..36`).
@@ -941,6 +953,30 @@ wrong credits.
      `an_out_of_line_super_glob_pins_past_the_declaring_parent`,
      `an_out_of_line_super_use_pins_past_the_declaring_parent`,
      `an_out_of_line_super_glob_refuses_past_a_parent_twin`).
+     A same-package integration test can call a public function at the
+     library root through `use ::fx::scale;` even beside a local `mod fx`
+     or an import of that module (#22022). In Rust 2018 and later, the
+     leading `::` selects the extern prelude. This reading needs a single
+     unconditional import in the test's module or outer block, a known
+     library name and edition, and no closer binding of `scale`. A root
+     `extern crate` alias can redirect the name. An uncertain root, an
+     edition override or a diff that might redirect the import leaves
+     the ordinary checks in force. In Rust 2015 the path starts at the
+     crate root. Changing the edition can therefore change the binding
+     of an unchanged import, even by adding `edition.workspace = true`.
+     The additional reading accepts unchanged manifests and simple
+     one-line version bumps.
+     For this additional diff reading, a direct `assert_eq!` comparison
+     must pin an integer literal that exactly one version returns at that
+     call. Both versions must evaluate there. A body import, a discarded
+     path, a dead assertion or a call in another function cannot supply
+     the input. A test that checks only `scale(0)` misses the change from
+     `n * 2` to `n * 3`. A live check of `scale(2)` can distinguish them
+     (`absolute_imports_beside_a_local_module`,
+     `an_absolute_import_needs_a_live_library_binding`,
+     `an_absolute_import_is_not_a_second_call`,
+     `an_absolute_import_needs_a_distinguishing_assertion`,
+     `owner_pin_absolute_import`, `owner_pin_absolute_import_equal`).
      The library's name at the head of a `use` may be bound to
      something the scope table does not show (#21514). The reading
      withholds only on what this workspace's source spells, and leaves
@@ -3037,6 +3073,14 @@ a parenthesised `(a == b)`; a condition split across lines; a guard
 inside a closure, nested `fn` or async block, whose `return` leaves only
 that body; a second guard or assertion after a guard's `return`; and a
 guard in a file that binds the value name `Err`.
+
+For a changed condition no return pin is needed (#21408): there a plain
+`assert!(owner(..) == v)` or its guard twin, also over a `let` bound from
+that call, is graded as `assert_eq!(owner(..), v)`, under the same macro
+admission and rule 5. It is graded so only when a call of that test is read and
+answers the old and the new condition differently. Where the condition is not
+read (`x > 0.5`, `i.abs() > 2`), the check keeps the grade of a comparison. New
+code has no old version to compare with and is graded as that assertion.
 
 ### Literal `matches!` pins
 
@@ -6660,6 +6704,19 @@ fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
 
+#### A bare `bool` result (#21148)
+
+An owner that returns `bool` without a wrapping constructor is folded at each
+asserted input the same way as a wrapped boolean payload (#16400): only when
+every parameter declares one shared integer width, which every intermediate
+of the comparison must fit. `n % 10 == 0` changed to `n % 5 == 0` with
+`for (input, want) in [(9, false), (10, true)] { assert_eq!(f(input), want); }`
+passes on both versions and reads `weakly_exposed`; so do `for input in
+[11, 6]`, `assert!(f(11) == false)` and `||` changed to `&&` tested at inputs
+where both agree. One row at which the versions differ (`f(15)`) keeps
+`exposed`. Parameters of two widths, a `bool` parameter, or no parameter
+leave the result unread as before.
+
 #### A returned struct or array literal (#20262)
 
 The same reading also covers an owner whose tail is a struct or array literal
@@ -6826,6 +6883,8 @@ equal-value summary, when all of the following hold:
 3. Every mention of the owner in the code of every related test that names it
    is a call whose arguments are literals, `vec!` or array expressions,
    listed conversions, or names one immutable `let` binds to such a value.
+   A name that is a column of a constant-row `for` table is read once for each
+   row (#21476).
    An attribute on any part of an argument or of the owner's body stops the
    reading, since `#[cfg]` can take that part out.
 4. Both versions return the same value at each of those calls.

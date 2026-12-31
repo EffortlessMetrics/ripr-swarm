@@ -80,12 +80,11 @@ pub(super) fn added_header_bound_lines(
 /// Removed declarations must be admitted using reconstructed old-side syntax,
 /// never a line coincidence in the candidate index. A refused reconstruction
 /// or parse leaves the existing lexical/unknown evidence intact.
-pub(super) struct RemovedTypeBounds<'a> {
+pub(super) struct RemovedTypeBounds {
     pub lines: Vec<bool>,
     /// Removed struct or enum-variant field declarations (#9183), admitted on
-    /// the reconstructed old syntax. Only set when `old_index` is available.
+    /// the reconstructed old syntax. Only set when the old file has an index.
     pub field_declarations: Vec<bool>,
-    pub old_index: Option<&'a RustIndex>,
 }
 
 /// The changed file's old source, rebuilt from the indexed new source and
@@ -142,15 +141,14 @@ pub(super) fn reconstructed_old_index(
     Some(old_index)
 }
 
-pub(super) fn removed_type_bounds<'a>(
-    old_index: Option<&'a RustIndex>,
+pub(super) fn removed_type_bounds(
+    old_index: Option<&RustIndex>,
     old_source: Option<&str>,
     changed: &crate::analysis::diff::ChangedFile,
-) -> RemovedTypeBounds<'a> {
+) -> RemovedTypeBounds {
     let unavailable = || RemovedTypeBounds {
         lines: vec![false; changed.removed_lines.len()],
         field_declarations: vec![false; changed.removed_lines.len()],
-        old_index: None,
     };
     if changed.removed_lines.is_empty() {
         return unavailable();
@@ -167,13 +165,12 @@ pub(super) fn removed_type_bounds<'a>(
     {
         return unavailable();
     }
-    let Some(old_index) = old_index else {
+    if old_index.is_none() {
         return unavailable();
-    };
+    }
     RemovedTypeBounds {
         lines,
         field_declarations,
-        old_index: Some(old_index),
     }
 }
 

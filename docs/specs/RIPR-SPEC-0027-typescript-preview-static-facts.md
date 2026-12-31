@@ -319,6 +319,11 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- a `*.test-d.*` or `*.spec-d.*` type test (`tsd`, Vitest `--typecheck`) is a
+  test file, so an edit inside one gives no finding (#8536). It is compiled and
+  never run, so it is not a related test of a runtime change (#21818): with a
+  running test beside it only that test is named, and with type tests alone the
+  finding is `no_static_path`.
 - files that only a type checker reads (#21412) are not test files, and a
   change in one gets no finding because nothing runs it. They are sources under
   tsd's default directory `test-d/` and the common variants (`test-dts/`,
@@ -1108,7 +1113,9 @@ boundary without changing the guards (#4104 E):
   the bare name and `(` must fit in 512 bytes and contain only
   `<number>` and ordinary whitespace. The call must have one safe
   decimal integer literal, optionally asserted as `number` below.
-  The general generic call scan retains its single-line restriction.
+  The general generic call scan reads a wrapped argument list like one on
+  a single line (#23023); the name, the type arguments and the opening
+  parenthesis must still share a line there.
   Parentheses may group the whole generic call, as in
   `const r = (pick<number>(2))`. The bounded scan and the parser must
   agree on where the value arguments start. The parser must confirm
@@ -1263,6 +1270,13 @@ boundary without changing the guards (#4104 E):
   It asks to run the related tests on both versions before adding one. A
   boundary on a parameter keeps the unreadable test, which may be the one
   that passes the boundary value.
+- **Boundary on an inner function's parameter** (#23009): a comparison may read
+  a parameter of a function inside the owner (`match(kind)` in a factory or a
+  composable `make`). No call argument of the owner is that parameter, so the
+  missing line and the next step say so in the same way as for a computed
+  local, and no repair packet is offered. The class stays `weakly_exposed`. A
+  function passed straight to a call (`items.filter((n) => n > 3)`) keeps the
+  boundary text, since its argument may come from an argument of the owner.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two

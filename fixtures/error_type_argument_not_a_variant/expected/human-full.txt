@@ -48,7 +48,7 @@ Weakness
   - No exact error variant discriminator was detected
   - missing discriminator Error::Empty: No exact error variant assertion for Error::Empty
 Next step
-  - Assert the exact error variant or payload instead of only is_err()
+  - Assert the exact error the change returns: its variant and any values it carries
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/error_type_argument_not_a_variant/input --diff <cwd>/fixtures/error_type_argument_not_a_variant/diff.patch --mode fast probe:src_lib.rs:error_path:bdc7a334

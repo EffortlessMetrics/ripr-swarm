@@ -70,7 +70,8 @@ value, each with a per-item index:
 - each owner's imports;
 - each test's imports;
 - each test's constant-rebinding facts;
-- the module-wide lists inside those facts, which every test of a file shares;
+- the module-wide lists inside those facts and the module class list shared by
+  tests in the file;
 - each value helper a test calls.
 
 A table whose index list does not cover exactly the file's owners or tests,
@@ -166,6 +167,7 @@ The fact-store tests:
   `stored_facts_restore_every_interned_field`,
   `a_table_that_does_not_cover_its_items_is_refused`,
   `module_wide_test_facts_are_stored_once_per_file`,
+  `module_classes_are_stored_once_and_shared_again_on_load`,
   `stored_bytes_grow_with_the_file_and_not_with_its_square`,
   `store_serves_by_content_and_never_a_damaged_entry`,
   `a_warm_run_serves_every_file_and_an_edit_recomputes_only_that_file`,

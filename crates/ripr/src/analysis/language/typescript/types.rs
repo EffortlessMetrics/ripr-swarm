@@ -420,7 +420,8 @@ pub(crate) struct TypeScriptTest {
     /// Locals the test body declares as `const name = <module>.get(X)` (or
     /// `await <module>.resolve(X)`) from a NestJS testing module the same
     /// body compiles, each paired with `X` (#18085 body form; read by
-    /// `nest_testing_module::body_receivers`). Each name is bound once in
+    /// `nest_testing_module::body_receivers`), or takes from a function of the
+    /// file that builds an `X` (`class_helpers`, #22417). Each name is bound once in
     /// the callback and written only at its declaration.
     #[serde(default)]
     pub(crate) testing_module_receivers: Vec<(String, String)>,
@@ -1336,6 +1337,10 @@ pub(crate) struct TypeScriptAssertion {
     /// Byte offset of the selected actual argument in the original test file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) observed_start: Option<u32>,
+    /// Byte length of that argument in the file when it differs from
+    /// [`observed_expression`] (substituted table rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_file_len: Option<u32>,
     /// The matcher argument as source text when it is a concrete literal
     /// (RIPR-SPEC-0085 §PR5). `None` for dynamic/non-literal arguments.
     pub(crate) expected_value_or_variant: Option<String>,

@@ -4872,6 +4872,7 @@ fn reordered_replacement_does_not_repeat_the_removed_static_unknown() {
             !has_adjacent_reordered_added_line(
                 line,
                 &raw_swapped,
+                &std::collections::BTreeSet::new(),
                 &raw_swapped.added_run_starts(),
                 None,
             )
@@ -4913,6 +4914,7 @@ fn reordered_replacement_does_not_repeat_the_removed_static_unknown() {
             has_adjacent_reordered_added_line(
                 line,
                 &paired_elsewhere,
+                &std::collections::BTreeSet::new(),
                 &paired_elsewhere.added_run_starts(),
                 None,
             )

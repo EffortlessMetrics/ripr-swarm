@@ -759,6 +759,27 @@ finding first gained 2 of 78 changes on the held-out half and turned 35 of 83
 Rust first screens from "a test gap" into "ripr cannot tell". Putting weak before unrevealed gained nothing. Python and
 JavaScript showed no reliable gain, so preview languages keep their order.
 
+Possible gaps (`weakly_exposed`, `reachable_unrevealed`, `no_static_path`) that tie
+on every key before file path are ordered by the kind of change (#21212): a changed
+condition (`predicate`) comes first, then a changed field value (`field_construction`),
+then every other kind. A line that holds one fixed text (`title: "New",`) gains
+nothing, unless the old line is known and held another value: a new label is rarely the
+first test to write. It is the last key before path and
+line in `Start here` and the editor's shared lead, so it never changes the exposure class
+or the repair start that leads. The `Hidden` list and the findings kept under the JSON byte budget keep
+their order, and no finding is hidden by it.
+The rule picks the line: when that line holds several tied findings, the first of them
+leads as before, with its test stub and next step.
+
+This rule is measured too. On 33 merged pull requests with a known real gap,
+`Start here` named a real gap in 12 instead of 9: three Python pull requests gained and none
+lost. Changed fields first, without the condition, also reached 12 and with other
+pull requests, but in a small change it named a new label before a moved boundary. The
+effect is small, and the field step was picked from about 50 orders by a
+single property, so part of the gain can be luck. Putting removed calls and
+side effects last was measured too and dropped: it won one more pull request and lost
+one whose first finding was right.
+
 The selected finding's `Next step` is never truncated, because the guidance
 ends with its remedy (#4323). Text within the digest line budget stays on one
 line; longer guidance wraps onto four-space continuation lines.
@@ -969,7 +990,23 @@ In order:
    arguments are all literals with no control characters, written directly in
    a `#[test]` function body (not inside a closure or `async` block) that is not `should_panic`
    and is not a ripr stub, and not under `cfg` or `cfg_attr` on the test, a
-   statement or a nested module; the call is copied with its arguments;
+   statement or a nested module; the test runs the call on every pass
+   (#21745): it carries only `test`, `allow`, `expect`, `warn`, `deny` or
+   `doc` attributes (not `ignore`, which is collected but not run, and not a
+   path attribute such as `#[tokio::test]`), the call sits under no `if`,
+   `match`, loop, `let .. else` block or `&&`/`||`, and before it in the
+   test comes no `return`, `?` or `break` (an earlier macro's tokens
+   included) and no macro other than a standard one, which may expand to a
+   `return` (an earlier `panic!()` or `process::exit` is not read); the
+   test function is an item of the test
+   module itself (not of a module nested in it, and not declared inside
+   another function, a `const` block or an impl), and
+   the module imports the owner's module or type as a plain unattributed
+   item (`use super::*;`, `use super::Type;` or `use super::Type::{self};`),
+   or the calling test's own body holds exactly `use super::*;`,
+   `use super::Type;` or `use super::Type::{self};` as a plain statement,
+   since without it the call may name a prelude type such as `Vec` (#21677);
+   the call is copied with its arguments;
 2. a no-argument constructor named `new`, `empty` or `default`, in that order;
 3. `<Type as ::core::default::Default>::default()` for a `#[derive(Default)]`
    type spelled without generic arguments, in a file that declares or imports
@@ -1023,7 +1060,9 @@ the expected value stays a `todo!()`. The values are copied only when:
 
 - the owner is a free function, or a method or associated function of an
   inherent impl (#17454; a trait impl method takes no copy), and the stub goes
-  into an existing inline test module;
+  into an existing inline test module, or, for a crate-root free function,
+  is appended to an existing `tests/` file (see the last paragraph of this
+  list's rules below);
 - the call is the first one in that module, in source order, that meets
   every condition here: it targets the owner (see below) with one
   literal argument per parameter, and it is authored at the top level of the
@@ -1101,6 +1140,11 @@ the expected value stays a `todo!()`. The values are copied only when:
   a function body, under a `cfg` or in the parent of a nested module may not
   reach the call, which may then spell a prelude type of the same name, such
   as `Vec`;
+- the copied call sits in a `#[test]` function that is an item of a
+  module: one declared inside another function, a `const` block or an impl,
+  or in a module declared inside one of those, is never collected, so it
+  never ran. For a free function the call
+  is the bare `name(..)`; `::name(..)` takes no copy;
 - nothing in the module declares, binds, imports or renames another item of
   the owner's name (for a method or associated function, of its type's name)
   (a local inside a test ripr wrote cannot reach another
@@ -1115,6 +1159,40 @@ the expected value stays a `todo!()`. The values are copied only when:
   derive macro may emit a function of the owner's name; macros defined in
   another file (a crate-root `#[macro_use]` or `macro_rules!`) are not seen,
   and the type check above still keeps the stub compiling.
+
+A stub appended to an existing `tests/` file (#17454) copies under the same
+rules, read against that file as a whole, with the owner's own conditions
+(its attributes, `mut` parameters, guards before the comparison) read from
+the owner's file, and with these in place of the inline module's `super`
+import rule:
+
+- the call is the bare `name(..)` when the file imports the owner as a plain
+  unattributed top-level item, `use krate::name;` (also as a leaf of a
+  `use krate::{..}` list) or `use krate::*;`, where `krate` is the name the
+  stub's own import uses; or it is `krate::name(..)`;
+- when the file holds a glob import of the crate anywhere outside a written
+  stub (a test ripr wrote that still holds one of its `todo!("ripr: ..")`
+  fill-ins; once they are all filled it reads as any other test) and the owner's file holds a macro or a re-export (a `use` with any
+  visibility), no copy is taken in either form, since the glob would also
+  import an exported macro named like a standard one; with the glob present,
+  `krate::name(..)` takes no copy when the owner's file declares anything
+  named `krate`;
+- nothing in the file declares, binds or renames the owner's or the crate's
+  name (a local inside a written stub does not count), imports either from
+  another path (including as `other::name::{self}`), or holds a glob import
+  of anything but the crate;
+- the file has no `extern crate`, no macro definition, no inner attribute
+  other than a lint level or `doc` (`#![cfg(..)]` may leave it uncompiled),
+  and the call is not inside a nested module.
+
+In either placement, when the stub with the copied values would be refused
+because both comparison operators return the same value for them, the stub is
+written without the copy and those parameters stay fill-ins (#17454): the
+existing test's values say nothing about other inputs. Only a same-value
+result that holds without copied values refuses the stub.
+
+Not read: a `[[test]]` target with `harness = false`, where `#[test]`
+functions never run, and macros or re-exports in other files of the crate.
 
 The JSON document changes only in the stub `text` and `fill_ins`; the copied
 values appear on the human `Other inputs:` line.
@@ -1347,6 +1425,13 @@ completeness, with the shared repair-packet validator as the only authority:
   `ripr agent repair` and `ripr first-pr` will not route it, and names the
   manual step before rerunning `ripr check`. It never asks the operator to
   complete fields they cannot supply.
+- Every preview action line that says no repair starts gives its instruction
+  first (#20589): what to do, `then rerun ripr check`, then `No repair is
+  started for this finding`, the reason, and the commands that will not route
+  it. When a Python `no_static_path` finding's `Next step` is the producer's
+  "no statically linked test calls" instruction, the action line carries its
+  owner and assertion kind and the digest does not print that `Next step`
+  again. JSON, SARIF, `human-full` and the gap ledger keep their text.
 - When the action line already says that `ripr first-pr` will not route the
   finding and gives the reason, the `Next:` block prints `no repair start
   offered: see the Safe next action above for why and what to do` instead of
@@ -1976,6 +2061,29 @@ for the changed line's kind, on the same conditions. A TypeScript/JavaScript
 record prints its `Missing check` text as `advice=`, unless ripr could not
 follow the related tests: that text says what they miss. Neither line changes
 the class or the terminal.
+
+When every remaining finding of a `check --format agent` run is limited, the
+selected finding is a static limit, and
+some but not all of them carry one unresolved-edge guidance, the terminal
+`stop=` states the guidance the largest group shares, prefixed with how many
+carry it (`stop=<n> of <m> remaining findings share one analyzer limit: ...`), then counts
+the findings that name another untraced helper path and the others, which it
+says only do not share the cause, and points at `--format json` for the list
+(#20723). Only findings that carry unresolved-edge guidance are grouped; a
+finding limited another way is counted among the others. A small group still
+prints with its count, because the generic co-located-test line would
+contradict a finding whose own step says tests through the public API cannot
+close the limit. Under that counted line the members of that group print
+ahead of the other limit rows, after any preview gap record (those that carry
+a missing discriminator first), so the rows and the `next=` drill-in show the
+cause the line states unless such a record leads. When all
+carry the same guidance the line states it without a count. A computed-arm
+limit joins no group and a selected one keeps its own line. The generic
+"ripr cannot tell from reading the code" line prints when no limited finding
+names an edge. The line never says a test reaches the change; it says which
+path ripr could not trace and that the limit does not establish a missing
+test. A selected finding ripr did not report as a gap, because it could not
+follow an existing check, keeps its own step instead of the counted line.
 
 A `check --format agent` explain drill-in retains `--format agent` for a
 selected gap, a reach-limited open finding, or a stopped limited finding. It

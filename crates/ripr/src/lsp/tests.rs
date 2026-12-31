@@ -3688,7 +3688,7 @@ fn finding_hover_renders_related_tests_and_oracle_text() -> Result<(), String> {
             assert!(
                 markup
                     .value
-                    .contains("\u{2014} strong exact value oracle: assert_eq!(total, expected)")
+                    .contains("\u{2014} strong exact value oracle: `assert_eq!(total, expected)`")
             );
             Ok(())
         }
@@ -19617,7 +19617,7 @@ fn finding_hover_response_includes_evidence_details() -> Result<(), String> {
             assert!(
                 markup
                     .value
-                    .contains("strong exact value oracle: assert_eq!(total, expected)")
+                    .contains("strong exact value oracle: `assert_eq!(total, expected)`")
             );
             assert!(markup.value.contains("Add an exact boundary assertion."));
             Ok(())
@@ -36547,7 +36547,7 @@ fn hover_keeps_oracle_kind_on_a_matched_row_that_still_misses() -> Result<(), St
     assert_eq!(
         row("observes_score")?,
         "- `src/lib.rs:8` `observes_score` \u{2014} weak relational check oracle: \
-         assert!(matches!(value, _)); misses: assertion too weak to tell the old \
+         `assert!(matches!(value, _))`; misses: assertion too weak to tell the old \
          behavior from the new"
     );
     assert_eq!(
@@ -36565,7 +36565,7 @@ fn hover_keeps_oracle_kind_on_a_matched_row_that_still_misses() -> Result<(), St
     assert_eq!(
         row("observer_unconfirmed")?,
         "- `src/lib.rs:40` `observer_unconfirmed` \u{2014} weak relational check oracle: \
-         assert!(matches!(value, _)); unconfirmed: ripr could not confirm that this \
+         `assert!(matches!(value, _))`; unconfirmed: ripr could not confirm that this \
          assertion observes the changed behavior"
     );
     Ok(())
@@ -36629,7 +36629,7 @@ fn finding_hover_oracle_wording_distinguishes_ungraded_assertions() -> Result<()
         assert_eq!(
             row,
             format!(
-                "- `tests/pricing.rs:12` `selected_observer` — {expected}: assert_eq!(total, expected)"
+                "- `tests/pricing.rs:12` `selected_observer` — {expected}: `assert_eq!(total, expected)`"
             )
         );
     }

@@ -86,6 +86,7 @@ fn parse_module_uncached(path: &Path, source: &str) -> Result<Mod, String> {
         return Err(reason);
     }
     crate::analysis::work_counts::record_python_module_parse();
+    crate::analysis::work_counts::record_python_text_read(source.len());
     #[cfg(test)]
     UNCACHED_PARSES.with(|count| count.set(count.get() + 1));
     let source_path = path.to_string_lossy();
