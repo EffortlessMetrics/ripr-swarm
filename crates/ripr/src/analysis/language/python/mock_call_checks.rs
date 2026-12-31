@@ -16,7 +16,9 @@
 //! A check of one part of the call (`call_args.kwargs["timeout"]`) counts only
 //! when that part changed. An argument that has one value on both lines for the
 //! input of the test (`n > 5` made `n > 3`, with `10`) did not change for it,
-//! and no check of the call counts then, `assert_called_once_with` included.
+//! and no check of the call counts then, `assert_called_once_with` included. A
+//! rewrite that changes the argument for no input (`n * 2` made `2 * n`) leaves
+//! that check nothing to notice, and it keeps its credit.
 //! Where that is not known, `assert_called_once_with` keeps the credit it has
 //! without this module, and the other checks count unless the argument is a
 //! condition.
@@ -66,6 +68,14 @@ impl OwnerCall {
         let (_, body) = parse_test_function_scope(&lines.join("\n"))?;
         let uses = Uses::of(&body, receiver, method);
         let stores = stores(&body);
+        // What the function binds below the call says nothing of its arguments.
+        let above = body
+            .iter()
+            .position(|statement| {
+                Uses::of(std::slice::from_ref(statement), receiver, method).calls > 0
+            })
+            .and_then(|at| body.get(..at))
+            .unwrap_or_default();
         Some(Self {
             one: !repeats(&body)
                 && uses.calls == 1
@@ -73,7 +83,7 @@ impl OwnerCall {
                 && uses.bindings == 0
                 && uses.stores == 0
                 && !uses.escapes,
-            locals: bound_once(&body, &stores),
+            locals: bound_once(above, &stores),
             replaced: replaced_builtins(source),
             assigned: stores.into_keys().collect(),
         })
@@ -278,6 +288,10 @@ fn arguments_of(text: &str) -> Option<Arguments> {
         if argument.starts_with('*') {
             return None;
         }
+        // The end of `send(1, timeout=5,)`.
+        if argument.is_empty() {
+            continue;
+        }
         match argument.split_once('=').filter(|(name, value)| {
             super::static_limits::is_simple_python_identifier(name.trim())
                 && !value.starts_with('=')
@@ -293,10 +307,14 @@ fn arguments_of(text: &str) -> Option<Arguments> {
     Some(found)
 }
 
-/// Whether two expressions are not known to give one value for this input.
+/// Whether two expressions are not known to give one value for this input and
+/// another for some other.
 fn may_differ(old: &str, new: &str, names: &Names) -> bool {
     match (parse_expression(old), parse_expression(new)) {
-        (Some(old), Some(new)) => names.differ(&old, &new) != Some(false),
+        (Some(old), Some(new)) => {
+            names.differ(&old, &new) != Some(false)
+                || value_of(&new, names).is_some() && !names.differ_for_another_input(&old, &new)
+        }
         _ => true,
     }
 }
@@ -327,6 +345,9 @@ pub(super) struct MockCallChecks {
     built_here: bool,
     /// Names the test binds once to the call or a part of it.
     parts: BTreeMap<String, Part>,
+    /// Names the test takes from the recorded call or from what the owner
+    /// returned: they hold whatever the line does.
+    taken: BTreeSet<String>,
 }
 
 /// A part of the recorded call.
@@ -366,6 +387,17 @@ impl MockCallChecks {
         if repeats(&body) || branches(&body) || copies_a_signature(&body, local) {
             return None;
         }
+        // `x[0].append(2)`: what the owner is given is not what `x` was bound to.
+        let grows = owner.parameters.iter().any(|parameter| {
+            let calls = owner_call_arguments(test, owner, &parameter.name, false);
+            calls.iter().any(|(_, argument)| {
+                matches!(argument.and_then(parse_expression), Some(Expr::Name(given))
+                    if changes(&body, given.id.as_str(), false))
+            })
+        });
+        if grows {
+            return None;
+        }
         let uses = Uses::of(&body, local, method);
         let built_here = uses.bindings == 1 && !parameters.iter().any(|name| name == local);
         // One bare use hands the mock to the owner.
@@ -378,6 +410,7 @@ impl MockCallChecks {
             method: method.clone(),
             built_here,
             parts: BTreeMap::new(),
+            taken: names_taken(&body, local),
         };
         found.read_bindings(&body);
         Some(found)
@@ -406,7 +439,7 @@ impl MockCallChecks {
                 _ => {}
             }
         });
-        bound.retain(|(name, _)| stores.get(name) == Some(&1));
+        bound.retain(|(name, _)| stores.get(name) == Some(&1) && !changes(body, name, false));
         self.parts = bound.into_iter().collect();
     }
 
@@ -449,6 +482,14 @@ impl MockCallChecks {
         let Expr::Attribute(check) = call.func.as_ref() else {
             return false;
         };
+        let expected = call.args.iter();
+        let given = call.keywords.iter().map(|keyword| &keyword.value);
+        // `self.assertEqual(..)` reads the call on one side by design.
+        if !check.attr.as_str().ends_with("Equal")
+            && expected.chain(given).any(|value| self.is_taken(value))
+        {
+            return false;
+        }
         let last_call = self.changed.seen_by(&Part::Call);
         match check.attr.as_str() {
             "assertEqual" | "assertDictEqual" | "assertTupleEqual" | "assertListEqual" => {
@@ -481,7 +522,19 @@ impl MockCallChecks {
         self.compared_to(left, right) || self.compared_to(right, left)
     }
 
+    /// Whether `expr` reads what the test took from the run itself.
+    fn is_taken(&self, expr: &Expr) -> bool {
+        let mut taken = false;
+        walk_expr(expr, &mut |inner| {
+            taken |= matches!(inner, Expr::Name(name) if self.taken.contains(name.id.as_str()));
+        });
+        taken
+    }
+
     fn compared_to(&self, read: &Expr, expected: &Expr) -> bool {
+        if self.is_taken(expected) {
+            return false;
+        }
         if let Expr::Attribute(list) = read
             && self.changed.seen_by(&Part::Call)
         {
@@ -635,9 +688,7 @@ fn is_pinned(expr: &Expr) -> bool {
                     })
             }
             Expr::Name(name) => name.id.as_str() != "ANY",
-            Expr::Attribute(read) => {
-                read.attr.as_str() != "ANY" && !read.attr.as_str().starts_with("call_args")
-            }
+            Expr::Attribute(read) => read.attr.as_str() != "ANY" && !is_record(read.attr.as_str()),
             _ => true,
         };
     });
@@ -658,20 +709,128 @@ pub(super) fn branches(body: &[Stmt]) -> bool {
 /// A mock with the signature of a real object takes `5` and `timeout=5` for
 /// the same call.
 fn copies_a_signature(body: &[Stmt], local: &str) -> bool {
-    bound_once(body, &stores(body))
-        .iter()
-        .filter(|(name, _)| name == local)
-        .any(|(_, made)| match made {
-            Expr::Call(call) => {
-                expr_full_name(&call.func).is_some_and(|name| name.ends_with("create_autospec"))
-                    || call.keywords.iter().any(|keyword| {
-                        keyword.arg.as_ref().is_some_and(|name| {
-                            matches!(name.as_str(), "spec" | "spec_set" | "autospec")
-                        })
+    let copies = |made: &Expr| match made {
+        Expr::Call(call) => {
+            expr_full_name(&call.func).is_some_and(|name| name.ends_with("create_autospec"))
+                || call.keywords.iter().any(|keyword| {
+                    keyword.arg.as_ref().is_none_or(|name| {
+                        matches!(name.as_str(), "spec" | "spec_set" | "autospec")
                     })
+                })
+        }
+        _ => false,
+    };
+    let mut found = false;
+    visit_bindings(body, &mut |target, value| {
+        found |= names_stored(target).iter().any(|name| name == local) && copies(value);
+    });
+    found
+}
+
+/// Each target `body` binds in a statement, with the value it comes from.
+fn visit_bindings(body: &[Stmt], visit: &mut impl FnMut(&Expr, &Expr)) {
+    visit_statements(body, &mut |statement| match statement {
+        Stmt::Assign(assign) => {
+            for target in &assign.targets {
+                visit(target, &assign.value);
+            }
+        }
+        Stmt::AnnAssign(assign) => {
+            if let Some(value) = &assign.value {
+                visit(&assign.target, value);
+            }
+        }
+        Stmt::AugAssign(assign) => visit(&assign.target, &assign.value),
+        Stmt::With(ast::StmtWith { items, .. })
+        | Stmt::AsyncWith(ast::StmtAsyncWith { items, .. }) => {
+            for item in items {
+                if let Some(target) = &item.optional_vars {
+                    visit(target, &item.context_expr);
+                }
+            }
+        }
+        _ => {}
+    });
+}
+
+/// The plain names in a target.
+fn names_stored(target: &Expr) -> Vec<String> {
+    let mut names = Vec::new();
+    walk_expr(target, &mut |inner| {
+        if let Expr::Name(name) = inner
+            && !matches!(name.ctx, ExprContext::Load)
+        {
+            names.push(name.id.to_string());
+        }
+    });
+    names
+}
+
+/// The names `body` takes, directly or through another name, from the calls a
+/// mock recorded or from a call that is handed the mock `local`.
+fn names_taken(body: &[Stmt], local: &str) -> BTreeSet<String> {
+    let mut taken = BTreeSet::new();
+    visit_bindings(body, &mut |target, value| {
+        let mut reads = false;
+        walk_expr(value, &mut |inner| {
+            reads |= match inner {
+                Expr::Name(name) => taken.contains(name.id.as_str()),
+                Expr::Attribute(read) => is_record(read.attr.as_str()),
+                Expr::Call(call) => call
+                    .args
+                    .iter()
+                    .chain(call.keywords.iter().map(|keyword| &keyword.value))
+                    .any(|argument| is_name(argument, local)),
+                _ => false,
+            };
+        });
+        if reads {
+            taken.extend(names_stored(target));
+        }
+    });
+    taken
+}
+
+/// Whether the mock keeps its calls in the attribute `name`.
+fn is_record(name: &str) -> bool {
+    matches!(
+        name,
+        "call_args" | "call_args_list" | "mock_calls" | "method_calls"
+    )
+}
+
+/// Whether `body` may change the object that `name` holds: `name["n"] = 1`,
+/// `name.update(..)`, `del name["n"]`. With `recorded`, only the calls that the
+/// mock `name` keeps: `name.send.call_args.kwargs["n"] = 1`.
+fn changes(body: &[Stmt], name: &str, recorded: bool) -> bool {
+    let of_name = |object: &Expr| {
+        let mut record = false;
+        walk_expr(object, &mut |inner| {
+            record |= matches!(inner, Expr::Attribute(read) if is_record(read.attr.as_str()));
+        });
+        starts_at(object, name) && (record || !recorded)
+    };
+    let mut found = false;
+    visit_exprs_in_statements(body, &mut |expr| {
+        found |= match expr {
+            Expr::Subscript(write) => {
+                !matches!(write.ctx, ExprContext::Load) && of_name(&write.value)
+            }
+            Expr::Call(call) => {
+                matches!(call.func.as_ref(), Expr::Attribute(method)
+                    if changes_its_object(method.attr.as_str()) && of_name(&method.value))
             }
             _ => false,
-        })
+        };
+    });
+    found
+}
+
+fn changes_its_object(method: &str) -> bool {
+    matches!(
+        method,
+        "update" | "pop" | "popitem" | "clear" | "setdefault" | "append" | "extend" | "remove"
+    )
 }
 
 /// The builtins [`value_of`] works out that `source` binds at its top level.
@@ -680,9 +839,13 @@ fn replaced_builtins(source: &str) -> Vec<String> {
         let words = || line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
         let mut first = words();
         match first.next() {
+            Some("async") => first.nth(1) == Some(name),
             Some("def" | "class") => first.next() == Some(name),
             Some("from" | "import") => words().any(|word| word == name),
-            Some(word) => word == name && line[name.len()..].trim_start().starts_with('='),
+            // `len = ..`, `len: Any = ..`, `len, rest = ..`
+            Some(word) => {
+                word == name && line[name.len()..].trim_start().starts_with(['=', ':', ','])
+            }
             None => false,
         }
     };
@@ -796,6 +959,7 @@ impl Uses {
             }
             _ => {}
         });
+        uses.escapes |= changes(body, name, true);
         uses.bare = names - names.min(read);
         uses.escapes |= methods > method_read + uses.calls;
         uses
@@ -805,6 +969,7 @@ impl Uses {
 fn starts_at(expr: &Expr, name: &str) -> bool {
     match expr {
         Expr::Attribute(read) => starts_at(&read.value, name),
+        Expr::Subscript(read) => starts_at(&read.value, name),
         expr => is_name(expr, name),
     }
 }

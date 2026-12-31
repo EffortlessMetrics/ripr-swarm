@@ -253,7 +253,6 @@ fn an_argument_with_one_value_on_both_lines_earns_no_credit() -> Result<(), Stri
         ("n + 2", "n * 2", "2", "4"),
         ("max(n, 3)", "min(n, 5)", "4", "4"),
         ("n.lower()", "n.upper()", "'1'", "'1'"),
-        ("str(n)", "f'{n}'", "1", "'1'"),
         ("n / 2", "n // 2", "4", "2"),
     ] {
         for check in [
@@ -273,6 +272,8 @@ fn an_argument_with_one_value_on_both_lines_earns_no_credit() -> Result<(), Stri
         ("n + 2", "n * 2", "3", "6"),
         ("n.lower()", "n.upper()", "'a'", "'A'"),
         ("n.capitalize()", "n.title()", "'a b'", "'A B'"),
+        // Python compares these two without rounding.
+        ("n", "n + 1", "9007199254740993", "9007199254740994"),
     ] {
         for check in [
             format!("c.send.assert_called_once_with({value})"),
@@ -408,5 +409,147 @@ fn a_check_that_may_not_tell_the_calls_apart_earns_no_credit() -> Result<(), Str
             "{new}"
         );
     }
+    Ok(())
+}
+
+/// A rewrite that changes the argument for no input leaves nothing to notice:
+/// the check that main credits keeps its credit, and no other gains one.
+#[test]
+fn a_rewrite_that_never_changes_the_argument_takes_no_credit_away() -> Result<(), String> {
+    for (old, new, input, value) in [
+        ("n * 2", "2 * n", "4", "8"),
+        ("n + 1", "1 + n", "4", "5"),
+        ("str(n)", "f'{n}'", "1", "'1'"),
+        ("n > 4", "n >= 5", "4", "False"),
+    ] {
+        for (check, expected) in [
+            ("assert_called_once_with", "exposed"),
+            ("assert_called_with", "weakly_exposed"),
+        ] {
+            assert_eq!(
+                argument_class(old, new, input, &format!("c.send.{check}({value})"))?,
+                expected,
+                "{old} to {new}: {check}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Each of these passes on both versions.
+#[test]
+fn a_check_of_a_changed_or_borrowed_record_earns_no_credit() -> Result<(), String> {
+    let old = "client.send(1, timeout=10)";
+    let new = "client.send(1, timeout=5,)";
+    for lines in [
+        // The trailing comma adds no positional argument.
+        vec!["f(c, 1)", "assert c.send.call_args.args == (1,)"],
+        // The expected value comes from the call itself.
+        vec![
+            "f(c, 1)",
+            "expected = c.send.call_args.kwargs['timeout']",
+            "assert c.send.call_args.kwargs['timeout'] == expected",
+        ],
+        vec![
+            "f(c, 1)",
+            "made = c.send.call_args",
+            "expected = made.kwargs['timeout']",
+            "c.send.assert_called_with(1, timeout=expected)",
+        ],
+        // The test writes what it then reads.
+        vec![
+            "f(c, 1)",
+            "c.send.call_args.kwargs['timeout'] = 99",
+            "assert c.send.call_args.kwargs['timeout'] == 99",
+        ],
+        vec![
+            "f(c, 1)",
+            "given = c.send.call_args.kwargs",
+            "given.update(timeout=99)",
+            "assert given['timeout'] == 99",
+        ],
+    ] {
+        assert_eq!(
+            class_of(old, new, "", &lines)?,
+            "weakly_exposed",
+            "{lines:?}"
+        );
+    }
+    // An expected value of the test's own keeps its credit.
+    assert_eq!(
+        class_of(
+            old,
+            new,
+            "",
+            &[
+                "f(c, 1)",
+                "expected = 5",
+                "assert c.send.call_args.kwargs['timeout'] == expected",
+            ]
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+/// A mock with a signature is found however the test binds it.
+#[test]
+fn a_mock_with_a_signature_bound_by_a_block_earns_no_credit() -> Result<(), String> {
+    for lines in [
+        vec![
+            "with mock.patch('pkg.lib.api', autospec=True) as k:\n        f(k, 1)",
+            "k.send.assert_called_with(n=5)",
+        ],
+        vec![
+            "k: Mock = mock.create_autospec(Client, instance=True)",
+            "f(k, 1)",
+            "k.send.assert_called_with(n=5)",
+        ],
+    ] {
+        assert_eq!(
+            class_of("client.send(5)", "client.send(n=5)", "", &lines)?,
+            "weakly_exposed",
+            "{lines:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The call is made before the function binds the name again, a list in a
+/// tuple can grow, and a very large value is not worked out.
+#[test]
+fn a_value_that_is_not_the_one_the_call_saw_is_not_used() -> Result<(), String> {
+    assert_eq!(
+        class_of(
+            "client.send(n)",
+            "client.send(n * 2)",
+            "    n = 0\n    return n\n",
+            &["f(c, 3)", "c.send.assert_called_once_with(6)"]
+        )?,
+        "exposed"
+    );
+    let grown = "([1, 2],)";
+    assert_eq!(
+        class_of(
+            "client.send(n)",
+            &format!("client.send({grown})"),
+            "",
+            &[
+                "x = ([1],)",
+                "x[0].append(2)",
+                "f(c, x)",
+                &format!("c.send.assert_called_with({grown})"),
+            ]
+        )?,
+        "weakly_exposed"
+    );
+    let mut lines = vec!["t0 = (0,)".to_string()];
+    lines.extend((1..40).map(|step| format!("t{step} = (t{0}, t{0})", step - 1)));
+    lines.extend(["f(c, 1)", "c.send.assert_called_with(2)"].map(str::to_string));
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    assert_eq!(
+        class_of("client.send(n)", "client.send(n + 1)", "", &lines)?,
+        "exposed"
+    );
     Ok(())
 }

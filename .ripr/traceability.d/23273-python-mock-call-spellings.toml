@@ -10,6 +10,10 @@ tests = [
   "crates/ripr/tests/python_patched_mock_calls.rs::an_input_that_is_not_known_takes_no_credit_away",
   "crates/ripr/tests/python_patched_mock_calls.rs::one_value_under_two_names_earns_no_credit",
   "crates/ripr/tests/python_patched_mock_calls.rs::a_check_that_may_not_tell_the_calls_apart_earns_no_credit",
+  "crates/ripr/tests/python_patched_mock_calls.rs::a_rewrite_that_never_changes_the_argument_takes_no_credit_away",
+  "crates/ripr/tests/python_patched_mock_calls.rs::a_check_of_a_changed_or_borrowed_record_earns_no_credit",
+  "crates/ripr/tests/python_patched_mock_calls.rs::a_mock_with_a_signature_bound_by_a_block_earns_no_credit",
+  "crates/ripr/tests/python_patched_mock_calls.rs::a_value_that_is_not_the_one_the_call_saw_is_not_used",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/argument_values.rs",
