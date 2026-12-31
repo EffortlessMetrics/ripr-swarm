@@ -1,0 +1,20 @@
+# Readers that stalled or panicked on hostile or non-English source (#11738).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/field_read_tests.rs::text_outside_ascii_is_read_past",
+  "crates/ripr/src/analysis/language/typescript/callback_argument/tests.rs::only_a_closing_bracket_before_a_write_is_a_pattern",
+  "crates/ripr/src/analysis/language/typescript/callback_argument/tests.rs::a_long_run_of_blanks_is_skipped_once",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/callback_argument.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0154"
+tests = [
+  "crates/ripr/src/analysis/syntax/owner_pin/nested_exit_tests.rs::an_exit_under_many_blocks_is_read_once_per_level",
+  "crates/ripr/src/analysis/syntax/owner_pin/nested_exit_tests.rs::only_what_follows_the_exit_is_dropped",
+]
+code = ["crates/ripr/src/analysis/syntax/owner_pin.rs"]

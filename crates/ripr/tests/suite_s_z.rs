@@ -18,6 +18,8 @@ mod sarif_uri_identity;
 mod scanner_path_states;
 #[path = "scoped_drill_in.rs"]
 mod scoped_drill_in;
+#[path = "second_crate_reexport.rs"]
+mod second_crate_reexport;
 #[path = "self_type_respelling.rs"]
 mod self_type_respelling;
 #[path = "setter_field_read_21911.rs"]
@@ -80,6 +82,8 @@ mod test_file_type_call_identity;
 mod tested_private_helper_reach_21668;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
+#[path = "tokio_select_versions_20595.rs"]
+mod tokio_select_versions_20595;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
 #[path = "troubleshooting_guide.rs"]

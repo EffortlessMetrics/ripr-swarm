@@ -308,7 +308,18 @@ wrong credits.
    definitions name the crate admits no path-qualified call, and a test
    written by a macro, a property block and a doc example (which has no
    manifest check of its own) stay refused. So does a path-qualified call
-   in a check helper: only a test's own body is read this way. Its oracle kind is exact-value,
+   in a check helper: only a test's own body is read this way.
+   `tokio::join!(..)` and `tokio::try_join!(..)` in a test's own body do not
+   refuse the assertions after them (#20595): both poll their operands and
+   yield the outputs. The file has to keep the `tokio` path as it does for
+   `tokio::spawn`. An operand that spells `return`, `break`, `continue` or
+   `yield`, or a `?` in an `async` block or a closure, refuses. Which output a compared name holds is not
+   followed, so an assertion on the outputs is no pin.
+   `tokio_test::assert_ready!(..)`, or the name imported from there, does not
+   refuse the assertions after it either. One around it is read when the whole
+   compared operand is `assert_ready!(task.poll())`, the other is a constant,
+   and `task` is bound once, to `tokio_test::task::spawn(f(..))`. Any other
+   operand that holds the macro refuses. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
@@ -1247,8 +1258,8 @@ wrong credits.
      import of the name (`use util::version;`) binds, with no binding of the
      name in the test's body. The function is free, has a body, is not
      `async`, and carries only attributes the compiler resolves to nothing
-     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
-     test. Its declared return type is one
+     (`track_caller`, `inline`, `allow`, ..) or a `cfg` that its tests always
+     satisfy, as below; the test is no documentation test. Its declared return type is one
      plain name, not one of its type parameters, that leads from the
      function's own module to the workspace's one declaration of a type of
      that name, which no `cfg` may drop. A module reaches the declaration by
@@ -1267,9 +1278,24 @@ wrong credits.
      2015 a bare path outside the crate root are not followed. The called
      name is followed to its function in the same way, from the test's module
      or its own top-level import; in the test's own crate `#[cfg(test)]` drops
-     nothing. An attribute that may be a macro on an import or a module, and
-     an inner attribute in the function's body, refuse. A name no declaration or import is seen to bind types
-     nothing: `String` of the prelude and `Duration` of `use std::time::*`
+     nothing. So a helper in a file that only tests compile
+     (`#[cfg(test)] mod test_util;`) types its receiver in the tests of
+     another file of that crate that import it by name at a module's top
+     level, or by a glob that is that module's only one. Each `cfg` on the function, its file, the files
+     above it and the `mod` items that mount them must hold in a test build
+     whatever the features and the target are (Miri aside): `cfg(test)` and
+     `cfg(any(test, feature = "x"))` do, `cfg(all(test, feature = "x"))`
+     does not. An integration test, a binary or another package links the
+     library without those files, so there they stay refused. For such a
+     helper, and for any in a test module that imports the name or holds a
+     glob, a macro ripr cannot read may write a second item of the name: a
+     derive other than the standard ones or an attribute that may be a macro
+     in the test's body refuses, and beside a glob so do those two on an item
+     other than a function and a macro call that no indexed `macro_rules!`
+     defines. An attribute
+     that may be a macro on an import or a module, and an inner attribute in
+     the function's body, refuse. A name no declaration or import is seen to
+     bind types nothing: `String` of the prelude and `Duration` of `use std::time::*`
      are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a
      helper called by path (`util::version(..)`) keep the earlier reading.
@@ -1732,7 +1758,11 @@ general combinator, callback or mutation adequacy.
    library file that names the callee or globs, unless its path is rooted
    at `crate`, `self` or `super` and passes only through modules the
    library declares that no `use` or `extern crate` in it also binds,
-   checked for every path inside a brace group
+   checked for every path inside a brace group. A path that starts at a
+   module its own scope declares without a `cfg` (`mod file; pub use
+   file::free;`) reads as `self::file::free`, since that module comes
+   before an outside crate of the name; in edition 2015 only at the top
+   level of the crate root (#22613). Alias paths
    (`use fastscore as fs; pub use self::fs::score;` and
    `pub use self::{fs::score};` are refused, even beside an unrelated
    `mod fs`); a library `const` or `static` of that name; an `include!` in
@@ -2593,6 +2623,35 @@ type, because a one-exit tail need not spell a constructor
 3. Every gate of the wrapped comparison applies unchanged, including a pinned
    value neither version returns and a computed expectation.
 
+#### A constructor tail below early-return guards (#20528)
+
+The same-value fold of #8659 peels one shared constructor off both versions
+(`Some(n * 2)` to `Some(n * 3)`) and compares the payloads at the pinned
+input. It reads the same tail below early-return guards:
+
+```rust
+pub fn bump(n: i32) -> Option<i32> {
+    if n > 100 { return None; }
+    Some(n * 2)          // changed to Some(n * 3)
+}
+```
+
+`assert_eq!(bump(0), Some(0))` and `assert_eq!(bump(0).unwrap(), 0)` pass on
+both versions, so neither earns `exposed`; `bump(2)` separates the versions
+and keeps it.
+
+1. Every statement above the tail must be `if <condition> { return <value>; }`
+   with no `else`, and the guards must be the same text in both versions. At
+   any call either a guard returns, and both versions return that one value,
+   or none does and both reach the tail. Equal payloads at a call therefore
+   mean equal owner values there, whatever the guards decide.
+2. The reading only withholds credit. Different payloads say nothing, because
+   a guard may return first; a pin on the guard's own value keeps the reading
+   it had.
+3. A `mut` in the parameter list, or a condition holding a block, macro,
+   closure, assignment, `let` or `.await`, refuses: the condition could
+   change what the tail reads. The owner then keeps its earlier reading.
+
 ### Claims payload pins (#9619)
 
 claims' `assert_ok!(call)` and `assert_some!(call)` evaluate `call` once, panic
@@ -3438,6 +3497,26 @@ idx + 1 });` got no pin and read as a gap although
    that selects only the agreement input, or an unreadable computation
    supplies no such witness and keeps the existing reading. The fixture
    is `fixtures/err_selected_payload_coincident`.
+   An added early `return Err(Type::Variant ..);` that no pin holds keeps the
+   credit an assertion on that variant gives only while no other exit may
+   build the same variant (#20273). That question reads through names the
+   gate compares by spelling (#20552). An associated constant or function of
+   `Type` may build each variant its value or body names, directly, through
+   further associated items or through a function called by its bare name; a
+   name whose declaration is not found, or that names no variant, may build
+   any, and an exit through a constant of the owner's file reads as the path
+   it holds (`fixtures/early_err_aliased_exit_same`,
+   `fixtures/early_err_aliased_exit_other`). Such an exit does not count when
+   an exact assertion on the variant passes literals that the `if` around the
+   exit turns away, or for which an earlier `if` has returned, read over
+   `len`, `is_empty`, `trim`, `starts_with`, `ends_with`, `contains`,
+   comparisons and `!`, `&&`, `||`. The compared result, the expected value
+   and the arguments are followed through the test's own bindings, a `const`
+   of its file and a `for` over an array of literals; the variant counts only
+   as a whole path segment of the compared value, not in a message. An owner whose last statement
+   is one `panic!`, `todo!`, `unimplemented!` or `unreachable!` builds no
+   `Err` there. This reading decides only whether that earlier credit stays;
+   it admits no pin.
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must
@@ -5175,6 +5254,18 @@ file has the same limit. This is a recorded limit. The rows are in
   arguments are judged as before
   (`a_wrapped_macro_use_extern_crate_stays_in_its_crate`,
   `a_wrapped_extern_crate_leaves_other_members_credited`).
+- An opaque macro argument that spells a core-prelude assertion, or an unread
+  `include!`, refuses only a test that may be compiled inside that expansion
+  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659). A
+  test in another file is outside it when ordinary module declarations compile
+  the file from a library root whose unit tests `cargo test` runs, or from a
+  `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
+  (#22563). A target the manifest switches off or does not discover, and a test
+  in the macro call's own file, stay refused, and so does a test crate with
+  `#[macro_use] extern crate` of the exporting crate, where rustc reports no
+  ambiguity
+  (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
+  `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
@@ -5851,6 +5942,8 @@ assertions. This repair shares the existing callback without that larger migrati
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
 - One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
+- A constructor tail below early-return guards (#20528):
+  `crates/ripr/tests/guarded_tail_same_value_pin.rs`
   (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
   an input the change cannot affect, a value neither version returns, a
   computed expectation and `is_some`; a workspace `Result`, a custom `unwrap`
@@ -7419,7 +7512,17 @@ index (`[..1]`), `bytes`, `as_bytes`, `lines`, `split`, `find` and `rfind`. An
 index or a range past the end has no value, because it may panic on one version
 only. `get(&key)` looks up a key and is not read as a position.
 
-The tests are `crates/ripr/tests/part_read_21523.rs`.
+#### Branches that give one value at the boundary (#22524)
+
+`if n >= 5 { Some(n) } else { Some(5) }` returns `Some(5)` for 5 on either
+side of the changed comparison, so `assert_eq!(part(5), Some(5))` cannot notice
+the change and the finding reads `weakly_exposed`. The same holds for an array,
+whose `len` never depends on the branch, and for a local that the assertion
+reads twice (`let r = part(5); assert_eq!(r * r, 9)` with -3 and 3). When one
+read of the local hides the change and another shows it, as in
+`r.abs() + r`, the credit stays.
+
+The tests for both parts are `crates/ripr/tests/part_read_21523.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 

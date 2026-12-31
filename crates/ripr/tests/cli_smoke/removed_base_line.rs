@@ -122,6 +122,170 @@ fn rust_removed_statements_report_their_old_lines() -> Result<(), Box<dyn std::e
     })
 }
 
+/// #18014: a removed line in a renamed file is named with the old path on every
+/// surface that prints or carries its old line, in each language. The same
+/// change with no stated rename is the control: no old path anywhere.
+fn assert_old_file(
+    label: &str,
+    files: &[(&str, &str)],
+    (old, new): (&str, &str),
+    hunk: &str,
+    removed: [&str; 2],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let header = format!("diff --git a/{old} b/{new}\n");
+    let rename = format!("similarity index 70%\nrename from {old}\nrename to {new}\n");
+    let body = format!("--- a/{old}\n+++ b/{new}\n{hunk}");
+    for stated in [true, false] {
+        let diff = if stated {
+            format!("{header}{rename}{body}")
+        } else {
+            format!("{header}{body}")
+        };
+        let (report, human, full) = check(&Scenario {
+            label,
+            files,
+            diff: &diff,
+            removed,
+        })?;
+        let findings = report["findings"].as_array().ok_or("missing findings")?;
+        assert!(!findings.is_empty(), "{report}");
+        for finding in findings {
+            assert_eq!(finding["source_currentness"], "base_deleted", "{finding}");
+            assert!(finding["base_line"].is_u64(), "{finding}");
+            // Only the Rust adapter writes the path with a leading `./`.
+            let file = finding["probe"]["file"].as_str().ok_or("missing file")?;
+            assert_eq!(file.trim_start_matches("./"), new, "{finding}");
+            let expected = stated.then_some(old);
+            assert_eq!(finding["base_file"].as_str(), expected, "{finding}");
+        }
+        for line in [2, 3] {
+            let text = if stated {
+                format!("(old line {line} of `{old}`)")
+            } else {
+                format!("(old line {line})")
+            };
+            assert!(human.contains(&text), "missing `{text}` in:\n{human}");
+            assert!(full.contains(&text), "missing `{text}` in:\n{full}");
+        }
+        assert_eq!(human.contains(old), stated, "{human}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn rust_removed_statement_in_a_renamed_file_names_the_old_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"removed_base_file\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        ),
+        ("src/lib.rs", "pub mod settle;\n"),
+        (
+            "src/settle.rs",
+            "// shifted\n// twice\npub fn settle(total: i32, log: &mut Vec<i32>) -> i32 {\n    total + 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn settles() {\n        let mut log = Vec::new();\n        assert_eq!(super::settle(1, &mut log), 2);\n    }\n}\n",
+        ),
+    ];
+    let hunk = "@@ -0,0 +1,2 @@\n+// shifted\n+// twice\n@@ -2,2 +3,0 @@\n-    log.push(total);\n-    log.push(total * 2);\n";
+    assert_old_file(
+        "removed-base-file-rust",
+        &files,
+        ("src/ledger.rs", "src/settle.rs"),
+        hunk,
+        ["log.push(total);", "log.push(total * 2);"],
+    )?;
+
+    // The context packet carries the same two fields as check JSON.
+    let root = unique_external_workspace("removed-base-file-context")?;
+    let _cleanup = FixtureCleanup(&root);
+    std::fs::create_dir_all(root.join("src"))?;
+    for (path, text) in files {
+        std::fs::write(root.join(path), text)?;
+    }
+    std::fs::write(
+        root.join("change.diff"),
+        format!(
+            "diff --git a/src/ledger.rs b/src/settle.rs\nsimilarity index 70%\nrename from src/ledger.rs\nrename to src/settle.rs\n--- a/src/ledger.rs\n+++ b/src/settle.rs\n{hunk}"
+        ),
+    )?;
+    let scope = ["--root", ".", "--diff", "change.diff"];
+    let check = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &[&["check"], &scope[..], &["--json"]].concat(),
+    )?;
+    let report: Value = serde_json::from_slice(&check.stdout)?;
+    let id = report["findings"][0]["id"].as_str().ok_or("missing id")?;
+    let context = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &[&["context"], &scope[..], &["--at", id]].concat(),
+    )?;
+    assert!(context.status.success(), "{context:?}");
+    let packet: Value = serde_json::from_slice(&context.stdout)?;
+    assert_eq!(packet["base_file"], "src/ledger.rs", "{packet}");
+    assert_eq!(
+        packet["base_line"], report["findings"][0]["base_line"],
+        "{packet}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_removed_statement_in_a_renamed_file_names_the_old_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    assert_old_file(
+        "removed-base-file-python",
+        &[
+            ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+            ("src/shop/__init__.py", ""),
+            (
+                "src/shop/pricing.py",
+                "# shifted\n# twice\ndef discount(total, percent):\n    return total - total * percent / 100\n",
+            ),
+            (
+                "tests/test_pricing.py",
+                "from shop.pricing import discount\n\n\ndef test_discount_takes_ten_percent():\n    assert discount(200, 10) == 180\n",
+            ),
+        ],
+        ("src/shop/rates.py", "src/shop/pricing.py"),
+        "@@ -0,0 +1,2 @@\n+# shifted\n+# twice\n@@ -2,2 +3,0 @@\n-    if percent < 0:\n-        raise ValueError(\"percent must not be negative\")\n",
+        [
+            "if percent < 0:",
+            "raise ValueError(\"percent must not be negative\")",
+        ],
+    )
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_removed_statement_in_a_renamed_file_names_the_old_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    assert_old_file(
+        "removed-base-file-typescript",
+        &[
+            ("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n"),
+            (
+                "package.json",
+                "{\n  \"name\": \"removed-base-file\",\n  \"private\": true,\n  \"type\": \"module\"\n}\n",
+            ),
+            (
+                "src/total.ts",
+                "// shifted\n// twice\nexport function total(values: number[], log: number[]): number {\n  return values.length;\n}\n",
+            ),
+            (
+                "tests/total.test.ts",
+                "import assert from \"node:assert/strict\";\nimport { test } from \"node:test\";\nimport { total } from \"../src/total.ts\";\n\ntest(\"total\", () => {\n  assert.strictEqual(total([1, 2], []), 2);\n});\n",
+            ),
+        ],
+        ("src/sum.ts", "src/total.ts"),
+        "@@ -0,0 +1,2 @@\n+// shifted\n+// twice\n@@ -2,2 +3,0 @@\n-  log.push(values.length);\n-  log.push(values.length * 2);\n",
+        ["log.push(values.length);", "log.push(values.length * 2);"],
+    )
+}
+
 /// Two removed lines with the same text each name their own old line by hunk
 /// position (#18014); the unit control keeps the withholding where the
 /// position does not determine the pairing.

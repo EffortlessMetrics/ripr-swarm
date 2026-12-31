@@ -68,18 +68,34 @@ whichever member the test calls, a class whose member under a computed name, as
 `[Symbol.iterator]`, uses the function, and a subclass that overrides what an
 inherited method calls, or that a test body declares.
 
+A changed method or constructor starts from its class (#21371) and is followed
+in the same way: `Ky.create(..)`, `new Ky(..)`, `ky.fetch()` on a value made from
+the class, `this.create(..)` in the class itself. What a constructor or a field
+calls on `this` is used by `new Ky(..)`. A plain mention, as in `value instanceof
+Ky`, leads nowhere. The finding keeps `no_static_path` when a file on the way may
+put something else in the place of a followed method: a subclass or field with
+that name, an assignment, a string that names it in a call such as `spyOn`, or,
+in the test file and the file of the changed method, any object with a member of
+that name.
+
+A test file with an asserting test that calls the changed function in a top-level
+statement of its own, as immer's suites do with `enableMapSet()`, is named too
+(#21371), with the words "outside any test". A statement that passes a function,
+as `describe(..)` does, is no such call, and neither is one that passes the
+changed function as a value.
+
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter
 (`[s].map((it) => it.save())`), an object used whole (`{ ...base }`), what a
 module assigns to `module.exports` or `exports`, a method that React calls on a
-component class, a method that only a constructor, a field, a static block or
-`super.save()` in another method calls, a dynamic `import()`, a statement of a
+component class, a method that only a static block or `super.save()` in another
+method calls, a dynamic `import()`, a statement of a
 source module that declares nothing (`app.get("/", ..)`), a `require` inside a
 hook, a namespace, an object that a source module makes from the class (`export
 const s = new S()`), one from a helper file of the tests, a function of the test
 file that wraps `s.save(n)`, and a second way to the function beside one that
 the test mocks. The walk ignores conditions and argument values, so it says only
 that the code leads there. The rule relates no test, credits no oracle and
-offers no repair. A method, a function no tested declaration leads to, and a
+offers no repair. A function no tested declaration leads to, and a
 walk past 4,000 declarations, 1,500 modules or 200,000 declarations for all
 changed functions of a run keep `no_static_path`.

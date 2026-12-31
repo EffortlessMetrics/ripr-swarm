@@ -2,9 +2,9 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/rust_second_crate_reexport.rs::a_test_through_a_second_crates_reexport_is_credited",
-  "crates/ripr/tests/rust_second_crate_reexport.rs::a_second_crate_that_may_hand_on_another_function_gives_no_credit",
-  "crates/ripr/tests/rust_second_crate_reexport.rs::a_test_that_binds_the_second_crates_name_gives_no_credit",
+  "crates/ripr/tests/second_crate_reexport.rs::a_test_through_a_second_crates_reexport_is_credited",
+  "crates/ripr/tests/second_crate_reexport.rs::a_second_crate_that_may_hand_on_another_function_gives_no_credit",
+  "crates/ripr/tests/second_crate_reexport.rs::a_test_that_binds_the_second_crates_name_gives_no_credit",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin.rs",

@@ -41,6 +41,7 @@
 //! read its `fn` text, and an out-of-workspace trait in scope that also
 //! names the method is not detected.
 
+mod aliased_exit;
 mod beside_owner_type;
 mod block_tail;
 mod call_term_fold;
@@ -71,6 +72,7 @@ pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
 pub(super) use persisted_macro_scan::stored_macro_binding_sites;
 mod refusal_memo;
+mod relative_reexport;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
@@ -101,6 +103,7 @@ use super::reveal::{
 };
 use super::tolerance_macro::ToleranceReading;
 use super::{ChangedLineCounts, ChangedRustFiles};
+use crate::analysis::committed_source::{current_overlay, with_overlay};
 use crate::analysis::extract::{
     err_return_guard_twin, fact_body_defines_callee_fn, fact_body_let_shadow_line,
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
@@ -327,7 +330,7 @@ struct StdRootedCalls {
 /// `debug_` twin. `assert_ne!` and the `debug_` spellings run the same
 /// argument-evaluating, early-diverging expansion as `assert_eq!`/`assert!`,
 /// so a context that never runs one never runs the others.
-const ADMITTED_ASSERTION_MACROS: [&str; 6] = [
+pub(super) const ADMITTED_ASSERTION_MACROS: [&str; 6] = [
     "assert_eq",
     "assert_ne",
     "debug_assert_eq",
@@ -2136,13 +2139,7 @@ impl OwnerPinSyntax {
         related_tests: &[&TestSummary],
     ) -> super::infection::InputAssertionRebinding {
         // The invisible-change reading also reads nested literal `matches!` (#15414).
-        let names = [
-            "assert",
-            "debug_assert",
-            "assert_eq",
-            "assert_ne",
-            "matches",
-        ];
+        let names = super::activation::INPUT_ASSERTION_MACROS;
         let reaches = |resolve| {
             super::activation::names_rebound_sites(index, &names, resolve)
                 .reach_any(index, related_tests.iter().copied())
@@ -6133,10 +6130,18 @@ pub(super) fn rebound_scan_through_modules(
     index: &RustIndex,
     names: &[&str],
 ) -> super::activation::ReboundSites {
+    super::activation::rebound_scan(index, names, &module_resolver(index))
+}
+
+/// Reads each out-of-line module declaration the composition resolved in its
+/// own indexed file (#17911), for the rebound scans.
+pub(super) fn module_resolver(
+    index: &RustIndex,
+) -> impl Fn(&Path, usize, &str) -> bool + Sync + '_ {
     let resolved = resolved_module_edges(index);
-    super::activation::rebound_scan(index, names, &|path, line, declaration| {
+    move |path, line, declaration| {
         module_declaration_resolved(&resolved, index, path, line, declaration)
-    })
+    }
 }
 
 /// Every out-of-line `mod name;` the module composition resolved to an
@@ -6168,7 +6173,8 @@ fn resolved_module_edges(index: &RustIndex) -> BTreeSet<(PathBuf, usize, String)
 ///    the recursion limit). A macro whose arguments may hold the test itself
 ///    has no such exception, and neither reading clears it;
 /// 2. the test file is another file, compiled through an ordinary module path
-///    from a library root whose unit tests `cargo test` runs. That copy is
+///    from a library root whose unit tests `cargo test` runs, or from an
+///    integration-test root Cargo discovers (#22563). That copy is
 ///    compiled outside every expansion, so it keeps the standard macro and
 ///    stays a running discriminator, whatever else the site mounts.
 ///
@@ -6190,7 +6196,8 @@ pub(super) fn expansion_site_reaches(
 
 /// #16197: whether `file` is compiled through established module edges from a
 /// library root whose unit tests `cargo test` runs
-/// (`MemberCrates::library_root_runs_unit_tests`), and composition did not
+/// (`MemberCrates::library_root_runs_unit_tests`) or an integration-test root
+/// Cargo discovers and runs (#22563), and composition did not
 /// withhold it as compiled only into skipped targets.
 fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
     if index.cargo_test_skipped_files.contains(file) {
@@ -6205,12 +6212,23 @@ fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
         roots
             .iter()
             .any(|root| index.member_crates.library_root_runs_unit_tests(root))
-    });
+    }) || compiled_from_a_discovered_test_root(file, index);
     memos
         .ordinarily_tested
         .borrow_mut()
         .insert(file.to_path_buf(), tested);
     tested
+}
+
+/// Whether established module edges compile `file` from an integration-test
+/// root Cargo discovers and runs (#22563). That target is its own crate, so
+/// the file is compiled there outside every expansion.
+fn compiled_from_a_discovered_test_root(file: &Path, index: &RustIndex) -> bool {
+    index.execution_context(file).is_some_and(|context| {
+        context.roots.iter().any(|root| {
+            crate::analysis::facts::discovered_test_root_directory(index, root).is_some()
+        })
+    })
 }
 
 /// Every indexed `<package>/src` directory.
@@ -6309,11 +6327,20 @@ thread_local! {
 /// [`nested_parallelism_allowed`]. Every production scan that can be reached
 /// from classification goes through here, so that guard has one seam (the
 /// `#[cfg(test)]` oracle `workspace_macro_binding_site` keeps its own copy).
-fn map_scans<T: Sync, R: Send>(items: &[T], scan: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+pub(super) fn map_scans<T: Sync, R: Send>(
+    items: &[T],
+    scan: impl Fn(&T) -> R + Sync + Send,
+) -> Vec<R> {
     if scan_fans_out() {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(true)));
-        items.par_iter().map(scan).collect()
+        // A scan may ask whether a file or a dependency is audited, and that
+        // answer is kept for the run: it must come from the run's snapshot.
+        let overlay = current_overlay();
+        items
+            .par_iter()
+            .map(|item| with_overlay(overlay.clone(), || scan(item)))
+            .collect()
     } else {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(false)));
@@ -7079,9 +7106,15 @@ fn collect_exit_records(expression: &ast::Expr, records: &mut Vec<ast::RecordExp
 /// name another variant, and so does a converted exit
 /// (`x.map_err(|_| E::Other)?`) whose receiver is not a `&str` parameter
 /// throughout, or whose lines the diff changed.
+///
+/// #20552: those gates compare exits by spelling, so an exit through an
+/// associated constant or function of the enum is read through its
+/// declaration ([`aliased_exit::siblings_may_build`]), and a last statement
+/// that only panics builds no `Err`.
 pub(in crate::analysis) fn early_err_may_share_its_value(
     probe: &Probe,
     owner: &FunctionSummary,
+    tests: &[(&TestSummary, crate::domain::RelationReason)],
     index: &RustIndex,
     owner_file_changed_lines: Option<&[usize]>,
 ) -> bool {
@@ -7119,7 +7152,16 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
         },
     };
     // Which exits can build the value does not depend on the old text.
-    match return_path_gate_from(&owner.body, expression, None, changed_line) {
+    let spelled = index
+        .files()
+        .get(&owner.file)
+        .and_then(|facts| aliased_exit::with_constant_errors_spelled(&owner.body, &facts.source));
+    let body = spelled.as_deref().unwrap_or(&owner.body);
+    let gate = return_path_gate_from(body, expression, None, changed_line).or_else(|| {
+        let body = aliased_exit::with_panicking_tail_as_ok(body)?;
+        return_path_gate_from(&body, expression, None, changed_line)
+    });
+    match gate {
         None => true,
         Some(ReturnPathGate::ErrVariant {
             qualifier,
@@ -7129,22 +7171,23 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
             respelled,
             ..
         }) => {
-            has_exit_beside_the_plain_ones(&owner.body)
-                && (!converting_exit::exits_established(
-                    &converters,
-                    owner,
-                    owner_file_changed_lines,
-                    index,
-                ) || respelled && !one_type_has_the_name(&qualifier, index)
-                    || !siblings_are_other_variants(&qualifier, &variant, &siblings, index))
+            aliased_exit::siblings_may_build(owner, &qualifier, &variant, &siblings, tests, index)
+                || has_exit_beside_the_plain_ones(&owner.body)
+                    && (!converting_exit::exits_established(
+                        &converters,
+                        owner,
+                        owner_file_changed_lines,
+                        index,
+                    ) || respelled && !one_type_has_the_name(&qualifier, index)
+                        || !siblings_are_other_variants(&qualifier, &variant, &siblings, index))
         }
         Some(_) => false,
     }
 }
 
 /// Whether a body leaves by more than `return ..;` and its tail: by a `?`, or
-/// by a `return` that ends at a bracket or a comma. Only there are the
-/// names of an exit looked up; a constant in a plain body is #21336's.
+/// by a `return` that ends at a bracket or a comma. Only there does
+/// a name whose declaration is not read keep the doubt too.
 fn has_exit_beside_the_plain_ones(body: &str) -> bool {
     let masked = mask_comments_and_strings(body);
     masked.contains('?')
@@ -7345,6 +7388,15 @@ pub(in crate::analysis) fn returned_closure_pin_required(
     matches!(probe.family, ProbeFamily::ReturnValue)
         && returned_closure::owner_returned_closure_tail(owner)
             .is_some_and(|tail| tail.tail_is(&probe.expression))
+}
+
+/// What the diff shows of the owner's old text beyond its sole changed line.
+#[derive(Clone, Copy, Default)]
+pub(in crate::analysis) struct OldOwner<'a> {
+    /// The old text up to the changed line; later lines may be new.
+    pub(in crate::analysis) up_to_the_change: Option<&'a str>,
+    /// #19793: the whole old text, when the diff shows all of it.
+    pub(in crate::analysis) whole: Option<&'a str>,
 }
 
 impl OwnerReturnPin {
@@ -7858,7 +7910,7 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        Self::establish_for_diff(probe, owner, index, None, None, None)
+        Self::establish_for_diff(probe, owner, index, None, None, OldOwner::default())
     }
 
     /// #19602: a tuple-rule-6 token withhold pin when the full return pin
@@ -7950,8 +8002,9 @@ impl OwnerReturnPin {
         index: &RustIndex,
         paired_old_function: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
-        owner_old_body: Option<&str>,
+        old_owner: OldOwner<'_>,
     ) -> Option<Self> {
+        let owner_old_body = old_owner.up_to_the_change;
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
         if owner_trusted_macro_may_be_rebound(owner, index) {
@@ -8228,8 +8281,13 @@ impl OwnerReturnPin {
             && probe.before.as_deref().is_some_and(|before| {
                 value_collapse::changed_part_may_collapse(&probe.expression, before)
             }) {
-            let change =
-                value_collapse::both_versions_change(probe, owner, index, owner_file_changed_lines);
+            let change = value_collapse::both_versions_change(
+                probe,
+                owner,
+                index,
+                owner_file_changed_lines,
+                old_owner.whole,
+            );
             if !change
                 .as_ref()
                 .is_some_and(|change| change.folds_both_versions())
@@ -8356,6 +8414,7 @@ impl OwnerReturnPin {
                     &probe.expression,
                     owner_file_keeps_integer_names(owner, index),
                 )
+                .map(|change| change.against_old_owner(old_owner.whole))
             }),
             tuple_projection,
             tuple_change,
@@ -13760,7 +13819,11 @@ fn module_declaration_is(
 /// `cfg_attr` or `path`. `#![cfg_attr(docsrs, feature(doc_cfg))]` and other
 /// lint or doc toggles cannot, so they keep the pin (#7104 review).
 fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
-    node.attrs().any(|attr| match attr.meta() {
+    node.attrs().any(|attr| attribute_may_drop(&attr))
+}
+
+fn attribute_may_drop(attr: &ast::Attr) -> bool {
+    match attr.meta() {
         Some(ast::Meta::CfgMeta(_)) => true,
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
@@ -13772,7 +13835,7 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
             .and_then(|path| path.segment())
             .and_then(|segment| segment.name_ref())
             .is_some_and(|name| name.text() == "r#cfg" || name.text() == "r#cfg_attr"),
-    })
+    }
 }
 
 /// The attributes after a `cfg_attr(predicate, ..)`'s first top-level
@@ -16924,7 +16987,8 @@ fn library_import_statements(source: &str) -> Vec<String> {
 /// - a library file uses `include!`, or declares a `const` or `static` named
 ///   `name`;
 /// - a `pub use` in a library file names `name` or globs, and its path is
-///   rooted outside `crate`, `self` and `super` (`pub use fastscore::score;`)
+///   rooted outside `crate`, `self`, `super` and the modules its own scope
+///   declares (`pub use fastscore::score;`, [`relative_reexport`])
 ///   or passes through a segment that is not a `mod` the library declares
 ///   (`use fastscore as fs; pub use self::fs::score;`).
 pub(super) fn library_may_export_other(index: &RustIndex, owner_root: &Path, name: &str) -> bool {
@@ -16994,11 +17058,11 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
         // Public re-exports are read from every file of the owner's crate
         // root, as before, not only those under its source directory.
         if root.as_deref() == Some(owner_root) {
-            public_uses.extend(
-                public_use_statements(&facts.source)
-                    .into_iter()
-                    .map(String::from),
-            );
+            public_uses.extend(relative_reexport::library_public_uses(
+                &facts.source,
+                path == owner_root,
+                || index.member_crates.use_paths_start_at_the_root(path),
+            ));
         }
     }
     // A module name some `use` or `extern crate` also binds may name that
@@ -17216,10 +17280,10 @@ fn library_declares_value_named(summary: &LibraryExportSummary, name: &str) -> b
         .any(|masked| declares_value_named(masked, name))
 }
 
-/// The `use ..;` text of every `pub use` declaration in `source` (plain
+/// The byte range of the `use ..` text of every `pub use` declaration in `source` (plain
 /// `pub` only: a `pub(crate)` or `pub(in ..)` import is not visible to
 /// another crate).
-fn public_use_statements(source: &str) -> Vec<&str> {
+fn public_use_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
     let masked = mask_comments_and_strings(source);
     let bytes = masked.as_bytes();
     let word = |at: usize, text: &str| {
@@ -17244,7 +17308,7 @@ fn public_use_statements(source: &str) -> Vec<&str> {
         let Some(end) = masked[use_at..].find(';') else {
             break;
         };
-        statements.push(&source[use_at..use_at + end]);
+        statements.push(use_at..use_at + end);
         at = use_at + end;
     }
     statements

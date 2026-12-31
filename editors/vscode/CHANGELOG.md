@@ -61,8 +61,7 @@ shows through its diagnostics and commands, are in the
   of a generic "not available" message ([#2152](https://github.com/EffortlessMetrics/ripr-swarm/issues/2152)).
 - `ripr: Show Status` prints the status summary, the live run state and the
   next step first. On a first run with no saved gap report, one plain line
-  says the report is optional and the editor repair cockpit fields move to a
-  labelled details section at the end; a saved queue, a fail-closed queue or a
+  says the report is optional; a saved queue, a fail-closed queue or a
   setup problem still leads. `ripr: Show Main Analysis Limit` opens with a
   plain sentence and what to do, and keeps the raw server fields under
   Details ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
@@ -91,6 +90,10 @@ shows through its diagnostics and commands, are in the
   running, and when nothing is running it names opening or saving a Rust or
   enabled preview-language file, or `ripr: Refresh Full Analysis`
   ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
+
+- `ripr: Show Status` states the saved gap report in words, and leaves the
+  repair block out when there is no report
+  ([#21100](https://github.com/EffortlessMetrics/ripr-swarm/issues/21100)).
 
 - The status bar no longer stays on `ripr: unsaved changes` after an edit is
   undone or reverted. It reads `ripr: nothing to check` when the branch changes
@@ -172,6 +175,14 @@ shows through its diagnostics and commands, are in the
   generic LSP clients get one `window/showMessage` warning per language
   ([#8585](https://github.com/EffortlessMetrics/ripr-swarm/issues/8585)).
 
+- Copy Gap Verify Command and the first-PR summary accept a verify command the
+  server wrote as `(cd -P -- <workspace> && <test runner> ...)`. The check
+  refused the wrapper's own `&&`, so no such command was ever accepted.
+- Copying a gap's verify or receipt command works when the command saves its
+  output with one `>` redirect under the selected workspace's `target/ripr/`.
+  Before, the extension refused every redirect the server wrote. A second
+  redirect, `>>`, `..`, another root or a file outside `target/ripr/` is still
+  refused ([#4001](https://github.com/EffortlessMetrics/ripr-swarm/issues/4001)).
 - Give the `Extension Smoke` suite setup its own generous mocha budget and
   report a suite whose before-all hook died as a named setup death instead of
   an ordinary test failure. Activation awaits full server start (a 10s
