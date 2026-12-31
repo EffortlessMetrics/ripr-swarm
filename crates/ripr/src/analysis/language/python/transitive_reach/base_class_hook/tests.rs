@@ -1,6 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::tests::classify_owner;
-use super::*;
 use crate::domain::{ExposureClass, Finding, StaticLimitKind};
 
 fn finding(source: &str, tests: &str) -> Result<Finding, String> {
