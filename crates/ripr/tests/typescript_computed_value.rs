@@ -1887,6 +1887,60 @@ test("case", () => {
 });
 "#,
     },
+    Row {
+        name: "expect extended under another name",
+        source: TRIMMED,
+        old: "text.length <= 3",
+        new: "text.length < 3",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+const e = expect;
+e.extend({});
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "extend taken from expect",
+        source: TRIMMED,
+        old: "text.length <= 3",
+        new: "text.length < 3",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+const { extend } = expect;
+extend({});
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "process ends first",
+        source: TRIMMED,
+        old: "text.length <= 3",
+        new: "text.length < 3",
+        test: r#"import { expect, test } from "vitest";
+import { f } from "./m";
+process.exit(0);
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "runner name bound by the file",
+        source: TRIMMED,
+        old: "text.length <= 3",
+        new: "text.length < 3",
+        test: r#"import { expect, it } from "vitest";
+import { f } from "./m";
+const test = it.extend({});
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
 ];
 
 #[test]

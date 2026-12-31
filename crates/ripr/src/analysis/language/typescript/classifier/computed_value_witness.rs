@@ -12,6 +12,7 @@ use super::unseen_change::{
     CONTENT_MATCHERS, analyzed_source, owner_versions, source_only_reads_global,
 };
 use super::*;
+use crate::analysis::language::typescript::returned_array_effect;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, Pin, PinnedFile, Witness, change_is_witnessed,
 };
@@ -80,6 +81,13 @@ pub(super) fn ts_computed_value_witness(
             || sources
                 .iter()
                 .any(|(_, source)| !source_only_reads_global(source, global))
+    }) {
+        return None;
+    }
+    // `expect.extend`, a hook with a context or `process.exit` may keep the
+    // assertion from failing.
+    if !sources.iter().any(|(file, source)| {
+        *file == path && returned_array_effect::test_file_keeps_its_runner(file, source)
     }) {
         return None;
     }

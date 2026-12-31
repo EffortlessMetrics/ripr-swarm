@@ -131,12 +131,12 @@
   "class": "weakly_exposed"
  },
  {
-  "name": "a value the test wants on neither version",
+  "name": "a value only the old version gives, read by running both (#21049)",
   "source": "export const f = (s: string): boolean => @@;\n",
   "old": "s === \"a\" || s === \"b\"",
   "new": "s === \"a\" || s === \"b\" || s === \"c\"",
   "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(false);\n});\n",
-  "class": "weakly_exposed"
+  "class": "exposed"
  },
  {
   "name": "a name with a fallback",

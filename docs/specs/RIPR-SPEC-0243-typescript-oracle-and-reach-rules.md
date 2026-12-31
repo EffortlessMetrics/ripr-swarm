@@ -5207,6 +5207,9 @@ passes on exactly one of the two versions:
   that are not written down grant nothing. Neither does a table
   (`it.each(rows)`) that shows no row, a hook that takes the test's context, or
   a test that hands its context on or takes `skip` from it;
+- the test file leaves its runner alone, checked by the same guard as "Push into
+  the returned array": it does not extend or rename `expect`, bind a runner name
+  itself, or end the process;
 - neither the owner's module nor the test file may replace a built-in method:
   neither writes `prototype` or `__proto__`, and neither loads a project file
   only for its effect (`import "./patch"`). Style sheets and packages do not
