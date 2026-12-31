@@ -6191,6 +6191,7 @@ fn analyzed_head_is_the_head_at_the_start_of_the_analysis_run() -> Result<(), St
     Ok(())
 }
 
+/// #7179 review: the card join must match against the complete raw seam
 /// inventory, never the diagnostic projection. The projection here hides the
 /// non-surfaced inner twin while the surfaced outer stays; with the raw
 /// candidates the outer never acquires the inner finding's witness, the inner

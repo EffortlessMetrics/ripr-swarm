@@ -103,7 +103,7 @@ Each refresh records the commit `HEAD` named when its analysis run started
 differs from it, or when it could not be recorded: the snapshot's evidence is
 never joined to a commit the run did not start from. A HEAD move during the
 run therefore omits that snapshot's cards, and a client without file watching
-gets them back with the next refresh. The omission carries no reason on the
+gets them back with the next full refresh. The omission carries no reason on the
 wire; no card-absence disclosure surface exists.
 
 When a bound finding and its seam both report no static test path, the
@@ -154,6 +154,11 @@ producer.
   the seam can therefore produce an editor witness the CLI card would not.
   The matcher is one authority; aligning the input sets (or recording the
   scope on the wire card) is residual work owned by the witness producer.
+- **Working-tree changes at an unchanged head.** The card compares commits
+  only. A snapshot taken from uncommitted edits that are then stashed or
+  restored keeps its card until a refresh lands, because HEAD did not move.
+  Watched-source drift triggers that refresh only where the client watches
+  files.
 - **Request-path assembly cost.** Card assembly resolves the repository head
   and the attempt inventory synchronously. The code-action path already
   clones the snapshot `Arc` and releases the state lock before building
