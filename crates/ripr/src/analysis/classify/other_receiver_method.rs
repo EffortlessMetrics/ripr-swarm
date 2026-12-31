@@ -119,7 +119,7 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
             }
             return false;
         };
-        if method_may_run_owner(other, name, reaches_owner) {
+        if method_may_run_owner(index, other, name, reaches_owner) {
             return false;
         }
         calls += 1;
@@ -151,7 +151,7 @@ pub(in crate::analysis) fn owner_result_may_reach_assertion(
     let lets = std::cell::OnceCell::new();
     let runs_another_method = |receiver: &str| {
         other_type_method(index, test, owner, &owner_type, receiver)
-            .is_some_and(|other| !method_may_run_owner(other, name, reaches_owner))
+            .is_some_and(|other| !method_may_run_owner(index, other, name, reaches_owner))
             || primitive_receiver(lets.get_or_init(|| SoleLets::of_test(test)), receiver)
                 .is_some_and(|primitive| primitive_defines_method(primitive, name))
     };
@@ -251,7 +251,7 @@ fn assertion_calls_bind_other_type(
             impl_self_type(candidate).is_some_and(|candidate_type| {
                 candidate_type != owner_type
                     && sole_method_of_type(index, candidate, &candidate_type)
-                    && !method_may_run_owner(candidate, name, reaches_owner)
+                    && !method_may_run_owner(index, candidate, name, reaches_owner)
                     && super::owner_pin::workspace_type_name_count(&candidate_type, index) == 1
                     && super::related_tests::assertion_inherent_owner_calls_resolve(
                         test, assertion, candidate, index,
@@ -707,10 +707,18 @@ fn sole_method_of_type(index: &RustIndex, candidate: &FunctionSummary, type_name
         == 1
 }
 
+/// Types of the standard library with a function of a common name.
+const STD_TYPES: &[&str] = &[
+    "Arc", "BTreeMap", "BTreeSet", "Box", "Cell", "Duration", "HashMap", "HashSet", "Instant",
+    "Mutex", "PathBuf", "Rc", "RefCell", "RwLock", "String", "Vec", "VecDeque",
+];
+
 /// Whether the body of `method` calls the owner's name again or any function
 /// with a name path to the owner, or holds a macro whose expansion is not
-/// read. Its own signature is not a call.
+/// read. Its own signature is not a call, and neither is `Vec::new()` a call
+/// of a workspace type's `new` (#23244).
 fn method_may_run_owner(
+    index: &RustIndex,
     method: &FunctionSummary,
     owner_name: &str,
     reaches_owner: &dyn Fn(&str) -> bool,
@@ -720,8 +728,17 @@ fn method_may_run_owner(
         return true;
     };
     let block = &masked[open..];
+    let is_of_std = |type_name: &str| {
+        STD_TYPES.contains(&type_name)
+            && super::owner_pin::workspace_type_name_count(type_name, index) == 0
+            && index
+                .files()
+                .get(&method.file)
+                .is_some_and(|facts| !facts.source.contains(&format!("as {type_name}")))
+    };
     block.contains('!')
-        || super::reveal::called_names(block)
+        || super::reveal::called_paths(block)
             .iter()
-            .any(|called| called == owner_name || reaches_owner(called))
+            .filter(|(called_on, _)| !called_on.as_deref().is_some_and(is_of_std))
+            .any(|(_, called)| called == owner_name || reaches_owner(called))
 }

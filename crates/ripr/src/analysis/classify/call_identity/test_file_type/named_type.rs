@@ -55,14 +55,19 @@ pub(in crate::analysis::classify) fn type_declared_beside(
         .find_map(ast::Adt::cast)
 }
 
-/// Whether `type_name`, written in the body of `test`, is the type declared
-/// beside `method`'s `impl` ([`type_declared_beside`]).
+/// Whether `spelling`, a type's name or a path to it (`State`, `lamp::State`)
+/// written in the body of `test`, is the type declared beside `method`'s
+/// `impl` ([`type_declared_beside`]).
 pub(in crate::analysis::classify) fn test_names_type_beside(
     index: &RustIndex,
     test: &TestSummary,
     method: &FunctionSummary,
-    type_name: &str,
+    spelling: &str,
 ) -> bool {
+    let (written_module, type_name) = match spelling.rsplit_once("::") {
+        Some((module, name)) => (Some(module), name),
+        None => (None, spelling),
+    };
     if test.generated.is_some()
         || index.doctest_source(test).is_some()
         || !file_is_read(index, &test.file)
@@ -87,7 +92,7 @@ pub(in crate::analysis::classify) fn test_names_type_beside(
         return false;
     }
     let chain = scope_chain(function.syntax().ancestors().skip(1));
-    if test.file == method.file {
+    if test.file == method.file && written_module.is_none() {
         let Some(root) = function.syntax().ancestors().last() else {
             return false;
         };
@@ -102,7 +107,11 @@ pub(in crate::analysis::classify) fn test_names_type_beside(
                 if found.scope == declared.syntax().parent().map(|scope| scope.text_range())
         );
     }
-    let Some(path) = imported_path(&chain, type_name, 0) else {
+    let path = match written_module {
+        Some(module) => full_path(&chain, module, type_name),
+        None => imported_path(&chain, type_name, 0),
+    };
+    let Some(path) = path else {
         return false;
     };
     let Some((last, module)) = path.split_last() else {
@@ -124,6 +133,34 @@ pub(in crate::analysis::classify) fn test_names_type_beside(
                         && root_import_module(index, method, type_name).as_ref() == Some(&found))
             })
         })
+}
+
+/// The full path of `module::name` written in the module of `chain`: the
+/// module's first segment is imported there, or nothing binds it and it is
+/// `crate` or a crate's name. The caller checks which crate.
+fn full_path(chain: &[SyntaxNode], module: &str, name: &str) -> Option<Vec<String>> {
+    let segments: Vec<&str> = module.split("::").collect();
+    let (first, rest) = segments.split_first()?;
+    if ["", "super", "self", "Self"].contains(first) {
+        return None;
+    }
+    let mut path = match imported_path(chain, first, 0) {
+        // A glob names no crate, so it says nothing about where `first` is.
+        Some(path)
+            if chain
+                .iter()
+                .any(|scope| binders_in(scope, first).count() > 0) =>
+        {
+            path
+        }
+        _ => vec![first.to_string()],
+    };
+    path.extend(
+        rest.iter()
+            .chain([&name])
+            .map(|segment| segment.to_string()),
+    );
+    Some(path)
 }
 
 /// The module that the crate root of `method` imports `name` from, by the one

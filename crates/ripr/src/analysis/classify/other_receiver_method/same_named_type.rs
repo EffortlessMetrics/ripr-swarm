@@ -19,6 +19,9 @@
 //!   whose initializer is read the same way. A `let mut` counts only when the
 //!   whole test is read and none of its calls may run the owner.
 //!
+//! A changed function without `self` (`State::new`) is called by path only, and
+//! is read the same way (#23244).
+//!
 //! [`test_runs_only_another_type`] and [`test_calls_only_the_owner`] read a
 //! whole test the same way, for a type of any name (#22961).
 
@@ -42,7 +45,9 @@ const MAX_ASSERTIONS: usize = 32;
 struct NamedType<'a> {
     index: &'a RustIndex,
     name: &'a str,
-    /// The type's own method of the owner's name.
+    /// The ways the test writes the type: `State`, `lamp::State`.
+    spellings: Vec<String>,
+    /// The type's own function of the owner's name.
     method: &'a FunctionSummary,
     declared: ast::Adt,
     owner_name: &'a str,
@@ -130,6 +135,7 @@ pub(in crate::analysis::classify) fn test_calls_only_the_owner(
     let own = NamedType {
         index,
         name: &owner_type,
+        spellings: vec![owner_type.clone()],
         method: owner,
         declared,
         owner_name: &owner.name,
@@ -155,7 +161,7 @@ fn may_run(index: &RustIndex, name: &str, owner_name: &str, depth: usize) -> boo
         .filter_map(|&position| functions.get(position))
         .any(|function| {
             depth == 0
-                || method_may_run_owner(function, owner_name, &|called| {
+                || method_may_run_owner(index, function, owner_name, &|called| {
                     may_run(index, called, owner_name, depth - 1)
                 })
         })
@@ -171,10 +177,7 @@ impl<'a> NamedType<'a> {
         type_name: &'a str,
         reaches_owner: &'a dyn Fn(&str) -> bool,
     ) -> Option<Self> {
-        if !owner.item.has_self_param
-            || !test.body.contains(type_name)
-            || !test.body.contains(owner.name.as_str())
-        {
+        if !test.body.contains(type_name) || !test.body.contains(owner.name.as_str()) {
             return None;
         }
         let functions = index.functions();
@@ -186,23 +189,31 @@ impl<'a> NamedType<'a> {
             .filter(|function| function.id != owner.id)
             .collect();
         // A trait method taken by value is found before an inherent `&self`
-        // one.
-        if named.iter().any(|function| {
-            !matches!(
-                function.item.container,
-                FunctionContainer::Inherent { .. } | FunctionContainer::Free
-            )
-        }) {
+        // one. A call by path runs the type's own function first.
+        if owner.item.has_self_param
+            && named.iter().any(|function| {
+                !matches!(
+                    function.item.container,
+                    FunctionContainer::Inherent { .. } | FunctionContainer::Free
+                )
+            })
+        {
             return None;
         }
         let owner_type = impl_self_type(owner)?;
+        let written = spellings_in(&test.body, type_name);
+        let means = |function: &FunctionSummary| -> Vec<String> {
+            let is_it =
+                |spelling: &&String| test_names_type_beside(index, test, function, spelling);
+            written.iter().filter(is_it).cloned().collect()
+        };
         let mut others = named.iter().filter(|function| {
             (function.file != owner.file || owner_type != type_name)
-                && function.item.has_self_param
+                && function.item.has_self_param == owner.item.has_self_param
                 && matches!(function.item.container, FunctionContainer::Inherent { .. })
                 && impl_self_type(function).as_deref() == Some(type_name)
-                && !method_may_run_owner(function, &owner.name, reaches_owner)
-                && test_names_type_beside(index, test, function, type_name)
+                && !method_may_run_owner(index, function, &owner.name, reaches_owner)
+                && !means(function).is_empty()
         });
         let (Some(method), None) = (others.next(), others.next()) else {
             return None;
@@ -211,6 +222,7 @@ impl<'a> NamedType<'a> {
         Some(Self {
             index,
             name: type_name,
+            spellings: means(method),
             method,
             declared: type_declared_beside(index, method, type_name)?,
             owner_name: &owner.name,
@@ -219,6 +231,25 @@ impl<'a> NamedType<'a> {
             reads_mutable: false,
         })
     }
+}
+
+/// The paths ending in the word `name` in `text`, each once: `State` and
+/// `lamp::State`.
+fn spellings_in(text: &str, name: &str) -> Vec<String> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let found: std::collections::BTreeSet<&str> = masked
+        .match_indices(name)
+        .filter(|(at, _)| !masked[at + name.len()..].starts_with(is_word))
+        .map(|(at, _)| {
+            let written = masked[..at]
+                .trim_end_matches(|ch: char| is_word(ch) || ch == ':')
+                .len();
+            &masked[written..at + name.len()]
+        })
+        .filter(|path| path.rsplit("::").next() == Some(name))
+        .collect();
+    found.into_iter().map(str::to_string).collect()
 }
 
 impl NamedType<'_> {
@@ -310,6 +341,8 @@ impl NamedType<'_> {
             if word == self.owner_name {
                 let named = token.parent().and_then(|name| name.parent())?;
                 let runs_the_other = match ast::MethodCallExpr::cast(named.clone()) {
+                    // A function without `self` is called by path only.
+                    Some(_) if !self.method.item.has_self_param => false,
                     Some(method) => self.is_a_value(&method.receiver()?, depth),
                     None => self.is_called_by_path(&named),
                 };
@@ -389,7 +422,7 @@ impl NamedType<'_> {
                     .is_some_and(|value| self.is_a_value(&value, depth + 1)),
             },
             ast::Expr::RecordExpr(record) => record.path().is_some_and(|path| {
-                path.syntax().text() == self.name
+                self.is_the_type(&path)
                     || self
                         .member(&path)
                         .is_some_and(|member| self.is_variant(&member))
@@ -414,10 +447,18 @@ impl NamedType<'_> {
         }
     }
 
+    fn is_the_type(&self, path: &ast::Path) -> bool {
+        let text = path.syntax().text().to_string();
+        self.spellings.contains(&text)
+    }
+
     /// `Busy` of `State::Busy`.
     fn member(&self, path: &ast::Path) -> Option<String> {
         let text = path.syntax().text().to_string();
-        let member = text.strip_prefix(self.name)?.strip_prefix("::")?;
+        let (written, member) = text.rsplit_once("::")?;
+        if !self.spellings.iter().any(|spelling| spelling == written) {
+            return None;
+        }
         super::super::helper_transfer::is_identifier(member).then(|| member.to_string())
     }
 
@@ -447,7 +488,7 @@ impl NamedType<'_> {
             return false;
         };
         matches!(function.item.container, FunctionContainer::Inherent { .. })
-            && !method_may_run_owner(function, self.owner_name, self.reaches_owner)
+            && !method_may_run_owner(self.index, function, self.owner_name, self.reaches_owner)
             && indexed_declaration(self.index, function)
                 .and_then(|declaration| declaration.ret_type()?.ty())
                 .is_some_and(|returned| {

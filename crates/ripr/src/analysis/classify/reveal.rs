@@ -7548,7 +7548,7 @@ fn last_called_path_segment(path: &str) -> &str {
 /// upper-case path segment directly before the identifier (`Money` in
 /// `Money::new(8)`), and `None` for a bare call, a method call, a module
 /// path or `Self::`, whose callee the text alone does not tie to a type.
-fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
+pub(in crate::analysis::classify) fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
     let mut names = Vec::new();

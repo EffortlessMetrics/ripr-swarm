@@ -3,10 +3,10 @@
 //! `lamp::State::step` passes whichever way the change goes, so it does not
 //! credit the change, although the type name and the method name both match.
 //! It does not count as a test of the changed type either (#22961). Nor does
-//! a call by path, a root re-export or a glob import of that type (#23219).
+//! a call by path, a root re-export or a glob import of that type (#23219), or a call of its constructor (#23244).
 //! The rows were checked with real `cargo test` runs on both versions.
 
-use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -63,6 +63,26 @@ fn door_asserting(body: &str) -> String {
 
 /// The class of the changed arm for these files.
 fn class_of(files: &[(&str, &str)]) -> Result<ExposureClass, String> {
+    let findings = findings_of(files, DIFF)?;
+    let mut findings = findings
+        .into_iter()
+        .filter(|finding| finding.probe.family == ProbeFamily::MatchArm);
+    let (Some(finding), None) = (findings.next(), findings.next()) else {
+        return Err("expected one match arm finding".to_string());
+    };
+    Ok(finding.class)
+}
+
+/// The class of every finding for these files, of which there is one or more.
+fn classes_of(files: &[(&str, &str)], diff: &str) -> Result<Vec<ExposureClass>, String> {
+    let findings = findings_of(files, diff)?;
+    if findings.is_empty() {
+        return Err("expected a finding".to_string());
+    }
+    Ok(findings.into_iter().map(|finding| finding.class).collect())
+}
+
+fn findings_of(files: &[(&str, &str)], diff: &str) -> Result<Vec<Finding>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-same-type-name-{}-{}",
@@ -70,7 +90,7 @@ fn class_of(files: &[(&str, &str)]) -> Result<ExposureClass, String> {
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )));
     let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
-    for (relative, text) in [("Cargo.toml", manifest), ("diff.patch", DIFF)]
+    for (relative, text) in [("Cargo.toml", manifest), ("diff.patch", diff)]
         .iter()
         .chain(files)
     {
@@ -88,14 +108,7 @@ fn class_of(files: &[(&str, &str)]) -> Result<ExposureClass, String> {
         include_unchanged_tests: true,
         ..CheckInput::default()
     })?;
-    let mut findings = output
-        .findings
-        .into_iter()
-        .filter(|finding| finding.probe.family == ProbeFamily::MatchArm);
-    let (Some(finding), None) = (findings.next(), findings.next()) else {
-        return Err("expected one match arm finding".to_string());
-    };
-    Ok(finding.class)
+    Ok(output.findings)
 }
 
 const PARENT: &str = "use super::*;";
@@ -463,6 +476,94 @@ fn a_mutable_value_of_the_other_type_is_not_credited() -> Result<(), String> {
     );
     if class_of_way(LIBRARY, STATE, &mixed)? != ExposureClass::Exposed {
         lost.push("the changed result in the other type");
+    }
+    assert!(wrong.is_empty(), "credited: {wrong:#?}");
+    assert!(lost.is_empty(), "not credited: {lost:#?}");
+    Ok(())
+}
+
+const BUILT: &str = "#[derive(Debug, Clone, PartialEq)]
+pub struct State { pub base: i32, pub log: Vec<i32> }
+
+impl State {
+    pub fn new(n: i32) -> Self {
+        let base = n + 1;
+        State { base, log: Vec::new() }
+    }
+
+    pub fn parse(text: &str) -> Option<State> {
+        text.parse().ok().map(State::new)
+    }
+}
+";
+
+/// The class of the changed `base` in `door::State::new` for one integration
+/// test.
+fn class_of_built(library: &str, test: &str) -> Result<ExposureClass, String> {
+    let diff = "diff --git a/src/door.rs b/src/door.rs
+--- a/src/door.rs
++++ b/src/door.rs
+@@ -6 +6 @@
+-        let base = n + 2;
++        let base = n + 1;
+";
+    classes_of(
+        &[
+            ("src/lib.rs", library),
+            ("src/door.rs", BUILT),
+            ("src/lamp.rs", BUILT),
+            ("tests/steps.rs", test),
+        ],
+        diff,
+    )?
+    .into_iter()
+    .find(|class| *class == ExposureClass::Exposed)
+    .map_or(Ok(ExposureClass::WeaklyExposed), Ok)
+}
+
+/// A constructor has no receiver: the type in its path says which one runs
+/// (#23244).
+#[test]
+fn a_constructor_of_the_other_files_type_is_not_credited() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    let mut lost = Vec::new();
+    for body in [
+        "assert_eq!(State::new(1).base, 2);",
+        "let s = State::new(1);\n    assert_eq!(s.base, 2);",
+        "let mut s = State::new(1);\n    s.base += 1;\n    assert_eq!(s.base, 3);",
+    ] {
+        for (module, notices) in [("lamp", false), ("door", true)] {
+            let root = format!("{LIBRARY}pub use {module}::State;\n");
+            for (library, test) in [
+                (
+                    LIBRARY,
+                    integration(&format!("use app::{module}::State;"), body),
+                ),
+                (
+                    LIBRARY,
+                    integration(&format!("use app::{module}::*;"), body),
+                ),
+                (
+                    LIBRARY,
+                    integration(
+                        &format!("use app::{module};"),
+                        &body.replace("State", &format!("{module}::State")),
+                    ),
+                ),
+                (
+                    LIBRARY,
+                    integration("", &body.replace("State", &format!("app::{module}::State"))),
+                ),
+                (root.as_str(), integration("use app::State;", body)),
+            ] {
+                let credited = class_of_built(library, &test)? == ExposureClass::Exposed;
+                match (credited, notices) {
+                    (true, false) => wrong.push(test),
+                    (false, true) => lost.push(test),
+                    _ => {}
+                }
+            }
+        }
     }
     assert!(wrong.is_empty(), "credited: {wrong:#?}");
     assert!(lost.is_empty(), "not credited: {lost:#?}");
