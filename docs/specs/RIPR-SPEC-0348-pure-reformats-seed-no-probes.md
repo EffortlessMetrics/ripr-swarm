@@ -34,7 +34,7 @@ Linked PRs:
 Support-tier impact:
 
 - None. Probe seeding narrows (Rust diffs; Python and TypeScript diffs for
-  Rule 4 only); no exposure state, language
+  Rules 4, 7, 9 and 11 only); no exposure state, language
   support tier, or output schema changes. Claim boundaries remain governed by
   [support tiers](../status/SUPPORT_TIERS.md).
 
@@ -339,6 +339,35 @@ The adapter drops such a finding only when all of these hold:
 A line that moved into a block ripr reports nothing about, or across a closing
 brace, therefore keeps its finding.
 
+### Rule 11: a Python, TypeScript or JavaScript line that only a formatter or a style rule rewrote has no finding (#23485)
+
+`black`, `prettier` and style rules such as `eslint --fix` change how a statement
+is spelled and not what it does. Both versions of a file are read as syntax
+trees, and a finding goes when every statement on its lines is the same tree on
+the other side. The parser already leaves out quotes, commas, semicolons,
+parentheses that group nothing new and line breaks. These also count as one
+spelling:
+
+- both languages: an `else` after a branch that ends in `return`, a throw,
+  `break` or `continue`, and the same statements after the `if`;
+- Python: `not a in b` and `a not in b`, `not a is b` and `a is not b`,
+  `return None` and `return`, `if a:` around only `if b:` and `if a and b:`,
+  `u"a"` and `"a"`, a `pass` beside other statements;
+- TypeScript and JavaScript: braces around one statement, `else { if .. }` and
+  `else if ..`, `(x) => { return y; }` and `(x) => y`, `{ a: a }` and `{ a }`,
+  quotes around a property name, `let` and `const` for a name no code writes,
+  and line breaks in JSX text.
+
+Statements are paired in order, and functions and classes by name. Of a pair that
+differs, only the statement lists inside it are compared further, so an edit
+keeps its own lines and those of the headers around it (`if size > limit:`), and
+loses the others that were only rewritten.
+
+These keep their findings: a line that also holds a statement that differs, a
+rewrite whose meaning rests on a type or a method (`"%s" % a` and `f"{a}"`,
+`var` and `let`), a file whose directives (`"use strict"`) changed, and a file
+that does not parse on one side.
+
 ### Rule 8: a Rust line that was only re-indented has no finding (#21334)
 
 Wrapping Rust code in a block (`if ready {`, `for item in items {`, a new
@@ -511,6 +540,11 @@ or that enters a block ripr reports nothing about keeps its finding.
 - `crates/ripr/tests/typescript_reindented_lines.rs` (Rule 7): the wrapped and
   unwrapped body, a wrapped header, an edited line inside the body, and the
   controls that keep their finding.
+- `crates/ripr/src/analysis/language/python/restyled_lines/tests.rs`,
+  `crates/ripr/src/analysis/language/typescript/restyled_lines/tests.rs`,
+  `crates/ripr/tests/python_formatter_only_lines.rs` and
+  `crates/ripr/tests/typescript_formatter_only_lines.rs` (Rule 11): spellings
+  that are one, changes that only look like them, and an edit beside a rewrite.
 - `crates/ripr/src/analysis/language/python/reindented_lines/tests.rs` and
   `crates/ripr/tests/python_reindented_lines.rs` (Rule 8): wrapped and
   unwrapped bodies, `try:` and nested blocks, and the controls that keep their
@@ -558,6 +592,9 @@ or that enters a block ripr reports nothing about keeps its finding.
   new-side and old-side findings are known.
 - `crates/ripr/src/analysis/language/python/reindented_lines.rs`:
   `drop_reindented_line_findings` (Rule 8), applied at the same point.
+- `crates/ripr/src/analysis/language/restyled_lines.rs`: `restyled_lines` and
+  `drop_restyled_line_findings` (Rule 11), applied after the re-indented lines;
+  each adapter gives its trees in its own `restyled_lines.rs`.
 - `crates/ripr/src/analysis/diff/unchanged_lines.rs`: `unchanged_lines`, the
   pairing Rules 7 and 8 share.
 

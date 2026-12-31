@@ -496,6 +496,7 @@ mod reindented_lines;
 mod related_tests;
 mod replaced_checks;
 mod repo;
+mod restyled_lines;
 mod result_other_member;
 mod returned_dict_local;
 mod route_apps;
@@ -3809,6 +3810,21 @@ impl PythonAdapter {
                     &mut findings,
                     file_start,
                 );
+                // #23485: nor is one that a formatter or a style rule rewrote.
+                if findings.len() > file_start
+                    && !changed.added_lines.is_empty()
+                    && !changed.removed_lines.is_empty()
+                {
+                    super::restyled_lines::drop_restyled_line_findings(
+                        &restyled_lines::python_restyled_lines(
+                            &changed.path,
+                            new_source,
+                            old_source,
+                        ),
+                        &mut findings,
+                        file_start,
+                    );
+                }
             }
         }
         new_function_test::place_each(

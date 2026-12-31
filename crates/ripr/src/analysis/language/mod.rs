@@ -66,6 +66,8 @@ pub(crate) use typescript::{
 
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod read_order;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod restyled_lines;
 
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,

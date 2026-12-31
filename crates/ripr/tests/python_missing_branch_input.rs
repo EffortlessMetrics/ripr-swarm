@@ -228,7 +228,7 @@ fn an_equivalent_fallback_is_not_a_missing_input() -> Result<(), Box<dyn Error>>
     let equivalent = Edit {
         source: "def choose(value):\n    return value or 10\n",
         new: "or 10",
-        old: "or 1_0",
+        old: "or 10.0",
         ..FALLBACK
     };
     let (finding, human) = check(&equivalent, "def test_choose():\n    assert choose(3) == 3")?;

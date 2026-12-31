@@ -50,6 +50,8 @@ mod python_environment_default_cli;
 mod python_example_files;
 #[path = "python_export_list.rs"]
 mod python_export_list;
+#[path = "python_formatter_only_lines.rs"]
+mod python_formatter_only_lines;
 #[path = "python_guarded_arm_caller_rows.rs"]
 mod python_guarded_arm_caller_rows;
 #[path = "python_guarded_rebinding_boundary.rs"]

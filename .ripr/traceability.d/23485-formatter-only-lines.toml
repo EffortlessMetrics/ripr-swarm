@@ -1,0 +1,15 @@
+# A line that black, prettier or a style rule only wrote in another way (#23485).
+[[extend]]
+id = "RIPR-SPEC-0348"
+tests = [
+  "crates/ripr/src/analysis/language/python/restyled_lines/tests.rs::two_ways_to_write_the_same_name_every_line",
+  "crates/ripr/src/analysis/language/python/restyled_lines/tests.rs::a_change_of_meaning_is_not_named",
+  "crates/ripr/src/analysis/language/python/restyled_lines/tests.rs::an_edit_beside_a_rewrite_keeps_its_own_line",
+  "crates/ripr/src/analysis/language/typescript/restyled_lines/tests.rs::two_ways_to_write_the_same_name_every_line",
+  "crates/ripr/src/analysis/language/typescript/restyled_lines/tests.rs::a_change_of_meaning_is_not_named",
+  "crates/ripr/src/analysis/language/typescript/restyled_lines/tests.rs::an_edit_beside_a_rewrite_keeps_its_own_line",
+  "crates/ripr/tests/python_formatter_only_lines.rs::a_file_only_a_formatter_rewrote_gives_no_finding",
+  "crates/ripr/tests/python_formatter_only_lines.rs::a_change_of_meaning_beside_a_rewrite_keeps_its_finding",
+  "crates/ripr/tests/typescript_formatter_only_lines.rs::a_file_only_a_formatter_rewrote_gives_no_finding",
+  "crates/ripr/tests/typescript_formatter_only_lines.rs::a_change_of_meaning_beside_a_rewrite_keeps_its_finding",
+]

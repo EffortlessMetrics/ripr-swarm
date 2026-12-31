@@ -341,6 +341,7 @@ mod repo;
 #[cfg(test)]
 mod repo_tests;
 mod response_body_guard;
+mod restyled_lines;
 mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
@@ -3091,6 +3092,25 @@ impl TypeScriptAdapter {
                     first_finding_of_file,
                 )
             }) {
+                minted_owners = kept
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(now, before)| Some((now, minted_owners.remove(before)?)))
+                    .collect();
+            }
+            // #23485: nor is one that a formatter or a style rule rewrote.
+            if findings.len() > first_finding_of_file
+                && !changed.added_lines.is_empty()
+                && !changed.removed_lines.is_empty()
+                && let Some((source, old_source)) = source_by_normalized
+                    .get(&changed_norm)
+                    .zip(old_source.as_deref())
+                && let Some(kept) = super::restyled_lines::drop_restyled_line_findings(
+                    &restyled_lines::typescript_restyled_lines(&changed.path, source, old_source),
+                    &mut findings,
+                    first_finding_of_file,
+                )
+            {
                 minted_owners = kept
                     .iter()
                     .enumerate()
