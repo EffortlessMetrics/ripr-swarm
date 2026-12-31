@@ -8779,6 +8779,10 @@ fn workspace_status_rejection_repair(
             "regenerate_gap_artifacts",
             super::diagnostics::SOURCE_SUBJECT_RECOVERY,
         ),
+        GapArtifactRejection::TrackedByGit => (
+            "regenerate_gap_artifacts",
+            super::uri::TRACKED_REPORT_RECOVERY,
+        ),
         GapArtifactRejection::WrongRoot(_) => (
             "verify_workspace_root",
             "gap artifact root does not match workspace root",
