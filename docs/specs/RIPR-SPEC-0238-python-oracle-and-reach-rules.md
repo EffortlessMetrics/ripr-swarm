@@ -2985,7 +2985,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     marker or base class from a project module, also star-imported, that has
     the keyword or that this read cannot follow, the test's, class's, file's
     or a folder's own name, or a conftest or project plugin whose
-    `add_marker` may add it. A filter applies only to tests under the same
+    `add_marker` may add it or that ends inside an open bracket. A filter
+    applies only to tests under the same
     pytest configuration folder, and only when `testpaths`, `norecursedirs`
     and `--ignore` let pytest load its conftest. A test folder with its own
     configuration file is therefore not covered by a filter above it, though
@@ -3090,6 +3091,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     control nothing.
     `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
     before the test body runs.
+    A hook counts only for the tests it runs before (#21955): `setup_function`
+    for tests outside a class, `setUp` and `setUpClass` in no class that
+    pytest runs by itself (`class TestA:` without a base), and `asyncSetUp` and
+    `setUpTestData` in no such class and no direct `unittest.TestCase`. A
+    class with any other base keeps all of these. `setup`,
+    `asyncSetUpClass` and `asyncSetUpModule` run before no test. A hook that
+    the file, or a conftest above it, also names outside its `def` counts for
+    its whole class or file, because another hook may call it.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
@@ -3712,7 +3721,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     rebinding inside a loop around it, and any rebinding after a `while`
     comparison places no input. A plain `val = val in (...)` assigns after
     the comparison reads the call input, so it keeps the input. Every altered
-    member needs a hit, or the change reads `weakly_exposed` with the first
+    member needs a hit (one of the two, when the edit writes a single member
+    over another at the same place, #21441), or the change reads
+    `weakly_exposed` with the first
     unhit member named as the boundary discriminator (`val == "y"`),
     including when no strong row binds a literal, some strong call goes
     unread, or the rebinding is not modelled. A changed line that holds
@@ -3846,13 +3857,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     same test or another. The same holds for a comparison of a computed value
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
     changed default. The message names one call with its value, and asks for a
-    nearby input that returned two different values. When ripr finds no such
+    nearby input that returned two different values. The search varies one
+    argument, by the literals of the line and the other arguments, and once more
+    with a `bool` argument turned over. When ripr finds no such
     input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
     stays: the edit may change no result, and then no test could notice it.
 
     The function's assignments, `if` statements and expressions over numbers,
     ASCII text, lists, tuples and dicts are run, with calls of plain functions of
-    its module. The credit stays when any call, argument or statement is not read
+    its module, and of `floor`, `ceil`, `trunc`, `fabs` and `sqrt` of the
+    standard module `math`. A `raise` that names its class ends a run as a return
+    does (#20310): two runs end alike when they raise one class with equal
+    arguments, so `if value < 0: raise ValueError("negative")` made `value <= 0`
+    is not credited by `pytest.raises(ValueError, match="negative")` around
+    `f(-10)`. The credit stays when any call, argument or statement is not read
     (a loop of the function, a list or dict of its module, a method, an imported
     call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
@@ -3862,7 +3880,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     its copy only where the test does nothing but compare. A rewrite that keeps
     a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
     rule of RIPR-SPEC-0028 instead. The tests are
-    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`
+    and `crates/ripr/tests/python_rebound_operand_20310.rs`.
 
 ### Verdict ladder
 

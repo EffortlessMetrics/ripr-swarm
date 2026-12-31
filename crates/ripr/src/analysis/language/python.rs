@@ -2373,9 +2373,11 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
-        bool_oracle::mark_repair_blocked_by_runtime_rewrite(&mut all_owners, &|file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
+        bool_oracle::mark_repair_blocked_by_runtime_rewrite(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            &|file| workspace_read.sources.get(file).map(String::as_str),
+        );
         // A client over a factory that returns a route's application, or over
         // an application that includes its router, is identified through
         // these aliases (#14144, #14145).
@@ -3076,6 +3078,16 @@ impl PythonAdapter {
             let old_string_line_ranges = old_source
                 .as_deref()
                 .and_then(no_behavior::multi_line_string_line_ranges);
+            // The two multiline-string readers lex the file again, so they
+            // are asked only about a line one of these ranges holds.
+            let near_multiline_string = |added: usize, removed: Option<usize>| {
+                string_line_ranges
+                    .as_deref()
+                    .is_some_and(|ranges| line_is_in_ranges(added, ranges))
+                    || removed
+                        .zip(old_string_line_ranges.as_deref())
+                        .is_some_and(|(line, ranges)| line_is_in_ranges(line, ranges))
+            };
             // #14156: the body of `if TYPE_CHECKING:` never runs, on either
             // side of the diff, and no call runs an `@overload` stub (#21265).
             let typing_shadowed =
@@ -3276,7 +3288,10 @@ impl PythonAdapter {
                                 .as_deref()
                                 .is_none_or(|ranges| line_is_in_ranges(removed.line, ranges))
                         }),
-                    multiline_string_boundary_abstain: workspace_read
+                    multiline_string_boundary_abstain: near_multiline_string(
+                        added.line,
+                        old_line.map(|removed| removed.line),
+                    ) && workspace_read
                         .sources
                         .get(&changed.path)
                         .is_some_and(|source| {
@@ -3287,7 +3302,10 @@ impl PythonAdapter {
                                 old_line.map(|removed| removed.line),
                             )
                         }),
-                    multiline_string_return_literal_interior: workspace_read
+                    multiline_string_return_literal_interior: near_multiline_string(
+                        added.line,
+                        old_line.map(|removed| removed.line),
+                    ) && workspace_read
                         .sources
                         .get(&changed.path)
                         .is_some_and(|source| {
@@ -3802,6 +3820,8 @@ mod collection_config_nested_project_tests;
 
 #[cfg(test)]
 mod conftest_admission_tests;
+#[cfg(test)]
+mod everyday_shapes_tests;
 
 #[cfg(test)]
 mod source_facts_tests;

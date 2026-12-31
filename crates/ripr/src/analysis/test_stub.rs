@@ -160,6 +160,8 @@ pub(crate) enum TestStubRefusal {
     OwnerGenericImpl,
     ParameterUnsupported,
     FormatterParameter,
+    /// #22540: the changed line is only text of the command-line help.
+    HelpText,
     NoReturnValue,
     OpaqueReturn,
     OutOfLineTestModule,
@@ -196,6 +198,7 @@ impl TestStubRefusal {
             Self::OwnerGenericImpl => "owner_generic_impl",
             Self::ParameterUnsupported => "parameter_unsupported",
             Self::FormatterParameter => "formatter_parameter",
+            Self::HelpText => "help_text",
             Self::NoReturnValue => "no_return_value",
             Self::OpaqueReturn => "opaque_return",
             Self::OutOfLineTestModule => "out_of_line_test_module",
@@ -246,6 +249,9 @@ impl TestStubRefusal {
             }
             Self::FormatterParameter => {
                 "a parameter is a `&mut fmt::Formatter`, which a test cannot build, and the text the owner writes leaves only through it; call the owner from a small type's `Display::fmt` in the test and assert on the formatted string"
+            }
+            Self::HelpText => {
+                "the changed line holds only help text for a command-line argument, which shows up in the printed help and not in a value a test of this function would compare"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -736,7 +742,10 @@ fn scope_contains_test_fn(
     let expected = normalize_test_fn_text(rendered);
     // A previous ripr wrote an earlier prompt for this same test. Match
     // those complete renderings too so --write preserves an existing stub.
-    let mut previous: Vec<String> = whole_chain_prompt(seam, &expected).into_iter().collect();
+    let mut previous: Vec<String> = whole_chain_prompt(seam, &expected)
+        .into_iter()
+        .chain(beside::without_asks(&expected))
+        .collect();
     if expected.contains(PREDICATE_CHANGE_HINT) {
         // Every prompt in the stub: one per mutable output.
         let endings: Vec<String> = std::iter::once(&expected)
@@ -2430,7 +2439,7 @@ fn input_hint(
         RequiredDiscriminator::MatchArmTaken { arm } if !arm.trim().is_empty() => {
             format!(" so the `{}` arm runs", one_line(arm))
         }
-        _ => String::new(),
+        _ => beside::ask(source, seam, binding),
     }
 }
 
@@ -3202,6 +3211,7 @@ fn escape(text: &str) -> String {
         .replace('}', "}}")
 }
 
+mod beside;
 mod boundary_reads;
 mod expected_value;
 use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};

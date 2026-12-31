@@ -53,6 +53,139 @@ fn seam_fixture(
 }
 
 #[test]
+fn owner_mask_eligibility_is_local_to_the_seam_and_flow_stays_per_assertion() -> Result<(), String>
+{
+    // The tail pin bypasses the syntax walk. Both a successful chain and a
+    // refused chain must share their result across tests within each stage.
+    for (tail, masked_strength, reads) in [
+        (
+            "if age >= 18 { true } else { false }",
+            OracleStrength::Weak,
+            1..=2,
+        ),
+        (
+            "if age >= 18 { let adult = true; adult } else { false }",
+            OracleStrength::Strong,
+            1..=2,
+        ),
+        ("age >= 18", OracleStrength::Weak, 0..=0),
+    ] {
+        let masked = "assert_eq!(Some(is_adult(18)).is_some(), true);";
+        let observed = "assert_eq!(is_adult(18), true);";
+        let source = format!(
+            "pub fn is_adult(age: u32) -> bool {{\n    {tail}\n}}\n\n\
+             #[cfg(test)]\nmod tests {{\n    use super::*;\n\
+             #[test]\nfn masked() {{\n{masked}\n}}\n\
+             #[test]\nfn observed() {{\n{observed}\n}}\n\
+             #[test]\nfn masked_first() {{\n{masked}\n{observed}\n}}\n\
+             #[test]\nfn observed_first() {{\n{observed}\n{masked}\n}}\n}}\n"
+        );
+        let file = PathBuf::from("src/lib.rs");
+        let index = index_from_files(&[(file.clone(), &source)])?;
+        let mut selected = inventory_seams_from_index(std::slice::from_ref(&file), &index)
+            .into_iter()
+            .filter(|seam| {
+                seam.kind() == SeamKind::PredicateBoundary
+                    && seam.expression().trim() == "age >= 18"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(selected.len(), 1, "{tail}: {selected:?}");
+        let seam = selected.pop().ok_or("missing age boundary")?;
+        assert_eq!(
+            index
+                .tests()
+                .iter()
+                .map(|test| test.assertions.len())
+                .sum::<usize>(),
+            6,
+            "{tail}"
+        );
+        let before = CHAIN_OWNER_READS.with(std::cell::Cell::get);
+        let full = evidence_for_seam(&seam, &index);
+        let full_reads = CHAIN_OWNER_READS.with(std::cell::Cell::get) - before;
+        assert_eq!(full.related_tests.len(), 4, "{tail}: {full:?}");
+        for name in ["masked", "observed", "masked_first", "observed_first"] {
+            let record = full
+                .related_tests
+                .iter()
+                .find(|test| test.test_name == name)
+                .ok_or_else(|| format!("{tail}: missing test {name}"))?;
+            let strength = if name == "masked" {
+                &masked_strength
+            } else {
+                &OracleStrength::Strong
+            };
+            assert_eq!(&record.oracle_strength, strength, "{tail}: {name}");
+        }
+        assert_eq!(full.discriminate.state, StageState::Yes, "{tail}: {full:?}");
+        let context = CompactGripContext::new(&index);
+        let before = CHAIN_OWNER_READS.with(std::cell::Cell::get);
+        let compact = compact_evidence_for_seam(&seam, &context);
+        let compact_reads = CHAIN_OWNER_READS.with(std::cell::Cell::get) - before;
+        assert_eq!(
+            compact.discriminate.state, full.discriminate.state,
+            "{tail}"
+        );
+        // Rank and discrimination each need at most one check across the
+        // four tests and six assertions, even when the owner is ineligible.
+        assert!(
+            reads.contains(&full_reads) && reads.contains(&compact_reads),
+            "{tail}: full {full_reads}, compact {compact_reads}, expected {reads:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn masked_predicate_requires_its_own_discrimination_check_in_both_views() -> Result<(), String> {
+    for (assertion, state, masked) in [
+        (
+            "assert_eq!(Some(is_adult(18)).is_some(), true);",
+            StageState::Weak,
+            true,
+        ),
+        ("assert_eq!(is_adult(18), true);", StageState::Yes, false),
+    ] {
+        let (index, seam) = boundary_fixture(
+            "if age >= 18 { true } else { false }",
+            "age >= 18",
+            assertion,
+        )?;
+        // Read the compact view first on a fresh index. No other assertion
+        // can hide giving the masked call credit in the stage alone.
+        let compact = compact_evidence_for_seam(&seam, &CompactGripContext::new(&index));
+        let full = evidence_for_seam(&seam, &index);
+        for evidence in [&compact, &full] {
+            let stage = &evidence.discriminate;
+            assert_eq!(stage.state, state, "{assertion}: {stage:?}");
+            assert_eq!(
+                stage
+                    .summary
+                    .contains("the assertion discards or masks the owner's returned value"),
+                masked,
+                "{assertion}: {stage:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn owner_mask_eligibility_skips_a_related_test_without_an_assertion() -> Result<(), String> {
+    let (index, seam) = boundary_fixture(
+        "if age >= 18 { true } else { false }",
+        "age >= 18",
+        "let _ = is_adult(18);",
+    )?;
+    let before = CHAIN_OWNER_READS.with(std::cell::Cell::get);
+    let full = evidence_for_seam(&seam, &index);
+    assert_eq!(full.related_tests.len(), 1);
+    assert_eq!(full.related_tests[0].oracle_strength, OracleStrength::None);
+    assert_eq!(CHAIN_OWNER_READS.with(std::cell::Cell::get), before);
+    Ok(())
+}
+
+#[test]
 fn boolean_boundary_assertions_credit_the_same_owner_result() -> Result<(), String> {
     for (predicate, assertion, raw_kind, raw_strength) in [
         (

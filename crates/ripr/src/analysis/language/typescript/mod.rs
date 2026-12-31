@@ -169,6 +169,7 @@ mod react_hook_edit;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
+mod skipped_calls;
 mod spy_test_file_names;
 mod strictness_edit;
 mod tap;
@@ -383,9 +384,11 @@ mod boolean_pin_guard;
 mod boolean_projection_guard;
 #[cfg(test)]
 mod boolean_projection_guard_tests;
+mod caught_throws;
 mod close_to_guard;
 mod default_parameter_witness;
 mod implementation_tables;
+mod inert_new_lines;
 #[cfg(test)]
 mod issue16244_masker_tests;
 #[cfg(test)]
@@ -598,6 +601,9 @@ struct OwnerReachLimits<'r> {
     caller_reach: &'r caller_reach::CallerReachIndex<'r>,
     untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
+    /// The workspace's test files that may skip a test, read to name a call
+    /// that sits only in a skipped one (#20706).
+    skipping_tests: &'r skipped_calls::SkippingTests<'r>,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -618,6 +624,7 @@ fn changed_owner_line_context<'a>(
         caller_reach,
         untied_build_loads,
         math_patched_elsewhere,
+        skipping_tests,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -660,6 +667,15 @@ fn changed_owner_line_context<'a>(
     }
     context.untied_build_output =
         untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
+    if context.related_candidates.is_empty() {
+        context.skipped_call = skipped_calls::skipped_call_of(
+            owner,
+            skipping_tests,
+            reexport_index,
+            module_graph.alias_map,
+            Some(workspace_root),
+        );
+    }
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
         owner,
@@ -1224,27 +1240,16 @@ impl TypeScriptAdapter {
                         ) {
                             return None;
                         }
-                        // A file a persisted envelope could serve is left to
-                        // the loop's own lookup (the same lossless-path rule).
+                        // The same lossless-path rule as the loop's lookup.
                         let path_is_lossless = relative
                             .to_str()
                             .is_some_and(|path| cfg!(windows) || !path.contains('\\'));
-                        if fact_store_usable
-                            && path_is_lossless
-                            && fact_store.entry_exists(&fact_store::TypeScriptFileFactKey::new(
-                                relative,
-                                source,
-                                &options.root,
-                                alias_map_ref,
-                            ))
-                        {
-                            return None;
-                        }
                         Some(fact_prefetch::PrefetchRequest {
                             relative,
                             source,
                             tests: is_test(relative)
                                 && !extraction_cache::test_extraction_in_memory(relative, source),
+                            store: (fact_store_usable && path_is_lossless).then_some(&fact_store),
                         })
                     })
                     .collect::<Vec<_>>();
@@ -1258,12 +1263,18 @@ impl TypeScriptAdapter {
             let Some(source) = source_cache.get(relative) else {
                 continue;
             };
-            let fact_key = fact_store::TypeScriptFileFactKey::new(
-                relative,
-                source,
-                &options.root,
-                alias_map_ref,
-            );
+            let (fact_key, stored) = match prefetched.take_stored(relative) {
+                Some((key, persisted)) => (key, Some(persisted)),
+                None => (
+                    fact_store::TypeScriptFileFactKey::new(
+                        relative,
+                        source,
+                        &options.root,
+                        alias_map_ref,
+                    ),
+                    None,
+                ),
+            };
             let mut recomputed_facts = false;
             // The partial-extraction verdict a persisted envelope recorded for
             // this file (`None`: not recorded, so it is computed below).
@@ -1287,7 +1298,10 @@ impl TypeScriptAdapter {
                 .to_str()
                 .is_some_and(|path| cfg!(windows) || !path.contains('\\'));
             let lookup = if fact_store_usable && path_is_lossless && !in_memory {
-                Some(fact_store.load(&fact_key))
+                Some(stored.map_or_else(
+                    || fact_store.load(&fact_key),
+                    crate::analysis::seam_cache::CacheLoad::Hit,
+                ))
             } else {
                 None
             };
@@ -1711,22 +1725,23 @@ impl TypeScriptAdapter {
         // #18359: a test that loads modules by a computed path may reach any
         // module under its directory, so an owner one of them imports reads
         // unknown instead of `no_static_path`. Sorted for a stable report.
-        let computed_load_reach = {
-            let mut sources: Vec<(&PathBuf, &str)> = source_cache
-                .iter()
-                .map(|(file, source)| (file, source.as_str()))
-                .collect();
-            sources.sort_by(|left, right| left.0.cmp(right.0));
-            computed_module_loads::ComputedLoadReach::build(
-                sources
-                    .iter()
-                    .copied()
-                    .filter(|(file, _)| is_test_file(file)),
-                // Fixture modules under a `test/` directory count as test
-                // files by path; a loader reaches them all the same.
-                sources.iter().copied(),
-            )
-        };
+        let mut sources: Vec<(&PathBuf, &str)> = source_cache
+            .iter()
+            .map(|(file, source)| (file, source.as_str()))
+            .collect();
+        sources.sort_by(|left, right| left.0.cmp(right.0));
+        let test_sources: Vec<(&PathBuf, &str)> = sources
+            .iter()
+            .copied()
+            .filter(|(file, _)| is_test_file(file))
+            .collect();
+        let computed_load_reach = computed_module_loads::ComputedLoadReach::build(
+            test_sources.iter().copied(),
+            // Fixture modules under a `test/` directory count as test
+            // files by path; a loader reaches them all the same.
+            sources.iter().copied(),
+        );
+        let skipping_tests = skipped_calls::SkippingTests::new(test_sources);
         // #21707: tests of build output ripr could not tie to its source.
         let untied_build_loads = {
             let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
@@ -1768,13 +1783,30 @@ impl TypeScriptAdapter {
         // #21469: a file no test names (a setup file, a helper, a module the
         // owner calls) may replace `Math.floor` for the whole run. Each file
         // with tests of its own is read where its assertion is.
-        let math_patched_elsewhere = {
+        let (math_in_test_files, math_in_other_files): (Vec<&String>, Vec<&String>) = {
             let with_tests: std::collections::HashSet<&Path> =
                 all_tests.iter().map(|test| test.file.as_path()).collect();
-            source_cache.iter().any(|(file, source)| {
-                !with_tests.contains(file.as_path()) && literal_eval::may_replace_math(source)
+            let (mut tested, mut other) = (Vec::new(), Vec::new());
+            for (file, source) in &source_cache {
+                if !source.contains("Math") {
+                    continue;
+                }
+                if with_tests.contains(file.as_path()) {
+                    tested.push(source);
+                } else {
+                    other.push(source);
+                }
+            }
+            (tested, other)
+        };
+        // Masking these files is most of the cost, so they are read on
+        // several threads.
+        let any_replaces_math = |sources: &[&String]| {
+            fact_prefetch::any_in_parallel(sources, prefetch_workers, |source| {
+                literal_eval::may_replace_math(source)
             })
         };
+        let math_patched_elsewhere = any_replaces_math(&math_in_other_files);
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
             if owner.class_name.is_none()
@@ -2163,6 +2195,43 @@ impl TypeScriptAdapter {
                     .get(&changed_norm)
                     .map(|source| source.as_str()),
             );
+            // #21212: added lines that replaced nothing and do nothing by
+            // themselves would repeat the finding of the line they belong to.
+            let inert_lines = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| {
+                    let on_disk: Vec<&str> = source.lines().collect();
+                    // Code that the diff only moved or re-indented is old: the
+                    // line that opens a block around it is the change.
+                    let removed: std::collections::BTreeSet<&str> = changed
+                        .removed_lines
+                        .iter()
+                        .map(|removed| removed.text.trim())
+                        .filter(|text| text.contains(char::is_alphanumeric))
+                        .collect();
+                    let new_lines = changed
+                        .added_lines
+                        .iter()
+                        .filter(|added| !counterparts.contains_key(&added.line))
+                        .filter(|added| !removed.contains(added.text.trim()))
+                        // A diff that does not match the file reads no line.
+                        .filter(|added| {
+                            added
+                                .line
+                                .checked_sub(1)
+                                .and_then(|index| on_disk.get(index))
+                                .is_some_and(|text| text.trim() == added.text.trim())
+                        })
+                        .map(|added| added.line)
+                        .collect();
+                    inert_new_lines::inert_new_lines(
+                        &changed.path,
+                        source,
+                        new_lines,
+                        file_has_decorators,
+                    )
+                })
+                .unwrap_or_default();
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
@@ -2290,7 +2359,9 @@ impl TypeScriptAdapter {
                 if !is_probe_candidate(added.line, commented_header.unwrap_or(&added.text)) {
                     continue;
                 }
-                if wrapped_header_lines.contains(&added.line) || renamed_lines.contains(&added.line)
+                if wrapped_header_lines.contains(&added.line)
+                    || inert_lines.contains(&added.line)
+                    || renamed_lines.contains(&added.line)
                 {
                     continue;
                 }
@@ -2434,6 +2505,7 @@ impl TypeScriptAdapter {
                                     caller_reach: &caller_reach,
                                     untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
+                                    skipping_tests: &skipping_tests,
                                 },
                                 &module_graph,
                             );
@@ -2496,9 +2568,8 @@ impl TypeScriptAdapter {
                                     let (_, facts) = ast_probe_facts.as_ref()?;
                                     old_owner::OldFile::read(changed, source, &facts.owners, || {
                                         *math_patched_somewhere.get_or_init(|| {
-                                            source_cache.values().any(|source| {
-                                                literal_eval::may_replace_math(source)
-                                            })
+                                            math_patched_elsewhere
+                                                || any_replaces_math(&math_in_test_files)
                                         })
                                     })
                                 })
@@ -2857,6 +2928,7 @@ impl TypeScriptAdapter {
                                 caller_reach: &caller_reach,
                                 untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
+                                skipping_tests: &skipping_tests,
                             },
                             &module_graph,
                         );

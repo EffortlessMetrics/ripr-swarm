@@ -146,6 +146,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         named.names.extend(other_names.iter().map(String::as_str));
         if owner_call_left_unread(
             &file.source,
+            &owner.name,
             &named.names,
             &reads(&file.observed, &named.lines),
         ) || expected_moves_with_owner(&file.source, &named.names, &named.expected)

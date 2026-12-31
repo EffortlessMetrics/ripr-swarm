@@ -6,6 +6,7 @@
 //! `Result` and the error in its signature) is followed to its declaration by
 //! [`Names`].
 
+use super::before::Before;
 use super::names::{
     Builds, Declared, Lookup, MAX_STEPS, Module, Names, Namespace, Target, block_may_bind,
     item_list, plain, segments, type_path, visible_from,
@@ -98,23 +99,24 @@ impl Raised {
         file: &Path,
         index: &'a RustIndex,
         builds: &mut Builds<'a>,
+        before: &mut Before<'a>,
     ) -> bool {
-        builds
-            .of_test(index, &test.file)
-            .and_then(|names| {
-                names.restart();
-                self.returns_error(test, display, file, index, &names)
-            })
+        let Some(names) = builds.of_test(index, &test.file) else {
+            return false;
+        };
+        names.restart();
+        self.returns_error(test, display, file, index, &names, before)
             .is_some()
     }
 
-    fn returns_error(
+    fn returns_error<'a>(
         &self,
         test: &TestSummary,
         display: &ast::Impl,
         file: &Path,
-        index: &RustIndex,
-        names: &Names,
+        index: &'a RustIndex,
+        names: &Rc<Names<'a>>,
+        before: &mut Before<'a>,
     ) -> Option<()> {
         let error = implementing_type(display, file, DISPLAY, names)?;
         let (Self::Call(path) | Self::Parse(path)) = self;
@@ -127,7 +129,12 @@ impl Raised {
             }
             Self::Call(path) => called_function(path, &here, names, index)?,
         };
-        (runs.error(names)? == error).then_some(())
+        if runs.error(names)? != error {
+            return None;
+        }
+        before
+            .raised_reaches_same_error(self, test, display, file, names, index)
+            .then_some(())
     }
 }
 
@@ -270,7 +277,11 @@ fn inherent_function(
 
 /// The `from_str` of the `impl` of the standard `FromStr` for `target`. A type
 /// without parameters has one.
-fn standard_from_str(target: &Declared, names: &Names, index: &RustIndex) -> Option<Function> {
+pub(super) fn standard_from_str(
+    target: &Declared,
+    names: &Names,
+    index: &RustIndex,
+) -> Option<Function> {
     index
         .functions()
         .iter()
@@ -307,7 +318,7 @@ impl Function {
     }
 
     /// The declaration of `E` in the `Result<_, E>` this function returns.
-    fn error(&self, names: &Names) -> Option<Declared> {
+    pub(super) fn error(&self, names: &Names) -> Option<Declared> {
         if self.item.async_token().is_some() || !names.is_built_in(&self.item, &self.module) {
             return None;
         }
