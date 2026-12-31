@@ -5302,6 +5302,14 @@ file has the same limit. This is a recorded limit. The rows are in
   ambiguity
   (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
   `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
+- A `use` that names what it binds (`use other as vec;`) binds it in its own
+  module. At the top of a file it refuses tests in that file, and tests in
+  another file only where an `include!` may join the two, or where the name is
+  one of the `std` prelude's own and the test's crate may be `no_std` (#23470).
+  Names no prelude holds (`json`) keep the workspace-wide refusal, because a glob
+  can hand them on
+  (`an_import_in_another_file_leaves_the_credit`,
+  `an_import_the_test_can_see_gives_no_credit`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

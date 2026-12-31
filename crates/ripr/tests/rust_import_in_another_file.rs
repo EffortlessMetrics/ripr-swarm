@@ -1,0 +1,149 @@
+//! An import of `vec` or `format` binds the name in its own module, so it leaves
+//! the tests of other files alone (#23470).
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const OWNER: &str = "pub fn high(n: u32) -> Vec<u32> {
+    if n >= 7 {
+        vec![1]
+    } else {
+        vec![2]
+    }
+}
+";
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether the edit from `>` to `>=` in `high` reads `exposed` with
+/// `rest` at the end of `src/lib.rs`, `test` as `crates/gauge/tests/high.rs` and `more` as further files.
+fn exposed(rest: &str, test: &str, more: &[(&str, &str)]) -> Result<bool, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ripr-import-own-file-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )));
+    let line = OWNER
+        .lines()
+        .position(|line| line == "    if n >= 7 {")
+        .ok_or("a changed line")?
+        + 1;
+    let diff = format!(
+        "--- a/crates/gauge/src/lib.rs\n+++ b/crates/gauge/src/lib.rs\n@@ -{line} +{line} @@\n-    if n > 7 {{\n+    if n >= 7 {{\n"
+    );
+    let manifest = |name: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nouter = \"1\"\n"
+        )
+    };
+    let mut files = vec![
+        (
+            "Cargo.toml",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n".to_string(),
+        ),
+        ("crates/gauge/Cargo.toml", manifest("gauge")),
+        ("crates/gauge/src/lib.rs", format!("{OWNER}{rest}")),
+        ("crates/gauge/tests/high.rs", test.to_string()),
+        ("change.diff", diff),
+    ];
+    files.extend(more.iter().map(|(name, text)| (*name, text.to_string())));
+    for (name, text) in files {
+        let target = scratch.0.join(name);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(target, text).map_err(|error| error.to_string())?;
+    }
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(scratch.0.join("change.diff")),
+        mode: Mode::Draft,
+        format: OutputFormat::Json,
+        ..CheckInput::default()
+    })?;
+    let text = render_check(&report, &OutputFormat::Json)?;
+    let json: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    Ok(json["findings"]
+        .as_array()
+        .ok_or_else(|| format!("no findings in {text}"))?
+        .iter()
+        .any(|finding| finding["classification"] == "exposed"))
+}
+
+const TEST: &str = "use gauge::high;\n\n#[test]\nfn at_the_limit() {\n    assert_eq!(high(6), vec![2]);\n    assert_eq!(high(7), vec![1]);\n}\n";
+const IMPORT: &str = "pub use outer::list as vec;\nuse outer::text as format;\n";
+
+#[test]
+fn an_import_in_another_file_leaves_the_credit() -> Result<(), String> {
+    let private = "use outer::list as vec;\nuse outer::assert_eq;\n";
+    let mut lost = Vec::new();
+    for (case, rest, more) in [
+        ("no import", "", &[][..]),
+        (
+            "a private import in a module",
+            "mod lists;\n",
+            &[("crates/gauge/src/lists.rs", private)][..],
+        ),
+        (
+            "a public import in a module",
+            "pub mod lists;\n",
+            &[("crates/gauge/src/lists.rs", IMPORT)],
+        ),
+        ("an import in the library's root", IMPORT, &[]),
+        (
+            "an import in another crate",
+            "",
+            &[
+                (
+                    "crates/other/Cargo.toml",
+                    "[package]\nname = \"other\"\nversion = \"0.1.0\"\n[dependencies]\nouter = \"1\"\n",
+                ),
+                ("crates/other/src/lib.rs", IMPORT),
+            ],
+        ),
+    ] {
+        if !exposed(rest, TEST, more)? {
+            lost.push(case);
+        }
+    }
+    assert_eq!(lost, Vec::<&str>::new());
+    Ok(())
+}
+
+#[test]
+fn an_import_the_test_can_see_gives_no_credit() -> Result<(), String> {
+    let same_file = format!("use outer::list as vec;\n{TEST}");
+    let joined = format!("include!(\"shared/names.rs\");\n{TEST}");
+    let no_std = format!("#![no_std]\nuse gauge::lists::*;\n{TEST}");
+    let mut credited = Vec::new();
+    for (case, rest, test, more) in [
+        ("in the test's file", "", &same_file, &[][..]),
+        (
+            "in a file the test's file includes",
+            "",
+            &joined,
+            &[("crates/gauge/tests/shared/names.rs", IMPORT)][..],
+        ),
+        (
+            "through a glob without the standard library",
+            "pub mod lists;\n",
+            &no_std,
+            &[("crates/gauge/src/lists.rs", IMPORT)],
+        ),
+    ] {
+        if exposed(rest, test, more)? {
+            credited.push(case);
+        }
+    }
+    assert_eq!(credited, Vec::<&str>::new());
+    Ok(())
+}

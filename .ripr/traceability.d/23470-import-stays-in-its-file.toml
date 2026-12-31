@@ -1,0 +1,10 @@
+# An import of a prelude macro name keeps its doubt to its own file (#23470), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_import_in_another_file.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/activation.rs",
+]
