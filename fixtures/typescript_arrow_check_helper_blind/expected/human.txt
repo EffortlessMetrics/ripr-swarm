@@ -33,9 +33,10 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: return quantity * 3;
-  Missing check (1 of 2): Every related assertion calls `fee` with inputs on which the old and the
-    changed code return the same value, so it passes on both versions. Add an input on which the two
-    versions differ. For example, `fee(2)` gives `4` before the change and `6` after it
+  Missing check (1 of 2): Every related assertion calls `fee` with literal inputs on which the old
+    and the changed returned expression evaluate to the same value; the changed arm or bound is not
+    exercised, so an exact assertion on those inputs passes on both versions. Add an input that
+    reaches the changed arm
   Related test: src/m.test.ts:8 charges nothing for an empty order
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `return value == quantity * 3`; the repair packet is complete (advisory: `ripr context
