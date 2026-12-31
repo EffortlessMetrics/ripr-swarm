@@ -140,10 +140,8 @@ mod rust_macro_crate_scope;
 mod rust_moved_item;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
-
-#[path = "rust_member_type_import.rs"]
-mod rust_member_type_import;
-
+#[path = "rust_names_a_member_type.rs"]
+mod rust_names_a_member_type;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
 #[path = "rust_relational_boundary_earlier_return.rs"]
