@@ -44,6 +44,10 @@ pub(crate) struct ClassHeritageFact {
     pub(crate) exported: bool,
     /// `export default class`.
     pub(crate) default_export: bool,
+    /// A private field can change the message without declaring a public
+    /// member. The error repair needs the actual body shape (#22005).
+    #[serde(default)]
+    pub(crate) empty_body: bool,
     /// Every name the class declares or assigns on `this`: methods,
     /// accessors, fields (instance and static), constructor parameter
     /// properties and `this.<name> =` targets.
@@ -258,6 +262,7 @@ pub(crate) fn class_heritage_facts(
             base: base.name.as_str().to_string(),
             exported: exported || listed_exports.iter().any(|listed| listed == name),
             default_export,
+            empty_body: class.body.body.is_empty(),
             members,
             opaque,
         });
