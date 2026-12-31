@@ -134,8 +134,6 @@ mod rust_beside_a_macro_call;
 mod rust_discovery_comments;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
-#[path = "rust_import_in_another_file.rs"]
-mod rust_import_in_another_file;
 #[path = "rust_include_compilation_unit.rs"]
 mod rust_include_compilation_unit;
 #[path = "rust_macro_crate_scope.rs"]
@@ -146,6 +144,8 @@ mod rust_moved_item;
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
+#[path = "rust_other_file_import.rs"]
+mod rust_other_file_import;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_second_crate_type.rs"]
