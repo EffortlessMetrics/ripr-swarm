@@ -4352,6 +4352,12 @@ struct TsInputClassChange {
     optional_trim: bool,
 }
 
+fn ts_omitted_field_missing(owner_name: &str, field: &str) -> String {
+    format!(
+        "The change to `{owner_name}` only differs when the destructured field `{field}` is omitted, and no related test calls `{owner_name}` without supplying `{field}`; an exact assertion on a call that supplies it passes on both versions. Add a call that omits `{field}`."
+    )
+}
+
 impl TsInputClassChange {
     fn limitation(&self, owner_name: &str) -> String {
         let (class, example) = match &self.kind {
@@ -4365,9 +4371,7 @@ impl TsInputClassChange {
                 "a string with leading or trailing whitespace",
             ),
             TsInputClassKind::OmittedDestructuredField { field } => {
-                return format!(
-                    "The change to `{owner_name}` only differs when the destructured field `{field}` is omitted, and no related test calls `{owner_name}` without supplying `{field}`; an exact assertion on a call that supplies it passes on both versions. Add a call that omits `{field}`."
-                );
+                return ts_omitted_field_missing(owner_name, field);
             }
             TsInputClassKind::AddedFallback {
                 nullish_only,
@@ -16214,6 +16218,16 @@ fn classify_resolved_owner_once(
                 }
                 .to_string(),
             });
+        } else if weak
+            && unmodeled_shape
+                .as_ref()
+                .is_some_and(|shape| shape.shape == "default_parameter")
+            && let Some(field) = ts_filled_field_default(&post_ladder_context)
+        {
+            // #23496: a one-line arrow reads weak before the ladder's end, so
+            // the call to add is named here.
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![ts_omitted_field_missing(&owner.name, &field)];
         } else if let Some(shape) = unmodeled_shape
             && (weak || (exposed && shape.behavior_neutral))
             && !line_unreached
@@ -18267,6 +18281,14 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![ts_unused_default_missing(&context.owner.name, &unused)];
+        return;
+    }
+    // #23496: a changed default of a destructured field that every related
+    // call passes.
+    if let Some(field) = ts_filled_field_default(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![ts_omitted_field_missing(&context.owner.name, &field)];
         return;
     }
     // RIPR-SPEC-0243 rule 24a (#21917): a changed response body and tests that
@@ -20610,6 +20632,84 @@ fn ts_namespace_only_reads_member(masked: &str, receiver: &str, member: &str) ->
         })
 }
 
+/// The destructured field whose default alone the edit changes, when every
+/// related call passes a value for it that is not `undefined` (#23496).
+fn ts_filled_field_default(context: &TsPostLadderContext<'_>) -> Option<String> {
+    let owner = context.owner;
+    let method_owner = ts_default_method_owner(owner);
+    if owner.name.is_empty()
+        || (method_owner && TS_IMPLICITLY_CALLED_METHODS.contains(&owner.name.as_str()))
+    {
+        return None;
+    }
+    let change = super::field_default_guard::changed_field_default(
+        &owner.file,
+        owner.source_text.as_deref()?,
+        context.line.checked_sub(owner.start_line)?,
+        context.line_text,
+        context.old_line_text?,
+    )?;
+    let (calls, test_files) = ts_related_owner_calls(context, method_owner)?;
+    if !calls.iter().all(|arguments| change.filled_by(arguments)) {
+        return None;
+    }
+    // A test can reach the default through another function of the owner's
+    // module or of the test file: `const z = () => f({ label: 'b' })`.
+    let reads_default = |file: &Path, declared_at: Option<usize>| {
+        let text = context
+            .workspace_root
+            .and_then(|root| super::read_source_text(&root.join(file)))
+            .map(super::bounded_read::normalize_crlf);
+        text.is_some_and(|text| {
+            ts_calls_outside_declaration(&text, &owner.name, declared_at)
+                .iter()
+                .any(|arguments| {
+                    arguments
+                        .as_ref()
+                        .is_none_or(|arguments| !change.filled_by(arguments))
+                })
+        })
+    };
+    if reads_default(&owner.file, Some(owner.start_line))
+        || test_files.iter().any(|file| reads_default(file, None))
+    {
+        return None;
+    }
+    Some(change.field)
+}
+
+/// The arguments of each call written `name(..)` in a file, `None` for one
+/// this reader cannot split. The declaration, on the 1-based line
+/// `declared_at` or after `function`, is no call.
+fn ts_calls_outside_declaration(
+    text: &str,
+    name: &str,
+    declared_at: Option<usize>,
+) -> Vec<Option<Vec<String>>> {
+    let masked = ts_mask_keeping_byte_offsets(text);
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
+    masked
+        .match_indices(name)
+        .filter_map(|(at, _)| {
+            let before = masked.get(..at)?;
+            let inner = masked
+                .get(at + name.len()..)?
+                .trim_start()
+                .strip_prefix('(')?;
+            if before.ends_with(is_ident)
+                || before.trim_end().ends_with("function")
+                || declared_at == Some(before.matches('\n').count() + 1)
+            {
+                return None;
+            }
+            Some(
+                text.get(masked.len() - inner.len()..)
+                    .and_then(balanced_call_arguments),
+            )
+        })
+        .collect()
+}
+
 struct TsDefaultCalls<'a> {
     change: super::unused_default_guard::ChangedDefault,
     /// Argument lists of every related call, as written.
@@ -20642,6 +20742,25 @@ fn ts_related_default_calls<'a>(
     // A method the runtime calls with no argument the text scan sees
     // (`${c}` calls `toString()`) keeps the verdict (#16970 review).
     if method_owner && TS_IMPLICITLY_CALLED_METHODS.contains(&owner.name.as_str()) {
+        return None;
+    }
+    let (calls, test_files) = ts_related_owner_calls(context, method_owner)?;
+    Some(TsDefaultCalls {
+        change,
+        calls,
+        test_files,
+    })
+}
+
+/// The argument lists of every call the related tests make of the owner, and
+/// the files of those tests. A test that could call it in a way this reader
+/// does not see refuses. With `method_owner`, member calls are read.
+fn ts_related_owner_calls<'a>(
+    context: &'a TsPostLadderContext<'_>,
+    method_owner: bool,
+) -> Option<(Vec<Vec<String>>, Vec<&'a Path>)> {
+    let owner = context.owner;
+    if context.candidates.is_empty() {
         return None;
     }
     let references_are_calls = |masked: &str, name: &str, receivers: &[String]| {
@@ -20823,11 +20942,7 @@ fn ts_related_default_calls<'a>(
         }
         test_files.push(test.file.as_path());
     }
-    Some(TsDefaultCalls {
-        change,
-        calls: all_calls,
-        test_files,
-    })
+    Some((all_calls, test_files))
 }
 
 /// #14817: whether the edit changes only one default parameter value of
