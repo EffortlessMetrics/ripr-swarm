@@ -67,6 +67,15 @@ fn class_of(import: &str, lines: &str, package: &str) -> Result<String, String> 
         ("pkg/names.py", "SIZE = 3\n"),
         ("fakes.py", FAKES),
         ("other.py", "z = 1\n"),
+        ("hidden.py", "core = None\nx = 1\n__all__ = [\"x\"] + []\n"),
+        (
+            "pkg/fast.py",
+            "import _core_speedups\nfrom fakes import core\n",
+        ),
+        (
+            "pkg/old.py",
+            "import sys\nif sys.version_info > (3,):\n    raise ImportError(\"old\")\nfrom fakes import core\n",
+        ),
         ("tests/test_core.py", &test),
         ("change.diff", DIFF),
     ])
@@ -120,6 +129,10 @@ fn a_name_another_object_has_taken_credits_no_test() -> Result<(), String> {
         "try:\n    from fakes import core\nexcept ImportError:\n    pass",
         "if True:\n    from fakes import core",
         "from fakes import *",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    pass\nelse:\n    core = fakes.V",
+        "import typing\nif not typing.TYPE_CHECKING:\n    core = fakes.V",
+        "for core in [fakes.V]:\n    core = core",
+        "import contextlib\nwith contextlib.nullcontext(fakes.V) as core:\n    core = core",
     ];
     let taken_in_the_package = [
         "from fakes import core\n",
@@ -153,6 +166,33 @@ fn a_name_that_still_holds_the_module_keeps_its_credit() -> Result<(), String> {
         (MEMBER, "", ""),
         // The import comes last and wins.
         ("import fakes\ncore = fakes.V\nfrom pkg import core", "", ""),
+        (
+            "import fakes\nglobals()['core'] = fakes.V\nfrom pkg import core",
+            "",
+            "",
+        ),
+        // This branch does not run.
+        (MODULE, "if False:\n    core = fakes.V", ""),
+        (MODULE, "if 0:\n    core = fakes.V", ""),
+        (MODULE, "if True:\n    pass\nelse:\n    core = fakes.V", ""),
+        (
+            MODULE,
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    core = fakes.V",
+            "",
+        ),
+        // An `__all__` that is not read says nothing about `core`.
+        (MODULE, "from hidden import *", ""),
+        // The faster build stops at a part that is not in the workspace.
+        (
+            MODULE,
+            "",
+            "try:\n    from .fast import core\nexcept ImportError:\n    from . import core\n",
+        ),
+        (
+            MODULE,
+            "",
+            "try:\n    from .old import core\nexcept ImportError:\n    from . import core\n",
+        ),
         (MODULE, "other = fakes.V", ""),
         (MODULE, "from other import *", ""),
         (MODULE, "core: object", ""),
@@ -259,4 +299,56 @@ fn a_file_of_the_same_name_beside_the_test_leaves_the_question_open() -> Result<
     } else {
         Err(class)
     }
+}
+
+/// Two tests of one file may import the same name from different places.
+#[test]
+fn an_import_inside_one_test_does_not_decide_for_the_next() -> Result<(), String> {
+    let inside = |module: &str, line: &str| {
+        format!(
+            "    from {module} import core\n{line}    assert core.limit(10) == True\n    assert core.limit(3) == False\n"
+        )
+    };
+    let real = inside("pkg", "");
+    let fake = inside("fakes", "");
+    let test = format!("import fakes\n\n\ndef test_fake():\n{fake}\n\ndef test_limit():\n{real}");
+    let class = class_in(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/core.py", "def limit(n):\n    return n >= 10\n"),
+        ("fakes.py", FAKES),
+        ("tests/test_core.py", &test),
+        ("change.diff", DIFF),
+    ])?;
+    if class == "exposed" {
+        Ok(())
+    } else {
+        Err(class)
+    }
+}
+
+/// The word `import` in a message, a name or another import leaves the name
+/// with the other object.
+#[test]
+fn the_word_import_in_a_test_brings_no_credit_back() -> Result<(), String> {
+    for (first, message) in [
+        ("pass", ", \"important\""),
+        ("imported = 1", ""),
+        ("import json", ""),
+        ("from json import (\n        dumps,\n    )", ""),
+    ] {
+        let test = format!(
+            "{MODULE}\nimport fakes\ncore = fakes.V\n\n\ndef test_limit():\n    {first}\n    assert core.limit(10) == True{message}\n    assert core.limit(3) == False{message}\n"
+        );
+        let class = class_in(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/core.py", "def limit(n):\n    return n >= 10\n"),
+            ("fakes.py", FAKES),
+            ("tests/test_core.py", &test),
+            ("change.diff", DIFF),
+        ])?;
+        if class == "exposed" {
+            return Err(format!("credited: {first} {message}"));
+        }
+    }
+    Ok(())
 }

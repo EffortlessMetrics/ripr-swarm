@@ -13,6 +13,7 @@
 //! one that may skip the file or that other code asks about.
 
 use super::expr_full_name;
+use super::module_constants::walk_expr;
 use super::reexports::{import_binding, stmt_binds};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 
@@ -37,8 +38,10 @@ fn opened(source: &str, statement: &Stmt) -> Option<Vec<Stmt>> {
             if is_type_checking(&branch.test) {
                 return Some(branch.orelse.clone());
             }
-            (branch.orelse.is_empty() && !matches!(*branch.test, Expr::Constant(_)))
-                .then(|| branch.body.clone())
+            (branch.orelse.is_empty()
+                && !matches!(*branch.test, Expr::Constant(_))
+                && !calls_code(&branch.test))
+            .then(|| branch.body.clone())
         }
         Stmt::Try(tried)
             if all_imports(&tried.body)
@@ -97,6 +100,20 @@ fn is_type_checking(test: &Expr) -> bool {
     expr_full_name(test).is_some_and(|name| name.rsplit('.').next() == Some("TYPE_CHECKING"))
 }
 
+/// Whether an `if` runs code of the project or a package when the file loads
+/// (`if limit(1) != 2:`), which the import alone would hide.
+fn calls_code(test: &Expr) -> bool {
+    let mut found = false;
+    walk_expr(test, &mut |part| {
+        if let Expr::Call(call) = part {
+            let callee = expr_full_name(&call.func).unwrap_or_default();
+            let root = callee.split('.').next().unwrap_or_default();
+            found |= !matches!(root, "sys" | "os" | "platform" | "importlib" | "find_spec");
+        }
+    });
+    found
+}
+
 /// A call that sets warning filters, or a context that ends with the block.
 fn is_quiet(expr: &Expr) -> bool {
     let Expr::Call(call) = expr else {
@@ -147,6 +164,10 @@ fn only_replaces_a_failed_import(
                     .iter()
                     .any(|statement| stmt_binds(statement, name.id.as_str(), true));
                 nothing && bound && !is_asked_about(source, name.id.as_str())
+            }
+            // `from .pkg.core import limit` finds a file beside the test.
+            Stmt::ImportFrom(import) if import.level.is_some_and(|level| level.to_usize() > 0) => {
+                false
             }
             fallback if is_import(fallback) => bound_names(fallback).all(|(name, module)| {
                 tried

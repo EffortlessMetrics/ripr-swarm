@@ -305,6 +305,11 @@ fn no_call_path_is_withheld_for_every_hidden_or_unprovable_reach() -> Result<(),
             NO_CALL_PATH_CONTROL.to_string(),
         ),
         (
+            "module-level if that calls the owner",
+            "from src.subject import score\n\nif score(0):\n    import sys\n\n",
+            NO_CALL_PATH_CONTROL.to_string(),
+        ),
+        (
             "module-level try import",
             "try:\n    import src.other\nexcept Exception:\n    pass\n\n",
             NO_CALL_PATH_CONTROL.to_string(),

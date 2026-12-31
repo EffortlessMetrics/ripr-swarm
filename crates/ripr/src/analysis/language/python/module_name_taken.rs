@@ -15,6 +15,7 @@
 //! another package than the changed file, unless a branch beside it, or a line
 //! above, holds the changed module: which of the two runs is then not known.
 
+use super::fixtures::is_stdlib_module;
 use super::module_constants::{
     collect_global_declarations, visit_exprs_in_statements, visit_statement_exprs,
     visit_statements, walk_expr,
@@ -24,7 +25,7 @@ use super::reexports::{
 };
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonTest};
-use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Mod, Ranged, Stmt};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,16 +44,24 @@ pub(super) fn mark_lost_modules(
         sources,
         bodies: HashMap::new(),
     };
-    let mut lost_by_file: HashMap<PathBuf, Arc<Vec<PathBuf>>> = HashMap::new();
+    // The tests of a file share its imports, and one may add its own.
+    let mut last: Option<(PathBuf, Vec<PythonImport>, Arc<Vec<PathBuf>>)> = None;
     for test in tests {
-        let lost = lost_by_file.entry(test.file.clone()).or_insert_with(|| {
-            let lost = changed
-                .iter()
-                .filter(|file| reader.is_lost(&test.file, &test.imports, file));
-            Arc::new(lost.map(|file| file.to_path_buf()).collect())
-        });
+        let lost = match &last {
+            Some((file, imports, lost)) if *file == test.file && *imports == test.imports => {
+                Arc::clone(lost)
+            }
+            _ => {
+                let lost = changed
+                    .iter()
+                    .filter(|file| reader.is_lost(&test.file, &test.imports, file));
+                let lost = Arc::new(lost.map(|file| file.to_path_buf()).collect::<Vec<_>>());
+                last = Some((test.file.clone(), test.imports.clone(), Arc::clone(&lost)));
+                lost
+            }
+        };
         if !lost.is_empty() {
-            test.constant_rebinding.lost_modules = Arc::clone(lost);
+            test.constant_rebinding.lost_modules = lost;
         }
     }
 }
@@ -137,13 +146,10 @@ impl Reader<'_> {
         }
         let body = self.body(file)?;
         let held = self.after(body.iter(), None, file, name, changed, depth);
-        let written = self.sources.get(file).is_some_and(|source| {
-            writes_namespace_dynamically(source)
-                && ['"', '\'']
-                    .iter()
-                    .any(|quote| source.contains(&format!("{quote}{name}{quote}")))
-                && source.contains("globals(")
-        });
+        let written = self
+            .sources
+            .get(file)
+            .is_some_and(|source| writes_later_by_text(source, &body, name));
         if held.is_none() || written {
             return held.map(|_| Held::Other);
         }
@@ -220,7 +226,15 @@ impl Reader<'_> {
                 .value
                 .as_ref()
                 .map(|value| self.assigned(value, file, changed, depth)),
-            Stmt::If(branch) if is_type_checking(&branch.test) => None,
+            // One branch of the two runs, whatever the machine.
+            Stmt::If(branch) if known_test(&branch.test).is_some() => {
+                let runs = if known_test(&branch.test) == Some(true) {
+                    &branch.body
+                } else {
+                    &branch.orelse
+                };
+                self.after(runs, before, file, name, changed, depth)
+            }
             Stmt::Try(tried) => self.after_try(
                 (
                     &tried.body,
@@ -254,18 +268,19 @@ impl Reader<'_> {
             | Stmt::AsyncFor(_)
             | Stmt::While(_)
             | Stmt::Match(_) => {
-                if binds_in_header(statement, name) || binds_by_walrus(statement, name) {
-                    return Some(Held::Other);
-                }
+                let before = if binds_in_header(statement, name) || binds_by_walrus(statement, name)
+                {
+                    Some(Held::Other)
+                } else {
+                    before
+                };
                 let paths: Vec<_> = blocks(statement)
                     .into_iter()
                     .map(|block| self.after(block, before, file, name, changed, depth))
                     .collect();
                 // Which branch runs depends on the machine
                 // (`if sys.version_info < (3, 0): from ..`).
-                let picks = matches!(statement, Stmt::If(branch)
-                        if !matches!(*branch.test, Expr::Constant(_)));
-                if picks && paths.contains(&Some(Held::Changed)) {
+                if matches!(statement, Stmt::If(_)) && paths.contains(&Some(Held::Changed)) {
                     return Some(Held::Changed);
                 }
                 Held::in_any(&paths)
@@ -284,9 +299,9 @@ impl Reader<'_> {
         }
     }
 
-    /// What `name` holds after a `try`. The body runs to its end unless a
-    /// package outside the workspace is missing, so a handler counts only for
-    /// a body that does not settle the name.
+    /// What `name` holds after a `try`. The body runs to its end unless one of
+    /// its imports fails, so a handler counts only for a body that does not
+    /// settle the name, or that may stop before it.
     fn after_try(
         &mut self,
         (body, handlers, orelse, finalbody): (&[Stmt], &[ast::ExceptHandler], &[Stmt], &[Stmt]),
@@ -305,7 +320,7 @@ impl Reader<'_> {
             depth,
         );
         let mut held = run;
-        if run != Some(Held::Other) {
+        if run != Some(Held::Other) || self.may_fail(body, file, changed, depth) {
             for handler in handlers {
                 let ast::ExceptHandler::ExceptHandler(handler) = handler;
                 let handled = self.after(&handler.body, before, file, name, changed, depth);
@@ -316,6 +331,45 @@ impl Reader<'_> {
             }
         }
         self.after(finalbody, held, file, name, changed, depth)
+    }
+
+    /// Whether an import among `statements`, or in a file they import, may
+    /// fail: it names a package or a compiled part that the workspace does not
+    /// hold, or the file raises an error itself (`_speedups`, a version check).
+    fn may_fail(&mut self, statements: &[Stmt], file: &Path, changed: &Path, depth: usize) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        statements.iter().any(|statement| {
+            let (level, modules) = match statement {
+                Stmt::Raise(_) => return true,
+                Stmt::Import(import) => {
+                    let names = import.names.iter().map(|alias| alias.name.as_str());
+                    (0, names.collect::<Vec<_>>())
+                }
+                Stmt::ImportFrom(import) => (
+                    import.level.map_or(0, |level| level.to_usize()),
+                    vec![import.module.as_deref().unwrap_or_default()],
+                ),
+                Stmt::If(_) | Stmt::With(_) => {
+                    let blocks = blocks(statement);
+                    return blocks
+                        .into_iter()
+                        .any(|block| self.may_fail(block, file, changed, depth));
+                }
+                _ => return false,
+            };
+            modules.into_iter().any(|module| {
+                let head = module.split('.').next().unwrap_or(module);
+                match self.resolve(file, level, module, changed) {
+                    Some(found) if found == file || found == changed => false,
+                    Some(found) => self
+                        .body(&found)
+                        .is_some_and(|body| self.may_fail(&body, &found, changed, depth + 1)),
+                    None => level > 0 || !is_stdlib_module(head),
+                }
+            })
+        })
     }
 
     /// What `import <module>` finds.
@@ -568,6 +622,13 @@ impl Reader<'_> {
         let body = self.body(&found)?;
         let is_exported = match literal_all_names(&body) {
             Some(listed) => listed.iter().any(|listed| listed == name),
+            // An `__all__` that is not read says nothing about the name.
+            None if body
+                .iter()
+                .any(|statement| stmt_binds(statement, "__all__", true)) =>
+            {
+                return None;
+            }
             None => !name.starts_with('_'),
         };
         if !is_exported {
@@ -716,6 +777,41 @@ fn names(expr: &Expr, name: &str) -> bool {
     found
 }
 
+/// What the test of an `if` answers on every machine: a constant, or
+/// `TYPE_CHECKING`, which is false when the tests run.
+fn known_test(test: &Expr) -> Option<bool> {
+    match test {
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Bool(value) => Some(*value),
+            Constant::Int(value) => Some(value.to_string() != "0"),
+            Constant::None => Some(false),
+            _ => None,
+        },
+        Expr::UnaryOp(not) if matches!(not.op, ast::UnaryOp::Not) => {
+            known_test(&not.operand).map(|answer| !answer)
+        }
+        _ => is_type_checking(test).then_some(false),
+    }
+}
+
+/// Whether a line below the last binding of `name`, or a function, writes it
+/// by its text (`globals()["core"] = fakes.core`).
+fn writes_later_by_text(source: &str, body: &[Stmt], name: &str) -> bool {
+    if !source.contains("globals(") || !writes_namespace_dynamically(source) {
+        return false;
+    }
+    let last = body
+        .iter()
+        .rposition(|statement| stmt_binds(statement, name, true));
+    let quoted = [format!("\"{name}\""), format!("'{name}'")];
+    body.iter().enumerate().any(|(at, statement)| {
+        let text = source.get(std::ops::Range::<usize>::from(statement.range()));
+        (is_definition(statement) || last.is_none_or(|last| at > last))
+            && !stmt_binds(statement, "__all__", true)
+            && text.is_none_or(|text| quoted.iter().any(|name| text.contains(name)))
+    })
+}
+
 fn is_type_checking(test: &Expr) -> bool {
     match test {
         Expr::Name(name) => name.id.as_str() == "TYPE_CHECKING",
@@ -736,11 +832,33 @@ fn binds_by_walrus(statement: &Stmt, name: &str) -> bool {
 /// Whether the header of a compound statement binds `name`: a loop target, an
 /// `as` target, a case pattern.
 fn binds_in_header(statement: &Stmt, name: &str) -> bool {
-    let in_a_block = blocks(statement)
-        .into_iter()
-        .flatten()
-        .any(|inner| stmt_binds(inner, name, true));
-    !in_a_block && stmt_binds(statement, name, true)
+    let stores = |target: &Expr| {
+        let mut found = false;
+        walk_expr(target, &mut |part| {
+            found |= matches!(part, Expr::Name(id)
+                if id.id.as_str() == name && id.ctx == ExprContext::Store);
+        });
+        found
+    };
+    let any_as = |items: &[ast::WithItem]| {
+        let mut targets = items
+            .iter()
+            .filter_map(|item| item.optional_vars.as_deref());
+        targets.any(stores)
+    };
+    match statement {
+        Stmt::For(looped) => stores(&looped.target),
+        Stmt::AsyncFor(looped) => stores(&looped.target),
+        Stmt::With(with) => any_as(&with.items),
+        Stmt::AsyncWith(with) => any_as(&with.items),
+        _ => {
+            let in_a_block = blocks(statement)
+                .into_iter()
+                .flatten()
+                .any(|inner| stmt_binds(inner, name, true));
+            !in_a_block && stmt_binds(statement, name, true)
+        }
+    }
 }
 
 /// The blocks of a compound statement.

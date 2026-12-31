@@ -61,6 +61,7 @@ fn class_of(lines: &str, call: &str) -> Result<String, String> {
         ("pkg/core.py", "def limit(n):\n    return n >= 10\n"),
         ("fakes.py", FAKES),
         ("stubs/core.py", FAKES),
+        ("tests/pkg/core.py", FAKES),
         ("tests/test_core.py", &test),
         ("change.diff", DIFF),
     ])?;
@@ -132,6 +133,11 @@ fn a_block_that_may_bind_something_else_earns_no_credit() -> Result<(), String> 
         ),
         (
             "try:\n    from pkg.core import limit\nexcept ImportError:\n    limit = None\nfrom fakes import limit",
+            "limit",
+        ),
+        // `tests/pkg/core.py` is another file.
+        (
+            "try:\n    from missing.core import limit\nexcept ImportError:\n    from .pkg.core import limit",
             "limit",
         ),
         // The changed module has no `missing`, so the stub runs.

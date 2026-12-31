@@ -2847,10 +2847,44 @@ fn assertion_calls_stand_in(unit: &AlignmentUnit<'_>, owner: &PythonOwner) -> bo
 /// owner's name from elsewhere, may still reach it.
 fn another_object_has_the_module_name(test: &PythonTest, owner: &PythonOwner) -> bool {
     test.constant_rebinding.lost_modules.contains(&owner.file)
-        && !test.body_text.contains("import")
+        && !imports_the_module(&test.body_text, owner)
         && !test.imports.iter().any(|import| {
             import.imported == owner.name
                 && !import_source_module_matches_owner(import, owner, &test.file)
+        })
+}
+
+/// Whether the test itself holds an import that names the owner, its module or
+/// one of its packages, or loads a module by its text.
+fn imports_the_module(body: &str, owner: &PythonOwner) -> bool {
+    let is_part = |word: &str| {
+        word == owner.name
+            || owner.file.iter().any(|part| {
+                part.to_str()
+                    .is_some_and(|part| part.trim_end_matches(".py") == word)
+            })
+    };
+    let words = |text: &str| {
+        text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
+            .any(is_part)
+    };
+    let loads = ["import_module(", "__import__(", "importorskip(", "reload("];
+    loads.iter().any(|call| body.contains(call))
+        || body.match_indices("import").any(|(at, _)| {
+            let line = body[..at].rfind('\n').map_or(0, |end| end + 1);
+            let head = body[line..].trim_start();
+            if !(head.starts_with("import ") || head.starts_with("from ")) {
+                // `x = 1; from pkg import core`
+                return body[line..at].contains(';');
+            }
+            let end = head.find(['\n', ')']).map_or(head.len(), |end| {
+                if head[..end].contains('(') {
+                    head.find(')').unwrap_or(head.len())
+                } else {
+                    end
+                }
+            });
+            words(&head[..end])
         })
 }
 
