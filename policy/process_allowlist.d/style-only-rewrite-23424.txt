@@ -1,2 +1,2 @@
-crates/ripr/tests/style_only_rewrite.rs|Command::new|1|style-only-rewrite-23424|#23424: integration test spawns git to build an isolated temp repository (init, add, two commits with a fixed fixture identity) so check_workspace reads a real base and head; temp fixtures only, no shell, network, or user-repository mutation.
-crates/ripr/tests/style_only_rewrite.rs|use std::process::Command|1|style-only-rewrite-23424|#23424: the import for the git fixture commands above.
+crates/ripr/tests/restyled_function.rs|Command::new|1|style-only-rewrite-23424|#23424: integration test spawns git to build an isolated temp repository (init, add, two commits with a fixed fixture identity) so check_workspace reads a real base and head; temp fixtures only, no shell, network, or user-repository mutation.
+crates/ripr/tests/restyled_function.rs|use std::process::Command|1|style-only-rewrite-23424|#23424: the import for the git fixture commands above.

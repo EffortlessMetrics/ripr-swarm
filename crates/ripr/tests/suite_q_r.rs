@@ -94,6 +94,8 @@ mod report_writer_link_containment;
 mod rerun_json_schema;
 #[path = "resource_cost_trace.rs"]
 mod resource_cost_trace;
+#[path = "restyled_function.rs"]
+mod restyled_function;
 #[path = "result_map_callback.rs"]
 mod result_map_callback;
 #[path = "return_diagnostic_confirmation.rs"]

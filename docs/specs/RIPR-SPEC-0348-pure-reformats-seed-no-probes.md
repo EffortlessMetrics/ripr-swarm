@@ -568,7 +568,7 @@ macro that can read its tokens or its position, and a file that does not parse.
   call that was a comment.
 - `crates/ripr/src/analysis/probes/same_meaning/tests.rs` (Rule 10): forms that
   are one, changes that only look like them, and an edit beside a rewrite.
-- `crates/ripr/tests/style_only_rewrite.rs` (Rule 10, real Git fixtures): the
+- `crates/ripr/tests/restyled_function.rs` (Rule 10, real Git fixtures): the
   rewrites of semver and humantime and changes of meaning beside a rewrite.
 
 ## Implementation Mapping
