@@ -1232,9 +1232,14 @@ fn evidence_record_repair_context_from_value(
                     test_label_from_value(recommendation.get("recommended_test"))
                 })
             }),
-        related_test: recommendation
-            .and_then(|recommendation| {
-                test_label_from_value(recommendation.get("nearest_test_to_imitate"))
+        // The record's place to work comes first: with no test to imitate,
+        // the recommended test is only a proposed name (#12824). Records
+        // without a canonical item keep the older fields.
+        related_test: test_label_from_value(path_value(value, &["canonical_item", "related_test"]))
+            .or_else(|| {
+                recommendation.and_then(|recommendation| {
+                    test_label_from_value(recommendation.get("nearest_test_to_imitate"))
+                })
             })
             .or_else(|| {
                 recommendation.and_then(|recommendation| {

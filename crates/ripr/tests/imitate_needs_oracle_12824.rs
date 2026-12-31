@@ -16,9 +16,13 @@ const MASKED_ODD: &str = include_str!(
     "../../../fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/adapter-fed-error/src/lib.rs"
 );
 
-fn evidence_records(label: &str, library: &str) -> Result<Vec<Value>, String> {
+fn evidence_records(
+    label: &str,
+    library: &str,
+    integration_test: Option<&str>,
+) -> Result<Vec<Value>, String> {
     let root = std::env::temp_dir().join(format!("ripr-imitate-{label}-{}", std::process::id()));
-    let report = repo_exposure(&root, library);
+    let report = repo_exposure(&root, library, integration_test);
     let _ = std::fs::remove_dir_all(&root);
     report?
         .get("seams")
@@ -33,10 +37,18 @@ fn evidence_records(label: &str, library: &str) -> Result<Vec<Value>, String> {
         .collect()
 }
 
-fn repo_exposure(root: &Path, library: &str) -> Result<Value, String> {
+fn repo_exposure(
+    root: &Path,
+    library: &str,
+    integration_test: Option<&str>,
+) -> Result<Value, String> {
     std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/lib.rs"), library).map_err(|error| error.to_string())?;
+    if let Some(source) = integration_test {
+        std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+        std::fs::write(root.join("tests/lone.rs"), source).map_err(|error| error.to_string())?;
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--root"])
         .arg(root)
@@ -66,7 +78,7 @@ fn record<'a>(records: &'a [Value], owner: &str, expression: &str) -> Result<&'a
 
 #[test]
 fn a_test_with_no_credited_oracle_is_a_place_to_work_not_a_model() -> Result<(), String> {
-    let records = evidence_records("masked-odd", MASKED_ODD)?;
+    let records = evidence_records("masked-odd", MASKED_ODD, None)?;
 
     let no_oracle = record(&records, "parse_pinned", "Ok(n)")?;
     assert_eq!(
@@ -107,6 +119,7 @@ fn a_test_that_asserts_nothing_is_skipped_for_one_that_asserts() -> Result<(), S
          #[test]\n    fn lone_runs() {\n        let _ = lone(1);\n    }\n\
          #[test]\n    fn both_runs() {\n        let _ = both(1);\n    }\n\
          #[test]\n    fn both_checks() {\n        assert!(both(1) > 0);\n    }\n}\n",
+        None,
     )?;
 
     let lone = record(&records, "lone", "n + 1")?;
@@ -115,6 +128,13 @@ fn a_test_that_asserts_nothing_is_skipped_for_one_that_asserts() -> Result<(), S
         Value::Null
     );
     assert_eq!(lone["canonical_item"]["related_test"]["name"], "lone_runs");
+    let lone_rows = lone["related_tests"].as_array().ok_or("no related_tests")?;
+    assert!(
+        lone_rows
+            .iter()
+            .any(|row| row["name"] == "lone_runs" && row["oracle_strength"] == "none"),
+        "{lone_rows:?}"
+    );
 
     let both = record(&records, "both", "n + 2")?;
     assert_eq!(
@@ -125,5 +145,27 @@ fn a_test_that_asserts_nothing_is_skipped_for_one_that_asserts() -> Result<(), S
         both["canonical_item"]["related_test"]["name"],
         "both_checks"
     );
+    Ok(())
+}
+
+#[test]
+fn a_weaker_model_elsewhere_does_not_move_the_place_to_work() -> Result<(), String> {
+    let records = evidence_records(
+        "elsewhere",
+        "pub fn lone(n: u32) -> u32 {\n    n + 1\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n\
+         #[test]\n    fn lone_runs() {\n        let _ = lone(1);\n    }\n}\n",
+        Some(
+            "#[test]\nfn lone_looks_positive() {\n    let value = 2;\n    assert!(value > 0);\n}\n",
+        ),
+    )?;
+
+    let lone = record(&records, "lone", "n + 1")?;
+    assert_eq!(
+        lone["recommendation"]["nearest_test_to_imitate"]["name"],
+        "lone_looks_positive"
+    );
+    assert_eq!(lone["canonical_item"]["related_test"]["name"], "lone_runs");
+    assert_eq!(lone["canonical_item"]["related_test"]["file"], "src/lib.rs");
     Ok(())
 }

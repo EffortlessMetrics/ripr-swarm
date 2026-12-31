@@ -406,6 +406,21 @@ fn test_oracle_assistant_proof_prefers_agent_packet_evidence_record() -> Result<
     Ok(())
 }
 
+/// #12824: a null `nearest_test_to_imitate` is absent, so the first related
+/// test is still named.
+#[test]
+fn test_oracle_assistant_proof_treats_a_null_imitate_test_as_absent() -> Result<(), String> {
+    let record = serde_json::json!({
+        "recommendation": {"nearest_test_to_imitate": null},
+        "related_tests": [{"name": "lone_runs", "file": "src/lib.rs"}]
+    });
+    assert_eq!(
+        super::related_test_from_record(&record),
+        Some("src/lib.rs::lone_runs".to_string())
+    );
+    Ok(())
+}
+
 /// #13673: brief schema 0.2 carries the bound verify command once under
 /// `next`; a brief-only proof still recommends it.
 #[test]

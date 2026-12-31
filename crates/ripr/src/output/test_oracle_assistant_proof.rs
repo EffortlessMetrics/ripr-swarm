@@ -870,8 +870,9 @@ fn related_test_from_agent(agent_seam: &Value) -> Option<String> {
 }
 
 fn related_test_from_record(record: &Value) -> Option<String> {
-    let related =
-        path_value(record, &["recommendation", "nearest_test_to_imitate"]).or_else(|| {
+    let related = path_value(record, &["recommendation", "nearest_test_to_imitate"])
+        .filter(|test| !test.is_null())
+        .or_else(|| {
             record
                 .get("related_tests")
                 .and_then(Value::as_array)
