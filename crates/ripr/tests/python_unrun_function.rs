@@ -205,6 +205,15 @@ fn a_function_something_may_run_keeps_credit() -> Result<(), String> {
         format!(
             "def one():\n    r\"\"\" >>> two()\n    \"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"
         ),
+        // The prompt line ends in a backslash, so the name is on the next.
+        format!(
+            "def one():\n    \"\"\">>> \\\ntwo()\n    \"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"
+        ),
+        // A lookup imported or bound under another name.
+        format!(
+            "from builtins import vars as myvars\n\n\ndef check():\n{APART}\n\n{BLIND}    myvars()\n"
+        ),
+        format!("look = vars\n\n\ndef check():\n{APART}\n\n{BLIND}    look()\n"),
         // An imported lookup under a private name.
         format!(
             "from builtins import vars as _vars\n\n\ndef check():\n{APART}\n\n{BLIND}    _vars()\n"

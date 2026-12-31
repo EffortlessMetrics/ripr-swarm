@@ -216,16 +216,34 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
         .filter_map(|(name, span)| span.clone().map(|span| (span, *name)))
         .collect();
     spans.sort_by_key(|(span, _)| span.start);
+    // Per line of the file: where it starts, and from where on it is a
+    // doctest example. An example runs under `--doctest-modules`, whatever
+    // function holds the docstring. The prompt may follow the opening quotes
+    // (`""">>> helper()"""`), so everything after a `>>>` counts; Python has
+    // no such operator. A `...` line continues an example, and so does the
+    // line after a backslash that ends an example line.
+    let mut lines: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut start = 0;
+    let mut carried = false;
+    for line in source.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\n', '\r']);
+        let example = if carried || text.trim_start().starts_with("...") {
+            Some(start)
+        } else {
+            text.find(">>>").map(|at| start + at)
+        };
+        carried = example.is_some() && text.ends_with('\\');
+        lines.push((start, example));
+        start += line.len();
+    }
     let holder = |place: usize| {
-        // A doctest example runs under `--doctest-modules`, whatever function
-        // holds the docstring. The prompt may follow the opening quotes
-        // (`""">>> helper()"""`) or an escaped line break, so any `>>>` before
-        // the name on its line counts; Python has no such operator.
-        let line = source
-            .get(..place)
-            .and_then(|before| before.rsplit('\n').next())
-            .map_or("", str::trim_start);
-        if line.contains(">>>") || line.starts_with("...") {
+        let line = lines.partition_point(|(start, _)| *start <= place);
+        if line
+            .checked_sub(1)
+            .and_then(|at| lines.get(at))
+            .and_then(|(_, example)| *example)
+            .is_some_and(|example| example <= place)
+        {
             return None;
         }
         let next = spans.partition_point(|(span, _)| span.start <= place);
@@ -276,15 +294,25 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
 /// Whether `source` holds `needle` as a lookup. A needle that starts a name
 /// (`dir(`) counts only where no letter or digit runs into it, so `os.mkdir(`
 /// is not a call of `dir`. An underscore before it still counts: `_vars` is a
-/// common name for an imported `vars`.
+/// common name for an imported `vars`. A call needle also counts without its
+/// bracket wherever the bare name stands as a word, since
+/// `from builtins import vars as myvars` or `look = vars` gives it another
+/// name to be called by.
 fn spells_lookup(source: &str, needle: &str) -> bool {
     let starts_name = needle.chars().next().is_some_and(word_char);
-    source.match_indices(needle).any(|(at, _)| {
-        !starts_name
-            || !source
-                .get(..at)
-                .and_then(|before| before.chars().next_back())
-                .is_some_and(char::is_alphanumeric)
+    let word = needle.strip_suffix('(').filter(|_| starts_name);
+    let text = word.unwrap_or(needle);
+    source.match_indices(text).any(|(at, _)| {
+        let runs_in = source
+            .get(..at)
+            .and_then(|before| before.chars().next_back())
+            .is_some_and(char::is_alphanumeric);
+        let runs_on = word.is_some()
+            && source
+                .get(at + text.len()..)
+                .and_then(|after| after.chars().next())
+                .is_some_and(word_char);
+        !starts_name || !(runs_in || runs_on)
     })
 }
 

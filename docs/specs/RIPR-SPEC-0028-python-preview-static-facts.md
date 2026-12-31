@@ -3898,10 +3898,11 @@ anywhere in the file, comments and strings included, except in the body of
 another such function: functions that only call each other, or one that calls
 itself, run no more than one nothing names. A default or a decorator is not
 part of a body, since it runs at import, and neither is a doctest example
-(a name after `>>>` on its line, or a `...` line), which `--doctest-modules` runs. A file that reads its
-own names at run time (`globals()`, `exec`, `eval`; `locals()`, `vars()` and
-`dir()` where no letter or digit runs into the name, so `os.mkdir()` is not
-`dir()`;
+(a name after `>>>` on its line, on a `...` line, or on the line after a
+backslash that ends such a line), which `--doctest-modules` runs. A file that reads its
+own names at run time (`globals`, `exec`, `eval`, `locals`, `vars` and
+`dir` as a word of their own, called or not, so `os.mkdir()` is not `dir()`
+while `look = vars` is a lookup;
 `sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
 `f_globals`, `__globals__`, `run_path`, `run_module`, a `.module` attribute, a
 star import, a module `__getattr__`, a `setattr` whose target is not read) has
