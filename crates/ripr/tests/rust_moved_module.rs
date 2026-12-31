@@ -154,3 +154,43 @@ fn a_move_that_does_not_settle_keeps_the_doubt() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Integration tests in directories share a helper of `tests/` (#23178).
+#[test]
+fn a_test_file_that_loads_a_shared_helper_takes_no_credit() -> Result<(), String> {
+    let support = |path: &str| {
+        format!("#[path = \"{path}\"]\nmod support;\n\n#[test]\nfn t() {{\n    support::h();\n}}\n")
+    };
+    for (test, path, helper, expected) in [
+        (
+            "tests/retry/main.rs",
+            "../support.rs",
+            "tests/support.rs",
+            true,
+        ),
+        (
+            "tests/a/b/main.rs",
+            "../../common/s.rs",
+            "tests/common/s.rs",
+            true,
+        ),
+        // This helper is a file of the library too.
+        (
+            "tests/retry/main.rs",
+            "../../src/help.rs",
+            "src/help.rs",
+            false,
+        ),
+    ] {
+        let found = class(
+            "src/lib.rs",
+            &[
+                ("src/lib.rs", format!("{OWNER}{TESTS}")),
+                (test, support(path)),
+                (helper, "pub fn h() {}\n".to_string()),
+            ],
+        )?;
+        assert_eq!(found == "exposed", expected, "{path}: {found}");
+    }
+    Ok(())
+}

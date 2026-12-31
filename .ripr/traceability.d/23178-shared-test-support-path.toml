@@ -1,0 +1,8 @@
+# A `#[path]` of a test file may climb to the package's `tests/` (#23178), RIPR-SPEC-0117.
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/tests/rust_moved_module.rs::a_test_file_that_loads_a_shared_helper_takes_no_credit",
+  "crates/ripr/src/analysis/classify/call_identity/tests.rs::a_test_path_attribute_may_climb_to_the_tests_directory",
+]
+code = ["crates/ripr/src/analysis/classify/call_identity.rs"]

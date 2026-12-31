@@ -789,8 +789,8 @@ impl std::fmt::Debug for CallIdentityMemos {
 /// off) and how the package splits `src/` between its crates.
 struct PackageCallIdentityShape {
     remaps_module_paths: bool,
-    /// A `tests/` file remaps only modules of its own directory
-    /// ([`path_attributes_stay_in_test_dir`]): that moves no module of an
+    /// A `tests/` file remaps only modules below its package's `tests/`
+    /// ([`path_attributes_climb_at_most`]): that moves no module of an
     /// owner outside `tests/`, so only owners under `tests/` turn the rule off.
     remaps_test_modules: bool,
     /// The module segments of every file a `#[path]` of the package moves,
@@ -801,9 +801,9 @@ struct PackageCallIdentityShape {
     /// integration test) into a crate its location does not show.
     includes_source: bool,
     /// A `#[path]` of the package may name a file outside the directory of
-    /// the file that declares it ([`path_literals_stay_below`]), so it can
-    /// mount a `tests/` file into the library or a `src/` file into an
-    /// integration test.
+    /// the file that declares it, or outside `tests/` for a test file
+    /// ([`path_literals_climb_at_most`]), so it can mount a `tests/` file into
+    /// the library or a `src/` file into an integration test.
     mounts_outside_directory: bool,
     layout: CrateLayout,
 }
@@ -832,11 +832,12 @@ fn read_call_identity_file(
     facts: crate::analysis::facts::FileFactsView<'_>,
 ) -> CallIdentityFileReading {
     let source = &facts.data().source;
+    let climb = directories_below_tests(path);
     let remap = (has_path_attribute(source)
         && !path_attributes_only_select_cfg_alternatives(source))
-    // A `tests/` file whose remaps stay in its own directory can only
+    // A `tests/` file whose remaps stay in `tests/` can only
     // rearrange that integration-test crate (#12771).
-    .then(|| under_tests_dir(path) && path_attributes_stay_in_test_dir(source));
+    .then(|| under_tests_dir(path) && path_attributes_climb_at_most(source, climb));
     let moves = (remap == Some(false))
         .then(|| moved_modules::module_moves(path, source))
         .flatten();
@@ -852,7 +853,8 @@ fn read_call_identity_file(
     CallIdentityFileReading {
         package: package_key_in(index, path),
         includes_source: source_includes_a_file(source),
-        mounts_outside_directory: has_path_attribute(source) && !path_literals_stay_below(source),
+        mounts_outside_directory: has_path_attribute(source)
+            && !path_literals_climb_at_most(source, climb),
         remap,
         moves,
         root,
@@ -2248,12 +2250,38 @@ pub(super) fn is_plain_integration_test_file(index: &RustIndex, file: &Path) -> 
     under_tests_dir(file) && package_compiles_files_in_place(index, file)
 }
 
+/// How many directories lie between a file under a package's `tests/` and that
+/// `tests/` itself: 1 for `tests/retry/main.rs`, 0 for `tests/retry.rs` and for
+/// a file of no such place. A `#[path]` may climb that far and still name only
+/// files of integration-test crates (#23178).
+fn directories_below_tests(file: &Path) -> usize {
+    if !under_tests_dir(file) {
+        return 0;
+    }
+    let normalized = super::related_tests::normalize_path(file);
+    let package = package_key(file).unwrap_or_default();
+    normalized
+        .strip_prefix(&package)
+        .and_then(|inner| inner.strip_prefix("tests/"))
+        .map_or(0, |inner| inner.matches('/').count())
+}
+
+/// Whether a `#[path]` value is relative, has no drive and no backslash, and
+/// climbs with at most `climb` leading `..` segments.
+fn path_value_climbs_at_most(value: &str, climb: usize) -> bool {
+    let up = value.split('/').take_while(|part| *part == "..").count();
+    !(value.is_empty()
+        || value.starts_with('/')
+        || value.contains(['\\', ':', '"'])
+        || up > climb
+        || value.split('/').skip(up).any(|part| part == ".."))
+}
+
 /// Whether every `path = ..` in `source` is followed by a string literal
-/// that stays below the declaring file's directory: not empty, not absolute,
-/// no drive, backslash or `..` segment. A raw scan, so a `#[path]` inside a
+/// that [`path_value_climbs_at_most`] accepts. A raw scan, so a `#[path]` inside a
 /// macro body or a `cfg_attr` is read too; a `path =` with any other value
 /// fails closed, and one in a comment or string can only fail closed.
-fn path_literals_stay_below(source: &str) -> bool {
+fn path_literals_climb_at_most(source: &str, climb: usize) -> bool {
     let mut rest = source;
     while let Some(at) = rest.find("path") {
         let before = &rest[..at];
@@ -2276,11 +2304,7 @@ fn path_literals_stay_below(source: &str) -> bool {
         else {
             return false;
         };
-        if literal.is_empty()
-            || literal.starts_with('/')
-            || literal.contains(['\\', ':'])
-            || literal.split('/').any(|segment| segment == "..")
-        {
+        if !path_value_climbs_at_most(literal, climb) {
             return false;
         }
     }
@@ -2446,14 +2470,15 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
 }
 
 /// Whether every `#[path]` in a `tests/` file is a plain `#[path = ".."]` on
-/// a module declaration whose literal stays below the declaring directory: no
-/// `..` segment, no absolute or drive path, no backslash (#12771). Such a remap
-/// only mounts files below that directory into its integration-test crate, so
+/// a module declaration whose literal climbs at most `climb` directories, the
+/// distance to the package's `tests/` ([`path_value_climbs_at_most`], #12771,
+/// #23178). Such a remap
+/// only mounts files of `tests/` into its integration-test crate, so
 /// it cannot move the module path of an owner or rival read from `src/`
 /// (a file mounted from a nested `src/` under `tests/` is classified by its
 /// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
 /// parse error or any other shape fails closed (`false`).
-fn path_attributes_stay_in_test_dir(source: &str) -> bool {
+fn path_attributes_climb_at_most(source: &str, climb: usize) -> bool {
     use ra_ap_syntax::{
         AstNode,
         ast::{self, HasAttrs},
@@ -2484,11 +2509,7 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
             else {
                 return false;
             };
-            if value.is_empty()
-                || value.starts_with('/')
-                || value.contains(['\\', ':', '"'])
-                || value.split('/').any(|segment| segment == "..")
-            {
+            if !path_value_climbs_at_most(value, climb) {
                 return false;
             }
             accepted += 1;

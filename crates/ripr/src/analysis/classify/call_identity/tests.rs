@@ -608,7 +608,7 @@ fn identity_shapes_are_one_scan_per_index_shared_across_packages() -> Result<(),
 /// (#12771).
 #[test]
 fn test_dir_path_attributes_stay_only_below_their_directory() {
-    use super::path_attributes_stay_in_test_dir as stays;
+    let stays = |source: &str| super::path_attributes_climb_at_most(source, 0);
     assert!(stays("mod rows;\n#[path = \"other/rows.rs\"]\nmod far;\n"));
     assert!(stays(
         "#[path = \"a.rs\"] mod a;\nmod b { #[path = \"c/d.rs\"] mod d; }\n"
@@ -629,6 +629,34 @@ fn test_dir_path_attributes_stay_only_below_their_directory() {
         "#[path = \"x.rs\"] mod x; fn broken(",
     ] {
         assert!(!stays(declined), "{declined}");
+    }
+}
+
+/// A file in a directory below `tests/` may climb back to `tests/` and no
+/// further (#23178).
+#[test]
+fn a_test_path_attribute_may_climb_to_the_tests_directory() {
+    for (file, literal, stays) in [
+        ("tests/retry/main.rs", "../support.rs", true),
+        ("crates/a/tests/retry/main.rs", "../support.rs", true),
+        ("tests/a/b/main.rs", "../../support/mod.rs", true),
+        ("tests/retry/main.rs", "../../src/x.rs", false),
+        ("tests/retry/main.rs", "other/../support.rs", false),
+        ("tests/retry.rs", "../src/x.rs", false),
+        ("src/retry/mod.rs", "../support.rs", false),
+    ] {
+        let climb = super::directories_below_tests(Path::new(file));
+        let source = format!("#[path = \"{literal}\"]\nmod support;\n");
+        assert_eq!(
+            super::path_attributes_climb_at_most(&source, climb),
+            stays,
+            "{file} {literal}"
+        );
+        assert_eq!(
+            super::path_literals_climb_at_most(&source, climb),
+            stays,
+            "{file} {literal}"
+        );
     }
 }
 

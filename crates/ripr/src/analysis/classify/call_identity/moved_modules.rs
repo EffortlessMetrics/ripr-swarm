@@ -12,7 +12,7 @@ use super::super::owner_pin::lexical_file_module_count;
 use super::super::related_tests::normalize_path;
 use super::{
     RustIndex, custom_lib_root_placement, file_module_segments, has_path_attribute, package_key,
-    path_attributes_stay_in_test_dir, src_body,
+    path_attributes_climb_at_most, src_body,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ pub(super) struct ModuleMove {
 pub(super) fn module_moves(file: &Path, source: &str) -> Option<Vec<ModuleMove>> {
     use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
     // Every `#[path]` is then a bare literal attribute of some module.
-    if !path_attributes_stay_in_test_dir(source) {
+    if !path_attributes_climb_at_most(source, 0) {
         return None;
     }
     let directory = file.parent()?;
