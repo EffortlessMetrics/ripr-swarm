@@ -207,6 +207,27 @@ fn a_value_the_changed_method_may_have_made_keeps_its_credit() -> Result<(), Str
         (all, vec!["message = Wrap('q').format_message()"]),
         (all, vec!["message = Made('q').format_message()"]),
         (all, vec!["message = Given('q').format_message(str)"]),
+        // It is given a value that may be an object of the changed class, which
+        // it could run without spelling the name (`str(self.inner)`).
+        (all, vec!["message = FileError(inner).format_message()"]),
+        (
+            all,
+            vec!["message = FileError(message=[inner]).format_message()"],
+        ),
+        (
+            all,
+            vec!["message = FileError({'a': inner}).format_message()"],
+        ),
+        (all, vec!["message = FileError({**inner}).format_message()"]),
+        (all, vec!["message = FileError('q').format_message(inner)"]),
+        (
+            all,
+            vec![
+                "error = FileError('q')",
+                "error.message = inner",
+                "message = error.format_message()",
+            ],
+        ),
         // Which method runs is not known.
         (all, vec!["message = Swapped('q').format_message()"]),
         (all, vec!["message = Twice('q').format_message()"]),
@@ -273,6 +294,25 @@ fn a_class_that_the_package_hands_on_is_the_same_class() -> Result<(), String> {
         // Without the re-export this may be any other class.
         let unknown = class_in("pkg/errors.py", &[], import, &test)?;
         assert_eq!(unknown, ExposureClass::Exposed, "{import}");
+    }
+    Ok(())
+}
+
+/// Literals and other results of such classes hold no object of the changed one.
+#[test]
+fn a_class_given_only_literals_and_its_own_kind_is_no_evidence() -> Result<(), String> {
+    for call in [
+        "FileError({'a': [1, 'q']}).format_message()",
+        "FileError(FileError('q')).format_message()",
+        "FileError(FileError('q').format_message()).format_message()",
+        "FileError(message=str(3)).format_message()",
+    ] {
+        let test = body(&[&format!("message = {call}"), "assert message == 'q'"]);
+        assert_eq!(
+            class_of("from m import FileError", &test)?,
+            ExposureClass::WeaklyExposed,
+            "{call}"
+        );
     }
     Ok(())
 }

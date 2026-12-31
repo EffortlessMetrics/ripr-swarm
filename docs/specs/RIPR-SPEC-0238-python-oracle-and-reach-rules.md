@@ -1812,7 +1812,9 @@ use of the method's name in the test is such a call. The class may not descend
 from the changed one, its bases must be readable, and neither it nor a base may
 name the changed class, a function that leads to it, or run the method, or a
 value it was given, on another object. The credit also stays when the test
-names the changed class, a subclass of it or such a function.
+names the changed class, a subclass of it or such a function, or gives the
+other class anything but literals and results of such classes: a fixture's value
+may be an object of the changed class, which `str(self.inner)` then runs.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or

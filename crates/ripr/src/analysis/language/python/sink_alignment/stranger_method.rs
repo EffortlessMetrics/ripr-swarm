@@ -21,7 +21,9 @@
 //!   to the changed class or hand the call on to an object they were given;
 //! - in the test, every use of the method's name runs on such a class, the
 //!   assertion reads nothing but those results and literals, and the changed
-//!   class, a subclass of it or a function that uses it is not named.
+//!   class, a subclass of it or a function that uses it is not named. The other
+//!   class is given nothing but literals and such results either: a fixture's
+//!   value may be an object of the changed class that it then runs.
 
 use super::super::call_failure::builtin;
 use super::super::file_class_ancestry::file_class_ancestors;
@@ -376,9 +378,20 @@ impl Reads<'_> {
             Expr::Name(name) => self.objects.contains(name.id.as_str()),
             Expr::Call(call) => {
                 plain_dotted_name(&call.func).is_some_and(|callee| self.classes.contains(&callee))
+                    && self.given_nothing_unread(call)
             }
             _ => false,
         }
+    }
+
+    /// Whether every argument is a literal or comes from another class too. Any
+    /// other value may be an object of the changed class, or hold one, and
+    /// `self.inner.show()` or `str(self.inner)` then runs the changed method.
+    fn given_nothing_unread(&self, call: &ast::ExprCall) -> bool {
+        call.args
+            .iter()
+            .chain(call.keywords.iter().map(|keyword| &keyword.value))
+            .all(|value| self.is_stranger(value) || self.read(value).is_some())
     }
 
     /// `FileError(..).format_message`, called or not.
@@ -390,10 +403,17 @@ impl Reads<'_> {
     fn every_use_is_a_strangers(&self, body: &[Stmt]) -> bool {
         let mut all = true;
         visit_exprs_in_statements(body, &mut |expr| {
+            // `other.inner = inner` hands the object a value as well.
+            if let Expr::Attribute(attribute) = expr
+                && matches!(attribute.ctx, ExprContext::Store)
+                && self.is_stranger(&attribute.value)
+            {
+                all = false;
+            }
             if let Expr::Attribute(attribute) = expr
                 && attribute.attr.as_str() == self.method
             {
-                all &= matches!(attribute.ctx, ExprContext::Load) && self.runs_stranger(expr);
+                all &= self.runs_stranger(expr);
             }
         });
         all
@@ -412,7 +432,9 @@ impl Reads<'_> {
                     self.literals.contains(name).then_some(false)
                 }
             }
-            Expr::Call(call) if self.runs_stranger(&call.func) => Some(true),
+            Expr::Call(call) if self.runs_stranger(&call.func) => {
+                self.given_nothing_unread(call).then_some(true)
+            }
             Expr::Call(call) => {
                 let of = match call.func.as_ref() {
                     Expr::Name(name) if builtin(name.id.as_str()) => false,
@@ -447,6 +469,13 @@ impl Reads<'_> {
             Expr::Tuple(tuple) => self.all(&tuple.elts),
             Expr::List(list) => self.all(&list.elts),
             Expr::Set(set) => self.all(&set.elts),
+            Expr::Dict(dict) => {
+                // `**more` has no key.
+                let keys = dict.keys.iter().try_fold(false, |seen, key| {
+                    self.read(key.as_ref()?).map(|read| seen | read)
+                })?;
+                Some(keys | self.all(&dict.values)?)
+            }
             Expr::JoinedStr(text) => self.all(&text.values),
             Expr::FormattedValue(value) => self.read(&value.value),
             _ => None,
