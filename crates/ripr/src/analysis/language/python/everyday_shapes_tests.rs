@@ -144,3 +144,70 @@ fn a_changed_elif_an_earlier_arm_keeps_the_call_from_is_not_noticed() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn a_local_bound_to_a_coroutine_run_holds_the_result() -> Check {
+    let source = "async def load(n):\n    return n <EDIT> 1\n";
+    let run = "def test_load():\n";
+    for (imports, body, wanted) in [
+        (
+            "import asyncio",
+            "got = asyncio.run(load(1))\n    assert got == 0",
+            true,
+        ),
+        (
+            "import asyncio",
+            "got = asyncio.run(load(1), debug=True)  # loud\n    assert got == 0",
+            true,
+        ),
+        (
+            "import asyncio",
+            "loop = asyncio.new_event_loop()\n    got = loop.run_until_complete(load(1))\n    assert got == 0",
+            true,
+        ),
+        (
+            "from asyncio import run",
+            "got = run(load(1))\n    assert got == 0",
+            true,
+        ),
+        (
+            "from asyncio import run as go",
+            "assert go(load(1)) == 0",
+            true,
+        ),
+        // Any other `run` may drop the coroutine.
+        (
+            "from app.tools import run",
+            "got = run(load(1))\n    assert got == 0",
+            false,
+        ),
+        (
+            "import task",
+            "got = task.run(load(1))\n    assert got == 0",
+            false,
+        ),
+        (
+            "import asyncio",
+            "got = asyncio.run(keep(load(1)))\n    assert got == 0",
+            false,
+        ),
+        // The run is one part of the value, or the local is bound again.
+        (
+            "import asyncio",
+            "got = asyncio.run(load(1)) or 0\n    assert got == 0",
+            false,
+        ),
+        (
+            "import asyncio",
+            "got = asyncio.run(load(1))\n    got = 0\n    assert got == 0",
+            false,
+        ),
+    ] {
+        let test = format!("{imports}\n\n\n{run}    {body}\n");
+        let class = class_of(source, ("+", "-"), "load", &test, &[])?;
+        if (class == ExposureClass::Exposed) != wanted {
+            return Err(format!("{class:?} for `{body}` after `{imports}`"));
+        }
+    }
+    Ok(())
+}

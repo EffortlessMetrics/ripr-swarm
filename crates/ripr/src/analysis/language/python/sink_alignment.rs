@@ -17,7 +17,7 @@ use super::related_tests::{
     owner_module_callees, owner_result_locals, setup_bound_receivers,
 };
 use super::source_facts::parse_module_result;
-use super::wrapped_call::owner_call_only_inside_opaque_wrapper;
+use super::wrapped_call::owner_call_only_wrapped_in;
 use super::{
     PythonOwner, PythonTest, assertion_calls_method_only_on_foreign_receiver,
     has_identifier_boundary, import_source_module_matches_owner, parse_attribute_assignment,
@@ -2358,7 +2358,7 @@ pub(super) fn sink_alignment_and_rows(
                     .is_some_and(|test| apart.is_all_read_by(&unit.text, &test.body_text))
             })
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)
-            && !owner_call_only_inside_opaque_wrapper(&unit.text, &owner_reference_tokens)
+            && !owner_call_only_wrapped_in(&unit.text, &owner_reference_tokens, unit.test)
             && !owner_call_only_in_coarse_projection(
                 &unit.text,
                 &coarse_owner_names(unit),
