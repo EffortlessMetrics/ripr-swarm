@@ -125,9 +125,18 @@ pub(crate) fn keeps_value<'l>(
         removed.any(|old| {
             module_scalar_constant_name(old) == Some(name)
                 && module_scalar_constant_literal(old)
-                    .is_some_and(|old| ts_same_literal(old, literal))
+                    .is_some_and(|old| ts_same_literal(old, literal) || one_value(old, literal))
         })
     })
+}
+
+/// Two spellings of one value: `'it\'s'` and `"it's"`, `0x10` and `16`.
+fn one_value(old: &str, new: &str) -> bool {
+    let read = |text: &str| literals(&format!("const value = {text};"));
+    matches!(
+        (read(old).as_deref(), read(new).as_deref()),
+        (Some([(_, Ok(old))]), Some([(_, Ok(new))])) if same_value(old, new)
+    )
 }
 
 type Literals = Vec<(Vec<String>, Result<Val, String>)>;

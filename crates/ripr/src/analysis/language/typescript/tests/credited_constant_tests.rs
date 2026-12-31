@@ -178,6 +178,27 @@ fn a_nested_value_and_a_plain_constant_are_put_into_the_assertion() -> Result<()
             "expect(LIMIT).toBe(6)",
             &weak,
         ),
+        // A formatter swaps the quotes and drops the escape: one value.
+        (
+            "const-plain-escape",
+            "export const LIMIT = \"it's\";\n",
+            (
+                "export const LIMIT = 'it\\'s';",
+                "export const LIMIT = \"it's\";",
+            ),
+            "expect(LIMIT).toBe(\"it's\")",
+            &weak,
+        ),
+        (
+            "const-plain-escape-moved",
+            "export const LIMIT = \"it's\";\n",
+            (
+                "export const LIMIT = 'it\\'d';",
+                "export const LIMIT = \"it's\";",
+            ),
+            "expect(LIMIT).toBe(\"it's\")",
+            &seen,
+        ),
     ] {
         assert_eq!(&class(label, source, change, body)?, expected, "{label}");
     }
