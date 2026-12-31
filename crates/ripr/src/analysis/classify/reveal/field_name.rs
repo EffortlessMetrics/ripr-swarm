@@ -35,16 +35,34 @@ fn is_written(rest: &str) -> bool {
 }
 
 /// Whether some `let token = ..` in `body` holds neither the result of the
-/// changed function nor something read from a field of that name.
+/// changed function nor something read from a field of that name, and no later
+/// statement puts that result in it.
 pub(super) fn is_another_local(body: &str, token: &str, owner: Option<&str>) -> bool {
     let masked = mask_comments_and_strings(body);
     mentions(&masked, token)
         .filter(|at| binds_here(&masked[..*at]))
-        .filter_map(|at| statement(&masked[at + token.len()..]).split_once('='))
-        .any(|(_, value)| {
-            !mentions(value, token).any(|at| follows_dot(&value[..at]))
-                && !owner.is_some_and(|owner| is_owner_result(value, owner))
+        .filter_map(|at| {
+            let rest = &masked[at + token.len()..];
+            let bound = statement(rest);
+            Some((bound.split_once('=')?.1, &rest[bound.len()..]))
         })
+        .any(|(value, later)| {
+            !mentions(value, token).any(|at| follows_dot(&value[..at]))
+                && !owner.is_some_and(|owner| {
+                    is_owner_result(value, owner) || receives_owner_result(later, token, owner)
+                })
+        })
+}
+
+/// Whether a statement of `text` other than an assertion names `token` beside a
+/// call of `owner`: `sizes.push(item.total())`, `record(&mut size, item.total())`.
+fn receives_owner_result(text: &str, token: &str, owner: &str) -> bool {
+    text.split([';', '{', '}']).any(|part| {
+        !part.trim_start().starts_with("assert")
+            && mentions(part, token).next().is_some()
+            && mentions(part, owner)
+                .any(|at| part[at + owner.len()..].trim_start().starts_with('('))
+    })
 }
 
 /// Whether `before` ends in `let` or `let mut`.
@@ -141,9 +159,9 @@ fn statement(text: &str) -> &str {
 /// Whether `text`, which holds the word `token`, names the field where the
 /// assertion may observe it. `another_local`: the test gives the bare word to
 /// something else. A word that only stands in a string is left to the caller.
-/// `in_closure`: the changed line reads the field inside a closure. The readings
-/// of the owner's result leave most of those to this one, so an exact check of
-/// the whole result counts here.
+/// `in_closure`: the changed line reads the field inside a closure or beside a
+/// struct literal ([`has_closure`]). The readings of the owner's result leave
+/// most of those to this one, so an exact check of the whole result counts here.
 pub(super) fn names_field(
     text: &str,
     token: &str,
@@ -163,13 +181,20 @@ pub(super) fn names_field(
         })
 }
 
-/// Whether `line` holds a closure: a `|` where a value starts.
+/// Whether `line` holds a closure, a `|` where a value starts, or a struct
+/// literal (`W { p }.p.age`).
 pub(super) fn has_closure(line: &str) -> bool {
     let masked = mask_comments_and_strings(line);
-    masked.match_indices('|').any(|(at, _)| {
+    let holds_literal = masked.match_indices('{').any(|(at, _)| {
         let before = masked[..at].trim_end();
-        before.ends_with(['(', ',', '=', '{']) || before.ends_with("move") || before.is_empty()
-    })
+        let name = before.rsplit(|ch: char| !is_word(ch)).next().unwrap_or("");
+        name.starts_with(char::is_uppercase)
+    });
+    holds_literal
+        || masked.match_indices('|').any(|(at, _)| {
+            let before = masked[..at].trim_end();
+            before.ends_with(['(', ',', '=', '{']) || before.ends_with("move") || before.is_empty()
+        })
 }
 
 /// Whether `masked` is an `assert_eq!` with nothing but a call of `owner` on

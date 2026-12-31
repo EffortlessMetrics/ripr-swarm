@@ -61,6 +61,9 @@ fn a_local_that_holds_something_else_is_a_namesake() {
         "let total = item.total();",
         "outlet size = 2;",
         "let resize = 2;",
+        "let mut size = Vec::new(); size.push(item.total()); assert_eq!(size, [45]);",
+        "let mut size = 0; record(&mut size, item.total());",
+        "let mut size = 0; if on { size = item.total(); }",
     ] {
         assert!(!is_another_local(body, "size", Some("total")), "{body}");
     }
@@ -133,6 +136,8 @@ fn an_exact_check_of_the_result_counts_for_a_field_read_in_a_closure() {
         ("spawn(move |x| x + self.size)", true),
         ("self.size | self.cap", false),
         ("self.size > 1 || self.cap > 2", false),
+        ("p.cap < 9 && W { p }.p.size > 3", true),
+        ("if self.size > 1 { 3 } else { 4 }", false),
     ] {
         assert_eq!(has_closure(line), closure, "{line}");
     }
