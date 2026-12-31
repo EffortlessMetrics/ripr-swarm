@@ -48,13 +48,14 @@ pub(super) mod imported_module_calls;
 #[cfg(test)]
 mod imported_module_calls_tests;
 mod keyword_binds;
-mod method_entries;
 mod project_names;
 mod repair_receiver;
 mod route_response;
 mod route_response_bindings;
 mod same_class_callers;
 mod test_local_shadow;
+
+mod method_entries;
 pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
