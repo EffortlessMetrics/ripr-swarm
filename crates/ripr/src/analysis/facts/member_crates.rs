@@ -1038,6 +1038,73 @@ impl MemberCrates {
         self.is_explicit_target_root(crate_root, &["bin"], true)
     }
 
+    /// Whether `file` lies in a package that builds a Cargo binary integration
+    /// tests may invoke through `CARGO_BIN_EXE_*` (#21526 extends
+    /// RIPR-SPEC-0166 beyond `src/main.rs` / `src/bin/**` source roots alone).
+    pub(crate) fn package_has_invocable_binary(&self, file: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return false;
+        };
+        let root_lex = lexical(read_root);
+        let Some(package_dir) = self.package_directory(file) else {
+            return false;
+        };
+        let package_dir = lexical(
+            package_dir
+                .strip_prefix(&root_lex)
+                .unwrap_or(package_dir.as_path()),
+        );
+        let main_rs = root_lex.join(&package_dir).join("src/main.rs");
+        if main_rs.is_file() && self.is_binary_target_root(&package_dir.join("src/main.rs")) {
+            return true;
+        }
+        let package_lex = root_lex.join(&package_dir);
+        if let Some((package, _)) = nearest_package(&root_lex, &package_lex)
+            && let Some(bins) = package.manifest.get("bin").and_then(toml::Value::as_array)
+        {
+            for target in bins {
+                if let Some(text) = target.get("path").and_then(toml::Value::as_str)
+                    && Self::manifest_relative_path(&package.directory, text).is_some_and(|path| {
+                        path != package.directory && self.is_binary_target_root(&path)
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        let bin_dir = root_lex.join(&package_dir).join("src/bin");
+        let Ok(entries) = std::fs::read_dir(bin_dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(read_root) else {
+                continue;
+            };
+            if self.is_binary_target_root(relative) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Resolve a manifest `path =` value relative to the package directory.
+    fn manifest_relative_path(package_dir: &Path, text: &str) -> Option<PathBuf> {
+        let path = Path::new(text);
+        let mut joined = package_dir.to_path_buf();
+        for part in path.components() {
+            match part {
+                Component::Normal(name) => joined.push(name),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        Some(joined)
+    }
+
     /// Whether the nearest package manifest in the selected source epoch
     /// names `crate_root` as the `path` of a target in one of the `kinds`
     /// arrays (`bin`, `test`, `bench`, `example`), or, with
