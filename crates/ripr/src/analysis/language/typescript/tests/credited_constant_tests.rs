@@ -99,6 +99,8 @@ fn an_assertion_that_tells_the_values_apart_keeps_its_credit() -> Result<(), Str
             "x",
             "const want = 'y';\n  expect(KEYS.A).toBe(want)",
         ),
+        ("const-pin-barrel", "x", "expect(K2.A).toBe('y')"),
+        ("const-pin-namespace", "x", "expect(all.KEYS.A).toBe('y')"),
         ("const-longer", "xx", "expect(KEYS.A.length).toBe(1)"),
         (
             "const-other-letter",
@@ -161,6 +163,21 @@ fn a_nested_value_and_a_plain_constant_are_put_into_the_assertion() -> Result<()
             ("export const LIMIT = 5;", "export const LIMIT = 6;"),
             "expect(LIMIT * 2).toBe(12)",
             &seen,
+        ),
+        // #23161: the test moved with the constant, and fails on the old value.
+        (
+            "const-plain-pin",
+            limit,
+            ("export const LIMIT = 5;", "export const LIMIT = 6;"),
+            "expect(LIMIT).toBe(6)",
+            &seen,
+        ),
+        (
+            "const-plain-kept",
+            limit,
+            ("const LIMIT = 6;", "export const LIMIT = 6;"),
+            "expect(LIMIT).toBe(6)",
+            &weak,
         ),
     ] {
         assert_eq!(&class(label, source, change, body)?, expected, "{label}");

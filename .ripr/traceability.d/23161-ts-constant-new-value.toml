@@ -1,0 +1,9 @@
+# A test that pins the new value of a changed constant notices the change (#23161).
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/credited_constant.rs::keeps_value",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/credited_constant_tests.rs::a_nested_value_and_a_plain_constant_are_put_into_the_assertion",
+]

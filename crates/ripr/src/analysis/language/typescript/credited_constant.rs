@@ -16,7 +16,9 @@
 //! - when both sides read the changed value, and one of them cannot be worked
 //!   out: then the expected side moves with the asserted one.
 //!
-//! This only withholds. Every other assertion keeps the reading it had: one
+//! One that both sides show to pass on one version only sees the change, also
+//! where the test reads the constant under another import name or on a namespace
+//! (#23161). Every other assertion keeps the reading it had: one
 //! whose expected side is independent, a constant that is not a plain literal
 //! or an object of them, an object with a spread or a computed key, and a test
 //! that declares the name itself.
@@ -31,9 +33,10 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 
-use super::classifier::single_local_initializer;
+use super::classifier::{single_local_initializer, ts_same_literal};
 use super::literal_eval::{Env, Val, evaluate, same_value};
 use super::parse::parse_on_worker;
+use super::probe_shape::{module_scalar_constant_literal, module_scalar_constant_name};
 use super::{OwnerKind, Parser, SourceType, TypeScriptAssertion, TypeScriptOwner, TypeScriptTest};
 
 /// Locals read through, one inside the other.
@@ -108,6 +111,22 @@ pub(crate) fn constant_values(
     leaves.iter().any(Leaf::moved).then(|| ConstantValues {
         leaves,
         locals: HashMap::new(),
+    })
+}
+
+/// Whether `line` declares the module constant `name` with a literal that a
+/// removed line gave it too: it moved, or was exported or typed.
+pub(crate) fn keeps_value<'l>(
+    name: &str,
+    line: &str,
+    mut removed: impl Iterator<Item = &'l str>,
+) -> bool {
+    module_scalar_constant_literal(line).is_some_and(|literal| {
+        removed.any(|old| {
+            module_scalar_constant_name(old) == Some(name)
+                && module_scalar_constant_literal(old)
+                    .is_some_and(|old| ts_same_literal(old, literal))
+        })
     })
 }
 
@@ -219,6 +238,45 @@ impl ConstantValues {
         names: &[&str],
         receivers: &[String],
     ) -> bool {
+        let Some((asserted, expected)) = self.sides(test, assertion, names, receivers) else {
+            return false;
+        };
+        match (&asserted.values, &expected.values) {
+            (Some((old, new)), Some((old_expected, new_expected))) if compares(assertion) => {
+                same_value(old, old_expected) == same_value(new, new_expected)
+            }
+            (Some((old, new)), _) if !expected.moved => same_value(old, new),
+            _ => asserted.moved && expected.moved,
+        }
+    }
+
+    /// Whether both sides of `assertion` can be worked out, and it passes on
+    /// one version only.
+    pub(crate) fn tells_apart(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+        names: &[&str],
+        receivers: &[String],
+    ) -> bool {
+        compares(assertion)
+            && self
+                .sides(test, assertion, names, receivers)
+                .and_then(|(asserted, expected)| Some((asserted.values?, expected.values?)))
+                .is_some_and(|((old, new), (old_expected, new_expected))| {
+                    same_value(&old, &old_expected) != same_value(&new, &new_expected)
+                })
+    }
+
+    /// The asserted and the expected side, when one of them reads the changed
+    /// value.
+    fn sides(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+        names: &[&str],
+        receivers: &[String],
+    ) -> Option<(Side, Side)> {
         let mut names = names.to_vec();
         let locals = self.locals.get(&test.file).into_iter().flatten();
         names.extend(locals.map(String::as_str));
@@ -227,29 +285,16 @@ impl ConstantValues {
             .iter()
             .any(|name| single_local_initializer(test, name).is_some())
         {
-            return false;
+            return None;
         }
         let side = |text: &str| self.side(text, test, &names, receivers);
         let expected = assertion
             .expected_value_or_variant
             .as_deref()
             .or(assertion.dynamic_expected_text.as_deref());
-        let Some(asserted) = assertion.observed_expression.as_deref().and_then(side) else {
-            return false;
-        };
-        let Some(expected) = expected.and_then(side) else {
-            return false;
-        };
-        if !asserted.moved && !expected.moved {
-            return false;
-        }
-        match (&asserted.values, &expected.values) {
-            (Some((old, new)), Some((old_expected, new_expected))) if compares(assertion) => {
-                same_value(old, old_expected) == same_value(new, new_expected)
-            }
-            (Some((old, new)), _) if !expected.moved => same_value(old, new),
-            _ => asserted.moved && expected.moved,
-        }
+        let asserted = side(assertion.observed_expression.as_deref()?)?;
+        let expected = side(expected?)?;
+        (asserted.moved || expected.moved).then_some((asserted, expected))
     }
 
     fn side(

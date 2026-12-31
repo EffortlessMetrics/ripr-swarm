@@ -583,6 +583,17 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
+            // #23161: also under another import name, or on a namespace.
+            if constant_values.is_some_and(|change| {
+                change.tells_apart(
+                    candidate.test,
+                    assertion,
+                    &owner_names,
+                    &namespace_receivers,
+                )
+            }) {
+                return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
+            }
             // #14857: when the edit moves TWO OR MORE values of the returned
             // literal, `changed_field` is `None` and the guard above is
             // skipped. A read of a field the change never touched still cannot
@@ -13580,7 +13591,7 @@ fn classify_resolved_owner_once(
         })
         .flatten();
     let constant_values = sources
-        .filter(|_| context.single_line_replacement)
+        .filter(|_| context.single_line_replacement || context.single_owner_replacement)
         .and_then(|sources| sources.get(file))
         .and_then(|source| {
             super::credited_constant::constant_values(owner, source, line, old_line_text)
@@ -15067,6 +15078,11 @@ fn classify_resolved_owner_once(
         && !unrecognized_runner_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
+        constant_keeps_value: super::credited_constant::keeps_value(
+            &owner.name,
+            line_text,
+            context.changes.removed_lines(),
+        ),
         versions_separated: separating_observer.is_some(),
         single_line_replacement: context.single_line_replacement,
         owner_is_new: matches!(context.old_owner, super::old_owner::OldOwner::Absent),
@@ -17124,6 +17140,9 @@ struct TsPostLadderContext<'a> {
     /// A related test records the literal default the change adds.
     new_default_seen: bool,
     single_line_replacement: bool,
+    /// #23161: the diff also removes a declaration of the changed module
+    /// constant with the value it has now.
+    constant_keeps_value: bool,
     /// #22434: the old file has no function this owner could have been, so
     /// every line of it, its guards included, is new: no old side exists on
     /// which a test could have run past an earlier exit.
@@ -17226,15 +17245,17 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
-    // A module scalar constant a test compares to the very literal the edit
-    // wrote: the test passes on the edited value, so no assertion notices it.
-    if let Some(literal) = super::probe_shape::module_scalar_constant_literal(context.line_text)
+    // #23161: a module scalar constant that only moved, or was only exported or
+    // typed, holds the value it had. A test that compares it to that literal
+    // passes on both versions. With another previous value it would not.
+    if context.constant_keeps_value
+        && let Some(literal) = super::probe_shape::module_scalar_constant_literal(context.line_text)
         && ts_candidates_expect_literal(context.candidates, &context.owner.name, literal)
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change sets `{}` to `{literal}`, and a related test already expects that value, so it passes on the edit. Assert a value the edit changes, or pin the previous value.",
+            "The change leaves `{}` at `{literal}`, the value a related test expects, so that test passes on both versions.",
             context.owner.name
         )];
         return;
@@ -21740,7 +21761,7 @@ fn ts_unquoted(text: &str) -> &str {
 
 /// Two literal texts denote one value. Quotes only drop when both sides are
 /// quoted strings, so `11` and `'11'` (number vs string) stay different.
-fn ts_same_literal(a: &str, b: &str) -> bool {
+pub(super) fn ts_same_literal(a: &str, b: &str) -> bool {
     let quoted = |text: &str| ts_unquoted(text).len() != text.len();
     quoted(a) == quoted(b) && ts_unquoted(a) == ts_unquoted(b)
 }

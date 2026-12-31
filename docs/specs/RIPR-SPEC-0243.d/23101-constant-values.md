@@ -19,7 +19,9 @@ import. A local that the test gives one value is read through, up to three
 deep. Strings, numbers, booleans, templates, arithmetic, comparisons,
 conditionals, `.length` and the case and trim methods can be worked out.
 
-The rule only withholds, and the finding keeps the reading it had when
+An assertion whose two sides can be worked out, and which passes on one version
+only, sees the change under any of these names (#23161). The finding keeps the
+reading it had when
 
 - the constant is no plain literal and no object of them, or the object holds a
   spread, a computed key, a method, an accessor or a key given twice;
