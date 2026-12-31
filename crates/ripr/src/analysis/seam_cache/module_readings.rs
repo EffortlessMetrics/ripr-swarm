@@ -182,8 +182,12 @@ impl RepoModuleReadingCache {
         if crate::atomic_file::cache_mutation_suppressed(&path) || path.exists() {
             return Ok(());
         }
-        std::fs::create_dir_all(&self.dir)
-            .map_err(|err| format!("create module reading cache dir failed: {err}"))?;
+        std::fs::create_dir_all(&self.dir).map_err(|err| {
+            format!(
+                "create module reading cache dir failed: {err}; \
+                 set RIPR_CACHE_DIR to a writable directory and re-run"
+            )
+        })?;
         let envelope = ModuleReadingEnvelope {
             payload_digest: None,
             module_reading_cache_schema_version: MODULE_READING_CACHE_SCHEMA_VERSION.to_owned(),
@@ -192,7 +196,8 @@ impl RepoModuleReadingCache {
         };
         let bytes = encode_integrity_body_compact(&envelope, envelope.expected_digest()?)?;
         if bytes.len() as u64 > MAX_ENTRY_BYTES {
-            return Err("module reading entry exceeds its size ceiling".to_owned());
+            // `load` would refuse it: the next run reads the source again.
+            return Ok(());
         }
         crate::atomic_file::write_cache(&path, &bytes, "module reading cache")
     }
