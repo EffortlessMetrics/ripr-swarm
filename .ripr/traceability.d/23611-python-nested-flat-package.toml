@@ -1,0 +1,19 @@
+# A nested package without a src folder: names before credit (#23611), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_nested_flat_package.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python.rs",
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows/receiver_fields.rs",
+  "crates/ripr/src/analysis/language/python/callee_patch.rs",
+  "crates/ripr/src/analysis/language/python/constructor_store.rs",
+  "crates/ripr/src/analysis/language/python/environment_default.rs",
+  "crates/ripr/src/analysis/language/python/exception_variant.rs",
+  "crates/ripr/src/analysis/language/python/exception_variant/stale_alias.rs",
+  "crates/ripr/src/analysis/language/python/owner_result_field.rs",
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+  "crates/ripr/src/analysis/language/python/related_tests/class_tie.rs",
+  "crates/ripr/src/analysis/language/python/transitive_reach.rs",
+]

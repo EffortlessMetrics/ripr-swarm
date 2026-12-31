@@ -78,6 +78,8 @@ mod python_moved_bound;
 mod python_multiline_def_boundary;
 #[path = "python_multiline_separator.rs"]
 mod python_multiline_separator;
+#[path = "python_nested_flat_package.rs"]
+mod python_nested_flat_package;
 #[path = "python_nested_packages_default_on.rs"]
 mod python_nested_packages_default_on;
 #[path = "python_nested_packages_root_hint.rs"]
@@ -94,6 +96,8 @@ mod python_operand_activation;
 mod python_other_behavior_assertion;
 #[path = "python_owner_substituted.rs"]
 mod python_owner_substituted;
+#[path = "python_package_import.rs"]
+mod python_package_import;
 #[path = "python_parse_nesting.rs"]
 mod python_parse_nesting;
 #[path = "python_patch_of_another_function.rs"]
