@@ -2153,7 +2153,7 @@ fn repair_already_noticed(navigation: &crate::app::FindingNavigation) -> bool {
 /// True when the repair advisory on screen (if any) says there is no repair
 /// start for this finding. Refusals that name a route or a recovery
 /// (`SeveralBindingSeams`, `SeveralSpotsOnChangedLine`, `Ineligible`, `SeamLimit`, `ClassificationFailed`,
-/// `LookupBudgetSpent`,
+/// `LookupBudgetSpent`, `MovedLimit`,
 /// `GapRouteUnavailable`, `SeamRouteUnavailable`, `PathCommitUnsafe`, `ConfigUnreadable`,
 /// `SubdirectoryRoot` (the start runs from the Git top-level it names, #16428), and `NoBindingSeam` with seams
 /// in the file, which points at `ripr pilot`) must not sit beside "ripr has no
@@ -2164,6 +2164,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
         Some(
             RepairRouteRefusal::SeveralBindingSeams
                 | RepairRouteRefusal::SeveralSpotsOnChangedLine { .. }
+                | RepairRouteRefusal::MovedLimit(_)
                 | RepairRouteRefusal::Ineligible { .. }
                 | RepairRouteRefusal::SeamLimit
                 | RepairRouteRefusal::ClassificationFailed
