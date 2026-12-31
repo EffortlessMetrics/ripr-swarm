@@ -1,0 +1,10 @@
+# A moved limit reads the same with its literal on the left (#21954).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/limit_on_the_left.rs::the_missing_value_tells_the_versions_apart",
+  "crates/ripr/tests/limit_on_the_left.rs::a_test_at_the_asked_value_is_credited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation/mirrored_comparison.rs",
+]

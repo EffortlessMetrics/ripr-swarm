@@ -21,6 +21,11 @@ fn a_moved_threshold_names_an_input_the_two_lines_treat_differently() {
         ("score > 70", "score >= 72", 71),
         ("if score >= -5 {", "if score >= -3 {", -5),
         ("score >= 1_000", "score >= 2_000", 1000),
+        // The limit written on the left (#21954).
+        ("10 <= score", "11 <= score", 10),
+        ("if 10 < score {", "if 11 < score {", 11),
+        ("70 >= score", "71 >= score", 71),
+        ("10 <= score", "score >= 11", 10),
     ] {
         assert_eq!(
             separating(before, after),
@@ -50,6 +55,13 @@ fn the_new_threshold_of_an_inclusive_move_does_not_separate() {
 fn edits_that_are_not_a_moved_threshold_keep_the_equality_reading() {
     for (why, before, after) in [
         ("operator only", "score > 70", "score >= 70"),
+        (
+            "operator only, limit on the left",
+            "70 < score",
+            "70 <= score",
+        ),
+        ("mirrored rewrite", "10 <= score", "score > 9"),
+        ("a shift", "1 << score", "2 << score"),
         ("agrees on every integer", "amount >= 100", "amount > 99"),
         ("agrees on every integer", "amount < 100", "amount <= 99"),
         ("agrees on every integer", "amount > 99", "amount >= 100"),
@@ -62,7 +74,12 @@ fn edits_that_are_not_a_moved_threshold_keep_the_equality_reading() {
         ("named bound", "score >= LIMIT", "score >= 71"),
         ("computed literal", "score >= 70", "score > 70 + 1"),
         ("guarded", "score >= 70 && on", "score >= 71 && on"),
-        ("reversed operands", "70 <= score", "71 <= score"),
+        (
+            "guarded, limit on the left",
+            "70 <= score && on",
+            "71 <= score && on",
+        ),
+        ("literals on both sides", "70 <= 80", "71 <= 80"),
     ] {
         assert_eq!(
             separating(before, after),

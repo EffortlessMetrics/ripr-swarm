@@ -112,6 +112,8 @@ threshold, for the returned comparison as for the predicate (#19799): after
 `score >= 70` becomes `score >= 71`, `assert_eq!(ok(69), false)` and
 `assert_eq!(ok(71), true)` hold on both lines, so the `return_value` finding
 reads `weakly_exposed` beside its `predicate` twin.
+A limit written on the left reads the same (#21954): `10 <= v` moved to
+`11 <= v` asks for `v == 10`, not for `v == 11`, where both versions agree.
 A test that names the owner exactly once, as `let got = gate(10);`, pairs
 through that call when every later read of `got` sits on the lines of one
 admitted owner pin (`assert_eq!(got, true)`, or a check helper's call
