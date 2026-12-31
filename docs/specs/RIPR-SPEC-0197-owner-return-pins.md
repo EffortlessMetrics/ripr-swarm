@@ -8116,3 +8116,26 @@ parentheses, only a call that is a whole operand of the assertion, or a local
 bound to it, with a literal `flag` settles it: `own(100, true) as u8` and
 `own(100, on)` read `propagation_unknown`. A chain of three operands, `&`, and
 a call or a compound group as the other operand are not read.
+
+### A call that hands back the old value (#23280)
+
+The atomic `fetch_*` methods and `swap`, `mem::replace`, and `replace` on an
+`Option`, a `Cell` or a `RefCell` return the value from before the call. When the
+returned expression of the function changed only in the argument of such a call,
+or from one `fetch_*` method to another, its first result is the same on both
+versions. A test that sees nothing but that result observes no change, and its
+assertions are set aside. All of these must be read:
+
+- the call is the function's last expression, alone or inside literals,
+  operators, casts and a type's constructor, and its place is a field or a
+  parameter;
+- the old and the new argument hold only names, fields, literals, `Some(..)`,
+  sums and products. With a sum or a product the test passes literals, and no
+  result can overflow the smallest number type;
+- the test consists of plain `let`s, standard assertions and expressions without
+  a loop, a branch, a closure or a block, and calls the function once;
+- after that call it names no earlier local or static, and calls nothing but
+  constructors and methods on the result.
+
+A workspace function of the method's name, and a `Drop` that does something,
+leave the credit as it was.
