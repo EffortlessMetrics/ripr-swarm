@@ -141,7 +141,7 @@ const ROWS: &[Row] = &[
 
 #[test]
 fn a_named_expected_value_counts_as_the_value_it_names() -> Result<(), String> {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("named_expected_value");
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("owner_pin_named_expected");
     let mut files = vec![(
         "Cargo.toml".to_string(),
         "[package]\nname = \"subject\"\nversion = \"0.0.0\"\nedition = \"2024\"\n".to_string(),

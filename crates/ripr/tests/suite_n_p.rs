@@ -22,8 +22,6 @@ mod nested_cargo_root_repair_start;
 mod nested_root_outside_changes;
 #[path = "nested_workspace_package_identity.rs"]
 mod nested_workspace_package_identity;
-#[path = "named_expected_value.rs"]
-mod named_expected_value;
 #[path = "neutral_state_operand_pin.rs"]
 mod neutral_state_operand_pin;
 #[path = "new_test_proposal_attempt.rs"]
@@ -80,6 +78,8 @@ mod owner_call_input_separation;
 mod owner_pin_execution;
 #[path = "owner_pin_helper_wrapped_call.rs"]
 mod owner_pin_helper_wrapped_call;
+#[path = "owner_pin_named_expected.rs"]
+mod owner_pin_named_expected;
 #[path = "owner_result_binding_rebinding.rs"]
 mod owner_result_binding_rebinding;
 #[path = "owner_result_field_unicode_receiver.rs"]
