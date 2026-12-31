@@ -5136,6 +5136,21 @@ fn analyze_related_assertions(
         })
         .cloned()
         .collect();
+    // #23146: fields the changed line only reads (`self.size + self.cap`). A
+    // call made for its effect (`self.sink.set(1)`) may change the field.
+    let read_field_tokens: Vec<String> = probe_tokens
+        .iter()
+        .filter(|token| {
+            !matches!(
+                probe.family,
+                ProbeFamily::CallDeletion | ProbeFamily::SideEffect
+            ) && field_name::only_reads_field(
+                std::iter::once(probe.expression.as_str()).chain(probe.before.as_deref()),
+                token,
+            )
+        })
+        .cloned()
+        .collect();
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
         changed_floats: &changed_floats,
@@ -5163,6 +5178,9 @@ fn analyze_related_assertions(
             }),
         call_head_tokens: &call_head_tokens,
         owner_result_locals: &[],
+        read_field_tokens: &read_field_tokens,
+        read_in_closure: field_name::has_closure(&probe.expression),
+        field_namesake_locals: &[],
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         error_path_arm_selector: arm_selector
             .filter(|_| matches!(probe.family, ProbeFamily::ErrorPath)),
@@ -5616,6 +5634,14 @@ fn analyze_related_assertions(
             })
             .cloned()
             .collect();
+        let field_namesake_locals: Vec<String> = match_context
+            .read_field_tokens
+            .iter()
+            .filter(|token| {
+                field_name::is_another_local(&test.body, token, match_context.owner_callee)
+            })
+            .cloned()
+            .collect();
         let match_context = RevealMatchContext {
             probe_tokens: if loop_names.is_empty() {
                 match_context.probe_tokens
@@ -5632,6 +5658,7 @@ fn analyze_related_assertions(
                 .is_some_and(|owner| super::arm_selection::test_shadows_owner(test, owner)),
             proximity_token_withheld,
             owner_result_locals: &owner_result_locals,
+            field_namesake_locals: &field_namesake_locals,
             ..match_context
         };
         // Refusing credit must not manufacture the singleton-test fallback
@@ -7471,6 +7498,14 @@ struct RevealMatchContext<'a> {
     /// a call of the owner (`let size = P { size: 2 }.grow()`). Such a local
     /// holds the owner's result, so it confirms like any other name for it.
     owner_result_locals: &'a [String],
+    /// #23146: the names among `probe_tokens` that the changed line only reads
+    /// as a field.
+    read_field_tokens: &'a [String],
+    /// Whether the changed line holds a closure.
+    read_in_closure: bool,
+    /// #23146: the `read_field_tokens` the current test gives to a local that
+    /// holds something else.
+    field_namesake_locals: &'a [String],
     /// RIPR-SPEC-0229: the changed arm's pattern and the owner-call input
     /// position its `match` reads, when established. An assertion whose
     /// compared operand is a direct owner call passing an input that
@@ -7771,6 +7806,7 @@ pub(in crate::analysis) use self::moved_expectation::OwnerGuardChange;
 mod computed_behind_local;
 mod owner_selected_expected;
 
+mod field_name;
 mod owner_call_name;
 
 #[cfg(kani)]
@@ -8850,6 +8886,9 @@ fn assertion_matches_probe_detail_with_literals(
         owner_recurses,
         call_head_tokens,
         owner_result_locals,
+        read_field_tokens,
+        read_in_closure,
+        field_namesake_locals,
         arm_selector,
         error_path_arm_selector,
         error_path_pattern_only_shares_fallback,
@@ -8920,6 +8959,14 @@ fn assertion_matches_probe_detail_with_literals(
             && (!call_head_tokens.iter().any(|head| head == token)
                 || owner_result_locals.iter().any(|local| local == token)
                 || owner_call_name::calls_name(text, token))
+            && (!read_field_tokens.iter().any(|field| field == token)
+                || field_name::names_field(
+                    text,
+                    token,
+                    owner_callee,
+                    field_namesake_locals.iter().any(|local| local == token),
+                    read_in_closure,
+                ))
     };
     let token_match = probe_tokens
         .iter()
@@ -9275,6 +9322,9 @@ fn assertion_matches_probe_detail(
             owner_recurses: false,
             call_head_tokens: &[],
             owner_result_locals: &[],
+            read_field_tokens: &[],
+            read_in_closure: false,
+            field_namesake_locals: &[],
             arm_selector: None,
             error_path_arm_selector: None,
             error_path_pattern_only_shares_fallback: false,
