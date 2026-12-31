@@ -174,6 +174,8 @@ mod rust_only_pipeline_outcome;
 mod rust_owner_named_like_its_method;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
+#[path = "rust_root_item.rs"]
+mod rust_root_item;
 #[path = "rust_second_crate_type.rs"]
 mod rust_second_crate_type;
 #[path = "rust_shared_method_name.rs"]
