@@ -1725,7 +1725,8 @@ place and reads no more than other keys of it, or nothing after the call runs
 code or names it. A test naming a same-module caller of the owner, a same-file
 test helper that calls the owner, an object whose class intercepts the store or
 is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
-call. A parameter the owner first gives an empty default (`d = d or {}`,
+call. The store may also stand in an `if`, `try` or `with` block of the owner
+(#23208), but not in a loop or a nested function. A parameter the owner first gives an empty default (`d = d or {}`,
 `if d is None: d = {}`) still counts as the parameter, and a local that only
 `print(...)` statements read reaches no result, provided each name in two
 different values holds a number, because printing any other object runs its
