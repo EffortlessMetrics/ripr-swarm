@@ -7658,15 +7658,19 @@ pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
     owner: &FunctionSummary,
     test: &TestSummary,
 ) -> bool {
-    if test.file == owner.file
-        || owner.item.container != FunctionContainer::Free
-        || !index.functions().iter().any(|function| {
-            function.file == test.file
-                && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
-                && function.item.container == FunctionContainer::Free
-                && function.item.has_body
-        })
-    {
+    if test.file == owner.file || owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    // Asked for every related test of every verdict, over every function of
+    // the workspace: the name is compared first, since a path comparison
+    // walks both paths' components and nearly every function fails the name.
+    let owner_name = unraw_identifier(&owner.name);
+    if !index.functions().iter().any(|function| {
+        unraw_identifier(&function.name) == owner_name
+            && function.item.container == FunctionContainer::Free
+            && function.item.has_body
+            && function.file == test.file
+    }) {
         return false;
     }
     let Some(facts) = index.files().get(&test.file) else {
