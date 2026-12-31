@@ -84,6 +84,8 @@ mod method_field_assignment_read;
 mod method_hop_field_read_activation;
 #[path = "method_hop_relations.rs"]
 mod method_hop_relations;
+#[path = "mirrored_moved_limit.rs"]
+mod mirrored_moved_limit;
 #[path = "mixed_macro_reach.rs"]
 mod mixed_macro_reach;
 #[path = "module_qualified_hop_forwarding.rs"]

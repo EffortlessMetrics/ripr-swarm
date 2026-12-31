@@ -13,9 +13,10 @@
 //!   `B`, with nothing between them;
 //! - the body's tail `if <cmp> { A } else { B }`.
 //!
-//! `A` and `B` are each read only as a plain integer literal or the compared
-//! parameter itself. Any other shape, or a branch with statements, is not
-//! read, and every separating input keeps today's reading.
+//! `A` and `B` are each read only as a plain integer literal, with or without
+//! a sign, or as the compared parameter itself. Any other shape, or a branch
+//! with statements, is not read, and every separating input keeps today's
+//! reading.
 
 use super::moved_threshold::plain_integer;
 use crate::analysis::facts::FunctionSummary;
@@ -36,6 +37,16 @@ impl Returned {
             ast::Expr::ParenExpr(paren) => Self::read(&paren.expr()?, parameter),
             ast::Expr::Literal(_) => {
                 plain_integer(&expr.syntax().text().to_string()).map(Self::Literal)
+            }
+            // `-10`: the sign is no part of the literal (#22578).
+            ast::Expr::PrefixExpr(negated)
+                if matches!(negated.op_kind(), Some(ast::UnaryOp::Neg)) =>
+            {
+                let ast::Expr::Literal(literal) = negated.expr()? else {
+                    return None;
+                };
+                let value = plain_integer(&literal.syntax().text().to_string())?;
+                Some(Self::Literal(value.checked_neg()?))
             }
             ast::Expr::PathExpr(path) => {
                 let path = path.path()?;

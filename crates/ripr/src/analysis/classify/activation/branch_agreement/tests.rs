@@ -38,6 +38,18 @@ fn a_guard_whose_return_equals_the_tail_agrees_at_that_input_only() {
     assert!(read.as_ref().is_some_and(|read| !read.agrees_at(120)));
 }
 
+/// #22578: a negative branch value is read with its sign.
+#[test]
+fn a_negative_return_agrees_with_the_tail_at_that_input_only() {
+    let guard = owner(
+        "pub fn cap(n: i32) -> i32 {\n    if n >= -9 {\n        return -10;\n    }\n    n\n}\n",
+    );
+    let read = BranchAgreement::read(&guard, 2, "n");
+    assert!(read.as_ref().is_some_and(|read| read.agrees_at(-10)));
+    assert!(read.as_ref().is_some_and(|read| !read.agrees_at(10)));
+    assert!(read.as_ref().is_some_and(|read| !read.agrees_at(-11)));
+}
+
 #[test]
 fn other_shapes_are_not_read() {
     for body in [
@@ -45,6 +57,9 @@ fn other_shapes_are_not_read() {
         "pub fn cap(n: u32) -> u32 {\n    if n >= 12 {\n        return 10;\n    }\n    let m = n;\n    m\n}\n",
         // A computed branch value.
         "pub fn cap(n: u32) -> u32 {\n    if n >= 12 {\n        return n - 2;\n    }\n    n\n}\n",
+        // A negated parameter, and a second sign.
+        "pub fn cap(n: i32) -> i32 {\n    if n >= 12 {\n        return -n;\n    }\n    n\n}\n",
+        "pub fn cap(n: i32) -> i32 {\n    if n >= 12 {\n        return --10;\n    }\n    n\n}\n",
         // Another parameter.
         "pub fn cap(n: u32, k: u32) -> u32 {\n    if n >= 12 {\n        return k;\n    }\n    n\n}\n",
         // An `else if` chain.

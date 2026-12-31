@@ -1,9 +1,12 @@
-# A moved limit reads the same with its literal on the left (#21954).
+# A moved limit reads the same with its literal on the left (#21954, #22578).
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/limit_on_the_left.rs::the_missing_value_tells_the_versions_apart",
-  "crates/ripr/tests/limit_on_the_left.rs::a_test_at_the_asked_value_is_credited",
+  "crates/ripr/tests/mirrored_moved_limit.rs::a_moved_limit_asks_for_the_input_that_tells_the_versions_apart",
+  "crates/ripr/tests/mirrored_moved_limit.rs::a_test_at_the_asked_value_is_credited",
+  "crates/ripr/tests/mirrored_moved_limit.rs::a_returned_comparison_reads_the_same_in_each_spelling",
+  "crates/ripr/tests/mirrored_moved_limit.rs::an_input_where_a_negative_return_equals_the_tail_is_not_credited",
+  "crates/ripr/src/analysis/classify/activation/branch_agreement/tests.rs::a_negative_return_agrees_with_the_tail_at_that_input_only",
 ]
 code = [
   "crates/ripr/src/analysis/classify/activation/mirrored_comparison.rs",
