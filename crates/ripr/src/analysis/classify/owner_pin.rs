@@ -72,6 +72,7 @@ pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
 pub(super) use persisted_macro_scan::stored_macro_binding_sites;
 mod refusal_memo;
+mod relative_reexport;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
@@ -329,7 +330,7 @@ struct StdRootedCalls {
 /// `debug_` twin. `assert_ne!` and the `debug_` spellings run the same
 /// argument-evaluating, early-diverging expansion as `assert_eq!`/`assert!`,
 /// so a context that never runs one never runs the others.
-const ADMITTED_ASSERTION_MACROS: [&str; 6] = [
+pub(super) const ADMITTED_ASSERTION_MACROS: [&str; 6] = [
     "assert_eq",
     "assert_ne",
     "debug_assert_eq",
@@ -2138,13 +2139,7 @@ impl OwnerPinSyntax {
         related_tests: &[&TestSummary],
     ) -> super::infection::InputAssertionRebinding {
         // The invisible-change reading also reads nested literal `matches!` (#15414).
-        let names = [
-            "assert",
-            "debug_assert",
-            "assert_eq",
-            "assert_ne",
-            "matches",
-        ];
+        let names = super::activation::INPUT_ASSERTION_MACROS;
         let reaches = |resolve| {
             super::activation::names_rebound_sites(index, &names, resolve)
                 .reach_any(index, related_tests.iter().copied())
@@ -3537,14 +3532,26 @@ impl OwnerPinSyntax {
         // treatment; `targeted_macro_binding_is_unambiguous` checks that the
         // crate name resolves to the registry package (`drop_in_manifests`).
         if let Some(path) = qualified.into_iter().find(|path| {
-            !((rooted.is_unrebound(path, &facts.source) || rooted.drop_in_unrebound.contains(path))
+            let proved = (rooted.is_unrebound(path, &facts.source)
+                || rooted.drop_in_unrebound.contains(path))
                 && self.targeted_macro_binding_is_unambiguous_skipping(
                     test,
                     assertion.line,
                     path,
                     index,
                     skip_module_child,
-                ))
+                );
+            if proved {
+                return false;
+            }
+            // #21935: a later `std::assert_eq!` must not refuse an earlier
+            // assertion. Dependency-rooted paths (`pretty_assertions::`) keep
+            // the main-branch refusal whenever manifest proof is missing.
+            if std_core_rooted_assertion_path(path) {
+                std_rooted_path_may_preempt_assertion(test, assertion, path, &facts.source)
+            } else {
+                true
+            }
         }) {
             return Some(AssertionRefusal::Syntax(
                 AssertionContextRefusal::OpaqueMacro(path),
@@ -6135,10 +6142,18 @@ pub(super) fn rebound_scan_through_modules(
     index: &RustIndex,
     names: &[&str],
 ) -> super::activation::ReboundSites {
+    super::activation::rebound_scan(index, names, &module_resolver(index))
+}
+
+/// Reads each out-of-line module declaration the composition resolved in its
+/// own indexed file (#17911), for the rebound scans.
+pub(super) fn module_resolver(
+    index: &RustIndex,
+) -> impl Fn(&Path, usize, &str) -> bool + Sync + '_ {
     let resolved = resolved_module_edges(index);
-    super::activation::rebound_scan(index, names, &|path, line, declaration| {
+    move |path, line, declaration| {
         module_declaration_resolved(&resolved, index, path, line, declaration)
-    })
+    }
 }
 
 /// Every out-of-line `mod name;` the module composition resolved to an
@@ -6324,7 +6339,10 @@ thread_local! {
 /// [`nested_parallelism_allowed`]. Every production scan that can be reached
 /// from classification goes through here, so that guard has one seam (the
 /// `#[cfg(test)]` oracle `workspace_macro_binding_site` keeps its own copy).
-fn map_scans<T: Sync, R: Send>(items: &[T], scan: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+pub(super) fn map_scans<T: Sync, R: Send>(
+    items: &[T],
+    scan: impl Fn(&T) -> R + Sync + Send,
+) -> Vec<R> {
     if scan_fans_out() {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(true)));
@@ -7384,6 +7402,15 @@ pub(in crate::analysis) fn returned_closure_pin_required(
             .is_some_and(|tail| tail.tail_is(&probe.expression))
 }
 
+/// What the diff shows of the owner's old text beyond its sole changed line.
+#[derive(Clone, Copy, Default)]
+pub(in crate::analysis) struct OldOwner<'a> {
+    /// The old text up to the changed line; later lines may be new.
+    pub(in crate::analysis) up_to_the_change: Option<&'a str>,
+    /// #19793: the whole old text, when the diff shows all of it.
+    pub(in crate::analysis) whole: Option<&'a str>,
+}
+
 impl OwnerReturnPin {
     /// #18860: a call a derived pin (a rendered template, an exact integer
     /// projection, a one-element `vec![call][0]`) reads through is the call's
@@ -7895,7 +7922,7 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        Self::establish_for_diff(probe, owner, index, None, None, None)
+        Self::establish_for_diff(probe, owner, index, None, None, OldOwner::default())
     }
 
     /// #19602: a tuple-rule-6 token withhold pin when the full return pin
@@ -7987,8 +8014,9 @@ impl OwnerReturnPin {
         index: &RustIndex,
         paired_old_function: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
-        owner_old_body: Option<&str>,
+        old_owner: OldOwner<'_>,
     ) -> Option<Self> {
+        let owner_old_body = old_owner.up_to_the_change;
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
         if owner_trusted_macro_may_be_rebound(owner, index) {
@@ -8265,8 +8293,13 @@ impl OwnerReturnPin {
             && probe.before.as_deref().is_some_and(|before| {
                 value_collapse::changed_part_may_collapse(&probe.expression, before)
             }) {
-            let change =
-                value_collapse::both_versions_change(probe, owner, index, owner_file_changed_lines);
+            let change = value_collapse::both_versions_change(
+                probe,
+                owner,
+                index,
+                owner_file_changed_lines,
+                old_owner.whole,
+            );
             if !change
                 .as_ref()
                 .is_some_and(|change| change.folds_both_versions())
@@ -8393,6 +8426,7 @@ impl OwnerReturnPin {
                     &probe.expression,
                     owner_file_keeps_integer_names(owner, index),
                 )
+                .map(|change| change.against_old_owner(old_owner.whole))
             }),
             tuple_projection,
             tuple_change,
@@ -13775,7 +13809,11 @@ fn module_declaration_is(
 /// `cfg_attr` or `path`. `#![cfg_attr(docsrs, feature(doc_cfg))]` and other
 /// lint or doc toggles cannot, so they keep the pin (#7104 review).
 fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
-    node.attrs().any(|attr| match attr.meta() {
+    node.attrs().any(|attr| attribute_may_drop(&attr))
+}
+
+fn attribute_may_drop(attr: &ast::Attr) -> bool {
+    match attr.meta() {
         Some(ast::Meta::CfgMeta(_)) => true,
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
@@ -13787,7 +13825,7 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
             .and_then(|path| path.segment())
             .and_then(|segment| segment.name_ref())
             .is_some_and(|name| name.text() == "r#cfg" || name.text() == "r#cfg_attr"),
-    })
+    }
 }
 
 /// The attributes after a `cfg_attr(predicate, ..)`'s first top-level
@@ -16939,7 +16977,8 @@ fn library_import_statements(source: &str) -> Vec<String> {
 /// - a library file uses `include!`, or declares a `const` or `static` named
 ///   `name`;
 /// - a `pub use` in a library file names `name` or globs, and its path is
-///   rooted outside `crate`, `self` and `super` (`pub use fastscore::score;`)
+///   rooted outside `crate`, `self`, `super` and the modules its own scope
+///   declares (`pub use fastscore::score;`, [`relative_reexport`])
 ///   or passes through a segment that is not a `mod` the library declares
 ///   (`use fastscore as fs; pub use self::fs::score;`).
 pub(super) fn library_may_export_other(index: &RustIndex, owner_root: &Path, name: &str) -> bool {
@@ -17009,11 +17048,11 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
         // Public re-exports are read from every file of the owner's crate
         // root, as before, not only those under its source directory.
         if root.as_deref() == Some(owner_root) {
-            public_uses.extend(
-                public_use_statements(&facts.source)
-                    .into_iter()
-                    .map(String::from),
-            );
+            public_uses.extend(relative_reexport::library_public_uses(
+                &facts.source,
+                path == owner_root,
+                || index.member_crates.use_paths_start_at_the_root(path),
+            ));
         }
     }
     // A module name some `use` or `extern crate` also binds may name that
@@ -17231,10 +17270,10 @@ fn library_declares_value_named(summary: &LibraryExportSummary, name: &str) -> b
         .any(|masked| declares_value_named(masked, name))
 }
 
-/// The `use ..;` text of every `pub use` declaration in `source` (plain
+/// The byte range of the `use ..` text of every `pub use` declaration in `source` (plain
 /// `pub` only: a `pub(crate)` or `pub(in ..)` import is not visible to
 /// another crate).
-fn public_use_statements(source: &str) -> Vec<&str> {
+fn public_use_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
     let masked = mask_comments_and_strings(source);
     let bytes = masked.as_bytes();
     let word = |at: usize, text: &str| {
@@ -17259,7 +17298,7 @@ fn public_use_statements(source: &str) -> Vec<&str> {
         let Some(end) = masked[use_at..].find(';') else {
             break;
         };
-        statements.push(&source[use_at..use_at + end]);
+        statements.push(use_at..use_at + end);
         at = use_at + end;
     }
     statements
@@ -18148,6 +18187,68 @@ fn qualified_drop_in_assertion_calls(root: &ra_ap_syntax::SyntaxNode) -> BTreeSe
                 && crate::analysis::syntax::ra::drop_in_assertion_leaf(path).is_some()
         })
         .collect()
+}
+
+fn std_core_rooted_assertion_path(path: &str) -> bool {
+    let unrooted = path.strip_prefix("::").unwrap_or(path);
+    matches!(unrooted.split_once("::"), Some(("std" | "core", leaf)) if !leaf.contains("::"))
+}
+
+/// Whether a `std`/`core`-rooted assertion macro path must be proved for this
+/// assertion. A rooted call on a later statement cannot skip an earlier
+/// assertion (#21935).
+fn std_rooted_path_may_preempt_assertion(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    path: &str,
+    _file_source: &str,
+) -> bool {
+    let Some(assertion_index) = test
+        .assertions
+        .iter()
+        .position(|candidate| candidate.line == assertion.line && candidate.text == assertion.text)
+    else {
+        return assertion_text_spells_rooted_path(&assertion.text, path);
+    };
+    test.assertions
+        .iter()
+        .take(assertion_index)
+        .any(|earlier| assertion_text_spells_rooted_path(&earlier.text, path))
+        || assertion_text_spells_rooted_path(&assertion.text, path)
+}
+
+fn local_macro_root_before_name(masked: &str, name_start: usize) -> String {
+    let prefix = masked.get(..name_start).unwrap_or(masked);
+    let local = prefix
+        .rsplit_once(';')
+        .map(|(_, after)| after)
+        .or_else(|| prefix.rsplit_once('}').map(|(_, after)| after))
+        .unwrap_or(prefix);
+    local
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
+}
+
+/// Whether `text` invokes the whitespace-free rooted macro `path` (`std::assert_eq`).
+fn assertion_text_spells_rooted_path(text: &str, path: &str) -> bool {
+    let macro_name = path.rsplit("::").next().unwrap_or(path);
+    let masked = mask_comments_and_strings(text);
+    for (name, delimiter) in macro_invocations(&masked) {
+        if *name != *macro_name {
+            continue;
+        }
+        let Some(bang) = masked[..delimiter].rfind('!') else {
+            continue;
+        };
+        let name_start = bang.saturating_sub(name.len());
+        let root = local_macro_root_before_name(&masked, name_start);
+        let spelled = format!("{root}{macro_name}");
+        if spelled == path && matches!(root.as_str(), "std::" | "core::" | "::std::" | "::core::") {
+            return true;
+        }
+    }
+    false
 }
 
 /// The whitespace-free path (`std::assert_eq`, `::core::assert_eq`) when
