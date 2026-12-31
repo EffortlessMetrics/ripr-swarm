@@ -228,13 +228,16 @@ fn link_carries_no_rust(link: &Path) -> bool {
     })
 }
 
-/// The text of every `.rs` file under `directory`, or `None` when one cannot
+/// Every `.rs` file under `directory` with its text, or `None` when one cannot
 /// be read or the bounds of [`member_mounts`] are passed.
-pub(super) fn sources_below(directory: &Path) -> Option<Vec<String>> {
+pub(super) fn sources_below(directory: &Path) -> Option<Vec<(PathBuf, String)>> {
     let mut bytes_read = 0;
     member_sources(directory, MEMBER_FILES)?
-        .iter()
-        .map(|path| read_bounded(path, &mut bytes_read))
+        .into_iter()
+        .map(|path| {
+            let source = read_bounded(&path, &mut bytes_read)?;
+            Some((path, source))
+        })
         .collect()
 }
 

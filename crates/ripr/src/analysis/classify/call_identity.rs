@@ -185,7 +185,7 @@ pub(crate) struct CallIdentityMemos {
     /// outside those roots and the workspace; then the names that
     /// `workspace_glob_roots` gives. One workspace pass per index.
     entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool, BTreeSet<String>)>,
-    /// #23184: per library directory, the audited macro names a
+    /// #23184: per library root file, the audited macro names a
     /// `#[macro_use] extern crate` may take from it.
     pub(super) macro_use_names:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Option<Arc<BTreeSet<String>>>>>,
