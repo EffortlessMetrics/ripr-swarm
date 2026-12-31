@@ -350,7 +350,7 @@ fn bind(binding: &ast::LetStmt, names: &mut HashMap<String, Option<Value>>) -> O
             if pattern.ref_token().is_some() || pattern.pat().is_some() {
                 return None;
             }
-            let name = unraw(&pattern.name()?.text()).to_string();
+            let name = unraw(pattern.name()?.text()).to_string();
             let value = initializer
                 .filter(|_| pattern.mut_token().is_none())
                 .and_then(|initializer| evaluate(&initializer, names, 0))
@@ -372,7 +372,7 @@ fn plain_binder(pattern: &ast::Pat) -> Option<String> {
     if pattern.mut_token().is_some() || pattern.ref_token().is_some() || pattern.pat().is_some() {
         return None;
     }
-    Some(unraw(&pattern.name()?.text()).to_string())
+    Some(unraw(pattern.name()?.text()).to_string())
 }
 
 /// `r#total` and `total` are one name.
