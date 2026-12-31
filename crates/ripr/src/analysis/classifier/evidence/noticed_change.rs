@@ -2,6 +2,7 @@
 //! running the function on both versions
 //! ([`crate::analysis::test_grip_evidence::a_test_notices_the_change`]).
 
+use super::settled_names::names_are_settled;
 use super::{
     FunctionSummary, OwnerPinSyntax, ProbeContext, RustIndex, TestSummary, ask_the_related_tests,
     contains_as_whole_word, holds_unread_items, old_owner_text, owner_value_runs_drop_code,
@@ -74,6 +75,13 @@ pub(in crate::analysis) fn related_test_notices(
                 })
             },
         )
+    })
+    .filter(|noticed| {
+        context
+            .related_tests
+            .iter()
+            .filter(|(test, _)| test.name == noticed.test && test.file == noticed.file)
+            .all(|(test, _)| names_are_settled(context, owner, &old_owner, test, noticed.holds_now))
     })
 }
 

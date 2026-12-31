@@ -50,6 +50,7 @@ const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a 
 
 mod noticed_change;
 mod reach_only_chain;
+mod settled_names;
 pub(in crate::analysis) use noticed_change::related_test_notices;
 
 /// The owner's whole old text, when the diff shows it.
