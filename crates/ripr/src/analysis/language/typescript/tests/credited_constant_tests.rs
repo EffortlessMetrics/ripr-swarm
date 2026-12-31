@@ -275,13 +275,13 @@ fn a_constant_read_through_an_index_file_is_reached() -> Result<(), String> {
             "LIMIT",
             &none,
         ),
-        // Used, and nothing tells the values apart.
+        // Used, and nothing tells the values apart: as with a direct import.
         (
             "index-used",
             named,
             "import { LIMIT } from '../src';",
             "[LIMIT].length === 1 && 5",
-            &ExposureClass::StaticUnknown,
+            &ExposureClass::WeaklyExposed,
         ),
     ] {
         let test = format!(
