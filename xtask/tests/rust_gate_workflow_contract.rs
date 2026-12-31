@@ -20,7 +20,7 @@ const SHARDED_TEST_CONDITION: &str = "        if: inputs.test-shards == 1";
 const SHARDED_TEST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace "${test_targets[@]}" --profile ci"#;
 const SHARDED_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt"#;
 const SHARDED_PROGRAMS_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --list-type binaries-only --message-format json > target/nextest/ci/binaries-${{ matrix.shard }}.json"#;
-const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand=cargo nextest run --workspace --profile ci\\ntest_targets=%s\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard == 1 && 'unit-and-xtask' || 'integration-except-xtask' }}\"";
+const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand=cargo nextest run --workspace --profile ci\\ntest_targets=%s\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard == 1 && 'unit-and-named-integration' || 'other-integration' }}\"";
 const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_evidence scope | %s |\\n' \"${PR_EVIDENCE_RESULT:-not_reported}\" \"${PR_EVIDENCE_SCOPE:-not_reported}\"";
 const AGENT_SKILLS_COMMAND: &str =
     "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
@@ -2465,8 +2465,8 @@ fn sharded_hosted_tests_reject_partitioned_or_unselected_commands() {
         }
     }
     let changed = SHARDS.replace(
-        "'unit-and-xtask' || 'integration-except-xtask'",
-        "'integration-except-xtask' || 'unit-and-xtask'",
+        "'unit-and-named-integration' || 'other-integration'",
+        "'other-integration' || 'unit-and-named-integration'",
     );
     assert_ne!(changed, SHARDS);
     assert!(

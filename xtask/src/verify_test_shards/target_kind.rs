@@ -3,8 +3,9 @@
 //! A hash partition makes both jobs compile the whole workspace, among it the
 //! `ripr` library test that needs most of a runner's memory. By target kind each
 //! job compiles only what it runs: shard 1 the library, program and example unit
-//! tests, shard 2 the integration tests. The integration tests of `xtask` belong
-//! to shard 1, so that both jobs take about the same time.
+//! tests, shard 2 the integration tests. The integration tests of `xtask` and the
+//! programs in `FIRST_SHARD_PROGRAMS` belong to shard 1, so that both jobs take
+//! about the same time.
 //!
 //! No job then builds everything, so none can list every test. Conservation
 //! moves from tests to programs: the retained `cargo metadata` names every test
@@ -15,6 +16,10 @@
 
 use super::{BTreeMap, BTreeSet, LIST_BYTES, Path, read_named};
 use serde::Deserialize;
+
+/// Integration tests of `ripr` that shard 1 runs. `rust-test-shards.yml` names
+/// the same programs; the tests compare its selection with this one.
+pub(super) const FIRST_SHARD_PROGRAMS: [&str; 2] = ["cli_smoke", "suite_python"];
 
 const METADATA_BYTES: usize = 8 * 1024 * 1024;
 
@@ -59,10 +64,14 @@ pub(super) struct Cover {
 
 pub(super) fn name(shard: u32) -> &'static str {
     if shard == 1 {
-        "unit-and-xtask"
+        "unit-and-named-integration"
     } else {
-        "integration-except-xtask"
+        "other-integration"
     }
+}
+
+fn in_first_shard(package: &str, target: &str) -> bool {
+    package == "xtask" || (package == "ripr" && FIRST_SHARD_PROGRAMS.contains(&target))
 }
 
 /// The selection `rust-test-shards.yml` must have made for this shard.
@@ -88,7 +97,11 @@ pub(super) fn selection(metadata: &str, shard: u32) -> Result<Selection, String>
                     format!("{}::example/{}", package.name, target.name),
                 ),
                 [kind] if kind == "test" => (
-                    if package.name == "xtask" { 1 } else { 2 },
+                    if in_first_shard(&package.name, &target.name) {
+                        1
+                    } else {
+                        2
+                    },
                     Some("--test"),
                     format!("{}::{}", package.name, target.name),
                 ),

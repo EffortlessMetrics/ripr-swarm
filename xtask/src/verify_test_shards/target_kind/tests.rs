@@ -259,15 +259,15 @@ fn a_lost_foreign_or_unexplained_program_refuses() -> Result<(), String> {
             "kind",
             2,
             "run-context.txt",
-            "test_targets=integration-except-xtask",
-            "test_targets=unit-and-xtask",
-            "run-context test_targets is `unit-and-xtask`",
+            "test_targets=other-integration",
+            "test_targets=unit-and-named-integration",
+            "run-context test_targets is `unit-and-named-integration`",
         ),
         (
             "no-kind",
             2,
             "run-context.txt",
-            "test_targets=integration-except-xtask\n",
+            "test_targets=other-integration\n",
             "",
             "run-context has no test_targets",
         ),
@@ -402,6 +402,15 @@ fn the_workflow_filter_selects_what_the_verifier_expects() -> Result<(), String>
         };
         let workspace = run("workspace")?;
         assert_eq!(workspace.lines().collect::<Vec<_>>(), expected.arguments);
+        // A renamed program would silently return to shard 2.
+        for program in FIRST_SHARD_PROGRAMS {
+            let program = format!("ripr::{program}");
+            assert_eq!(
+                expected.programs.contains(&program),
+                shard == 1,
+                "{program}"
+            );
+        }
         let without_xtask = run("without-xtask")?;
         assert_eq!(
             without_xtask.lines().count() < expected.arguments.len(),
