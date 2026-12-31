@@ -608,7 +608,7 @@ fn identity_shapes_are_one_scan_per_index_shared_across_packages() -> Result<(),
 /// (#12771).
 #[test]
 fn test_dir_path_attributes_stay_only_below_their_directory() {
-    use super::path_attributes_stay_in_test_dir as stays;
+    let stays = |source: &str| super::path_attributes_stay(source, &[]);
     assert!(stays("mod rows;\n#[path = \"other/rows.rs\"]\nmod far;\n"));
     assert!(stays(
         "#[path = \"a.rs\"] mod a;\nmod b { #[path = \"c/d.rs\"] mod d; }\n"
@@ -629,6 +629,46 @@ fn test_dir_path_attributes_stay_only_below_their_directory() {
         "#[path = \"x.rs\"] mod x; fn broken(",
     ] {
         assert!(!stays(declined), "{declined}");
+    }
+}
+
+/// A file below `tests/`, `benches/` or `examples/` may climb to a file of
+/// one of these folders, and to no other (#23178, #23259).
+#[test]
+fn a_test_path_attribute_may_climb_to_the_tests_directory() {
+    for (file, literal, stays) in [
+        ("tests/retry/main.rs", "../support.rs", true),
+        ("crates/a/tests/retry/main.rs", "../support.rs", true),
+        ("tests/a/b/main.rs", "../../support/mod.rs", true),
+        ("tests/retry/main.rs", "../../src/x.rs", false),
+        ("tests/retry/main.rs", "other/../support.rs", false),
+        ("tests/retry.rs", "../src/x.rs", false),
+        ("examples/echo.rs", "../benches/support/mod.rs", true),
+        ("crates/a/benches/dynamic.rs", "../tests/tools/odb.rs", true),
+        (
+            "examples/echo/main.rs",
+            "../../benches/support/mod.rs",
+            true,
+        ),
+        ("examples/echo.rs", "../src/x.rs", false),
+        ("examples/echo.rs", "../shared/x.rs", false),
+        ("examples/echo.rs", "../../b/benches/x.rs", false),
+        ("examples/echo/main.rs", "../inner/src/x.rs", false),
+        ("examples/echo/src/main.rs", "../support.rs", false),
+        ("src/retry/mod.rs", "../support.rs", false),
+    ] {
+        let folders = super::target_folders(Path::new(file));
+        let source = format!("#[path = \"{literal}\"]\nmod support;\n");
+        assert_eq!(
+            super::path_attributes_stay(&source, &folders),
+            stays,
+            "{file} {literal}"
+        );
+        assert_eq!(
+            super::path_literals_stay(&source, &folders),
+            stays,
+            "{file} {literal}"
+        );
     }
 }
 
@@ -1065,6 +1105,40 @@ fn a_path_remapped_package_has_no_identity() {
     ));
     assert!(!has_path_attribute("fn f() { let path = 1; }"));
     assert!(!has_path_attribute("#[doc = \"x\"]\n#[cfg(test)]\nmod z;"));
+}
+
+/// #23145: `path` as an argument of another attribute names no module file.
+#[test]
+fn only_the_path_attribute_moves_a_module() {
+    for source in [
+        "#[path = \"x.rs\"] mod x;",
+        "# [ r#path = \"x.rs\" ] mod x;",
+        "#![path = \"x.rs\"]",
+        "#[path=$file] mod x;",
+        "#[cfg_attr(unix, path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, allow(unused), path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, cfg_attr(test, path = \"x.rs\"))] mod x;",
+        "#[path/* c */= \"x.rs\"] mod x;",
+        "#[path // c\n = \"x.rs\"] mod x;",
+        "#[cfg_attr(feature = \"a]\", path = \"x.rs\")] mod x;",
+        "#[r#cfg_attr(unix, path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, r#cfg_attr(test, path = \"x.rs\"))] mod x;",
+        "#[unsafe(path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, unsafe(path = \"x.rs\"))] mod x;",
+        "#[/* moved */ path = \"x.rs\"] mod x;",
+        "#[$name(path = \"x.rs\")] mod x;",
+    ] {
+        assert!(has_path_attribute(source), "{source}");
+    }
+    for source in [
+        "#[utoipa::path(get, path = \"/pets\")]\nfn pets() {}",
+        "#[path(get, path = \"/pets\")]\nfn pets() {}",
+        "#[template(path = \"x.html\")]\nstruct X;",
+        "#[cfg_attr(feature = \"docs\", utoipa::path(get, path = \"/pets\"))]\nfn pets() {}",
+        "#[oai(path = \"/pets\", method = \"get\")]\nfn pets() {}",
+    ] {
+        assert!(!has_path_attribute(source), "{source}");
+    }
 }
 
 const PAIR_ROOT: &str = "\

@@ -152,6 +152,8 @@ mod untracked_module_closing_line;
 mod unwritten_array_element;
 #[path = "user_journeys.rs"]
 mod user_journeys;
+#[path = "utoipa_route_path_argument.rs"]
+mod utoipa_route_path_argument;
 #[path = "value_fact_literal_compat.rs"]
 mod value_fact_literal_compat;
 #[path = "value_fact_witness_file.rs"]
