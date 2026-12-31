@@ -11,9 +11,10 @@
 //! changed line whose condition is unchanged, whose other arm is unchanged,
 //! and whose condition is either a bare owner parameter (read by literal
 //! truthiness) or a comparison the guard reader already evaluates. Anything
-//! else (nested expressions, comments, comprehensions, lambdas, a rebound
-//! parameter, `or`/`not`, an unreadable row or an unbound strong call) fails
-//! open and keeps the existing verdict.
+//! else (nested expressions, comprehensions, lambdas, a rebound
+//! parameter, `or`, an unreadable row or an unbound strong call) fails
+//! open and keeps the existing verdict. `not name` and several such tests
+//! joined by `and` are read part by part.
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -152,6 +153,45 @@ pub(super) fn python_conditional_expression_gap(
     })
 }
 
+/// Whether the edit changes one arm of a conditional expression and the strong
+/// related calls show which arm they take: one of them takes the changed arm,
+/// or all of them take the other one. The condition did not move, so no input
+/// on its limit is missing, and the readers of the arm judge the edit.
+pub(super) fn edits_an_arm_the_calls_settle(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    (new_line, old_line): (&str, &str),
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let read = || {
+        let (new, old) = (split_ternary(new_line)?, split_ternary(old_line)?);
+        let runs_when = changed_arm(&new, &old)? == ChangedArm::WhenTrue;
+        let line_index = changed_line.checked_sub(1)?;
+        let constants = unrebound_constants(owner, related_candidates);
+        let (rows, gaps) =
+            strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+        let mut all_miss = !rows.is_empty() && !gaps;
+        for row in &rows {
+            let truth = condition_truth(
+                &new.condition,
+                row,
+                &constants,
+                owner,
+                owner_source,
+                line_index,
+            );
+            if truth == Some(runs_when) {
+                return Some(true);
+            }
+            all_miss &= truth.is_some();
+        }
+        Some(all_miss)
+    };
+    read().unwrap_or(false)
+}
+
 /// The arm that differs between the old and the new expression: the condition
 /// and the other arm must be textually unchanged, so a condition edit (a
 /// predicate boundary question) and a two-arm edit both fail open.
@@ -176,6 +216,25 @@ fn condition_truth(
     owner_source: &str,
     line_index: usize,
 ) -> Option<bool> {
+    let truth = |part: &str| condition_truth(part, row, constants, owner, owner_source, line_index);
+    // `on and n > 3`: the first part that fails decides, as in Python.
+    if condition.contains(" and ")
+        && !condition.contains(['(', '[', '{', '"', '\''])
+        && !condition.contains(" or ")
+        && !condition.contains(" if ")
+    {
+        for part in condition.split(" and ") {
+            if !truth(part.trim())? {
+                return Some(false);
+            }
+        }
+        return Some(true);
+    }
+    if let Some(name) = condition.strip_prefix("not ").map(str::trim)
+        && is_identifier(name)
+    {
+        return truth(name).map(|holds| !holds);
+    }
     if is_identifier(condition) {
         // A bare owner parameter, read from the call's binding only (never a
         // same-named module constant), and only when the owner never rebinds it.
@@ -247,11 +306,11 @@ fn is_identifier(text: &str) -> bool {
 }
 
 /// Split one line holding exactly one top-level conditional expression. The
-/// line is refused when it carries a comment, a triple-quoted string, a
-/// comprehension, a lambda, a walrus, unbalanced brackets, or more than one
+/// line, without the comment at its end, is refused when it carries a
+/// triple-quoted string, a comprehension, a lambda, a walrus, unbalanced brackets, or more than one
 /// `if` / `else` keyword outside brackets and quotes.
 fn split_ternary(line: &str) -> Option<Ternary> {
-    let text = line.trim();
+    let text = super::truthiness_swap::strip_trailing_comment(line).trim();
     if ["if ", "elif ", "while ", "assert "]
         .iter()
         .any(|prefix| text.starts_with(prefix))

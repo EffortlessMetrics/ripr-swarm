@@ -105,6 +105,63 @@ fn a_comparison_condition_never_reads_exposed_when_the_arm_is_unreached() -> Res
 }
 
 #[test]
+fn a_changed_arm_is_no_moved_limit() -> Result<(), String> {
+    // The limit is the same on both versions, so no input on it is missing: a
+    // call that takes the changed arm notices the edit, one that takes the
+    // other arm does not (#23493).
+    let old = "    return n * 2 if n > 3 else n";
+    for (line, takes, skips) in [
+        ("    return n * 3 if n > 3 else n", 4, 2),
+        ("    return n * 3 if n > 3 else n  # triple", 4, 2),
+        ("    return n * 2 if n > 3 else n + 1", 2, 4),
+    ] {
+        let owner = format!("def cap(n):\n{line}");
+        let test = |n: i32| format!("def test_cap():\n    assert cap({n}) == 5\n");
+        assert_eq!(
+            classify(&owner, old, &test(takes))?,
+            ExposureClass::Exposed,
+            "{line}"
+        );
+        let missed = finding(&owner, old, &test(skips))?;
+        assert_eq!(missed.class, ExposureClass::WeaklyExposed, "{line}");
+        assert!(
+            !format!("{missed:?}").contains("n == 3"),
+            "{line}: {missed:?}"
+        );
+    }
+    // A moved limit still asks for the input on it.
+    let moved = finding(
+        "def cap(n):\n    return n * 3 if n >= 3 else n",
+        old,
+        "def test_cap():\n    assert cap(4) == 12\n",
+    )?;
+    assert_eq!(moved.class, ExposureClass::WeaklyExposed);
+    assert!(format!("{moved:?}").contains("n == 3"), "{moved:?}");
+    Ok(())
+}
+
+#[test]
+fn a_negated_or_joined_condition_is_read_part_by_part() -> Result<(), String> {
+    let old = "    return name if not loud else name.upper()";
+    let owner = "def greet(name, loud=False):\n    return name if not loud else name.title()";
+    let quiet = "def test_greet():\n    assert greet(\"a\") == \"a\"\n";
+    let loud = "def test_greet():\n    assert greet(\"ab\", True) == \"Ab\"\n";
+    assert_eq!(classify(owner, old, quiet)?, ExposureClass::WeaklyExposed);
+    assert_eq!(classify(owner, old, loud)?, ExposureClass::Exposed);
+    let old = "    return n * 2 if n > 3 and loud else n";
+    let owner = "def cap(n, loud=False):\n    return n * 3 if n > 3 and loud else n";
+    for (call, class) in [
+        ("cap(4)", ExposureClass::WeaklyExposed),
+        ("cap(2, True)", ExposureClass::WeaklyExposed),
+        ("cap(4, True)", ExposureClass::Exposed),
+    ] {
+        let test = format!("def test_cap():\n    assert {call} == 12\n");
+        assert_eq!(classify(owner, old, &test)?, class, "{call}");
+    }
+    Ok(())
+}
+
+#[test]
 fn unreadable_shapes_fail_open() -> Result<(), String> {
     let omitted = "def test_greet():\n    assert greet(\"a\") == \"hi a\"\n";
     // The condition changed too: a predicate-boundary question, not this rule.
@@ -113,9 +170,6 @@ fn unreadable_shapes_fail_open() -> Result<(), String> {
     // The owner rebinds the condition parameter before the expression.
     let rebound = "def greet(name, loud=False):\n    loud = name == \"a\"\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg";
     assert!(!rule_fired(rebound, TRUE_ARM_OLD, omitted)?);
-    // A comment on the line is not read.
-    let commented = "def greet(name, loud=False):\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg  # quiet";
-    assert!(!rule_fired(commented, TRUE_ARM_OLD, omitted)?);
     // A nested conditional expression is not read.
     let nested = "def greet(name, loud=False):\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg if name else \"\"";
     assert!(!rule_fired(nested, TRUE_ARM_OLD, omitted)?);

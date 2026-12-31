@@ -164,7 +164,11 @@ bind:
   starts from the opening line. A changed `if`/`elif` condition keeps the
   predicate boundary rule and a conditional expression keeps its own
   unreached-arm reading (#9184); the guard walk applies when neither names a
-  gap. A `raise` in the arm is read the same way: a message assertion on
+  gap. An edit of one arm of a conditional expression moves no limit: when a
+  strong call takes the changed arm, or all of them are read and take the other
+  one, the predicate boundary rule does not apply (#23493). The condition is
+  read as a parameter, `not` before one, a comparison, or such tests joined by
+  `and`; a comment at the end of the line is left out. A `raise` in the arm is read the same way: a message assertion on
   another arm that happens to tell the edited messages apart never sees the
   edit. Class-body and module-body statements are not read: the call rows bind
   the parameters of the owner, and those bodies have none. That refusal is a

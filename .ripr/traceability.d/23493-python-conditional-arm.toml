@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/conditional_expression_tests.rs::a_changed_arm_is_no_moved_limit",
+  "crates/ripr/src/analysis/language/python/conditional_expression_tests.rs::a_negated_or_joined_condition_is_read_part_by_part",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/conditional_expression.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+]
