@@ -14,14 +14,15 @@ through `parse` and fails on the edit.
 
 ## Then
 
-The finding reads `weakly_exposed` from the collected test, as it does
-without `tests/check_typing.py` (#20646).
+The finding reads `static_unknown` from the collected test, which reaches the
+function through `parse` only (#21313). It reads the same without
+`tests/check_typing.py` (#20646).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:parser.py:python_preview:daf34cad -> weakly_exposed
+probe:parser.py:python_preview:daf34cad -> static_unknown
 ```
 
 ## Must Not

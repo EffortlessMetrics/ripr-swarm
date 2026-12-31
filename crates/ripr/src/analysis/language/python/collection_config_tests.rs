@@ -1840,10 +1840,11 @@ fn an_uncollected_file_says_nothing_beside_a_collected_test() -> Result<(), Stri
     let direct = "from calc import scale\n\n\ndef test_scale():\n    assert scale(3) == 6\n";
     let typing = ("tests/check_typing.py", direct);
     let through_caller = ("tests/test_calc.py", TEST_BODY);
+    // Reached through its caller only, so whether the test sees it is open.
     let alone = scale_reading("collected-alone", &[through_caller])?;
     assert_eq!(
         alone,
-        (ExposureClass::WeaklyExposed, vec!["test_price".to_string()])
+        (ExposureClass::StaticUnknown, vec!["test_price".to_string()])
     );
     assert_eq!(
         scale_reading("beside", &[typing, through_caller])?,
