@@ -5,14 +5,14 @@ use std::path::Path;
 type Headers = Vec<(usize, usize)>;
 
 fn lines(old: &str, new: &str) -> (Headers, Headers) {
-    let (new, old) = annotation_only_header_lines(Path::new("w.py"), Some(new), Some(old));
+    let headers = annotation_only_header_lines(Path::new("w.py"), Some(new), Some(old), None);
     let pairs = |ranges: Vec<std::ops::RangeInclusive<usize>>| {
         ranges
             .iter()
             .map(|range| (*range.start(), *range.end()))
             .collect()
     };
-    (pairs(new), pairs(old))
+    (pairs(headers.new), pairs(headers.old))
 }
 
 const OLD: &str = "class Writer:\n    def _write(\n        self, chunk: \"bytes | bytearray\"\n    ) -> None:\n        self.size = len(chunk)\n";

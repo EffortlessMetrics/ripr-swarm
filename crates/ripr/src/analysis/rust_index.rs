@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 pub(crate) use super::extract::contains_macro_invocation;
 pub(crate) use super::extract::{
-    LazyDecls, OracleTextShape, classify_assertion, classify_assertion_with,
+    LazyDecls, OracleTextShape, call_result_variables, classify_assertion, classify_assertion_with,
     err_return_guard_oracles, extract_assertions, extract_assertions_in, extract_call_facts,
     extract_identifier_tokens, extract_line_scanned_oracles, extract_literal_facts,
     extract_literals, extract_return_facts, guarded_result_match_scan_with_shadow_authority,
-    has_oracle_text_shape, is_inequality_assertion, is_inline_unwrap_err_error_assertion,
-    is_unwrap_err_bound_error_assertion, unwrap_err_bound_variables, without_unfilled_expected,
-    without_unfilled_expected_parts,
+    has_oracle_text_shape, is_bound_result_error_assertion, is_inequality_assertion,
+    is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,
+    unwrap_err_bound_variables, without_unfilled_expected, without_unfilled_expected_parts,
 };
 use super::facts::ModulePathTarget;
 pub(crate) use super::facts::SecondaryPassGuard;
@@ -123,7 +123,7 @@ pub(crate) fn declined_rust_files_at(root: &Path, files: &[PathBuf]) -> Vec<Decl
     files
         .iter()
         .filter_map(|path| {
-            let bytes = std::fs::read(root.join(path)).ok()?;
+            let bytes = crate::analysis::committed_source::read_bytes_at(&root.join(path)).ok()?;
             let source = super::facts::rust_source_text(&bytes);
             let reason = if source.not_utf8 {
                 RUST_SOURCE_NOT_UTF8_REASON.to_string()
@@ -1010,7 +1010,7 @@ pub(crate) fn path_may_hold_unindexed_rust_tests(path: &Path) -> bool {
 /// then by content. A file that cannot be read fails closed as "may hold".
 pub(crate) fn unindexed_file_may_hold_rust_tests(root: &Path, path: &Path) -> bool {
     path_may_hold_unindexed_rust_tests(path)
-        || std::fs::read_to_string(root.join(path))
+        || crate::analysis::committed_source::read_text_at(&root.join(path))
             .map_or(true, |source| source_may_hold_rust_tests(&source))
 }
 

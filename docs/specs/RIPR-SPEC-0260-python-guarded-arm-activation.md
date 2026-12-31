@@ -137,6 +137,11 @@ bind:
   `with` body, and an exit nested deeper (a `return` under an `if` inside a
   loop) are not read and keep the existing verdict, as does a run with no
   readable call row.
+- Changed `elif` (#21441): its condition is tested only for inputs that no
+  earlier arm of the chain takes, so those arms are read as the chain
+  conditions of an `else` arm are. In `if x > 1: ... elif x in (1, 3):` the
+  call `f(3)` never makes the changed comparison, and the reason says that the
+  line is reached only when no earlier arm is taken.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -203,9 +208,10 @@ bind:
   `import` statement that binds the name. Before, the guard was evaluated
   against the call-time argument although the statement had replaced it, and
   a test that enters the branch read as excluded. `owner_binding_lines`,
-  which the gap-reporting readers use, is unchanged. Still missed: a capture
-  or `for` target on a continuation line of a multi-line header
-  (`case (` / `    name,` / `):`), and an import line with a trailing
+  which the gap-reporting readers use, is unchanged. Multi-line `for` and
+  `case` headers read their full joined target list, including a target split
+  across lines (`for (` / `    num,` / `) in`) and bare continuation target
+  lines ending in a comma. Still missed: an import line with a trailing
   comment (`from m import name  # note`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
@@ -452,6 +458,39 @@ subscript, an alias (`ys = xs`), a helper call (`add(xs)`),
 argument of a builtin that cannot change it (`len`, `print`, `sum`, `min`,
 `max`, `any`, `all`, `bool`, `repr`, `str`, `sorted`). A module that binds
 one of those names, or `enumerate` in the loop header, refuses it too.
+
+## Added conditions no observed input makes true (#21599)
+
+The header of a newly added arm hides an edit the same way its body does.
+When a diff adds `if X:` together with its whole body, and `X` is provably
+false for every strong related call, each observed input runs the code it
+ran before the change, so a strong assertion passes on any condition that
+is false for those calls. The header reads `weakly_exposed` and names `X`
+as the missing input (`added_condition.rs`).
+
+The reading engages only when the header is a one-line `if X:` with no
+counterpart in the old file and no `elif` or `else` arm; every line of its
+body was added by the same diff, pairs with no removed line, and carries a
+text no removed line carries; the diff removes no `if`, whose other answer
+the observed inputs may have had; every strong related call binds readable
+inputs; the owner is a module-level function that does not call itself
+(a base class or a protocol calls a method under no name this reads); and the workspace names the owner
+only on its own `def` line, on import lines that keep its name, and in test
+calls a call row was read for. A helper, a fixture, another caller, an
+alias, a renamed import, `partial`, `getattr` or a test with a weaker
+assertion may pass an input no row holds, so each of them keeps the
+existing verdict. Every operand Python evaluates must be read, in its
+short-circuit order: an operand that cannot be read may raise, which a test
+notices. A grouped `and` / `or` inside an operand is not read. An added body that holds a `yield`, an `import` or a compound statement, or binds a name the function spells elsewhere that is not a parameter, changes the function for every input and keeps the existing verdict. `X` is read with the guard
+rule's own condition reader, so a parameter rebound before the header, a
+call, or a non-literal row leaves it undecided.
+
+Everything else keeps the existing verdict: a header that replaces an old
+line, a body of moved old code (it stops running for the observed inputs,
+which a test can notice), an `elif` or `else` arm (it starts running for
+them), a multi-line header, an `elif` header, a recursive owner, and a call
+whose arguments are not read. A condition every observed input makes true
+is not read either.
 
 ## Unentered `if` arms inside a loop body (#17965)
 
@@ -741,6 +780,53 @@ body `index = n` under `if index < 0:` reads `weakly_exposed` when every loop
 value is non-negative, and stays `exposed` when the loop covers `range(-2, 3)`
 or another test passes `-1`.
 
+## Keywords From a Parametrize Column (#21647)
+
+A parametrized test often carries its keyword arguments as a column of dict
+literals and unpacks it at the call
+(`assert natural(items, **kwargs) == expected` under
+`parametrize("items, kwargs, expected", [(["a", "b"], {"max_items": 1}, "a"), ...])`).
+Each case then runs the call its dict spells, so the call is read once per
+case with the keywords written out (`natural(items, max_items=1)`). An
+unpack is read this way only when all of the following hold; any other `*`
+or `**` argument leaves the call undecidable, as before:
+
+- the argument list holds exactly one unpack and it is `**NAME`;
+- `NAME` is an argname of every recorded parametrize case, and the test body
+  binds it nowhere and names it nowhere else;
+- the test is a module-level function, every parameter it takes is a
+  parametrize argname (it requests no fixture), and each of its decorators
+  is a `pytest.mark.parametrize(argnames, argvalues)` call written on the
+  test: no `ids=` or `indirect=`, no mark shared through a name, no
+  `usefixtures` or wrapping decorator. The dict is one mutable object, and
+  any of those can hold it before the call;
+- every case's value for `NAME` is a dict display whose keys are distinct
+  string literals that spell identifiers and whose values are scalar
+  literals (a name in the decorator is read in module scope, not at the
+  call);
+- the test body holds no branch, loop, early exit or short-circuit
+  (`if`, `for`, `while`, `try`, `return`, `and`, `or`, ...) under which a
+  case could skip the call: the rows are read per case, and a case that never
+  runs the call is no input to it;
+- the statement holding the call opens the test body as an `assert`, with no
+  other call closed before the `**` argument: a helper called first can skip
+  a case with no branch word in the body;
+- no key repeats a keyword written at the call (Python refuses that call);
+- at least one recorded case's dict holds a key: a table whose read dicts are
+  all empty sets no keyword at any call.
+
+The rows are ordinary parametrize case rows: a key that names no
+keyword-bindable owner parameter binds nothing, an omitted parameter keeps
+its literal default, and a row whose values sit off the changed boundary
+earns no credit. Example: `if max_items is not None and max_items < 1:`
+edited to `<= 1` reads `exposed` when a case passes `{"max_items": 1}` under
+an exact-value assertion, and `weakly_exposed` when the cases pass only `2`
+and `3`.
+
+Not seen: an autouse fixture, a module `pytestmark` or a conftest hook that
+reaches the case value through `request` (the same limit a list or dict
+case value read as call elements already has).
+
 ## Call-Row Excerpt
 
 The strong call rows the gate reads carry display text (#8777, #8788). The
@@ -757,6 +843,12 @@ text is display only and never feeds a decision:
   or trailing whitespace alone.
 
 ## Test Mapping
+
+- `case_keywords_tests.rs::a_dict_literal_column_reads_as_the_keywords_it_spells`,
+  `case_keywords_tests.rs::rows_off_the_boundary_stay_weakly_exposed`,
+  `case_keywords_tests.rs::keywords_the_decorator_does_not_fix_stay_undecidable`
+  and `case_keywords_tests.rs::the_written_keyword_control_is_exposed`
+  (#21647) cover the parametrize keyword column.
 
 - `test_local_literal_tests.rs::a_loop_over_a_literal_display_reads_its_values`,
   `test_local_literal_tests.rs::enumerate_reads_the_index_from_its_start_and_the_item`
@@ -852,6 +944,12 @@ text is display only and never feeds a decision:
   `python_len_guard_unentered_weakly_exposed` and
   `python_len_guard_entered_control` pin the pairs end to end.
 
+- `crates/ripr/tests/python_if_condition_added.rs` (#21599) covers an added
+  condition that is false for every observed input, and the controls: an
+  input that makes it true, a body of moved old code, an `else` arm and a
+  recursive owner. Fixtures `python_added_condition_never_true` and
+  `python_added_condition_true_control` pin the pair end to end.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/python/guard_atoms.rs` owns the
@@ -862,6 +960,9 @@ text is display only and never feeds a decision:
   `classify.rs`.
 - `crates/ripr/src/analysis/language/python/handler_entry.rs` owns the
   `except` handler and `try ... else` entry reading, chained last.
+- `crates/ripr/src/analysis/language/python/added_condition.rs` owns the
+  added-header reading; `python.rs` supplies the all-new-arm fact from the
+  diff.
 - `crates/ripr/src/analysis/language/python/guard_activation.rs` owns the
   guard reading, row exclusion, and fail-open shapes.
 - `crates/ripr/src/analysis/language/python/boundary.rs::strong_owner_call_rows_with_gaps`

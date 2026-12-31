@@ -23,10 +23,12 @@ pub(crate) mod oracles;
 mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
+mod probe_tasks;
 pub(crate) mod probes;
 mod program_tests;
 mod proof_harness;
 mod repo;
+mod trait_value_tests;
 
 pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 pub(crate) use probes::{
@@ -40,7 +42,7 @@ use super::super::{
 };
 use super::{LanguageAdapter, LanguageDiffResult, LanguageId, LanguageRepoResult, route};
 use crate::analysis::cancellation;
-use crate::analysis::committed_source::{self, CommittedSourceRead};
+use crate::analysis::committed_source::{self, CommittedSourceRead, is_file_at};
 use crate::analysis::diagnostic_origin::{
     OriginBuildContext, origin_sources, origins_for_rust_findings,
 };
@@ -65,6 +67,7 @@ thread_local! {
 }
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 mod lexical_test_grip;
 pub(crate) use lexical_test_grip::LIMITATION_NAME as RUST_LEXICAL_TEST_INDEX_PARTIAL;
@@ -502,10 +505,8 @@ fn drop_unreached_test_files(
 /// false` when no registration names the file as a custom harness, so
 /// nothing but libtest could have run its `#[test]` functions. Only packages
 /// whose manifest spells `[[test]]` are asked, because only a declaration can
-/// switch these keys. Unavailable metadata is not a skip, and the pass stands
-/// down entirely while a `Cargo.toml` is dirty in a committed-history check:
-/// the metadata probe reads the working tree, not the `HEAD` bytes the files
-/// were loaded from. A crate root or a file another file declares as a module
+/// switch these keys. Unavailable metadata is not a skip. In a
+/// committed-history check the metadata answers for `HEAD` (#21936). A crate root or a file another file declares as a module
 /// is shared with a live target, so it keeps its tests.
 fn cargo_skipped_test_files(
     root: &Path,
@@ -514,13 +515,6 @@ fn cargo_skipped_test_files(
     holds_tests: &dyn Fn(&[u8]) -> bool,
 ) -> BTreeSet<String> {
     let mut skipped = BTreeSet::new();
-    if committed_source::current_overlay().is_some_and(|overlay| {
-        overlay
-            .dirty_paths()
-            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    }) {
-        return skipped;
-    }
     let mut manifests = BTreeMap::new();
     let mut declares_tests: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut inventory = workspace::ManifestInventory::default();
@@ -719,7 +713,7 @@ fn non_root_module_name(
     if matches!(parent_name, Some("tests" | "benches" | "examples"))
         && *manifests
             .entry(grandparent.to_path_buf())
-            .or_insert_with(|| root.join(grandparent).join("Cargo.toml").is_file())
+            .or_insert_with(|| is_file_at(&root.join(grandparent).join("Cargo.toml")))
     {
         return None;
     }
@@ -739,7 +733,7 @@ fn owning_manifest_dir(
     path.ancestors().skip(1).find_map(|dir| {
         let has_manifest = *manifests
             .entry(dir.to_path_buf())
-            .or_insert_with(|| root.join(dir).join("Cargo.toml").is_file());
+            .or_insert_with(|| is_file_at(&root.join(dir).join("Cargo.toml")));
         has_manifest.then(|| dir.to_path_buf())
     })
 }
@@ -1015,7 +1009,9 @@ fn outer_attributes_before(code: &[u8], at: usize) -> Vec<String> {
             }
         }
     } else if code[..end].ends_with(b"pub")
-        && (end == 3 || !(code[end - 4].is_ascii_alphanumeric() || code[end - 4] == b'_'))
+        && (end == 3
+            || !((code[end - 4].is_ascii_alphanumeric() || !code[end - 4].is_ascii())
+                || code[end - 4] == b'_'))
     {
         end = skip_space(end - 3);
     }
@@ -1067,7 +1063,7 @@ fn may_be_unreached(
     path: &Path,
     mentioned: &MentionedModules,
     manifests: &mut BTreeMap<PathBuf, bool>,
-    target_manifests: &mut BTreeMap<PathBuf, Option<Option<toml::Value>>>,
+    target_manifests: &mut BTreeMap<PathBuf, Option<Option<Rc<TargetManifest>>>>,
 ) -> bool {
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
@@ -1094,6 +1090,12 @@ fn may_be_unreached(
                         String::from_utf8(bytes)
                             .ok()
                             .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+                            .map(|value| {
+                                Rc::new(TargetManifest {
+                                    value,
+                                    inherited_edition: std::cell::OnceCell::new(),
+                                })
+                            })
                     })
             })
             .clone()
@@ -1120,7 +1122,7 @@ fn may_be_unreached(
         return manifest.is_some_and(|manifest| {
             // A `tests/<name>.rs` that an explicit `[[test]]` of that name
             // with another `path` shadows is never built either (#19189).
-            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, path)
+            workspace::autodiscovered_test_is_shadowed(&manifest.value, package_dir, path)
                 || [
                     ("autotests", "test"),
                     ("autobenches", "bench"),
@@ -1129,8 +1131,8 @@ fn may_be_unreached(
                 .iter()
                 .any(|(key, section)| {
                     !workspace::discovers_targets(
-                        &manifest,
-                        || committed_inherited_edition(root, &manifest, package_dir),
+                        &manifest.value,
+                        || manifest.inherited_edition(root, package_dir),
                         key,
                         section,
                     )
@@ -1164,8 +1166,8 @@ fn may_be_unreached(
         // drops a built binary (#15877).
         return manifest_at(package_dir).flatten().is_some_and(|manifest| {
             !workspace::discovers_targets(
-                &manifest,
-                || committed_inherited_edition(root, &manifest, package_dir),
+                &manifest.value,
+                || manifest.inherited_edition(root, package_dir),
                 "autobins",
                 "bin",
             )
@@ -1184,7 +1186,11 @@ fn may_be_unreached(
         }
         let package_dir = tests_dir.parent().unwrap_or(Path::new(""));
         manifest_at(package_dir).flatten().is_some_and(|manifest| {
-            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, &dir.join("main.rs"))
+            workspace::autodiscovered_test_is_shadowed(
+                &manifest.value,
+                package_dir,
+                &dir.join("main.rs"),
+            )
         })
     });
     if below_shadowed_main {
@@ -1197,6 +1203,28 @@ fn may_be_unreached(
     !mentioned.spared_by_reachable_mention(root, path, manifests, &mut BTreeSet::new())
 }
 
+/// A package manifest [`may_be_unreached`] asks about for every test file of
+/// the package, shared instead of copied (#8629).
+struct TargetManifest {
+    value: toml::Value,
+    /// Read at most once: the lookup parses the workspace manifest.
+    inherited_edition: std::cell::OnceCell<Option<u32>>,
+}
+
+impl TargetManifest {
+    fn inherited_edition(&self, root: &Path, package_dir: &Path) -> Option<u32> {
+        *self
+            .inherited_edition
+            .get_or_init(|| committed_inherited_edition(root, &self.value, package_dir))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread looked up an inherited edition.
+    static EDITION_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The `[workspace.package] edition` a target manifest inherits, read
 /// through the committed-source overlay the suspect check uses (#17260).
 fn committed_inherited_edition(
@@ -1204,6 +1232,8 @@ fn committed_inherited_edition(
     manifest: &toml::Value,
     package_dir: &Path,
 ) -> Option<u32> {
+    #[cfg(test)]
+    EDITION_LOOKUPS.with(|count| count.set(count.get() + 1));
     let package = manifest.get("package")?.as_table()?;
     workspace::inherited_workspace_edition(package_dir, package, |dir| {
         let bytes = committed_source::read_source_bytes(root, &dir.join("Cargo.toml")).ok()??;
@@ -2445,6 +2475,9 @@ fn apply_probe_and_oracle_limits(
     // RIPR-SPEC-0352: an inherent receiver blocked only by an unverifiable
     // assertion macro (target placement unavailable) is a named limit.
     classify::withhold_receiver_unestablished_gap(finding, index);
+    // RIPR-SPEC-0240 / #22603: a test that compares the object a `&mut self`
+    // method changed is not a missing assertion.
+    classify::withhold_receiver_state_gap(finding, index);
     // RIPR-SPEC-0240 / #5503: a changed arm fed by a bounded caller loop in an
     // iterator's `next`, checked by a test that collects the iterator, is a
     // selector domain ripr reads but does not run.
@@ -2568,6 +2601,95 @@ fn needs_witness_beyond_owner_named(finding: &Finding) -> bool {
             .any(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
 }
 
+/// The trait-value half of [`apply_rust_untraced_use_limit`].
+fn apply_rust_trait_value_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    let Some(owner) = probe
+        .owner
+        .as_ref()
+        .and_then(|id| index.functions().iter().find(|function| function.id == *id))
+    else {
+        return false;
+    };
+    // RIPR-SPEC-0240 names the same kind of test with more care and runs
+    // later; where it applies, it keeps the finding.
+    if classify::withhold_implicit_call_gap(&mut finding.clone(), index, None) {
+        return false;
+    }
+    let own_reading: Vec<_> = finding
+        .related_tests
+        .iter()
+        .filter(|test| {
+            !test
+                .relation_reason
+                .is_some_and(classify::is_proximity_only)
+        })
+        .collect();
+    let Some(held) = trait_value_tests::test_holding_the_value(
+        index,
+        owner,
+        &probe.location.file,
+        packages,
+        &own_reading,
+    ) else {
+        return false;
+    };
+    // #21495: an assertion ripr cannot read (RIPR-SPEC-0240) withholds the gap
+    // itself. This limit keeps the class, so it must not come first.
+    if held.is_through_another_trait() {
+        let mut withheld = finding.clone();
+        classify::withhold_unsupported_gap(&mut withheld);
+        if withheld.class != finding.class {
+            return false;
+        }
+    }
+    trait_value_tests::apply_limit(finding, &owner.name, &held);
+    true
+}
+
+/// #21363: a finding no test is seen calling, where a test is named like the
+/// owner. That keeps its class's own reading for the package-wide limits
+/// (#11481), but a test named `mul_size_hints` says nothing about the
+/// `size_hint` of another type.
+fn needs_owner_named_trait_limit(finding: &Finding) -> bool {
+    matches!(
+        finding.class,
+        ExposureClass::WeaklyExposed
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::StaticUnknown
+    ) && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && finding
+            .related_tests
+            .iter()
+            .any(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                classify::is_proximity_only(reason)
+                    || reason == crate::domain::RelationReason::OwnerNamedTest
+            })
+        })
+}
+
+/// #21363: a trait method no related test reaches. Its reach is `weak` rather
+/// than `no`, because formatting, an operator or generic code can run it, so
+/// the readings for a missing path never ask about it.
+fn needs_untested_trait_method_limit(finding: &Finding) -> bool {
+    matches!(
+        finding.class,
+        ExposureClass::WeaklyExposed
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::InfectionUnknown
+            | ExposureClass::PropagationUnknown
+    ) && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && finding.related_tests.is_empty()
+}
+
 /// A recognized weak direct oracle does not rule out an opaque macro path.
 /// Examined misses supply no oracle row, and a confirmed discriminator is
 /// preserved even when another RIPR stage keeps the classification weak.
@@ -2582,6 +2704,14 @@ fn needs_mixed_macro_reach_limit(finding: &Finding) -> bool {
         })
 }
 
+/// Use the same predicate to start a dependent search and to disclose
+/// that it stopped before finding a witness (#21975).
+fn needs_dependent_reach_search(finding: &Finding) -> bool {
+    needs_no_static_path_limit(finding)
+        || needs_proximity_reach_limit(finding)
+        || needs_mixed_macro_reach_limit(finding)
+}
+
 fn apply_rust_no_static_path_limit(
     finding: &mut Finding,
     probe: &Probe,
@@ -2592,14 +2722,23 @@ fn apply_rust_no_static_path_limit(
 ) {
     if needs_proximity_reach_limit(finding) && needs_witness_beyond_owner_named(finding) {
         apply_rust_reach_limit_beyond_owner_named(finding, probe, transitive_reach);
+        // #21363: a test named `mul_size_hints` says nothing about the
+        // `size_hint` of another type.
+        if finding.static_limit_kind.is_none() {
+            apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
         // Last, so a traced witness is never displaced by this package-wide one.
         if finding.static_limit_kind.is_none() {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+            apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
+        return;
+    }
+    if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
+        apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2625,7 +2764,7 @@ fn apply_rust_no_static_path_limit(
             apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
             transitive_reach_next_step(finding, &witness, &owner_name);
         } else {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+            apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2637,7 +2776,7 @@ fn apply_rust_no_static_path_limit(
                     && transitive_reach.deep_transitive_witness(&owner).is_none()
             })
         {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+            apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2702,9 +2841,22 @@ fn apply_rust_no_static_path_limit(
         // #11719: last, so no traced or structural witness is displaced.
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
-    } else if apply_rust_program_limit(finding, probe, index, property_macro_mentions) {
+    } else if apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions) {
         replace_witnessed_no_path_infection_summary(finding);
     }
+}
+
+/// Names what a test does that ripr does not follow: it holds a value whose
+/// trait method changed (#21363), or it runs the package's built program
+/// (#21323). Returns whether a limit was named.
+fn apply_rust_untraced_use_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    apply_rust_trait_value_limit(finding, probe, index, packages)
+        || apply_rust_program_limit(finding, probe, index, packages)
 }
 
 /// Names the package's own program that its tests run (#21323). Returns whether
@@ -3085,12 +3237,31 @@ fn unresolved_reach_next_step(finding: &mut Finding, test: &str, entry: &str, ow
     );
 }
 
+const OMITTED_DEPENDENT_REACH: &str =
+    "A test beyond the dependent file search limit may reach the changed owner";
+
 /// No witness was searched in the withheld files. Keep the guidance about
 /// that missing search rather than inventing a test or macro edge.
-fn unsearched_reach_next_step(finding: &mut Finding) {
-    replace_unresolved_reach_advice(finding,
-        "Inspect tests in dependent packages before judging this change; ripr did not search those files, so this limitation does not establish a missing test. Raise RIPR_DIFF_NARROW_INDEX_FILES to search them (it is capped at RIPR_MAX_DIFF_INDEX_FILES).".to_string(),
+fn record_dependent_search_limit(finding: &mut Finding, probe: &Probe, files: usize, limit: usize) {
+    dependent_scope::apply_reach_search_over_limit(finding, probe, files, limit);
+    let direct = finding.ripr.reach.state == crate::domain::StageState::Yes;
+    let scope = if direct {
+        "This limitation does not establish a missing test."
+    } else {
+        "Reach is not established."
+    };
+    replace_unresolved_reach_advice(
+        finding,
+        format!(
+            "{scope} Inspect tests in dependent packages. ripr did not search every candidate file. Raise RIPR_DIFF_NARROW_INDEX_FILES to search more files (capped at RIPR_MAX_DIFF_INDEX_FILES)."
+        ),
     );
+    // A mixed direct oracle retains its existing limitation (#7542).
+    if !direct {
+        finding.missing = vec![format!(
+            "The {limit}-file narrowing threshold left possible callers or tests outside the search."
+        )];
+    }
 }
 
 /// Plain-language index-scope disclosure for #5316 reach abstention.
@@ -3099,9 +3270,9 @@ fn partial_index_reach_scope_note(
     include_unchanged_tests: bool,
 ) -> &'static str {
     if matches!(mode, AnalysisMode::Instant) {
-        "instant mode indexes the changed diff's Rust files (plus module context), not unchanged test files"
+        "instant mode indexes changed Rust files and module context, which may omit callers or tests"
     } else if !include_unchanged_tests {
-        "unchanged test files are excluded from the index (--no-unchanged-tests or [analysis] include_unchanged_tests = false)"
+        "the index can omit unchanged callers or tests (--no-unchanged-tests or [analysis] include_unchanged_tests = false)"
     } else {
         "the diff-scoped index did not include every analyzable Rust file"
     }
@@ -3550,6 +3721,7 @@ impl RustAdapter {
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
+            None,
         )
     }
 
@@ -3573,6 +3745,9 @@ impl RustAdapter {
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
+        on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >,
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         let _shared_parses = crate::analysis::syntax::share_parses();
@@ -3831,6 +4006,7 @@ impl RustAdapter {
         };
         // With the open files the full selection can already span the
         // workspace, which turns on the workspace-complete admits.
+        let dependent_selection = index_files.len();
         let full_selection = selection_with_open_files(&index_files, &open_index_files);
         // Parsed before any guard so an invalid override always names itself.
         let scope_mode = dependent_scope::DependentScopeMode::from_env()?;
@@ -3912,6 +4088,7 @@ impl RustAdapter {
         if index_files.len() > scope_limit {
             return Err(diff_scope_oversized_error(index_files.len(), scope_limit));
         }
+        crate::analysis::workspace_prep_progress::disclose_large_workspace_index(index_files.len());
         // Load files into memory and use the content-addressed per-file fact
         // cache. This avoids re-parsing unchanged files with ra_ap_syntax on
         // every ripr check / LSP save (#1912). The cache is keyed on a
@@ -3989,6 +4166,9 @@ impl RustAdapter {
             },
             main_index_started.elapsed(),
         );
+        if let Some(hook) = on_workspace_index_ready {
+            hook.emit_rust_workspace_index_ready_boundary();
+        }
         rust_consumed_sources.file_fact_cache = Some(cached.file_fact_cache.clone());
         let mut index = cached.index;
         // #14700: within one `ripr check`, this index owns each limitation
@@ -4031,7 +4211,8 @@ impl RustAdapter {
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
             &analyzable_changed_files,
             index.tests().iter(),
-        );
+        )
+        .with_helpers(&analyzable_changed_files, index.functions().iter());
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
         // #20854: what else the diff changes may be what a test expects.
         let moved_expectations = classify::MovedExpectations::new(
@@ -4141,11 +4322,13 @@ impl RustAdapter {
                             && !rust_index::mentions_rust_test_marker(&file.source)
                     })
             });
+        // #20826: a test in a package this run did not read may reach the
+        // change, so neither an absence of tests nor a new one comes first.
+        let packages_unread = workspace::enclosing_workspace(&options.root).is_some();
         let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
         // #5316: instant (and any run with unchanged tests excluded) must not
         // emit definite `no_static_path` without searching omitted test files.
-        // #5320 name-admitted dependent scope also leaves files unindexed on
-        // purpose; withholding there would break narrowed/full parity.
+        // Name-admitted dependents are handled separately after widening.
         let partial_index_from_selection =
             matches!(options.mode, AnalysisMode::Instant) || !options.include_unchanged_tests;
         let unindexed_test_reach_possible =
@@ -4540,23 +4723,31 @@ impl RustAdapter {
                                             &options.root,
                                             &seeded.probe.location.file,
                                         );
-                                        classifier::classify_probe_with_candidate_index_and_origins_with_direct_rows(
-                                            &seeded.probe,
-                                            &index,
-                                            workspace_index_complete,
-                                            dependency_edges.as_ref(),
-                                            &related_test_candidate_index,
-                                            &transitive_reach,
-                                            seeded.propagation_origin.as_ref(),
-                                            Some(&value_origins),
-                                            scip_bindings.as_deref(),
-                                            &options.root,
-                                            seeded.whole_function_arm,
-                                            Some(changed),
-                                        )
+                                        let (finding, pre_cap_syntax_only) =
+                                            classifier::classify_probe_with_candidate_index_and_origins_with_direct_rows(
+                                                &seeded.probe,
+                                                &index,
+                                                workspace_index_complete,
+                                                dependency_edges.as_ref(),
+                                                &related_test_candidate_index,
+                                                &transitive_reach,
+                                                seeded.propagation_origin.as_ref(),
+                                                Some(&value_origins),
+                                                scip_bindings.as_deref(),
+                                                &options.root,
+                                                seeded.whole_function_arm,
+                                                Some(changed),
+                                            );
+                                        // Carry the primary index's answer through widening.
+                                        // An admitted witness takes precedence (#10127).
+                                        let missing_entry = !workspace_index_complete
+                                            && classifier::unrevealed_without_indexed_entry(
+                                                &finding, &index, &related_test_candidate_index,
+                                            );
+                                        (finding, pre_cap_syntax_only, missing_entry)
                                     }));
                                 match contained {
-                                    Ok((finding, pre_cap_syntax_only)) => ClassifiedProbe::Classified(Box::new((finding, pre_cap_syntax_only))),
+                                    Ok(reading) => ClassifiedProbe::Classified(Box::new(reading)),
                                     Err(_payload) => ClassifiedProbe::Panicked,
                                 }
                             })
@@ -4606,6 +4797,9 @@ impl RustAdapter {
                                 // it skips the scan.
                                 if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
                                     classify::prime_call_identity_shapes(&index);
+                                    // #21592: so do the assertion-macro
+                                    // rebound scans every probe asks first.
+                                    classify::prime_rebound_scans(&index);
                                     related_test_candidate_index
                                         .changed_consts()
                                         .prime_old_build(&index);
@@ -4622,7 +4816,7 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes.par_iter().map(classify_one).collect()
+                        probe_tasks::classify_each(&seeded_probes, classify_one)
                     }
                 })
             });
@@ -4700,7 +4894,7 @@ impl RustAdapter {
             for (((changed, seeded), classified), (rank, twins)) in
                 seeded_probes.into_iter().zip(classified).zip(positions)
             {
-                let (mut finding, pre_cap_syntax_only) = match classified {
+                let (mut finding, pre_cap_syntax_only, missing_entry) = match classified {
                     ClassifiedProbe::Classified(finding) => *finding,
                     ClassifiedProbe::Dropped => {
                         // A worker only drops its probe when the run was
@@ -4749,7 +4943,7 @@ impl RustAdapter {
                 // RIPR-SPEC-0114: when the direct-call classifier finds no related
                 // test (no_static_path + empty related_tests), run the bounded
                 // transitive-reach walk. If a candidate path is found, name the
-                // limitation. Classification NEVER changes (fail-closed).
+                // limitation without promoting the classification.
                 // RIPR-SPEC-0115: the walk returns the witnessing test so the
                 // limitation can name something concrete to open (file:line +
                 // entry symbol). The witness is NOT added to related_tests.
@@ -4761,21 +4955,37 @@ impl RustAdapter {
                 // same search runs for a proximity-only weakly_exposed
                 // finding. #7542 also widens for an admitted weak direct
                 // discriminator before searching only its macro witness.
+                let mut depth_limited = false;
                 let reach = match dependent_scope.as_mut() {
-                    Some(scope)
-                        if needs_no_static_path_limit(&finding)
-                            || needs_proximity_reach_limit(&finding)
-                            || needs_mixed_macro_reach_limit(&finding) =>
-                    {
+                    Some(scope) if needs_dependent_reach_search(&finding) => {
                         match owner_name_from_id(&probe.owner, &probe.location.file) {
                             Some(owner) => {
-                                scope.reach_index(&owner, &index, narrow_limit, scope_limit)?
+                                let reach =
+                                    scope.reach_index(&owner, &index, narrow_limit, scope_limit)?;
+                                depth_limited = scope.depth_limited(&owner);
+                                reach
                             }
                             None => dependent_scope::ReachIndex::Main,
                         }
                     }
                     _ => dependent_scope::ReachIndex::Main,
                 };
+                // A lexical fixed point can miss an alias. If the full
+                // selection was over budget, withhold a bare negative while
+                // files remain outside the search. A widened index uses the
+                // original dependent selection, without extra open documents.
+                let omitted_dependents = dependent_scope.is_some()
+                    && (depth_limited
+                        || (full_selection > narrow_limit && needs_no_static_path_limit(&finding)))
+                    && match &reach {
+                        dependent_scope::ReachIndex::Main => index_files.len() < full_selection,
+                        dependent_scope::ReachIndex::Widened { files, .. } => {
+                            files.len() < dependent_selection
+                        }
+                        _ => false,
+                    };
+                let mut stopped_no_path = false;
+                let mut stopped_proximity = None;
                 match reach {
                     dependent_scope::ReachIndex::Main => apply_rust_no_static_path_limit(
                         &mut finding,
@@ -4902,16 +5112,14 @@ impl RustAdapter {
                             &transitive_reach,
                             dependency_edges.as_ref(),
                         );
-                        let mixed = needs_mixed_macro_reach_limit(&finding);
-                        if needs_no_static_path_limit(&finding) || mixed {
-                            dependent_scope::apply_reach_search_over_limit(
-                                &mut finding,
-                                &probe,
-                                files,
-                                limit,
-                            );
-                            if mixed {
-                                unsearched_reach_next_step(&mut finding);
+                        if needs_dependent_reach_search(&finding) {
+                            if needs_proximity_reach_limit(&finding) {
+                                // An indexed test can still supply an assertion
+                                // macro site. Let the oracle pass name it first.
+                                stopped_proximity = Some((files, limit));
+                            } else {
+                                stopped_no_path = finding.class == ExposureClass::NoStaticPath;
+                                record_dependent_search_limit(&mut finding, &probe, files, limit);
                             }
                         }
                     }
@@ -4919,28 +5127,46 @@ impl RustAdapter {
                 // #8999: after the witness searches, so a concrete pointer
                 // they found stays; proc-macro `no_static_path` is unknown.
                 classifier::withhold_proc_macro_no_path_as_unknown(&mut finding, &index);
-                if unindexed_test_reach_possible
-                    && finding.class == ExposureClass::NoStaticPath
-                    && finding.static_limit_kind.is_none()
-                    && *unindexed_tests_present.get_or_insert_with(|| {
-                        let holders: Vec<&PathBuf> = analyzable_rust_files
-                            .iter()
-                            .filter(|path| !index_file_set.contains(path))
-                            .filter(|path| {
-                                rust_index::unindexed_file_may_hold_rust_tests(&options.root, path)
-                            })
-                            .collect();
-                        let skipped = crate::analysis::facts::unindexed_files_in_skipped_targets(
-                            &options.root,
-                            holders.iter().copied(),
-                        );
-                        holders.iter().any(|path| !skipped.contains(*path))
-                    })
-                {
-                    classifier::withhold_unindexed_test_reach_as_unknown(
-                        &mut finding,
-                        partial_index_reach_scope_note,
+                if stopped_no_path && finding.class == ExposureClass::NoStaticPath {
+                    classifier::withhold_unsearched_reach(&mut finding, OMITTED_DEPENDENT_REACH);
+                }
+                let budget_note;
+                let scope_note = if omitted_dependents && depth_limited {
+                    "the bounded caller search reached its depth limit with dependent files outside the index"
+                } else if omitted_dependents {
+                    budget_note = format!(
+                        "the full selection of {full_selection} Rust files exceeded the {narrow_limit}-file narrowing threshold and some dependent files were not searched"
                     );
+                    &budget_note
+                } else {
+                    partial_index_reach_scope_note
+                };
+                // Even an indexed test may call through unindexed production
+                // files. Only look for omitted tests when none was indexed.
+                if (unindexed_test_reach_possible || omitted_dependents)
+                    && needs_no_static_path_limit(&finding)
+                    && (omitted_dependents
+                        || !index.tests().is_empty()
+                        || *unindexed_tests_present.get_or_insert_with(|| {
+                            let holders: Vec<&PathBuf> = analyzable_rust_files
+                                .iter()
+                                .filter(|path| !index_file_set.contains(path))
+                                .filter(|path| {
+                                    rust_index::unindexed_file_may_hold_rust_tests(
+                                        &options.root,
+                                        path,
+                                    )
+                                })
+                                .collect();
+                            let skipped =
+                                crate::analysis::facts::unindexed_files_in_skipped_targets(
+                                    &options.root,
+                                    holders.iter().copied(),
+                                );
+                            holders.iter().any(|path| !skipped.contains(*path))
+                        }))
+                {
+                    classifier::withhold_unindexed_test_reach_as_unknown(&mut finding, scope_note);
                 }
                 // Name unresolved custom assertion macros only after reach has
                 // already been established and no recognized oracle observes
@@ -4976,6 +5202,28 @@ impl RustAdapter {
                     &mut finding,
                     binding_return.as_ref(),
                 );
+                // A concrete witness or a named oracle limit takes precedence
+                // over selection uncertainty (#21975). Keep the scope when
+                // no such evidence resolved the proximity-only finding.
+                if let Some((files, limit)) = stopped_proximity
+                    && needs_proximity_reach_limit(&finding)
+                {
+                    record_dependent_search_limit(&mut finding, &probe, files, limit);
+                    if missing_entry && finding.class == ExposureClass::ReachableUnrevealed {
+                        classifier::withhold_unsearched_reach(
+                            &mut finding,
+                            OMITTED_DEPENDENT_REACH,
+                        );
+                    }
+                } else if missing_entry && finding.static_limit_kind.is_none() {
+                    classifier::withhold_unindexed_test_reach_as_unknown(&mut finding, scope_note);
+                } else if (unindexed_test_reach_possible || omitted_dependents)
+                    && needs_proximity_reach_limit(&finding)
+                {
+                    finding
+                        .evidence
+                        .push(format!("Reach remains undecided because {scope_note}."));
+                }
                 // #5268: the producer names the canonical gap identity from
                 // the changed-line evidence it already holds, after the
                 // finding's typed static limitation is settled (mirroring the
@@ -5002,10 +5250,16 @@ impl RustAdapter {
                         &probe.expression,
                     );
                 }
+                classify::name_test_calling_removed_function(
+                    &mut finding,
+                    &index,
+                    changed,
+                    workspace_index_complete,
+                );
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }
-                if first_rust_test
+                if (first_rust_test || packages_unread)
                     && finding.class == crate::domain::ExposureClass::NoStaticPath
                     && finding.static_limit_kind.is_none()
                     && finding.is_candidate_actionable()
@@ -5013,8 +5267,12 @@ impl RustAdapter {
                     && finding.recommended_next_step.as_deref()
                         == Some(crate::domain::NO_STATIC_PATH_NEXT_STEP)
                 {
-                    finding.recommended_next_step =
-                        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
+                    let next_step = if packages_unread {
+                        crate::domain::UNREAD_WORKSPACE_PACKAGES_NEXT_STEP
+                    } else {
+                        crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP
+                    };
+                    finding.recommended_next_step = Some(next_step.to_string());
                 }
                 findings.push(finding);
             }
@@ -5343,7 +5601,7 @@ fn non_utf8_disclosure_name(path: &std::path::Path, max_chars: usize) -> String 
 
 /// Outcome of classifying one seeded probe on the classify pool (#11116).
 enum ClassifiedProbe {
-    Classified(Box<(Finding, Option<bool>)>),
+    Classified(Box<(Finding, Option<bool>, bool)>),
     /// The run was cancelled before this probe was classified.
     Dropped,
     /// Classification panicked; contained to this probe.
@@ -5572,8 +5830,10 @@ fn lexical_fallback_limitations<'a>(
         )
         .with_detail(
             format!(
-                "{portable}: {reason}; lexical fallback emits no probe shapes and can lose \
-                 this file's related tests, so its findings are incomplete."
+                "{}: {reason}; lexical fallback emits no probe shapes and can lose \
+                 this file's related tests, so its findings are incomplete.",
+                // The detail is one line of prose; the path field keeps the raw name.
+                crate::terminal_text::prose_path_text(&portable)
             )
             .chars()
             .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)

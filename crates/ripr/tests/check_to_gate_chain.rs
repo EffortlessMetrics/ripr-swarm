@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "common/mod.rs"]
 mod common;
 
-use common::fixture_git::fixture_git_ok;
+use common::fixture_git::{fixture_git_ok, fixture_git_output};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -138,33 +138,76 @@ fn run_ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
     run_ripr_env(root, args, &[])
 }
 
+const CI_PACKET_SETTINGS: &str = "target/ripr/reports/ci-packet-settings.json";
+
+fn write_pull_request_event(root: &Path) -> Result<(), String> {
+    let head_sha = fixture_git_output(root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    std::fs::write(
+        root.join("event.json"),
+        serde_json::json!({
+            "number": 1,
+            "repository": {"default_branch": "main"},
+            "pull_request": {
+                "number": 1,
+                "labels": [],
+                "user": {"login": "ripr-test-user"},
+                "head": {"sha": head_sha, "repo": {"full_name": "ripr-test/retry_gate_fixture"}}
+            }
+        })
+        .to_string(),
+    )
+    .map_err(|error| format!("write event.json: {error}"))
+}
+
+fn install_origin_main_at_base(root: &Path) -> Result<(), String> {
+    let base_sha = fixture_git_output(root, &["rev-parse", "HEAD~1"])?
+        .trim()
+        .to_string();
+    fixture_git_ok(root, &["update-ref", "refs/remotes/origin/main", &base_sha])
+        .map_err(|error| format!("install origin/main: {error}"))
+}
+
+/// Single spawn site for the live `ripr` binary under test (#1923, #3742).
+fn spawn_ripr(
+    root: &Path,
+    args: &[&str],
+    configure: impl FnOnce(&mut Command),
+) -> Result<Output, String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command.current_dir(root).args(args);
+    configure(&mut command);
+    command
+        .output()
+        .map_err(|error| format!("spawn ripr {args:?} in {}: {error}", root.display()))
+}
+
 /// `run_ripr` with explicit environment overrides. The GitHub Actions run
 /// variables `reports ci-packet` reads are removed first, so a hosted test
 /// run cannot leak its own event into the packet under test.
 fn run_ripr_env(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Output, String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
-    command.current_dir(root).args(args);
-    if !env.is_empty() {
-        for name in [
-            "GITHUB_EVENT_NAME",
-            "GITHUB_EVENT_PATH",
-            "GITHUB_BASE_REF",
-            "GITHUB_REPOSITORY",
-            "GITHUB_ACTOR",
-            "RIPR_GATE_BASELINE",
-            "RIPR_COMMENT_MODE",
-            "RIPR_UPLOAD_SARIF",
-            "RIPR_PILOT_TIMEOUT_MS",
-        ] {
-            command.env_remove(name);
+    spawn_ripr(root, args, |command| {
+        if !env.is_empty() {
+            for name in [
+                "GITHUB_EVENT_NAME",
+                "GITHUB_EVENT_PATH",
+                "GITHUB_BASE_REF",
+                "GITHUB_REPOSITORY",
+                "GITHUB_ACTOR",
+                "RIPR_GATE_BASELINE",
+                "RIPR_COMMENT_MODE",
+                "RIPR_UPLOAD_SARIF",
+                "RIPR_PILOT_TIMEOUT_MS",
+                "RIPR_SUPPRESSION_POLICY",
+            ] {
+                command.env_remove(name);
+            }
+            for (name, value) in env {
+                command.env(name, value);
+            }
         }
-        for (name, value) in env {
-            command.env(name, value);
-        }
-    }
-    command
-        .output()
-        .map_err(|error| format!("spawn ripr {args:?} in {}: {error}", root.display()))
+    })
 }
 
 /// Capture stdout into `dest`, matching `reports ci-packet`'s `ripr_to`.
@@ -174,13 +217,9 @@ fn run_ripr_to(root: &Path, args: &[&str], dest: &Path) -> Result<Output, String
             .map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
     let file = File::create(dest).map_err(|error| format!("create {}: {error}", dest.display()))?;
-    Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(args)
-        .stdout(Stdio::from(file))
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|error| format!("spawn ripr {args:?} in {}: {error}", root.display()))
+    spawn_ripr(root, args, |command| {
+        command.stdout(Stdio::from(file)).stderr(Stdio::piped());
+    })
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
@@ -991,8 +1030,28 @@ fn review_comments_suppression_policy_keeps_the_gate_from_blocking_on_suppressed
             message.contains("policy.toml") && message.contains("src/retry.rs::retry_allowed"),
             "message must name the policy entry: {item}"
         );
+        assert!(
+            message.contains("owner: team-retry") && message.contains("accepted retry debt"),
+            "message must name the entry's owner and reason: {item}"
+        );
     }
     let (gate, exit) = evaluate_gate(root, COMMENTS_JSON)?;
+    // #21201: the decision carries the entry and keeps the gap's class.
+    for decision in gate["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|decision| decision["decision"] == "suppressed")
+    {
+        let reason = decision["gate_reason"].as_str().unwrap_or_default();
+        assert!(
+            reason.contains("policy.toml")
+                && reason.contains("src/retry.rs::retry_allowed")
+                && reason.contains("owner: team-retry"),
+            "{decision}"
+        );
+        assert_eq!(decision["static_class"], "weakly_gripped", "{decision}");
+    }
     assert_eq!(
         exit,
         Some(3),
@@ -1017,6 +1076,29 @@ fn review_comments_suppression_policy_keeps_the_gate_from_blocking_on_suppressed
         blocking_lines,
         vec![BACKOFF_LINE],
         "only the unsuppressed control function may still block: {gate}"
+    );
+
+    // An expired entry is not applied; the blocked decision says so.
+    let expired = format!(
+        "{}expires = \"2020-01-01\"\n",
+        function_entry("retry_allowed")
+    );
+    write_policy(root, "policy-expired.toml", &expired)?;
+    run_ok(
+        root,
+        "review-comments --suppression-policy (expired)",
+        &review_comments_args(
+            COMMENTS_JSON,
+            &["--suppression-policy", "policy-expired.toml"],
+        ),
+    )?;
+    let (gate, exit) = evaluate_gate(root, COMMENTS_JSON)?;
+    assert_eq!(exit, Some(3), "{gate}");
+    assert!(
+        gate["warnings"]
+            .to_string()
+            .contains("expired exposure_gap suppression"),
+        "{gate}"
     );
 
     let both = format!(
@@ -1980,6 +2062,288 @@ fn suppression_health_reads_a_function_selector_and_reports_a_malformed_one() ->
     Ok(())
 }
 
+/// The boundary-gap fixture as the member `crates/pricing` of a virtual
+/// workspace, with its predicate changed on HEAD vs HEAD~1.
+fn build_changed_workspace_repo(label: &str) -> Result<Fixture, String> {
+    let root = unique_root(label)?;
+    let member = root.join("crates/pricing");
+    std::fs::create_dir_all(&member)
+        .map_err(|error| format!("create {}: {error}", member.display()))?;
+    let fixture = Fixture(root);
+    let root = &fixture.0;
+    for relative in ["Cargo.toml", "src/lib.rs", "tests/pricing.rs"] {
+        copy_fixture_source(&member, relative)?;
+    }
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/pricing\"]\nresolver = \"2\"\n",
+    )
+    .map_err(|error| format!("write workspace manifest: {error}"))?;
+    fixture_git_ok(root, &["init"]).map_err(|error| format!("fixture git init: {error}"))?;
+    fixture_git_ok(root, &["config", "core.autocrlf", "false"])
+        .map_err(|error| format!("fixture git config: {error}"))?;
+    fixture_git_ok(root, &["add", "Cargo.toml", "crates"])
+        .map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "fixture")?;
+    let source = member.join("src/lib.rs");
+    let old = std::fs::read_to_string(&source)
+        .map_err(|error| format!("read {}: {error}", source.display()))?;
+    let changed = old.replace(
+        "amount >= discount_threshold",
+        "amount > discount_threshold",
+    );
+    if changed == old {
+        return Err("fixture change did not alter its predicate".to_string());
+    }
+    std::fs::write(&source, changed)
+        .map_err(|error| format!("write {}: {error}", source.display()))?;
+    fixture_git_ok(root, &["add", "crates"])
+        .map_err(|error| format!("fixture git add change: {error}"))?;
+    commit_fixture(root, "change the boundary predicate")?;
+    Ok(fixture)
+}
+
+/// Asserts one refused `gate check`: exit 2, the cause and `project` as the
+/// root to use on stderr, a `config_error` decision under `report_root`, and no guidance.
+fn assert_gate_check_refuses_the_root(
+    label: &str,
+    cwd: &Path,
+    args: &[&str],
+    report_root: &Path,
+    project: &Path,
+) -> Result<(), String> {
+    let output = run_ripr(cwd, args)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() != Some(2) {
+        return Err(diagnose(label, &output));
+    }
+    let hinted_root = stderr
+        .split_once("re-run with `--root ")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(path, _)| path.trim_matches('\''))
+        .and_then(|path| std::fs::canonicalize(path).ok());
+    let project = std::fs::canonicalize(project)
+        .map_err(|error| format!("{label}: canonicalize {}: {error}", project.display()))?;
+    if !stderr.contains("holds no Cargo.toml") || hinted_root.as_deref() != Some(project.as_path())
+    {
+        return Err(format!(
+            "{label}: the refusal must name the cause and {} as the root to use: {stderr}",
+            project.display()
+        ));
+    }
+    let decision = read_json(&report_root.join(GATE_JSON))?;
+    if decision["status"] != "config_error" {
+        return Err(format!("{label}: decision is not config_error: {decision}"));
+    }
+    if report_root.join(COMMENTS_JSON).exists() {
+        return Err(format!("{label}: a refused run left a guidance document"));
+    }
+    std::fs::remove_dir_all(report_root.join("target"))
+        .map_err(|error| format!("{label}: clear {}: {error}", report_root.display()))
+}
+
+/// #21182: a root inside the Cargo package used to let `gate check` report
+/// `pass` (exit 0) for the change the package root blocks. `src` read the
+/// changed `src/lib.rs` as a loose `lib.rs`; `tests` and a directory with no
+/// Rust at all (`docs`) did not see the file. The control proves the fixture
+/// blocks from the package root.
+#[test]
+fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Result<(), String> {
+    let fixture = build_changed_repo("subdir-root")?;
+    let root = &fixture.0;
+
+    let control = run_ripr(root, &["gate", "check", "--base", "HEAD~1"])?;
+    if control.status.code() != Some(3) {
+        return Err(diagnose("control gate check at the package root", &control));
+    }
+
+    // A fixture crate under `tests` does not make `tests` the changed
+    // package's root: the changed `src/lib.rs` is still outside it.
+    let mini = root.join("tests/fixtures/mini");
+    std::fs::create_dir_all(mini.join("src")).map_err(|error| format!("create mini: {error}"))?;
+    std::fs::write(
+        mini.join("Cargo.toml"),
+        "[package]\nname = \"mini\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| format!("write mini manifest: {error}"))?;
+    std::fs::write(mini.join("src/lib.rs"), "pub fn mini() {}\n")
+        .map_err(|error| format!("write mini source: {error}"))?;
+    let docs = root.join("docs");
+    std::fs::create_dir_all(&docs).map_err(|error| format!("create docs: {error}"))?;
+    let check = ["gate", "check", "--base", "HEAD~1"];
+    for directory in ["src", "tests", "docs"] {
+        let inside = root.join(directory);
+        assert_gate_check_refuses_the_root(
+            &format!("run from {directory}"),
+            &inside,
+            &check,
+            &inside,
+            root,
+        )?;
+    }
+    assert_gate_check_refuses_the_root(
+        "--root src",
+        root,
+        &["gate", "check", "--root", "src", "--base", "HEAD~1"],
+        &root.join("src"),
+        root,
+    )?;
+
+    // A `ripr.toml` in `src` (what `ripr init` run there writes) does not make
+    // `src` a project that owns the changed `src/lib.rs`.
+    std::fs::write(root.join("src/ripr.toml"), "")
+        .map_err(|error| format!("write src/ripr.toml: {error}"))?;
+    assert_gate_check_refuses_the_root(
+        "run from src holding a ripr.toml",
+        &root.join("src"),
+        &check,
+        &root.join("src"),
+        root,
+    )?;
+
+    // The project's diff decides, so a diff that cannot be read refuses the
+    // run instead of letting it through.
+    let unreadable = run_ripr_env(
+        &docs,
+        &check,
+        &[("RIPR_REVIEW_GUIDANCE_MAX_PAYLOAD_BYTES", "50")],
+    )?;
+    if unreadable.status.code() != Some(2) {
+        return Err(diagnose(
+            "run from docs with an unreadable diff",
+            &unreadable,
+        ));
+    }
+    Ok(())
+}
+
+/// #21182 control: a root that holds the changed package below it is the
+/// caller's chosen scope, not a root inside the package. `--root crates` in a
+/// workspace still analyzes the member and blocks; a root inside the member
+/// is refused; a root with its own project manifest is left alone.
+#[test]
+fn gate_check_root_holding_the_changed_package_still_blocks() -> Result<(), String> {
+    let fixture = build_changed_workspace_repo("container-root")?;
+    let root = &fixture.0;
+    for (label, args) in [
+        ("workspace root", vec!["gate", "check", "--base", "HEAD~1"]),
+        (
+            "--root crates",
+            vec!["gate", "check", "--root", "crates", "--base", "HEAD~1"],
+        ),
+        (
+            "--root crates/pricing",
+            vec![
+                "gate",
+                "check",
+                "--root",
+                "crates/pricing",
+                "--base",
+                "HEAD~1",
+            ],
+        ),
+    ] {
+        let output = run_ripr(root, &args)?;
+        if output.status.code() != Some(3) {
+            return Err(diagnose(label, &output));
+        }
+    }
+    let inside = root.join("crates/pricing/src");
+    assert_gate_check_refuses_the_root(
+        "run from the member's src",
+        &inside,
+        &["gate", "check", "--base", "HEAD~1"],
+        &inside,
+        &root.join("crates/pricing"),
+    )?;
+
+    // A directory with its own project manifest is a scope its caller chose:
+    // a Python project inside the Rust repository is not refused because
+    // Rust changed elsewhere.
+    let python = root.join("py");
+    std::fs::create_dir_all(&python).map_err(|error| format!("create py: {error}"))?;
+    std::fs::write(
+        python.join("pyproject.toml"),
+        "[project]\nname = \"calc\"\nversion = \"0.1\"\n",
+    )
+    .map_err(|error| format!("write pyproject: {error}"))?;
+    let scoped = run_ripr(root, &["gate", "check", "--root", "py", "--base", "HEAD~1"])?;
+    if scoped.status.code() != Some(0) {
+        return Err(diagnose("--root py with its own pyproject.toml", &scoped));
+    }
+    // A JavaScript workspace marked only by its workspace file is one too.
+    let web = root.join("web");
+    std::fs::create_dir_all(&web).map_err(|error| format!("create web: {error}"))?;
+    std::fs::write(web.join("pnpm-workspace.yaml"), "packages:\n  - apps/*\n")
+        .map_err(|error| format!("write pnpm workspace: {error}"))?;
+    let scoped = run_ripr(
+        root,
+        &["gate", "check", "--root", "web", "--base", "HEAD~1"],
+    )?;
+    if scoped.status.code() != Some(0) {
+        return Err(diagnose("--root web with its own pnpm workspace", &scoped));
+    }
+    Ok(())
+}
+
+/// #21182: `review-comments` is the producer the gate reads, so the two-step
+/// route (`review-comments`, then `gate evaluate`) is refused at the same
+/// place: a run from a clean `src` writes no guidance document.
+#[test]
+fn review_comments_from_inside_the_package_writes_no_guidance() -> Result<(), String> {
+    let fixture = build_changed_repo("subdir-review")?;
+    let src = fixture.0.join("src");
+    let output = run_ripr(
+        &src,
+        &["review-comments", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || !stderr.contains("sits inside the Cargo project") {
+        return Err(diagnose("review-comments from src", &output));
+    }
+    if src.join(COMMENTS_JSON).exists() {
+        return Err("a refused review-comments run wrote guidance".to_string());
+    }
+    Ok(())
+}
+
+/// #21182 control: a directory with no Cargo.toml above it inside the
+/// repository (a repository of loose or non-Rust files) is not refused; the
+/// refusal is only for a root that hides the changed files' own package.
+#[test]
+fn review_comments_root_without_an_enclosing_package_is_not_refused() -> Result<(), String> {
+    let root = unique_root("no-package")?;
+    std::fs::create_dir_all(root.join("src"))
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    let fixture = Fixture(root);
+    let root = &fixture.0;
+    let loose = root.join("src/loose.rs");
+    std::fs::write(&loose, "pub fn one() -> u8 {\n    1\n}\n")
+        .map_err(|error| format!("write loose.rs: {error}"))?;
+    fixture_git_ok(root, &["init"]).map_err(|error| format!("fixture git init: {error}"))?;
+    fixture_git_ok(root, &["add", "-A"]).map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "base")?;
+    std::fs::write(&loose, "pub fn one() -> u8 {\n    2\n}\n")
+        .map_err(|error| format!("write loose.rs: {error}"))?;
+    fixture_git_ok(root, &["add", "-A"]).map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "edit")?;
+    let src = root.join("src");
+    let output = run_ripr(
+        &src,
+        &["review-comments", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    if !output.status.success() {
+        return Err(diagnose(
+            "review-comments in a repository with no package",
+            &output,
+        ));
+    }
+    if !src.join(COMMENTS_JSON).is_file() {
+        return Err("the unrefused run wrote no guidance document".to_string());
+    }
+    Ok(())
+}
+
 /// Run the acknowledgeable gate and return its exit code, stderr, and decision.
 fn gate_decision(root: &Path, args: &[&str]) -> Result<(Option<i32>, String, Value), String> {
     let output = run_ripr(root, &[&["gate"], args].concat())?;
@@ -2107,5 +2471,392 @@ fn gate_refuses_the_empty_ledger_of_a_change_gate_check_blocks() -> Result<(), S
     assert_eq!(code, Some(2), "{stderr}");
     assert_eq!(decision["status"], "config_error", "{decision}");
     assert!(stderr.contains("ripr gate check --base"), "{stderr}");
+    Ok(())
+}
+
+/// #21851: the same producer chain `reports ci-packet` runs passes
+/// `acknowledgeable` when check and review-comments apply the policy.
+#[test]
+fn ci_packet_style_producers_with_suppression_policy_clear_the_gate() -> Result<(), String> {
+    let fixture = build_retry_repo("ci-packet-suppress")?;
+    let root = &fixture.0;
+    edit_retry_expressions(root)?;
+    write_policy(
+        root,
+        ".ripr/suppressions.toml",
+        &format!(
+            "{}{}",
+            function_entry("retry_allowed"),
+            function_entry("backoff_ms")
+        ),
+    )?;
+    mkdir_chain_dirs(root)?;
+    let check_path = root.join(CHECK_JSON);
+
+    let check_output = run_ripr_to(
+        root,
+        &[
+            "check",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--format",
+            "json",
+            "--suppression-policy",
+            ".ripr/suppressions.toml",
+        ],
+        &check_path,
+    )?;
+    if !check_output.status.success() {
+        return Err(diagnose("check with suppression policy", &check_output));
+    }
+
+    let comments_output = run_ok(
+        root,
+        "review-comments with suppression policy",
+        &review_comments_args(
+            COMMENTS_JSON,
+            &[
+                "--check-output",
+                CHECK_JSON,
+                "--suppression-policy",
+                ".ripr/suppressions.toml",
+            ],
+        ),
+    )?;
+    let stderr = String::from_utf8_lossy(&comments_output.stderr);
+    assert!(
+        !stderr.contains("it was not applied"),
+        "applied policy must not print the unused-default warning: {stderr}"
+    );
+    let comments = read_json(&root.join(COMMENTS_JSON))?;
+    assert!(
+        comments
+            .get("suppressed")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty()),
+        "{comments}"
+    );
+
+    let gate_output = run_ripr(
+        root,
+        &[
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--mode",
+            "acknowledgeable",
+            "--out",
+            GATE_JSON,
+        ],
+    )?;
+    let gate = read_json(&root.join(GATE_JSON)).map_err(|error| {
+        format!(
+            "{error}\n{}",
+            diagnose("gate evaluate after suppression", &gate_output)
+        )
+    })?;
+    assert_ne!(gate["status"], "blocked", "{gate}");
+    assert_eq!(gate["summary"]["blocking"], 0, "{gate}");
+    assert_eq!(gate_output.status.code(), Some(0));
+    Ok(())
+}
+
+/// #21851: `reports ci-packet` itself applies an authored config policy and
+/// exits 0 under `acknowledgeable` when the suppressed gaps clear.
+#[test]
+fn reports_ci_packet_applies_config_suppression_and_clears_gate() -> Result<(), String> {
+    let fixture = build_retry_repo("ci-packet-reports-e2e")?;
+    let root = &fixture.0;
+    edit_retry_expressions(root)?;
+    write_policy(
+        root,
+        ".ripr/suppressions.toml",
+        &format!(
+            "{}{}",
+            function_entry("retry_allowed"),
+            function_entry("backoff_ms")
+        ),
+    )?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[suppressions]\npath = \".ripr/suppressions.toml\"\n",
+    )
+    .map_err(|error| format!("write ripr.toml: {error}"))?;
+    mkdir_chain_dirs(root)?;
+    install_origin_main_at_base(root)?;
+    write_pull_request_event(root)?;
+    let packet = run_ripr_env(
+        root,
+        &[
+            "reports",
+            "ci-packet",
+            "--root",
+            ".",
+            "--step",
+            "Capture pull request diff",
+            "--step",
+            "Run RIPR PR guidance report",
+            "--step",
+            "Evaluate RIPR gate decision",
+        ],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_EVENT_PATH", "event.json"),
+            ("GITHUB_BASE_REF", "main"),
+            ("RIPR_GATE_MODE", "acknowledgeable"),
+            ("RIPR_UPLOAD_SARIF", "false"),
+            ("RIPR_COMMENT_MODE", "off"),
+        ],
+    )?;
+    if packet.status.code() != Some(0) {
+        return Err(diagnose(
+            "reports ci-packet with authored suppression",
+            &packet,
+        ));
+    }
+    let settings = read_json(&root.join(CI_PACKET_SETTINGS))?;
+    assert_eq!(
+        settings.pointer("/suppression_policy/applied"),
+        Some(&Value::Bool(true)),
+        "{settings}"
+    );
+    assert_eq!(
+        settings
+            .pointer("/suppression_policy/source")
+            .and_then(Value::as_str),
+        Some("config"),
+        "{settings}"
+    );
+    let gate = read_json(&root.join(GATE_JSON))?;
+    assert_ne!(gate["status"], "blocked", "{gate}");
+    assert_eq!(gate["summary"]["blocking"], 0, "{gate}");
+    let transcript = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&packet.stdout),
+        String::from_utf8_lossy(&packet.stderr)
+    );
+    assert!(
+        transcript.contains("applying suppression policy"),
+        "{transcript}"
+    );
+    assert!(
+        !transcript.contains("no check, review-comments or diff SARIF step ran"),
+        "{transcript}"
+    );
+    Ok(())
+}
+
+/// #21851: a non-UTF-8 `RIPR_SUPPRESSION_POLICY` is refused before any step.
+#[test]
+#[cfg(unix)]
+fn reports_ci_packet_refuses_non_utf8_suppression_env() -> Result<(), String> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = unique_root("ci-packet-bad-suppression-env")?;
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    let output = spawn_ripr(&root, &["reports", "ci-packet", "--root", "."], |command| {
+        command.env("RIPR_SUPPRESSION_POLICY", OsString::from_vec(vec![0xff]));
+    })?;
+    if output.status.code() == Some(0) {
+        return Err(diagnose("non-UTF-8 suppression env must fail", &output));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not valid UTF-8"),
+        "stderr must name the env refusal: {stderr}"
+    );
+    assert!(
+        !root.join("target").try_exists().unwrap_or(false),
+        "refusal must happen before writing target/ripr"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #21851: a producer that never starts keeps `applied: false` even when selected.
+#[test]
+fn reports_ci_packet_diff_sarif_destination_failure_keeps_applied_false() -> Result<(), String> {
+    let root = unique_root("ci-packet-sarif-dest-fail")?;
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    write_policy(
+        &root,
+        ".ripr/suppressions.toml",
+        &function_entry("retry_allowed"),
+    )?;
+    mkdir_chain_dirs(&root)?;
+    std::fs::write(
+        root.join("target/ripr/reports/pr.diff"),
+        "diff --git a/src/lib.rs b/src/lib.rs\n",
+    )
+    .map_err(|error| format!("write pr.diff: {error}"))?;
+    std::fs::create_dir_all(root.join("target/ripr/reports/ripr-findings.sarif"))
+        .map_err(|error| format!("create sarif directory: {error}"))?;
+    write_pull_request_event(&root)?;
+    let packet = run_ripr_env(
+        &root,
+        &[
+            "reports",
+            "ci-packet",
+            "--root",
+            ".",
+            "--suppression-policy",
+            ".ripr/suppressions.toml",
+            "--step",
+            "Render RIPR diff SARIF",
+        ],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_EVENT_PATH", "event.json"),
+            ("GITHUB_BASE_REF", "main"),
+            ("RIPR_UPLOAD_SARIF", "true"),
+        ],
+    )?;
+    let transcript = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&packet.stdout),
+        String::from_utf8_lossy(&packet.stderr)
+    );
+    if !transcript.contains("cannot write target/ripr/reports/ripr-findings.sarif") {
+        return Err(diagnose(
+            "diff SARIF step must refuse the directory destination before spawning check",
+            &packet,
+        ));
+    }
+    let settings = read_json(&root.join(CI_PACKET_SETTINGS))?;
+    assert_eq!(
+        settings.pointer("/suppression_policy/selected"),
+        Some(&Value::Bool(true)),
+        "{settings}"
+    );
+    assert_eq!(
+        settings.pointer("/suppression_policy/applied"),
+        Some(&Value::Bool(false)),
+        "{settings}"
+    );
+    assert_eq!(
+        transcript
+            .matches("no check, review-comments or diff SARIF step ran")
+            .count(),
+        1,
+        "diagnostic must appear once at finalization: {transcript}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #21851: a labels-only packet run selects a policy but does not mark it applied.
+#[test]
+fn reports_ci_packet_labels_only_records_selected_not_applied() -> Result<(), String> {
+    let root = unique_root("ci-packet-labels-settings")?;
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    std::fs::write(
+        root.join("event.json"),
+        serde_json::json!({
+            "repository": {"default_branch": "main"},
+            "pull_request": {
+                "number": 1,
+                "labels": [],
+                "user": {"login": "ripr-test-user"},
+                "head": {"sha": "deadbeef", "repo": {"full_name": "ripr-test/labels"}}
+            }
+        })
+        .to_string(),
+    )
+    .map_err(|error| format!("write event.json: {error}"))?;
+    mkdir_chain_dirs(&root)?;
+    let policy_entry = function_entry("retry_allowed");
+    write_policy(&root, "policy/suppress.toml", &policy_entry)?;
+    let packet = run_ripr_env(
+        &root,
+        &[
+            "reports",
+            "ci-packet",
+            "--root",
+            ".",
+            "--suppression-policy",
+            "policy/suppress.toml",
+            "--step",
+            "Capture RIPR gate labels",
+        ],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_EVENT_PATH", "event.json"),
+            ("GITHUB_BASE_REF", "main"),
+        ],
+    )?;
+    if !packet.status.success() {
+        return Err(diagnose(
+            "reports ci-packet labels-only with suppression",
+            &packet,
+        ));
+    }
+    let settings = read_json(&root.join(CI_PACKET_SETTINGS))?;
+    assert_eq!(
+        settings.pointer("/suppression_policy/selected"),
+        Some(&Value::Bool(true)),
+        "{settings}"
+    );
+    assert_eq!(
+        settings.pointer("/suppression_policy/applied"),
+        Some(&Value::Bool(false)),
+        "{settings}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #21851: without the policy the same chain blocks under `acknowledgeable`.
+#[test]
+fn ci_packet_style_producers_without_suppression_policy_block_the_gate() -> Result<(), String> {
+    let fixture = build_retry_repo("ci-packet-no-suppress")?;
+    let root = &fixture.0;
+    edit_retry_expressions(root)?;
+    write_policy(
+        root,
+        ".ripr/suppressions.toml",
+        &function_entry("retry_allowed"),
+    )?;
+    mkdir_chain_dirs(root)?;
+    let check_path = root.join(CHECK_JSON);
+
+    run_check_json(root, &check_path)?;
+    run_ok(
+        root,
+        "review-comments without suppression policy",
+        &review_comments_args(COMMENTS_JSON, &["--check-output", CHECK_JSON]),
+    )?;
+
+    let gate_output = run_ripr(
+        root,
+        &[
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--mode",
+            "acknowledgeable",
+            "--out",
+            GATE_JSON,
+        ],
+    )?;
+    let gate = read_json(&root.join(GATE_JSON)).map_err(|error| {
+        format!(
+            "{error}\n{}",
+            diagnose("gate evaluate without suppression", &gate_output)
+        )
+    })?;
+    assert_eq!(gate["status"], "blocked", "{gate}");
+    assert_eq!(gate_output.status.code(), Some(3));
     Ok(())
 }

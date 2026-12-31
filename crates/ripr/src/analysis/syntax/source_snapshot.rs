@@ -195,6 +195,12 @@ impl SourceSyntaxMemos {
         }
     }
 
+    /// How many short texts have been parsed and kept.
+    #[cfg(test)]
+    pub(crate) fn fragment_count(&self) -> usize {
+        self.fragments.lock().map_or(0, |fragments| fragments.len())
+    }
+
     pub(crate) fn get(&self, index: &RustIndex, file: &Path) -> Option<Arc<SourceSnapshot>> {
         let facts = index.files().get(file)?;
         let source = &facts.data().source;

@@ -248,7 +248,7 @@ fn absorbing_tail_shape(probe: &Probe, owner: &FunctionSummary) -> Option<Absorb
 
 fn whole_word_count(text: &str, word: &str) -> usize {
     let bytes = text.as_bytes();
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     text.match_indices(word)
         .filter(|(start, found)| {
             let before = *start == 0 || bytes.get(start - 1).is_none_or(|byte| !ident(*byte));
@@ -287,14 +287,16 @@ fn workspace_keeps_std_dispatch<'a>(
 /// identifier `accept` takes.
 fn word_follows(source: &str, first: &str, accept: impl Fn(&str) -> bool) -> bool {
     let bytes = source.as_bytes();
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     source.match_indices(first).any(|(start, found)| {
         let before = start == 0 || bytes.get(start - 1).is_none_or(|byte| !ident(*byte));
         let rest = &source[start + found.len()..];
         let trimmed = rest.trim_start();
         let spaced = trimmed.len() < rest.len();
         let word_end = trimmed
-            .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .find(|character: char| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .unwrap_or(trimmed.len());
         before && spaced && word_end > 0 && accept(&trimmed[..word_end])
     })
@@ -305,7 +307,7 @@ fn word_follows(source: &str, first: &str, accept: impl Fn(&str) -> bool) -> boo
 /// cast `x as u32` outside those statements is not a rename.
 fn use_renames_to(source: &str, primitive: &str) -> bool {
     let bytes = source.as_bytes();
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     ["use", "extern"].iter().any(|keyword| {
         source.match_indices(*keyword).any(|(start, found)| {
             let before = start == 0 || bytes.get(start - 1).is_none_or(|byte| !ident(*byte));
@@ -326,7 +328,7 @@ fn use_renames_to(source: &str, primitive: &str) -> bool {
 /// primitive's name out of sight of the plain-text scans above.
 fn macro_generates_items(source: &str) -> bool {
     let bytes = source.as_bytes();
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     source.contains("macro_rules")
         && ["fn", "type", "struct", "enum", "union", "trait", "mod"]
             .iter()

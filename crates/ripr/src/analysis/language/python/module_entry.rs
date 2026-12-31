@@ -194,7 +194,10 @@ pub(super) fn target_tests(
             continue;
         };
         if !module.split('.').all(|part| {
-            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
         }) || module.rsplit('.').next() == Some("__init__")
         {
             continue;

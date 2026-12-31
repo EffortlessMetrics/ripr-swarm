@@ -17,10 +17,10 @@ mod matcher_replay;
 /// The only condition the required test step may carry: the hosted caller passes
 /// `test-shards: 2` and runs the same tests in `rust-test-shards.yml` instead (#10507).
 const SHARDED_TEST_CONDITION: &str = "        if: inputs.test-shards == 1";
-const SHARDED_TEST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2"#;
-const SHARDED_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt"#;
-const SHARDED_FULL_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-all.txt"#;
-const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard }}\"";
+const SHARDED_TEST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace "${test_targets[@]}" --profile ci"#;
+const SHARDED_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt"#;
+const SHARDED_PROGRAMS_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --list-type binaries-only --message-format json > target/nextest/ci/binaries-${{ matrix.shard }}.json"#;
+const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand=cargo nextest run --workspace --profile ci\\ntest_targets=%s\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard == 1 && 'unit-and-xtask' || 'integration-except-xtask' }}\"";
 const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_evidence scope | %s |\\n' \"${PR_EVIDENCE_RESULT:-not_reported}\" \"${PR_EVIDENCE_SCOPE:-not_reported}\"";
 const AGENT_SKILLS_COMMAND: &str =
     "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
@@ -1688,7 +1688,7 @@ const OPTIONAL_DEPENDENCY_SEED_STEPS: &[&str] = &[
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages ${CAPTURE_LIBRARY_TESTS:+"$CAPTURE_LIBRARY_TESTS"} "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
@@ -2051,12 +2051,14 @@ fn discovery_hook_is_closed(shards: &str) -> bool {
     let [verify_run] = verify_calls.as_slice() else {
         return false;
     };
-    if !verify_run.contains("-- verify-test-shards \\\n  --require-native-list-supervision \\\n") {
+    if !verify_run.contains(
+        "-- verify-test-shards \\\n  --require-native-list-supervision \\\n  --by-target-kind \\\n",
+    ) {
         return false;
     }
     for command in [
         SHARDED_LIST_COMMAND,
-        SHARDED_FULL_LIST_COMMAND,
+        SHARDED_PROGRAMS_COMMAND,
         SHARDED_TEST_COMMAND,
     ] {
         if run.lines().filter(|line| line.trim() == command).count() != 1 {
@@ -2078,7 +2080,7 @@ fn discovery_hook_is_closed(shards: &str) -> bool {
             .find("native-argv-run.bin\n")
             .zip(run.find("set +e\n"))
             .is_some_and(|(receipt, relaxed)| receipt < relaxed)
-        && ["partition", "full", "run"]
+        && ["binaries", "tests", "run"]
             .iter()
             .all(|phase| run.contains(&format!("native-argv-{phase}.bin")))
 }
@@ -2115,7 +2117,7 @@ fn native_discovery_hook_preserves_calls_and_scope() {
     assert_eq!(recorded_argv.len(), 3);
     for command in [
         SHARDED_LIST_COMMAND,
-        SHARDED_FULL_LIST_COMMAND,
+        SHARDED_PROGRAMS_COMMAND,
         SHARDED_TEST_COMMAND,
     ] {
         let changed = replace_command_line(
@@ -2148,6 +2150,7 @@ fn native_discovery_hook_preserves_calls_and_scope() {
             "native_list_supervision=other",
         ),
         ("            --require-native-list-supervision \\\n", ""),
+        ("            --by-target-kind \\\n", ""),
         ("rm -rf -- target/nextest/ci/discovery", ":"),
     ] {
         let changed = SHARDS.replacen(before, after, 1);
@@ -2160,12 +2163,12 @@ fn native_discovery_hook_preserves_calls_and_scope() {
         .find_map(|line| line.strip_prefix(".github/workflows/rust-test-shards.yml|"))
         .and_then(|value| value.split_once('|'))
         .map(|(limit, _)| limit);
-    assert_eq!(bound, Some("54"));
+    assert_eq!(bound, Some("55"));
     let largest = repo_policy::extract_workflow_run_blocks(SHARDS)
         .iter()
         .map(|block| block.non_empty_lines)
         .max();
-    assert_eq!(largest, Some(54));
+    assert_eq!(largest, Some(55));
     let global = include_str!("../../.config/nextest.toml");
     assert!(global.contains("experimental = [\"wrapper-scripts\"]"));
     assert!(!global.contains("list-wrapper"));
@@ -2177,20 +2180,21 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     for (label, command) in [
         ("test", SHARDED_TEST_COMMAND),
         ("list", SHARDED_LIST_COMMAND),
+        ("program", SHARDED_PROGRAMS_COMMAND),
         ("receipt", SHARDED_RECEIPT_COMMAND),
     ] {
         if shards.lines().filter(|line| line.trim() == command).count() != 1 {
             findings.push(format!(
-                "shards: expected exactly one {label} hash-partition command"
+                "shards: expected exactly one {label} command for its test targets"
             ));
         }
     }
-    // The partition lists come from the prepared binaries before the run. Taken after
+    // The test lists come from the prepared binaries before the run. Taken after
     // it, one shard spent four to six minutes in the listing on every run (#12915).
     let line_of = |needle: &str| shards.lines().position(|line| line.trim() == needle);
     match (line_of(SHARDED_LIST_COMMAND), line_of(SHARDED_TEST_COMMAND)) {
         (Some(list), Some(test)) if list < test => {}
-        _ => findings.push("shards: the partition list must precede the test run".to_string()),
+        _ => findings.push("shards: the test list must precede the test run".to_string()),
     }
     if shards
         .lines()
@@ -2433,44 +2437,48 @@ fn perl_continuation_requires_green_rust_only_for_merge_groups()
 }
 
 #[test]
-fn sharded_hosted_tests_reject_legacy_and_mixed_partition_commands() {
-    for mode in ["count", "slice"] {
+fn sharded_hosted_tests_reject_partitioned_or_unselected_commands() {
+    // A hash partition would drop tests inside a program, and a command without
+    // the selection would build the whole workspace again; `verify` accepts neither.
+    for (from, to) in [
+        ("--profile ci", "--profile ci --partition hash:1/2"),
+        (" \"${test_targets[@]}\"", ""),
+    ] {
         for (label, command) in [
             ("test", SHARDED_TEST_COMMAND),
             ("list", SHARDED_LIST_COMMAND),
-            ("receipt", SHARDED_RECEIPT_COMMAND),
+            ("program", SHARDED_PROGRAMS_COMMAND),
         ] {
-            let replacement = command.replace("--partition hash:", &format!("--partition {mode}:"));
-            let changed = SHARDS.replace(command, &replacement);
-            assert_ne!(
-                changed, SHARDS,
-                "{label}/{mode} did not change the workflow"
-            );
-            let expected = format!("shards: expected exactly one {label} hash-partition command");
+            let changed = replace_command_line(SHARDS, command, &command.replace(from, to));
+            assert_ne!(changed, SHARDS, "{label} did not change the workflow");
+            let expected =
+                format!("shards: expected exactly one {label} command for its test targets");
             assert!(
                 shard_contract_violations(&changed, ROUTED).contains(&expected),
-                "{label}/{mode} was not rejected"
+                "{label}/{to} was not rejected"
             );
             let decoy = format!("{changed}\n# {command}\n");
             assert!(
                 shard_contract_violations(&decoy, ROUTED).contains(&expected),
-                "a comment hid the {label}/{mode} drift"
+                "a comment hid the {label}/{to} drift"
             );
         }
-        let changed = SHARDS.replace("--partition hash:", &format!("--partition {mode}:"));
-        assert_ne!(changed, SHARDS);
-        let findings = shard_contract_violations(&changed, ROUTED);
-        for label in ["test", "list", "receipt"] {
-            assert!(findings.contains(&format!(
-                "shards: expected exactly one {label} hash-partition command"
-            )));
-        }
     }
+    let changed = SHARDS.replace(
+        "'unit-and-xtask' || 'integration-except-xtask'",
+        "'integration-except-xtask' || 'unit-and-xtask'",
+    );
+    assert_ne!(changed, SHARDS);
+    assert!(
+        shard_contract_violations(&changed, ROUTED).contains(
+            &"shards: expected exactly one receipt command for its test targets".to_owned()
+        )
+    );
 }
 
 #[test]
 fn sharded_hosted_tests_list_the_partition_before_the_run() {
-    let expected = "shards: the partition list must precede the test run".to_string();
+    let expected = "shards: the test list must precede the test run".to_string();
     assert!(!shard_contract_violations(SHARDS, ROUTED).contains(&expected));
     // Swap the two commands: the run then precedes the listing again.
     let swapped = SHARDS
@@ -2545,6 +2553,7 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
         ("shard: [1, 2]", "shard: [1]"),
         ("-- verify-test-shards", "-- other-command"),
         ("            --require-native-list-supervision \\\n", ""),
+        ("            --by-target-kind \\\n", ""),
         (
             "python3 tools/ci/shard-verifier-artifact.py launch",
             "target/xtask-binary/xtask verify-test-shards",
@@ -2660,7 +2669,7 @@ fn test_build_script(workflow: &str) -> Result<String, String> {
 
 fn checks_with_prepared_xtask(workflow: &str) -> bool {
     let commands = [
-        "          build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
+        "          build_phase workspace cargo test --no-run --locked --workspace \"${workspace[@]}\" --message-format=json-render-diagnostics",
         "        run: target/debug/xtask check-covered-by",
         "          strip --strip-debug -o \"$stripped\" target/debug/xtask",
         "      - name: Required Rust tests (shard ${{ matrix.shard }} of 2)",
@@ -2716,7 +2725,7 @@ fn shards_reject_missing_early_conditional_or_suppressed_prepared_checks() {
         SHARDS.replace(command, &format!("{command}\n{command}")),
         format!("{step}{}", SHARDS.replace(&step, "")),
         SHARDS.replace(
-            "          build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
+            "          build_phase workspace cargo test --no-run --locked --workspace \"${workspace[@]}\" --message-format=json-render-diagnostics",
             "",
         ),
     ] {
@@ -2729,14 +2738,15 @@ fn hosted_build_metrics_keep_commands_and_the_existing_artifact_root() -> Result
     let script = test_build_script(SHARDS)?;
     let commands: Vec<_> = script
         .lines()
+        .map(str::trim_start)
         .filter(|line| line.starts_with("build_phase "))
         .collect();
     assert_eq!(
         commands,
         [
             "build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics",
-            "build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
-            "build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
+            "build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask \"${without_xtask[@]}\" --message-format=json-render-diagnostics",
+            "build_phase workspace cargo test --no-run --locked --workspace \"${workspace[@]}\" --message-format=json-render-diagnostics",
         ]
     );
     for required in [
@@ -2797,7 +2807,7 @@ for ((i=0; i<100; i++)); do
   [ -s target/nextest/ci/build-metrics/system-memory.tsv ] && break
   /bin/sleep 0.01
 done
-if [[ "$*" == *--lib* ]]; then exit "$LIBRARY_EXIT"; fi
+if [[ "$*" == *--lib* && "$*" != *--bins* ]]; then exit "$LIBRARY_EXIT"; fi
 if [ "$CASE" == first-signal137 ]; then kill -KILL "$$"; fi
 if [ "$CASE" == second-signal143 ] && [[ "$*" != *--exclude* ]]; then kill -TERM "$$"; fi
 if [[ "$*" == *--exclude* ]]; then exit "$FIRST_EXIT"; else exit "$SECOND_EXIT"; fi
@@ -2839,7 +2849,7 @@ exit "$status"
         // by the fixture; the production Bash, Cargo argv and reporters are real.
         let script = script
             .replace("time_tool=/usr/bin/time", "time_tool=\"$TEST_TIMER\"")
-            .replace("${{ matrix.shard }}", "2");
+            .replace("${{ matrix.shard }}", "1");
         for (name, first, second, mode, reporter_fails) in [
             ("success", 0, 0, "valid", false),
             ("library-fails", 0, 0, "valid", false),
@@ -2863,6 +2873,14 @@ exit "$status"
             let scratch = Scratch(path);
             let bin = scratch.0.join("bin");
             fs::create_dir(&bin)?;
+            let selection = scratch.0.join("target/nextest/ci");
+            fs::create_dir_all(&selection)?;
+            for scope in ["without-xtask", "workspace"] {
+                fs::write(
+                    selection.join(format!("test-targets-{scope}.txt")),
+                    format!("--lib\n--bins\n--example\n{scope}\n"),
+                )?;
+            }
             let helpers = scratch.0.join("tools/ci");
             fs::create_dir_all(&helpers)?;
             for helper in ["dependency-seed.py", "main-qualification.py"] {
@@ -2928,8 +2946,8 @@ exit "$status"
             let trace = fs::read_to_string(scratch.0.join("trace"))?;
             let phases = [
                 "test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics\n",
-                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\n",
-                "test --no-run --locked --workspace --message-format=json-render-diagnostics\n",
+                "test --no-run --locked --workspace --exclude xtask --lib --bins --example without-xtask --message-format=json-render-diagnostics\n",
+                "test --no-run --locked --workspace --lib --bins --example workspace --test kani_version_probe --test wrapped_owner_pins --message-format=json-render-diagnostics\n",
             ];
             let started = if library != 0 {
                 1
@@ -2950,7 +2968,7 @@ exit "$status"
                 "checkout_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "run_id=123",
                 "run_attempt=4",
-                "shard=2/2",
+                "shard=1/2",
                 "sample_period_seconds=5",
             ] {
                 assert!(context.contains(field), "{name}: missing {field}");
