@@ -434,6 +434,7 @@ test = [
   { name = "perl_two_binary_harness", path = "tests/perl_two_binary_harness.rs", test = false },
   { name = "pilot_configured_off_start", path = "tests/pilot_configured_off_start.rs", test = false },
   { name = "pilot_missing_changed_files", path = "tests/pilot_missing_changed_files.rs", test = false },
+  { name = "pilot_report_link_containment", path = "tests/pilot_report_link_containment.rs", test = false },
   { name = "pilot_subdirectory_scope", path = "tests/pilot_subdirectory_scope.rs", test = false },
   { name = "pinned_shape_limit", path = "tests/pinned_shape_limit.rs", test = false },
   { name = "placeholder_note_reads", path = "tests/placeholder_note_reads.rs", test = false },
