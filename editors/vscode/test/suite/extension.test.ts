@@ -86,6 +86,7 @@ suite('Extension Smoke', () => {
     assert.ok(commands.includes('ripr.copyAgentRepairCommand'));
     assert.ok(commands.includes('ripr.copyAgentPacketCommand'));
     assert.ok(commands.includes('ripr.copyAgentBriefCommand'));
+    assert.ok(commands.includes('ripr.copyBeforeSnapshotCommand'));
     assert.ok(commands.includes('ripr.copyAfterSnapshotCommand'));
     assert.ok(commands.includes('ripr.copyAgentVerifyCommand'));
     assert.ok(commands.includes('ripr.copyAgentReceiptCommand'));
@@ -738,6 +739,12 @@ suite('Extension Smoke', () => {
       'Agent handoff: copy brief command',
       'ripr.copyAgentBriefCommand',
       'ripr agent brief'
+    );
+    assertCommandAction(
+      actions,
+      'Before adding the test: copy before-snapshot command',
+      'ripr.copyBeforeSnapshotCommand',
+      'ripr pilot'
     );
     const afterSnapshotCommand = assertCommandAction(
       actions,
@@ -6913,6 +6920,12 @@ suite('Extension Smoke', () => {
           { seamId }
         ),
         agentLoopCommandTarget(
+          'before_snapshot',
+          `ripr pilot --root ${rootArg} --mode ready`,
+          'target/ripr/pilot/repo-exposure.json',
+          { mode: 'ready' }
+        ),
+        agentLoopCommandTarget(
           'after_snapshot',
           `ripr check --root ${rootArg} --mode ready --format repo-exposure-json > ${anchored('target/ripr/pilot/after.repo-exposure.json')}`,
           'target/ripr/pilot/after.repo-exposure.json',
@@ -7320,6 +7333,14 @@ suite('Extension Smoke', () => {
     // retains its portable `root: "."` role. This must fail on the old client.
     const commandRoot = process.platform === 'win32' ? `'${rootDisplay}'` : "'/work/R&D/$repo'";
     assert.ok(accepts(packet(`ripr agent packet --root ${commandRoot} --seam-id ${seamId} --json`)));
+    const before = (command: string, mode = 'fast', artifact = 'target/ripr/pilot/repo-exposure.json') =>
+      agentLoopCommandTarget('before_snapshot', command, artifact, { mode });
+    assert.ok(accepts(before(`ripr pilot --root ${commandRoot} --mode fast`)));
+    assert.ok(!accepts(before(`ripr pilot --root ${commandRoot} --mode ready`)));
+    assert.ok(!accepts(before(`ripr pilot --root ${commandRoot} --mode later`, 'later')));
+    assert.ok(!accepts(before(`ripr pilot --root /elsewhere --mode fast`)));
+    assert.ok(!accepts(before(`ripr pilot --root ${commandRoot} --mode fast > /work/out.json`)));
+    assert.ok(!accepts(before(`ripr pilot --root ${commandRoot} --mode fast`, 'fast', 'src/lib.rs')));
     assert.ok(!accepts(packet(`ripr agent packet --root . --seam-id ${seamId} --json`)));
     const otherRoot = path.resolve('/work/other').replace(/\\/g, '/');
     assert.ok(!accepts(packet(`ripr agent packet --root ${otherRoot} --seam-id ${seamId} --json`)));
@@ -7418,6 +7439,7 @@ suite('Extension Smoke', () => {
     await vscode.commands.executeCommand('ripr.copyAgentBriefCommand', {
       command: 42
     });
+    await vscode.commands.executeCommand('ripr.copyBeforeSnapshotCommand');
     await vscode.commands.executeCommand('ripr.copyAfterSnapshotCommand');
     await vscode.commands.executeCommand('ripr.copyAgentVerifyCommand', {
       command: ''
