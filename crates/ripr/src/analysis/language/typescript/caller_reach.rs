@@ -31,6 +31,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod picked_modules;
+
 /// Declarations followed for one changed function, and modules read for all
 /// of them. Past either the finding keeps `no_static_path`.
 const MAX_PLACES: usize = 4_000;
@@ -67,6 +69,8 @@ struct ModuleNames {
     forwards: Vec<(String, Option<String>, String)>,
     /// `export * from "source"`.
     stars: Vec<String>,
+    /// Names that hold one of several modules, which one depends on what runs.
+    picked: BTreeSet<String>,
     /// It assigns `module.exports`, so its default export is the object
     /// `require` returns and `{ a }` takes a member of it.
     commonjs: bool,
@@ -860,6 +864,14 @@ impl<'a> CallerReachIndex<'a> {
             module,
             link,
         } = importer;
+        // A module picked among others is not the owner under its own name.
+        let picked = matches!(*link, Link::Import(at)
+            if (module.imports.get(at)).is_some_and(|it| module.picked.contains(&it.local)));
+        let place = &Place {
+            owner: place.owner && !picked,
+            alias: place.alias && !picked,
+            ..place.clone()
+        };
         let exported = |name: &str, member: &Option<String>| {
             User::Place(Place {
                 module: path.clone(),
@@ -1117,6 +1129,7 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
         };
         for statement in &ret.program.body {
             module.read_statement(statement);
+            module.read_picked(statement);
         }
         module.supplied.visit_program(&ret.program);
         Some(module)

@@ -98,10 +98,17 @@ statement of its own, as immer's suites do with `enableMapSet()`, is named too
 as `describe(..)` does, is no such call, and neither is one that passes the
 changed function as a value.
 
+`module.exports = require("./m")` passes on what `./m` exports. A file may also
+pick its module when it loads (#23599): an `if`, a `try` with a fallback, a
+ternary, a variable that the branches set, or a call of what it loads
+(`require("./common")(exports)`). Each module it may load leads on
+from there, for the changed function under its own name too, because which one a
+test gets depends on what runs.
+
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter
 (`[s].map((it) => it.save())`), an object used whole (`{ ...base }`),
-`module.exports = require("./m")`, a method that only a static block or
+a method that only a static block or
 `super.save()` in another method calls, a changed method that React calls on a
 component class, a dynamic `import()`,
 `module.exports.a.b = f`, `exports.a(n)` called inside the module that sets it,
