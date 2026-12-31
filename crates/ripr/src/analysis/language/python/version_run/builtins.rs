@@ -145,16 +145,17 @@ pub(super) fn item(of: &Value, index: &Value) -> Option<Value> {
     }
 }
 
-/// `of[lower:upper:step]` for a step of one, and `of[::-1]`.
+/// `of[lower:upper:step]` for a step forward, and `of[::-1]`.
 pub(super) fn slice(
     of: Value,
     lower: Option<i128>,
     upper: Option<i128>,
     step: Option<i128>,
 ) -> Option<Value> {
-    let reversed = match step {
-        None | Some(1) => false,
-        Some(-1) if lower.is_none() && upper.is_none() => true,
+    let (reversed, step) = match step {
+        None => (false, 1),
+        Some(step @ 1..) => (false, usize::try_from(step).ok()?),
+        Some(-1) if lower.is_none() && upper.is_none() => (true, 1),
         Some(_) => return None,
     };
     let range = |length: usize| {
@@ -169,7 +170,8 @@ pub(super) fn slice(
         Some(start..stop.max(start))
     };
     let items = |items: Vec<Value>| {
-        let mut kept = items.get(range(items.len())?)?.to_vec();
+        let kept = items.get(range(items.len())?)?;
+        let mut kept: Vec<Value> = kept.iter().step_by(step).cloned().collect();
         if reversed {
             kept.reverse();
         }
@@ -181,7 +183,7 @@ pub(super) fn slice(
             Some(Value::Str(if reversed {
                 kept.chars().rev().collect()
             } else {
-                kept.to_string()
+                kept.chars().step_by(step).collect()
             }))
         }
         Value::List(of) => items(of).map(Value::List),
@@ -291,6 +293,14 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
             let bare = digits.strip_prefix(['-', '+']).unwrap_or(digits);
             (!bare.is_empty() && bare.bytes().all(|digit| digit.is_ascii_digit()))
                 .then(|| digits.parse().ok().map(Value::Int))?
+        }
+        ("int", [Value::Str(text), Value::Int(base @ 2..=36)]) => {
+            let digits = text.trim_matches(SPACE);
+            let bare = digits.strip_prefix(['-', '+']).unwrap_or(digits);
+            // Python also reads `1_000` and `0x1f`; both stay unread here.
+            let base = u32::try_from(*base).ok()?;
+            (!bare.is_empty() && bare.chars().all(|digit| digit.is_digit(base)))
+                .then(|| i128::from_str_radix(digits, base).ok().map(Value::Int))?
         }
         ("int", [value]) => match value.number()? {
             Number::Int(value) => Some(Value::Int(value)),
@@ -415,6 +425,9 @@ const SPACE: [char; 10] = [
     ' ', '\t', '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}',
 ];
 
+/// The ASCII characters `str.splitlines()` ends a line at.
+const LINE_ENDS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}'];
+
 /// A method of a string or a dict that leaves it unchanged.
 pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Option<Value> {
     if let Value::Dict(entries) = receiver {
@@ -501,6 +514,17 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
         ("split", [Value::Str(at), Value::Int(most)]) if !at.is_empty() && *most >= 0 => {
             let parts = usize::try_from(*most).ok()?.checked_add(1)?;
             strings(text.splitn(parts, at.as_str()).collect())
+        }
+        ("splitlines", []) => {
+            // `"a\r\nb"` holds one line end.
+            if text.contains("\r\n") {
+                return None;
+            }
+            let lines = text
+                .split_inclusive(LINE_ENDS)
+                .map(|line| line.strip_suffix(LINE_ENDS).unwrap_or(line))
+                .collect();
+            strings(lines)
         }
         ("partition" | "rpartition", [Value::Str(at)]) if !at.is_empty() => {
             let found = if name == "partition" {

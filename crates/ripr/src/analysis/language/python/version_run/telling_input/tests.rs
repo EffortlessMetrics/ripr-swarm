@@ -93,3 +93,122 @@ fn a_call_as_a_statement_runs_the_helper() -> Result<(), String> {
     assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }
+
+/// Everyday edits the tested input does not show (#23379). The second call of
+/// each row does.
+#[test]
+fn a_form_the_run_did_not_read_before_earns_no_credit() -> Result<(), String> {
+    let plain = "def f(a):\n    return EDIT\n";
+    let two = "def f(a, b):\n    return EDIT\n";
+    for (source, old, new, blind, telling) in [
+        (
+            plain,
+            "a[::1]",
+            "a[::2]",
+            "f([5]) == [5]",
+            "f([5, 6]) == [5, 6]",
+        ),
+        (
+            plain,
+            "a[1::1]",
+            "a[1::3]",
+            "f('ab') == 'b'",
+            "f('abc') == 'bc'",
+        ),
+        (
+            plain,
+            "a.split('\\n')",
+            "a.splitlines()",
+            "f('a\\nb') == ['a', 'b']",
+            "f('a\\n') == ['a', '']",
+        ),
+        (plain, "a['k']", "a.get('k')", "f({'k': 1}) == 1", ""),
+        (
+            plain,
+            "int(a, 10)",
+            "int(a, 16)",
+            "f('7') == 7",
+            "f('10') == 10",
+        ),
+        (
+            plain,
+            "int(a, 8)",
+            "int(a, 10)",
+            "f('7') == 7",
+            "f('10') == 8",
+        ),
+        (
+            two,
+            "list(zip(a, b))",
+            "list(zip(a, b[:2]))",
+            "f([1], [2]) == [(1, 2)]",
+            "f([1, 1, 1], [2, 2, 2]) == [(1, 2), (1, 2), (1, 2)]",
+        ),
+        (
+            plain,
+            "f'{a:>3}'",
+            "f'{a:<3}'",
+            "f('abc') == 'abc'",
+            "f('a') == '  a'",
+        ),
+        (
+            plain,
+            "f'{a:>3}'",
+            "f'{a:>4}'",
+            "f('abcd') == 'abcd'",
+            "f('a') == '  a'",
+        ),
+        (
+            plain,
+            "f'{a:3}'",
+            "f'{a:^3}'",
+            "f('abc') == 'abc'",
+            "f('a') == 'a  '",
+        ),
+        (
+            plain,
+            "f'{a:*<4}'",
+            "f'{a:*^4}'",
+            "f(1234) == '1234'",
+            "f(12) == '12**'",
+        ),
+        (
+            plain,
+            "f'{a:>3d}'",
+            "f'{a:<3d}'",
+            "f(123) == '123'",
+            "f(1) == '  1'",
+        ),
+    ] {
+        let tests = |check: &str| {
+            format!("import pytest\nfrom m import f\n\n\ndef test_f():\n    assert {check}\n")
+        };
+        let class = finding(source, old, new, &tests(blind))?.class;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{new}: {blind}");
+        if !telling.is_empty() {
+            let class = finding(source, old, new, &tests(telling))?.class;
+            assert_eq!(class, ExposureClass::Exposed, "{new}: {telling}");
+        }
+    }
+    Ok(())
+}
+
+/// No input tells these apart, or it is one this reader does not follow.
+#[test]
+fn an_unread_form_keeps_the_credit() -> Result<(), String> {
+    for (old, new, check) in [
+        ("f'{a:<3}'", "f'{a:3}'", "f('ab') == 'ab '"),
+        ("f'{a:>3d}'", "f'{a:3d}'", "f(1) == '  1'"),
+        ("f'{a:.2}'", "f'{a:.3}'", "f('ab') == 'ab'"),
+        ("f'{a:=3}'", "f'{a:=4}'", "f(1234) == '1234'"),
+        ("a[::1]", "a[:]", "f([1, 2]) == [1, 2]"),
+        ("a[::-1]", "a[::-2]", "f([1]) == [1]"),
+        ("int(a, 10)", "int(a, 0)", "f('7') == 7"),
+    ] {
+        let tests =
+            format!("import pytest\nfrom m import f\n\n\ndef test_f():\n    assert {check}\n");
+        let class = finding("def f(a):\n    return EDIT\n", old, new, &tests)?.class;
+        assert_eq!(class, ExposureClass::Exposed, "{old} -> {new}");
+    }
+    Ok(())
+}

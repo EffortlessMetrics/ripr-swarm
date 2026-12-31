@@ -1,0 +1,18 @@
+# Slices, line splits, number bases and alignment read on both versions (#23379),
+# RIPR-SPEC-0238 rule 37.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/telling_input/tests.rs::a_form_the_run_did_not_read_before_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/version_run/telling_input/tests.rs::an_unread_form_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_text_that_fills_its_column",
+  "fixtures/python_text_that_fills_its_column_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_text_that_fills_its_column",
+]

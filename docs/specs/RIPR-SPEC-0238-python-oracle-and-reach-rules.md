@@ -3870,7 +3870,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     The function's assignments, `if` statements, loops, comprehensions and
     expressions over numbers, ASCII text, lists, tuples and dicts are run within a
     limit of steps, with calls of plain functions of its module, and of `floor`,
-    `ceil`, `trunc`, `fabs` and `sqrt` of the standard module `math`. A list or
+    `ceil`, `trunc`, `fabs` and `sqrt` of the standard module `math`. Slices with a
+    forward step, `splitlines()`, `int(text, base)`, a missing dict key (a
+    `KeyError`) and the alignment of an f-string are read too, and two lists also
+    grow together past a slice the function writes (#23379). A list or
     dict the function builds changes in place under the one local that owns it. A
     `raise` that names its class ends a run as a return does (#20310): two runs
     end alike when they raise one class with equal arguments, so

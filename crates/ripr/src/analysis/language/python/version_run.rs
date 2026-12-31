@@ -838,7 +838,11 @@ impl<'m, 'a> Run<'m, 'a> {
                     }
                     index => {
                         let index = self.value(index, names)?;
-                        builtins::item(&of, &index)
+                        let value = builtins::item(&of, &index);
+                        if value.is_none() {
+                            self.raised = raised::by_item(&of, &index);
+                        }
+                        value
                     }
                 }
             }

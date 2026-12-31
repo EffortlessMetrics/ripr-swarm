@@ -1,0 +1,8 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,3 +1,3 @@
+ def column(label):
+     """One cell of a report."""
+-    return f"{label:>8}"
++    return f"{label:<8}"

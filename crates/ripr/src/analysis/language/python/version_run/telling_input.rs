@@ -198,8 +198,9 @@ impl Search<'_, '_> {
         }
         for varied in varied {
             let values = nearby(&varied.tested, &self.literals, MAX_DEPTH);
-            let holding = self.holding_core(&varied.tested);
-            for value in holding.into_iter().chain(values).take(MAX_PAIRED) {
+            let holding = self.holding_core(&varied.tested).into_iter();
+            let long = past_a_bound(&varied.tested, &self.literals);
+            for value in holding.chain(long).chain(values).take(MAX_PAIRED) {
                 let start = put(start, &varied, &value)?;
                 let also = value.repr().filter(|text| text.len() <= SHOWN);
                 let also = also.map(|value| format!("{} == {value}", varied.name));
@@ -680,6 +681,24 @@ fn dicts(entries: &[(Value, Value)], literals: &[Value], depth: usize) -> Vec<Ve
         }
     }
     dicts
+}
+
+/// `zip(a, b[:2])` drops an item only where both lists are longer than two.
+fn past_a_bound(tested: &Value, literals: &[Value]) -> Option<Value> {
+    let longest = literals.iter().filter_map(|literal| match literal {
+        Value::Int(length @ 0..=40) => usize::try_from(*length).ok(),
+        _ => None,
+    });
+    let length = longest.max()?.checked_add(1)?;
+    let grown =
+        |items: &[Value]| -> Vec<Value> { items.iter().cycle().take(length).cloned().collect() };
+    match tested {
+        Value::List(items) if (1..length).contains(&items.len()) => Some(Value::List(grown(items))),
+        Value::Tuple(items) if (1..length).contains(&items.len()) => {
+            Some(Value::Tuple(grown(items)))
+        }
+        _ => None,
+    }
 }
 
 /// Values for a place that shows none.

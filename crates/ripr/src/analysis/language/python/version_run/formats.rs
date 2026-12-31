@@ -1,12 +1,46 @@
-//! Numbers in the formats an f-string names.
+//! Numbers and texts in the formats an f-string names.
 
 use super::{Number, Value};
 
 /// More digits than this are not read.
 const MAX_DIGITS: usize = 40;
 
-/// `format(value, spec)` for `[0][width][,][.digits][d|f|g]` on a number.
+/// `format(value, spec)` for `[[fill]align][0][width][,][.digits][d|f|g]` on a
+/// number and `[[fill]align][width][s]` on a text.
 pub(super) fn formatted(value: &Value, spec: &str) -> Option<String> {
+    if let Some((fill, align, rest)) = alignment(spec) {
+        // `>03d` fills with zeros all the same.
+        if rest.starts_with('0') || !fill.is_ascii() {
+            return None;
+        }
+        let (width, rest) = digits(rest)?;
+        let text = match value {
+            Value::Str(text) if matches!(rest, "" | "s") => text.clone(),
+            Value::Str(_) => return None,
+            value => formatted(value, rest)?,
+        };
+        let missing = width.unwrap_or(0).saturating_sub(text.len());
+        let before = match align {
+            '<' => 0,
+            '>' => missing,
+            _ => missing / 2,
+        };
+        let filled = |times: usize| fill.to_string().repeat(times);
+        return Some(format!(
+            "{}{text}{}",
+            filled(before),
+            filled(missing - before)
+        ));
+    }
+    if let Value::Str(text) = value {
+        let (width, "" | "s") = digits(spec)? else {
+            return None;
+        };
+        if spec.starts_with('0') {
+            return None;
+        }
+        return Some(format!("{text:<0$}", width.unwrap_or(0)));
+    }
     let number = match value {
         Value::Int(_) | Value::Float(_) => value.number()?,
         _ => return None,
@@ -48,6 +82,18 @@ pub(super) fn formatted(value: &Value, spec: &str) -> Option<String> {
         (true, true) if missing > 0 => None,
         (true, _) => Some(format!("{sign}{}{text}", "0".repeat(missing))),
         (false, _) => Some(format!("{}{sign}{text}", " ".repeat(missing))),
+    }
+}
+
+/// The fill, the `<`, `>` or `^` and the rest of a format that starts with them.
+fn alignment(spec: &str) -> Option<(char, char, &str)> {
+    let mut letters = spec.chars();
+    let (first, second) = (letters.next()?, letters.next());
+    let aligns = |letter: &char| matches!(letter, '<' | '>' | '^');
+    match second.filter(aligns) {
+        Some(align) => Some((first, align, letters.as_str())),
+        None if aligns(&first) => Some((' ', first, spec.get(1..)?)),
+        None => None,
     }
 }
 
