@@ -24,7 +24,7 @@ class Table:
         return 1
 "#;
 
-fn classify_owner(
+pub(super) fn classify_owner(
     source: &str,
     tests: &str,
     owner_file: &str,
