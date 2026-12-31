@@ -3141,7 +3141,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     looks a mark up by a literal name (an `or` of those, or an `and` with
     one), or after an `if` on the opposite whose body is `continue`. A
     condition on the run (`config.getoption`, `os.environ.get`), around the
-    loop or inside it, can only leave actions out and changes nothing here.
+    loop or inside it, can only leave actions out and changes nothing here,
+    except one on a switch of the project's own (#23303): an option the same
+    conftest declares by one long name with `action="store_true"` and no
+    default other than `False` is off, and what the hook does only under it
+    is left out, while `addopts` does not pass it, load a plugin (`-p`) or
+    read an `@file`, and no chain conftest may set options: `config.option`,
+    `setattr`, `pytest_cmdline_*`, `pytest_plugins`, a `pytest_*` hook or `*`
+    from another module, or `config` handed on. A row that
+    calls a project class holds an object of it and no mark, and the
+    `monkeypatch` fixture sets no attribute before the tests are chosen. A
+    `setattr` with a literal name counts for that name only.
     The collected list may be replaced by a comprehension or a local list
     that keeps every other item (the keep and drop split of the pytest
     documentation). An action on the opposite items, an item method such as

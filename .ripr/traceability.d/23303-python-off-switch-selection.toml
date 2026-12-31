@@ -1,0 +1,12 @@
+# RIPR-SPEC-0238 rule 24: a project switch that is off in a plain run (#23303).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_collection_selection.rs::a_hook_behind_a_switch_that_is_off_leaves_the_test",
+  "crates/ripr/tests/python_collection_selection.rs::a_hook_that_acts_without_the_switch_withholds_credit",
+  "crates/ripr/tests/python_collection_selection.rs::a_row_with_an_object_of_a_project_class_carries_no_mark",
+  "crates/ripr/tests/python_collection_selection.rs::a_monkeypatched_attribute_names_no_test",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/collection_config/off_options.rs",
+]
