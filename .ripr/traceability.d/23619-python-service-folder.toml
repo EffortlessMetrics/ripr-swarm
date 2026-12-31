@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
-  "crates/ripr/tests/python_service_folder.rs",
+  "crates/ripr/tests/python_credit_in_service_folder.rs",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/related_tests/project_names.rs",
