@@ -590,6 +590,9 @@ mod literal_patch;
 mod module_callees;
 mod receiver_attribute_calls;
 mod result_unread_store;
+mod run_again_memo;
+#[cfg(test)]
+mod run_again_memo_tests;
 mod same_class_callees;
 mod static_limits;
 mod str_affix_guard;

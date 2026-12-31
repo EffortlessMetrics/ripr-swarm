@@ -1,0 +1,9 @@
+# A function's changed lines share its run-again answer and its file's line index (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/run_again_memo_tests.rs::a_function_is_asked_once_whether_it_runs_again",
+  "crates/ripr/src/analysis/language/python/run_again_memo_tests.rs::another_text_of_the_file_is_asked_again",
+  "crates/ripr/src/analysis/language/python/run_again_memo_tests.rs::the_readers_of_a_changed_line_index_the_file_once",
+  "crates/ripr/src/analysis/language/python/run_again_memo_tests.rs::a_kept_line_index_answers_for_its_own_text_only",
+]

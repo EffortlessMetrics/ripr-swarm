@@ -261,14 +261,15 @@ pub(super) struct RelatedCandidateMemo<'a> {
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
     table_readers: super::table_readers::TableReaderMemo,
+    run_again: super::run_again_memo::RunAgainMemo,
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
 }
 
-type OwnerKey = (PathBuf, usize, usize, String);
+pub(super) type OwnerKey = (PathBuf, usize, usize, String);
 
-fn owner_key(owner: &PythonOwner) -> OwnerKey {
+pub(super) fn owner_key(owner: &PythonOwner) -> OwnerKey {
     (
         owner.file.clone(),
         owner.start_line,
@@ -278,6 +279,17 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// The owner marked as running again inside one call, worked out once per
+    /// function of the file (#20592).
+    pub(super) fn marked_if_run_again(
+        &mut self,
+        owner: &PythonOwner,
+        owners: &[PythonOwner],
+        source: Option<&str>,
+    ) -> Option<PythonOwner> {
+        self.run_again.marked_if_run_again(owner, owners, source)
+    }
+
     /// The run's table-reader memo (#16975).
     pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
         &mut self.table_readers

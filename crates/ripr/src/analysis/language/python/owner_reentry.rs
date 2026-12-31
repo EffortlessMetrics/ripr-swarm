@@ -315,7 +315,12 @@ pub(super) fn marked_if_run_again(
     if owner.term_facts.runs_beyond_test_calls() || !runs_again_in_its_file(owner, owners, source) {
         return None;
     }
+    Some(marked_as_run_again(owner))
+}
+
+/// `owner`, marked as running again inside one call.
+pub(super) fn marked_as_run_again(owner: &PythonOwner) -> PythonOwner {
     let mut marked = owner.clone();
     marked.term_facts = marked.term_facts.with_run_again();
-    Some(marked)
+    marked
 }
