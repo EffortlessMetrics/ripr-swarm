@@ -4855,32 +4855,6 @@ single-assertion fallback to a weak observer of the owner's result (#20176): a
 assertion. An observer of anything else, a stronger assertion and a test that
 drops the owner's result gain nothing from it.
 
-### Another type's same-named call lends no boundary input (#21039)
-
-An assertion that the two readings above refuse as an observer (another
-workspace type's own method, #17875, or a number receiver's, #20159) is also
-refused by the same-test boundary pairing of a predicate change. Its call's
-argument never reaches the owner, so it is not a boundary input the test's
-exact owner assertions could pair with. In
-
-```rust
-assert_eq!(real.wrapping_add(9), 10); // the owner, far from the boundary
-assert_eq!(5u32.wrapping_add(5), 10); // u32's method, at the boundary value
-```
-
-the change `x > 5` to `x >= 5` reads `weakly_exposed`, as without the second
-assertion, where it read `exposed`. Both tests pass on both versions. An
-owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
-other assertions stand beside it.
-
-The refusal does not apply when a value the owner returned may reach the
-assertion through the test's locals: `let got = m.discount(100);
-assert_eq!(got, f.discount(100));` compares the changed owner with a second
-implementation, so its input pairs. A closure or collection that holds the
-owner's call counts, and so does the owner's result passed to the other type's
-method. `let got = 100;` in its place reads nothing of the owner and stays
-refused.
-
 ### A changed field that no test reads (#22907)
 
 `Err(Er { code: n, m: "bad" })` became `Err(Er { code: n + n, m: "too long" })`.
@@ -4907,6 +4881,32 @@ spaces, comments or parentheses, `1_000` for `1000`, `String::from("x")` or
 
 Any other use keeps the earlier reading: a comparison of the whole value, a
 pattern, a getter, a helper and a format string may read every field.
+
+### Another type's same-named call lends no boundary input (#21039)
+
+An assertion that the two readings above refuse as an observer (another
+workspace type's own method, #17875, or a number receiver's, #20159) is also
+refused by the same-test boundary pairing of a predicate change. Its call's
+argument never reaches the owner, so it is not a boundary input the test's
+exact owner assertions could pair with. In
+
+```rust
+assert_eq!(real.wrapping_add(9), 10); // the owner, far from the boundary
+assert_eq!(5u32.wrapping_add(5), 10); // u32's method, at the boundary value
+```
+
+the change `x > 5` to `x >= 5` reads `weakly_exposed`, as without the second
+assertion, where it read `exposed`. Both tests pass on both versions. An
+owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
+other assertions stand beside it.
+
+The refusal does not apply when a value the owner returned may reach the
+assertion through the test's locals: `let got = m.discount(100);
+assert_eq!(got, f.discount(100));` compares the changed owner with a second
+implementation, so its input pairs. A closure or collection that holds the
+owner's call counts, and so does the owner's result passed to the other type's
+method. `let got = 100;` in its place reads nothing of the owner and stays
+refused.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
