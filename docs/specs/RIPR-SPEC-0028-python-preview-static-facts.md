@@ -3890,7 +3890,26 @@ observes its own call only.
 The arithmetic rule needs every input the tests pass, and stands down when code
 outside the test functions names the changed function (#16973). A helper whose
 every call was replaced is not such code: its calls are read in the tests
-(#22204). It still is when nothing in the file called it, when a call of its
+(#22204). Neither is a function that nothing can run: one `def` or `async def`
+at module level with no decorator, a name that pytest and unittest do not run
+by themselves (not `test...`, `setup...`, `teardown...`, `pytest_...`,
+`load_tests` or a name that starts with two underscores), and no other spelling
+anywhere in the file, comments and strings included. A file that reads its own
+names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
+`sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
+`f_globals`, `__globals__`, `run_path`, `run_module`, a `.module` attribute, a
+star import, a module `__getattr__`, a `setattr` whose target is not read) has
+no such function. Its body is read again when a pytest setting in a folder
+above the file names `python_functions` or cannot be evaluated, since the
+function may be a test there, and when something outside the file may run it:
+another Python file of the run spells the test file's name, in an import, a
+string or anywhere else; the test file's name is not one word, which no such
+search finds; any file of the run reaches test modules without naming them
+(`.module`, `session.items`, `run_path`, `run_module`, `__globals__`); or a
+file of the run was refused or could not be read. A caller in a file the run
+never lists (a doctest text file, a folder the walk skips, an installed
+plugin) is not seen. A method that nothing
+calls is still such code. A helper is still such code when a call of its
 simplest shape was read beside one that stayed, or when another test file may
 call it: an import statement of that file, at any depth, names this file or a
 folder of its path that has `test` in its name. A helper handed on another way,
