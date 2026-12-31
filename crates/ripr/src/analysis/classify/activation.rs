@@ -13937,6 +13937,18 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     Some(view)
 }
 
+/// Whether a `return_value` seam's expression is one bare ordering comparison
+/// (`s.len() >= 8`, `return total > LIMIT;`). Its result is the same for every
+/// input on one side of the limit, so an exact check of it at any input says
+/// nothing about the limit itself (#23030). `==` and `!=`, a compound
+/// condition and a comparison nested in a call are not one.
+pub(in crate::analysis) fn returns_ordering_comparison(expression: &str) -> bool {
+    let (expression, _) = strip_explicit_return(expression);
+    is_top_level_comparison(&expression)
+        && single_comparison(&expression)
+            .is_some_and(|(operator, _, _)| !matches!(operator, "==" | "!="))
+}
+
 /// `return x > 1;` -> (`x > 1`, true); a text without a leading `return`
 /// keyword comes back unchanged and `false`. The keyword must be followed by
 /// whitespace (space, tab, newline), so `returnx > 1`, `return_x > 1` and
