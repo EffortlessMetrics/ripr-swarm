@@ -9,6 +9,7 @@ pub(super) struct TestFile<'a> {
     /// Names bound to the owner, and names bound to its whole module.
     owners: Vec<&'a str>,
     modules: Vec<&'a str>,
+    in_object: bool,
 }
 
 /// One scope around the assertion, outermost first.
@@ -32,16 +33,21 @@ impl<'a> TestFile<'a> {
                 let local = specifier.local().name.as_str();
                 match specifier {
                     ImportDeclarationSpecifier::ImportSpecifier(named)
-                        if named.imported.name() == owner =>
+                        if !file.in_object && named.imported.name() == owner =>
                     {
                         owners.push(local);
                     }
-                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_) if local == owner => {
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_)
+                        if !file.in_object && local == owner =>
+                    {
                         owners.push(local);
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
                         if file.receivers.iter().any(|receiver| receiver == local) =>
                     {
+                        modules.push(local);
+                    }
+                    _ if file.in_object && file.receivers.iter().any(|name| name == local) => {
                         modules.push(local);
                     }
                     _ => continue,
@@ -68,6 +74,7 @@ impl<'a> TestFile<'a> {
             facts,
             owners,
             modules,
+            in_object: file.in_object,
         })
     }
 
@@ -111,10 +118,18 @@ impl<'a> TestFile<'a> {
                 for owner in &self.owners {
                     names.push((owner, Binding::Value(version.owner.clone())));
                 }
+                let mut whole = Vec::new();
                 for module in &self.modules {
                     let member = (version.name.to_string(), version.owner.clone());
-                    let whole = Value::object(vec![member])?;
-                    names.push((module, Binding::Value(whole)));
+                    whole.push((*module, Binding::Value(Value::object(vec![member])?)));
+                }
+                if self.in_object {
+                    // The object of the method is no state of this file, and
+                    // the method itself is refused when it reads it.
+                    names.retain(|(name, _)| !self.modules.contains(name));
+                    frame = Some(version.run.frame(None, false, whole));
+                } else {
+                    names.extend(whole);
                 }
             }
             frame = Some(version.run.frame(frame, true, names));

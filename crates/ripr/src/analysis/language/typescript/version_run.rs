@@ -29,6 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text};
 
+pub(super) mod seen;
+
 mod budget;
 mod builtins;
 mod facts;
@@ -67,6 +69,9 @@ pub(super) struct ObservingFile {
     pub(super) source: String,
     /// Names the owner's module is imported under as a whole.
     pub(super) receivers: Vec<String>,
+    /// The owner is a method of an object that the test imports under one of
+    /// `receivers`, whichever way.
+    pub(super) in_object: bool,
     pub(super) observed: Vec<Observed>,
 }
 

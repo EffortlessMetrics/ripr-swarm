@@ -250,6 +250,7 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
         vec![ObservingFile {
             path: PathBuf::from("m.test.ts"),
             source: test.to_string(),
+            in_object: false,
             receivers: Vec::new(),
             observed: observations,
         }],
