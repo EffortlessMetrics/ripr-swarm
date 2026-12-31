@@ -45,9 +45,10 @@ use super::seams::{
 use super::test_grip_evidence;
 use super::workspace;
 use super::workspace::ProviderPass;
-use crate::analysis::cancellation;
+use crate::analysis::cancellation::{self, WorkerError};
 use crate::analysis_outcome::AnalysisLimitation;
 use crate::config::RiprConfig;
+use rayon::prelude::*;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -4494,7 +4495,7 @@ fn collect_workspace_state(
 /// content identity into the aggregate corpus hash, then its bytes are
 /// released immediately. The state retains sorted paths plus the final
 /// `files_content_hash` — never the raw corpus — so peak live source
-/// bytes stay bounded by the largest single file while the hash remains
+/// bytes stay bounded by one file per pool worker while the hash remains
 /// byte-identical to [`super::seam_cache::files_content_hash`].
 fn collect_workspace_state_from_files(
     root: &Path,
@@ -4505,17 +4506,18 @@ fn collect_workspace_state_from_files(
     sorted_files.sort();
     let mut builder = FilesContentHashBuilder::new();
     let mut consumed = super::consumed_source::ConsumedRustSources::default();
-    for path in &sorted_files {
-        cancellation::checkpoint()?;
-        let bytes = std::fs::read(root.join(path))
-            .map_err(|err| format!("read {} failed: {err}", path.display()))?;
-        builder.push(path, &bytes);
+    // #7357: the raw buffer is observed here, before any parse or cache
+    // lookup; the later index read is refused unless it hashes the same.
+    let observed = read_corpus_in_order(root, &sorted_files, |path, bytes| {
+        let mut observed = super::consumed_source::ConsumedRustSources::default();
+        observed.record(path, Some(bytes));
+        (super::seam_cache::hash_bytes(bytes), observed)
+    })?;
+    for (path, (content_hash, observed)) in sorted_files.iter().zip(observed) {
+        builder.push_digest(path, &content_hash);
         #[cfg(test)]
         hash_pass_source_reads::record_file_read();
-        // #7357: the raw buffer is observed here, before any parse or cache
-        // lookup; the later index read is refused unless it hashes the same.
-        consumed.record(path, Some(&bytes));
-        // `bytes` drops here, before the next file is read.
+        consumed.absorb(observed);
     }
     #[cfg(test)]
     between_passes::run(root);
@@ -4526,6 +4528,40 @@ fn collect_workspace_state_from_files(
         files_content_hash: builder.finish(),
         inputs,
     })
+}
+
+/// Read every corpus file once and return `digest` of each file's bytes, in
+/// `files` order. Reading and hashing the whole corpus was the largest cost
+/// left on the thread that plans `ripr check` stub routes when their result
+/// is already cached, and each lookup pays it twice (#13577). Every digest
+/// depends on one file only, so the files are read on the pool and the caller
+/// folds the digests in order, exactly as a serial walk would. A worker drops
+/// its buffer before it reads its next file. The first read failure in
+/// `files` order is the one reported, ahead of any sibling's abort.
+fn read_corpus_in_order<R: Send>(
+    root: &Path,
+    files: &[PathBuf],
+    digest: impl Fn(&Path, &[u8]) -> R + Sync,
+) -> Result<Vec<R>, String> {
+    cancellation::checkpoint()?;
+    let token = cancellation::current_token();
+    let read: Vec<Result<R, WorkerError>> = files
+        .par_iter()
+        .map(|path| {
+            cancellation::with_optional_token(token.as_ref(), || {
+                cancellation::checkpoint_typed()?;
+                let bytes = std::fs::read(root.join(path))
+                    .map_err(|err| format!("read {} failed: {err}", path.display()))
+                    .map_err(WorkerError::Failed)?;
+                Ok(digest(path, &bytes))
+            })
+        })
+        .collect();
+    let failures = read.iter().filter_map(|result| result.as_ref().err());
+    if let Some(error) = cancellation::select_batch_error(token.as_ref(), failures) {
+        return Err(error);
+    }
+    Ok(read.into_iter().flatten().collect())
 }
 
 /// Path and key-context state without a hashing read (#6758). The content
@@ -4835,11 +4871,11 @@ impl OwnedWorkspaceState {
     /// names. A file that cannot be read is an error, as for the hashing read.
     fn corpus_bytes_match_hash(&self) -> Result<bool, String> {
         let mut builder = FilesContentHashBuilder::new();
-        for path in &self.files {
-            cancellation::checkpoint()?;
-            let bytes = std::fs::read(self.workspace_root.join(path))
-                .map_err(|err| format!("read {} failed: {err}", path.display()))?;
-            builder.push(path, &bytes);
+        let digests = read_corpus_in_order(&self.workspace_root, &self.files, |_, bytes| {
+            super::seam_cache::hash_bytes(bytes)
+        })?;
+        for (path, content_hash) in self.files.iter().zip(digests) {
+            builder.push_digest(path, &content_hash);
         }
         Ok(builder.finish() == self.files_content_hash)
     }

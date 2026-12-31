@@ -171,8 +171,9 @@ pub(crate) fn extend_index_from_loaded_files_with_cache(
             .map(|(path, facts)| (path, facts.data().source.as_ref())),
     ));
     index.package_names = manifest_package_names(root);
-    index.macro_owned_crates = macro_owned_crates(root, index);
-    index.workspace_crates = workspace_member_crates(root, index);
+    let members = workspace_members(root);
+    index.macro_owned_crates = macro_owned_crates(root, index, &members);
+    index.workspace_crates = workspace_member_crates(index, &members);
     // Admitted packages bring their own manifest-named roots (#10298).
     index.declared_crate_roots = crate::analysis::workspace::declared_crate_roots_for_files(
         root,
@@ -368,8 +369,9 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     cancellation::checkpoint()?;
     index.package_names = manifest_package_names(root);
     index.root_library_name = manifest_library_name(root);
-    index.macro_owned_crates = macro_owned_crates(root, &index);
-    index.workspace_crates = workspace_member_crates(root, &index);
+    let members = workspace_members(root);
+    index.macro_owned_crates = macro_owned_crates(root, &index, &members);
+    index.workspace_crates = workspace_member_crates(&index, &members);
     index.declared_crate_roots = crate::analysis::workspace::declared_crate_roots_for_files(
         root,
         index.files.keys().map(PathBuf::as_path),
@@ -891,8 +893,9 @@ fn build_index_with_adapters(
     cancellation::checkpoint()?;
     index.package_names = manifest_package_names(root);
     index.root_library_name = manifest_library_name(root);
-    index.macro_owned_crates = macro_owned_crates(root, &index);
-    index.workspace_crates = workspace_member_crates(root, &index);
+    let members = workspace_members(root);
+    index.macro_owned_crates = macro_owned_crates(root, &index, &members);
+    index.workspace_crates = workspace_member_crates(&index, &members);
     index.declared_crate_roots = crate::analysis::workspace::declared_crate_roots_for_files(
         root,
         index.files.keys().map(PathBuf::as_path),
@@ -981,22 +984,46 @@ pub(in crate::analysis) fn manifest_library_name(root: &Path) -> Option<String> 
     Some(name.replace('-', "_"))
 }
 
+/// A `[workspace] members` directory and the crate names of its manifest.
+type WorkspaceMember = (PathBuf, std::collections::BTreeSet<String>);
+
+/// Every workspace member with its crate names, each manifest read once for
+/// all the questions one index build asks. Manifests are independent files,
+/// so they are read on the rayon pool, under the caller's committed-source
+/// overlay.
+fn workspace_members(root: &Path) -> Vec<WorkspaceMember> {
+    let overlay = crate::analysis::committed_source::current_overlay();
+    workspace_member_directories(root)
+        .into_par_iter()
+        .map(|directory| {
+            let crates = crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                manifest_package_names(&root.join(&directory))
+            });
+            (directory, crates)
+        })
+        .collect()
+}
+
 /// `index.package_names` plus every `[workspace] members` crate (literal
 /// paths and trailing `/*` globs, minus `exclude`) that has an indexed file.
 /// A member whose files are not indexed stays foreign: its macro
 /// definitions were not scanned.
-fn macro_owned_crates(root: &Path, index: &RustIndex) -> std::collections::BTreeSet<String> {
+fn macro_owned_crates(
+    root: &Path,
+    index: &RustIndex,
+    members: &[WorkspaceMember],
+) -> std::collections::BTreeSet<String> {
     let mut names = index.package_names.clone();
-    for directory in workspace_member_directories(root) {
+    for (directory, crates) in members {
         if !index.files().iter().any(|(path, _)| {
             let path = path.strip_prefix(root).unwrap_or(path);
             path.strip_prefix("./")
                 .unwrap_or(path)
-                .starts_with(&directory)
+                .starts_with(directory)
         }) {
             continue;
         }
-        names.extend(manifest_package_names(&root.join(directory)));
+        names.extend(crates.iter().cloned());
     }
     names
 }
@@ -1005,10 +1032,13 @@ fn macro_owned_crates(root: &Path, index: &RustIndex) -> std::collections::BTree
 /// not a file of it is indexed: a Draft/Fast diff index holds the changed
 /// packages and their dependents, not a dependency such as the member that
 /// declares a trait the changed code implements (#10061).
-fn workspace_member_crates(root: &Path, index: &RustIndex) -> std::collections::BTreeSet<String> {
+fn workspace_member_crates(
+    index: &RustIndex,
+    members: &[WorkspaceMember],
+) -> std::collections::BTreeSet<String> {
     let mut names = index.package_names.clone();
-    for directory in workspace_member_directories(root) {
-        names.extend(manifest_package_names(&root.join(directory)));
+    for (_, crates) in members {
+        names.extend(crates.iter().cloned());
     }
     names
 }

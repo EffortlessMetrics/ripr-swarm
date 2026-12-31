@@ -36,44 +36,49 @@
 //! Nothing written is stored in the on-disk fact cache, so each process
 //! judges from the source.
 
+use super::index::{FactId, IndexedFileFacts};
 use super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::cancellation;
 use crate::analysis::classify::SpelledPathIdentities;
 use crate::analysis::syntax::renamed_import::{
-    Alias, drop_aliases_macro_input_may_bind, rewrite_alias_calls, spells_a_bare_call_of,
-    spells_a_renaming_import, unambiguous_aliases,
+    Alias, drop_aliases_macro_input_may_bind, may_call_by_name, names_after_as,
+    rewrite_alias_calls, spells_a_bare_call_of, spells_a_renaming_import, unambiguous_aliases,
 };
+use std::path::Path;
+
+/// One test whose body an alias rewrite would change, before it is known
+/// whether every alias it calls settles.
+struct Candidate {
+    id: FactId<TestFact>,
+    body: String,
+    aliases: Vec<Alias>,
+}
 
 pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<(), String> {
+    use rayon::prelude::*;
     let mut rewrites = Vec::new();
     let mut identities = SpelledPathIdentities::default();
-    for facts in index.files.values() {
+    // Reading one file's scopes parses the file and depends on no other file,
+    // so it runs on the rayon pool; the indexed collect keeps file order, and
+    // the settling below asks in the order of the serial walk.
+    let token = cancellation::current_token();
+    let files: Vec<_> = index.files.iter().collect();
+    let shared: &RustIndex = index;
+    let per_file: Vec<Result<Vec<Candidate>, String>> = files
+        .par_iter()
+        .map(|(path, facts)| {
+            cancellation::with_optional_token(token.as_ref(), || {
+                cancellation::checkpoint()?;
+                Ok(file_candidates(shared, path, facts))
+            })
+        })
+        .collect();
+    for candidates in per_file {
         cancellation::checkpoint()?;
-        if !spells_a_renaming_import(&facts.source) {
-            continue;
-        }
-        for &id in &facts.tests {
-            let test = &index.test_facts[id];
-            if test.generated.is_some() || !test.body.contains('(') {
-                continue;
-            }
-            let Some(scopes) = index
-                .source_syntax
-                .get(index, &test.file)
-                .and_then(|snapshot| snapshot.name_scopes(test))
-            else {
-                continue;
-            };
-            let mut aliases = unambiguous_aliases(&scopes);
-            drop_aliases_macro_input_may_bind(&mut aliases, &test.body);
-            if aliases.is_empty() {
-                continue;
-            }
-            let body = rewrite_alias_calls(&test.body, &aliases);
-            if body == test.body.as_str() {
-                continue;
-            }
-            let every_called_alias_settles = aliases
+        for candidate in candidates? {
+            let test = &index.test_facts[candidate.id];
+            let every_called_alias_settles = candidate
+                .aliases
                 .iter()
                 .filter(|alias| spells_a_bare_call_of(&test.body, alias))
                 .all(|alias| {
@@ -83,7 +88,7 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
                         .is_some_and(|(name, module)| identities.settles(index, test, module, name))
                 });
             if every_called_alias_settles {
-                rewrites.push((id, body, aliases));
+                rewrites.push((candidate.id, candidate.body, candidate.aliases));
             }
         }
     }
@@ -98,6 +103,49 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
         rewrite_facts(test, &aliases);
     }
     Ok(())
+}
+
+/// The tests of one file whose bodies call an unambiguous renaming import.
+/// Most files with such an import call none of their aliases in a test, which
+/// the text alone shows, so only the others are parsed for their scopes.
+fn file_candidates(index: &RustIndex, path: &Path, facts: &IndexedFileFacts) -> Vec<Candidate> {
+    let mut candidates = Vec::new();
+    if facts.tests.is_empty() || !spells_a_renaming_import(&facts.source) {
+        return candidates;
+    }
+    let names = names_after_as(&facts.source);
+    for &id in &facts.tests {
+        let test = &index.test_facts[id];
+        if test.generated.is_some() || !test.body.contains('(') {
+            continue;
+        }
+        // The names are those of this file's text, so they answer only for a
+        // test whose scopes are read from the same file.
+        if test.file == path
+            && names
+                .as_ref()
+                .is_some_and(|names| !names.iter().any(|name| may_call_by_name(&test.body, name)))
+        {
+            continue;
+        }
+        let Some(scopes) = index
+            .source_syntax
+            .get(index, &test.file)
+            .and_then(|snapshot| snapshot.name_scopes(test))
+        else {
+            continue;
+        };
+        let mut aliases = unambiguous_aliases(&scopes);
+        drop_aliases_macro_input_may_bind(&mut aliases, &test.body);
+        if aliases.is_empty() {
+            continue;
+        }
+        let body = rewrite_alias_calls(&test.body, &aliases);
+        if body != test.body.as_str() {
+            candidates.push(Candidate { id, body, aliases });
+        }
+    }
+    candidates
 }
 
 /// Carry the body rewrite to the facts built from the same text: call
