@@ -32,9 +32,9 @@ run-name: ${{ format('Focused tests {0} [{1}] {2} ({3}, {4})', github.ref_name, 
 # test runs its own binary; `xtask`, `tools/repo-policy`, `.github` and
 # `policy` changes run the automation packages that pin them. `packages` is
 # not read then. With `touched` the `Focused checks` job also runs rustfmt,
-# the queue's three Clippy commands and, when the change can move one, the
-# golden and fixture contracts; `checks` turns that job on or off for any
-# filter. Of about 80 pull requests that broke a queue group between
+# admission's relocation owner check, the queue's three Clippy commands and,
+# when the change can move one, the golden and fixture contracts; `checks`
+# turns that job on or off for any filter. Of about 80 pull requests that broke a queue group between
 # 2026-12-17 and 2026-12-24, 67 had run no hosted check first.
 #
 # `runner` selects the host (#5427). The default is the Linux runner the queue
@@ -351,6 +351,13 @@ jobs:
         env:
           RUSTUP_AUTO_INSTALL: "0"
         run: cargo fmt --check
+
+      # Admission checks this list on the merge preview, and no other step here
+      # reads it: a new `tests.rs` behind `mod tests;` was green everywhere and
+      # then refused (#19956). Takes about ten seconds and needs no build.
+      - name: Relocation owner list
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check
 
       # Read-only use of the required gates' dependency cache; a miss builds cold.
       # Restored after a formatting failure too, since the lint steps still run.

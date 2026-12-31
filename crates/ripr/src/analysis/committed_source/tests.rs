@@ -2053,3 +2053,17 @@ fn a_listing_reads_the_disk_only_as_far_as_its_caller() {
     assert_eq!(read.get(), 2);
     assert_eq!(listing.count(), 99, "each name once, the lost one included");
 }
+
+#[test]
+fn an_ignored_folder_outside_the_root_with_another_encoding_is_skipped() -> Result<(), String> {
+    let outside_directory = parse_porcelain_z(
+        b"!! apps/\xff-build/\0!! apps/nested/dist/\0",
+        "apps/nested",
+    )?;
+    assert_eq!(
+        outside_directory.ignored_directories,
+        vec!["apps/nested/dist"],
+        "an ignored folder outside the root whose name is not UTF-8 hides none inside it"
+    );
+    Ok(())
+}

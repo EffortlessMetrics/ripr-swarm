@@ -176,6 +176,14 @@ is inside `cfg_attr`), still seeds; when it produces a finding, the run
 records one `language_scope_unsupported` limitation naming the file and
 that declaration, since ripr composes no module context for it.
 
+A diff keeps one kind of file the test-credit walk below cannot reach
+(#23047): a `tests/ui/` file that a trybuild runner of the same package
+selects with a literal `.pass(..)`. trybuild builds and runs that file's `main`, so the word `test`
+in it (`let latest = ..`, a comment) says nothing about tests Cargo skips. The
+file is dropped like any other when its runner is dropped, when only
+`.compile_fail(..)` selects it, and when it spells a test attribute or macro of
+its own (`#[test]`), because trybuild never runs those.
+
 The same walk withholds test credit (#6965). A file holding tests that no
 target reaches is never compiled, so diff analysis drops it before
 indexing: a changed file its own orphan check proved unreached, and an

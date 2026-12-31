@@ -2257,6 +2257,11 @@ fn gate_check_root_holding_the_changed_package_still_blocks() -> Result<(), Stri
         &root.join("crates/pricing"),
     )?;
 
+    // The Rust-only build cannot analyze the projects below (#20634).
+    if !cfg!(all(feature = "lang-python", feature = "lang-typescript")) {
+        return Ok(());
+    }
+
     // A directory with its own project manifest is a scope its caller chose:
     // a Python project inside the Rust repository is not refused because
     // Rust changed elsewhere.

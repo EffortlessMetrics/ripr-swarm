@@ -1,7 +1,7 @@
 //! A reader of the latest appended row can select an element left untouched
 //! by a value edit. Read only fixed-width literal rows and literal indices.
 
-use rustpython_parser::{
+use crate::analysis::language::python::rustpython_substrate::{
     Parse,
     ast::{self, Expr, Ranged},
 };

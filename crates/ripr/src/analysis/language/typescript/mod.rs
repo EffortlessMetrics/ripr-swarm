@@ -66,6 +66,7 @@ mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
 mod argument_boundary;
+mod arrow_fields;
 mod assert_strict_equality;
 #[cfg(test)]
 mod assert_strict_equality_tests;
@@ -280,6 +281,8 @@ mod omitted_default_flow;
 mod omitted_default_flow_tests;
 mod one_line_guard_throw;
 #[cfg(test)]
+mod one_line_method_shape_tests;
+#[cfg(test)]
 mod owners_import_sharing_tests;
 mod prototype_write_guard;
 mod rtl_screen_query;
@@ -339,6 +342,7 @@ mod render_hook_result;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
+mod replacement_flow;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
@@ -2358,6 +2362,15 @@ impl TypeScriptAdapter {
                     .iter()
                     .all(|(line, removed)| *line == removed.line);
             let mut old_file: Option<Option<old_owner::OldFile>> = None;
+            let changed_line_runs =
+                std::rc::Rc::new(classifier::entry_differential::ChangedLineRuns {
+                    added: changed.added_lines.iter().map(|added| added.line).collect(),
+                    removed: changed
+                        .removed_lines
+                        .iter()
+                        .map(|removed| (removed.new_side_line, removed.text.clone()))
+                        .collect(),
+                });
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             let mut type_lines: Option<Option<type_only_lines::TypeOnlyLines>> = None;
             // #11250: one facts lookup and one line-table build per
@@ -2647,6 +2660,8 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.changed_line_runs =
+                                Some(std::rc::Rc::clone(&changed_line_runs));
                             context.owner_brace_structure_changed = changed
                                 .added_lines
                                 .iter()

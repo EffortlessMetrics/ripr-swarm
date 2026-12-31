@@ -109,7 +109,7 @@ intentionally dual:
 | --- | --- | --- | --- |
 | lib, bin, integration, and example test binaries | `cargo nextest run --workspace --profile ci` | default | fresh `junit.xml` naming at least one test, plus `run-context.txt` with checkout SHA, tool versions, and blob identities of `Cargo.lock`, `.config/nextest.toml`, and `rust-gates.yml` |
 | Rust doctests | `cargo test --workspace --doc` | default | job log only |
-| Perl adapter library tests | `cargo test -p ripr --lib --locked --features lang-perl -- perl` | default plus lang-perl | required job log |
+| Perl adapter library tests | `cargo test -p ripr --lib --locked --features lang-perl -- perl` | default plus lang-perl | log of the PR evidence job |
 | Feature-specific lint | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` and `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings` | all / Rust-only | required job logs |
 
 Nextest cannot execute doctests, so a green nextest row never stands in for the

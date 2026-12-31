@@ -88,6 +88,8 @@ mod typescript_effect_literal_pair;
 mod typescript_effect_owner_result_alias;
 #[path = "typescript_effect_unrelated_state_assertion.rs"]
 mod typescript_effect_unrelated_state_assertion;
+#[path = "typescript_entry_differential.rs"]
+mod typescript_entry_differential;
 #[path = "typescript_environment_conditional_assertion.rs"]
 mod typescript_environment_conditional_assertion;
 #[path = "typescript_equal_partial_expected.rs"]
@@ -114,6 +116,10 @@ mod typescript_inline_guard_throw;
 mod typescript_jest_script_config_verify;
 #[path = "typescript_jsx_owner_render.rs"]
 mod typescript_jsx_owner_render;
+#[path = "typescript_jsx_render_credit.rs"]
+mod typescript_jsx_render_credit;
+#[path = "typescript_jsx_unread_check.rs"]
+mod typescript_jsx_unread_check;
 #[path = "typescript_literal_inputs_agree.rs"]
 mod typescript_literal_inputs_agree;
 #[path = "typescript_loaded_module_prototype_write.rs"]
