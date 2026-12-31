@@ -108,6 +108,8 @@ pub(super) struct RowMissChange<'a> {
     pub(super) unreturned_field_store: bool,
     /// The fields only a returned `self` carries (#19495 item 2).
     pub(super) self_returned_fields: &'a [String],
+    /// The owner's file, where the caller has it (#23094).
+    pub(super) owner_source: Option<&'a str>,
     /// The result fields the change leaves alone (#21283).
     pub(super) fields_apart: Option<&'a super::sink_alignment::field_apart::FieldsApart>,
     /// The changed store reaches no result and no test reads it (#17962).
@@ -343,6 +345,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
             self_returned_fields: change.self_returned_fields,
+            owner_source: change.owner_source,
             fields_apart: change.fields_apart,
             unread_store: change.unread_store,
             unread_members: change.unread_members,
@@ -385,6 +388,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
             self_returned_fields: change.self_returned_fields,
+            owner_source: change.owner_source,
             fields_apart: change.fields_apart,
             unread_store: change.unread_store,
             unread_members: change.unread_members,
