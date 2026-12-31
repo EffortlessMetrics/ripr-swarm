@@ -68,6 +68,8 @@ mod subdirectory_root_repair_route;
 mod tail_witness_cfg_twin;
 #[path = "task_first_facade.rs"]
 mod task_first_facade;
+#[path = "template_saved_as_rust.rs"]
+mod template_saved_as_rust;
 #[path = "terminal_guard_unfilled_expected.rs"]
 mod terminal_guard_unfilled_expected;
 #[path = "terminal_styling_inert.rs"]

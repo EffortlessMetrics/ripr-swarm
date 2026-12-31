@@ -6031,7 +6031,7 @@ struct ScannedMacroSites {
 fn is_uncompiled_lexical_source(facts: FileFactsView<'_>) -> bool {
     facts.used_lexical_fallback
         && (facts.role_provenance.outside_module_tree
-            || crate::analysis::facts::is_code_template(&facts.source))
+            || crate::analysis::facts::template_text::is_code_template(&facts.source))
 }
 
 /// The stored macro-site scans of `index`'s workspace (#11613); `None` for an

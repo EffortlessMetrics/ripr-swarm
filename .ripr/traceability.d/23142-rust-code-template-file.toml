@@ -3,8 +3,8 @@
 id = "RIPR-SPEC-0356"
 code = ["crates/ripr/src/analysis/facts/template_text.rs"]
 tests = [
-  "crates/ripr/tests/rust_code_template_file.rs::a_code_template_does_not_cast_doubt_on_assert_eq",
-  "crates/ripr/tests/rust_code_template_file.rs::a_file_that_is_no_template_keeps_the_doubt",
+  "crates/ripr/tests/template_saved_as_rust.rs::a_code_template_does_not_cast_doubt_on_assert_eq",
+  "crates/ripr/tests/template_saved_as_rust.rs::a_file_that_is_no_template_keeps_the_doubt",
   "crates/ripr/src/analysis/facts/template_text/tests.rs::template_syntax_outside_free_tokens_is_a_template",
   "crates/ripr/src/analysis/facts/template_text/tests.rs::text_a_rust_file_can_hold_is_no_template",
 ]
