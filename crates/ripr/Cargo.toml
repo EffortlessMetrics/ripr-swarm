@@ -75,6 +75,7 @@ test = [
   { name = "caller_loop_selector_limit", path = "tests/caller_loop_selector_limit.rs", test = false },
   { name = "capabilities_command", path = "tests/capabilities_command.rs", test = false },
   { name = "capped_findings_review_scope", path = "tests/capped_findings_review_scope.rs", test = false },
+  { name = "cargo_alias_names_a_crate", path = "tests/cargo_alias_names_a_crate.rs", test = false },
   { name = "causal_delta_fixture", path = "tests/causal_delta_fixture.rs", test = false },
   { name = "causal_delta_unknown", path = "tests/causal_delta_unknown.rs", test = false },
   { name = "cfg_attr_factory_receiver", path = "tests/cfg_attr_factory_receiver.rs", test = false },

@@ -1773,8 +1773,9 @@ general combinator, callback or mutation adequacy.
    A `git` or
    `registry` key, a `package.workspace`, a `[patch]` entry for the name or
    any `[replace]` between the test and the root, and a `.cargo/config`
-   between either file and the analysis root that mentions the name or sets
-   `paths`, `[patch]`, `[source]` or `include` leave the import foreign
+   between either file and the analysis root that mentions the name
+   (outside `[alias]`, `[profile]` and `[source]`, #23652) or sets
+   `paths`, `[patch]` or `include` leave the import foreign
    (configuration above the root or in `$CARGO_HOME` is not read). A test
    in the owner's own package whose dependency key is the library name
    also leaves the import foreign, and so does any sign that the library
@@ -5415,7 +5416,8 @@ file has the same limit. This is a recorded limit. The rows are in
   `[workspace.dependencies]` for `workspace = true`), the manifest names no
   `package.workspace`, no manifest between the file and the root has a
   `[patch]` entry for it (by key or `package =`) or any `[replace]`, and no
-  `.cargo/config` there mentions it or sets `paths`, `[patch]`, `[source]`
+  `.cargo/config` there mentions it (outside `[alias]` and `[profile]`)
+  or sets `paths`, `[patch]`, `[source]`
   or `include`. A `package`, `path`, `git` or `registry` key binds the name
   to another package that Rust source cannot reveal, so the import then
   refuses with that reason. Limits: Cargo configuration outside the root

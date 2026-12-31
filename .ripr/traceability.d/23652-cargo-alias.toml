@@ -1,0 +1,9 @@
+# A Cargo alias or profile that names a crate replaces nothing (#23652), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/cargo_alias_names_a_crate.rs",
+]
+code = [
+  "crates/ripr/src/analysis/facts/drop_in.rs",
+]

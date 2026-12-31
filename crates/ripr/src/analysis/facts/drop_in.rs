@@ -731,25 +731,52 @@ pub(super) fn patches(manifest: &toml::Table, krate: &str) -> bool {
 
 /// A `.cargo/config` that can substitute a package without naming it in a
 /// way ripr resolves: a `paths` override, a `[patch]` or `[source]` table,
-/// an `include` of another config, or any mention of the crate. An
+/// an `include` of another config, or any mention of the crate outside
+/// [`SUBSTITUTES_NO_PACKAGE`]. An
 /// unreadable or unparsable config fails closed too, and so does one that is
 /// not a regular file or exceeds the metadata TOML cap: a FIFO blocked the
 /// read and a link to `/dev/zero` grew it without bound (#17514).
 pub(super) fn config_mentions(directory: &Path, krate: &str) -> bool {
-    let hyphenated = krate.replace('_', "-");
+    config_may_substitute(directory, krate, &["paths", "patch", "source", "include"])
+}
+
+/// [`config_mentions`] for a package that is read from its own folder, as a
+/// test target of the package or through a `path`. A `[source]` table (what
+/// `cargo vendor` prints) replaces registries, and such a package comes from
+/// none.
+pub(super) fn config_may_replace_member(directory: &Path, krate: &str) -> bool {
+    config_may_substitute(directory, krate, &["paths", "patch", "include"])
+}
+
+fn config_may_substitute(directory: &Path, krate: &str, substitutes: &[&str]) -> bool {
     ["config.toml", "config"].iter().any(|name| {
         match crate::bounded_input::read_metadata_toml(directory.join(".cargo").join(name)) {
-            Ok(text) => {
-                text.contains(krate)
-                    || text.contains(&hyphenated)
-                    || text.parse::<toml::Table>().map_or(true, |config| {
-                        ["paths", "patch", "source", "include"]
-                            .iter()
-                            .any(|key| config.contains_key(*key))
-                    })
-            }
+            Ok(text) => text
+                .parse::<toml::Table>()
+                .map_or(true, |config| may_substitute(config, krate, substitutes)),
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         }
+    })
+}
+
+/// Tables of a Cargo configuration that name packages and never choose what
+/// code a dependency on them loads: command aliases (`xtask = "run --package
+/// xtask"`), build profiles (`[profile.dev.package.x]`), and registry sources
+/// for a caller that does not list `source` among the substitutes.
+const SUBSTITUTES_NO_PACKAGE: [&str; 3] = ["alias", "profile", "source"];
+
+fn may_substitute(mut config: toml::Table, krate: &str, substitutes: &[&str]) -> bool {
+    if substitutes.iter().any(|key| config.contains_key(*key)) {
+        return true;
+    }
+    for table in SUBSTITUTES_NO_PACKAGE {
+        config.remove(table);
+    }
+    let krate = normalized(krate);
+    toml::to_string(&config).map_or(true, |text| {
+        normalized(&text)
+            .split(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
+            .any(|word| word == krate)
     })
 }
 

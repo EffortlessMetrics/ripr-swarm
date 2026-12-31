@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::drop_in::{config_mentions, normalized, patches};
+use super::drop_in::{config_may_replace_member, config_mentions, normalized, patches};
 
 /// Dependency tables whose crates a test target can import. Build
 /// dependencies reach only the build script.
@@ -2473,11 +2473,11 @@ fn resolve(
     {
         return None;
     }
-    if owner_chain
-        .iter()
-        .chain(&test_chain)
-        .any(|directory| mentions.iter().any(|name| config_mentions(directory, name)))
-    {
+    if owner_chain.iter().chain(&test_chain).any(|directory| {
+        mentions
+            .iter()
+            .any(|name| config_may_replace_member(directory, name))
+    }) {
         return None;
     }
     if test.directory == owner.directory {
