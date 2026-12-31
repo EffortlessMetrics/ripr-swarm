@@ -823,10 +823,17 @@ the same name as its plain spelling (`r#match` is `match`). Rust sources that
 file discovery skips but a `mod` can still mount (`src/generated.rs`, a
 `// @generated` file) are read the same way (#20863). No content hash covers
 those files, so the seam cache key folds a digest of their names and text. An
-edit to one of them is a cache miss. When they cannot be read or are past the
-bounds the key is never reused and no portable workspace identity is
-disclosed. The portable identity folds the same digest. A workspace without
-such files keeps its key and identity.
+edit to one of them is a cache miss. The portable identity folds the same
+digest. A workspace without such files keeps its key and identity.
+
+The key's walk stops past 500,000 directory entries or 256 MiB of skipped
+text. A tree past either bound has one constant identity, and a path that
+permission hides is named in the identity beside the digests of the rest. Both
+are reused: the readings ask the key's identity first, and in either state they
+read none of the skipped text and keep credit. The readings are also in doubt
+past their own 16 MiB bound, where the key still follows every file's text. Any
+other read failure makes the key never reused and withholds the portable
+identity.
 
 Some uses do not write the item's own name, so the reading also follows these:
 
@@ -874,7 +881,11 @@ Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
 `key_walk_reads_linked_indexed_text_without_doubting`,
 `unreadable_skipped_sources_refuse_valid_full_cache_payloads`,
 `portable_identity_follows_a_skipped_source`,
-`a_skipped_source_edit_moves_the_cached_mention_reading`, and the honesty
+`a_skipped_source_edit_moves_the_cached_mention_reading`,
+`analysis_only_doubt_still_moves_the_key_with_the_skipped_text`,
+`denied_paths_are_named_and_other_read_errors_are_unknown`,
+`a_directory_without_read_permission_is_a_stable_identity`,
+`a_stable_skipped_source_doubt_is_reused_and_keeps_credit`, and the honesty
 cases `rust_repo_exposure_call_free_proximity_lends_no_oracle`,
 `rust_repo_exposure_call_free_proximity_keeps_a_function_value_oracle` and
 `rust_repo_exposure_uncalled_sibling_not_promoted`.

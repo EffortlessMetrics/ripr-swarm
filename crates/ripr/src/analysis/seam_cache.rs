@@ -1894,7 +1894,7 @@ impl RepoSeamCacheKey {
             .ends_with(SKIPPED_SOURCE_IDENTITY_UNAVAILABLE)
         {
             Err(format!(
-                "{SKIPPED_SOURCE_IDENTITY_UNAVAILABLE}: the Rust sources file discovery skips (generated, linked) are unreadable or past the size limits; make them readable or remove them from the workspace, then retry"
+                "{SKIPPED_SOURCE_IDENTITY_UNAVAILABLE}: reading the Rust sources file discovery skips (generated, linked) failed; repair the failing path, then retry"
             ))
         } else {
             Err(format!(
@@ -2179,6 +2179,9 @@ impl WorkspaceKeyContext<'_> {
         let workspace_manifests_hash = match skipped_identity {
             SkippedIdentity::Digests(identity) => hash_str(&format!(
                 "{workspace_manifests_hash}:skipped-rust-sources:{identity}"
+            )),
+            SkippedIdentity::Doubt(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:skipped-rust-sources-doubt:{identity}"
             )),
             SkippedIdentity::Empty | SkippedIdentity::Unknown => workspace_manifests_hash,
         };
@@ -5122,6 +5125,9 @@ impl PortableKeyInputs {
         let skipped = match &self.skipped_sources {
             SkippedIdentity::Empty => String::new(),
             SkippedIdentity::Digests(identity) => format!("\nskipped-rust-sources={identity}"),
+            SkippedIdentity::Doubt(identity) => {
+                format!("\nskipped-rust-sources-doubt={identity}")
+            }
             SkippedIdentity::Unknown => return None,
         };
         Some(hash_str(&format!(

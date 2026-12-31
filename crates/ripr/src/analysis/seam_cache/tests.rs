@@ -1741,10 +1741,11 @@ fn unavailable_cargo_identity_refuses_valid_full_cache_payloads() -> Result<(), 
 fn unreadable_skipped_sources_refuse_valid_full_cache_payloads() -> Result<(), String> {
     let root = isolated_dir("skipped-unknown");
     std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
-    // Sparse: the walk refuses it on its size, without reading it.
-    std::fs::File::create(root.join("src/generated.rs"))
-        .and_then(|file| file.set_len(crate::bounded_input::MAX_CLI_INPUT_BYTES + 1))
-        .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/generated.rs"), "").map_err(|error| error.to_string())?;
+    let _fault = crate::analysis::facts::skipped_sources::faults::error(
+        root.join("src/generated.rs"),
+        std::io::ErrorKind::Other,
+    );
     let key = WorkspaceState {
         workspace_root: &root,
         ..empty_state()

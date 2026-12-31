@@ -135,10 +135,100 @@ fn key_walk_reads_linked_indexed_text_without_doubting() -> Result<(), String> {
         cache_identity(&root, &Default::default()),
         SkippedIdentity::Digests(_)
     ));
+    // Both walks have room: the reading follows a skipped source's text.
+    write(&root, "src/generated.rs", CALLER)?;
+    let shared_reading = || -> Result<Option<bool>, String> {
+        let mut index = RustIndex::default();
+        index.insert_file(PathBuf::from("big/huge.rs"), Default::default(), false);
+        Ok(super::shared(&index, &root)
+            .map(|sources| sources.iter().any(|s| s.text.contains("needle_fn"))))
+    };
+    assert_eq!(shared_reading()?, Some(true));
+    // Past the key's bound the analysis walk alone would still read the
+    // skipped source, but the key no longer follows its text, so the reading
+    // must not either.
     sized(super::KEY_TEXT_LIMIT + 1)?;
+    assert!(skipped_rust_sources(&index, &root).is_some_and(|s| !s.is_empty()));
+    let overflow = cache_identity(&root, &Default::default());
+    assert_eq!(overflow, SkippedIdentity::Doubt("overflow".to_string()));
+    assert_eq!(shared_reading()?, None);
+    write(&root, "src/generated.rs", "pub fn label() {}\n")?;
+    assert_eq!(cache_identity(&root, &Default::default()), overflow);
+    assert_eq!(shared_reading()?, None);
+    std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
+}
+
+/// The reverse: the analysis walk is past its bound and the key walk is not,
+/// so the key keeps following the skipped text.
+#[test]
+fn analysis_only_doubt_still_moves_the_key_with_the_skipped_text() -> Result<(), String> {
+    let root = scratch("analysis-bound")?;
+    write(&root, "src/generated.rs", CALLER)?;
+    write(&root, "src/generated_big.rs", "")?;
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("src/generated_big.rs"))
+        .and_then(|file| file.set_len(super::SKIPPED_TEXT_LIMIT + 1))
+        .map_err(|e| e.to_string())?;
+    assert!(super::shared(&RustIndex::default(), &root).is_none());
+    let before = cache_identity(&root, &Default::default());
+    assert!(matches!(before, SkippedIdentity::Digests(_)));
+    write(&root, "src/generated.rs", "pub fn label() {}\n")?;
+    assert_ne!(cache_identity(&root, &Default::default()), before);
+    std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
+}
+
+/// A path permission hides is named in a reusable identity beside the rest,
+/// the reading is in doubt, and the key moves once the path can be read. An
+/// error other than permission, on a directory or a file, is never reusable.
+#[test]
+fn denied_paths_are_named_and_other_read_errors_are_unknown() -> Result<(), String> {
+    use std::io::ErrorKind;
+    let root = scratch("denied")?;
+    write(&root, "src/generated.rs", CALLER)?;
+    write(&root, "data/pg/keep", "")?;
+    let identity = || cache_identity(&root, &Default::default());
+    let readable = identity();
+    assert!(matches!(readable, SkippedIdentity::Digests(_)));
+    for denied in ["data/pg", "src/generated.rs"] {
+        let _fault = super::faults::error(root.join(denied), ErrorKind::PermissionDenied);
+        let SkippedIdentity::Doubt(doubt) = identity() else {
+            return Err(format!("{denied}: {:?}", identity()));
+        };
+        assert!(doubt.contains(&format!("denied:{denied}")), "{doubt}");
+        assert!(super::shared(&RustIndex::default(), &root).is_none());
+    }
+    assert_eq!(identity(), readable);
+    for failing in ["data/pg", "src/generated.rs"] {
+        let _fault = super::faults::error(root.join(failing), ErrorKind::Other);
+        assert_eq!(identity(), SkippedIdentity::Unknown, "{failing}");
+        assert!(super::shared(&RustIndex::default(), &root).is_none());
+    }
+    std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
+}
+
+/// The same on a real mode. Root reads everything, so there is nothing to
+/// see when the mode does not take.
+#[test]
+fn a_directory_without_read_permission_is_a_stable_identity() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("mode")?;
+    write(&root, "data/pg/keep", "")?;
+    let mode = |bits: u32| {
+        std::fs::set_permissions(root.join("data/pg"), std::fs::Permissions::from_mode(bits))
+            .map_err(|e| e.to_string())
+    };
+    mode(0o000)?;
+    if std::fs::read_dir(root.join("data/pg")).is_err() {
+        assert_eq!(
+            cache_identity(&root, &Default::default()),
+            SkippedIdentity::Doubt("denied:data/pg".to_string())
+        );
+    }
+    mode(0o700)?;
     assert_eq!(
         cache_identity(&root, &Default::default()),
-        SkippedIdentity::Unknown
+        SkippedIdentity::Empty
     );
     std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
 }

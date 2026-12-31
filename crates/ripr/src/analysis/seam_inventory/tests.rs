@@ -12492,3 +12492,71 @@ fn skipped_edits_move_the_reading(bodies: &[(&str, bool)]) -> Result<(), String>
     }
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
+
+/// A skipped-source state the tree stays in (permission denied, past a
+/// bound) still admits a warm hit, and the run that computed the entry read
+/// none of the skipped text: an edit there replays nothing it could change.
+#[test]
+fn a_stable_skipped_source_doubt_is_reused_and_keeps_credit() -> Result<(), String> {
+    use crate::analysis::facts::skipped_sources::faults;
+    use crate::domain::OracleStrength;
+    for overflow in [false, true] {
+        let root = make_tempdir("skipped-doubt")?;
+        write_file(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"skipped-doubt\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        write_file(
+            &root.join("src/lib.rs"),
+            "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             pub fn low() -> u32 { read_word(0) }\n\
+             mod generated;\npub use generated::*;\n\
+             #[cfg(test)]\nmod tests {\n    use super::*;\n\
+             #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n",
+        )?;
+        let generate = |body: &str| {
+            write_file(
+                &root.join("src/generated.rs"),
+                &format!(
+                    "pub struct G;\nimpl G {{ pub fn all(&self, o: &mut Vec<u32>) {{ {body} }} }}\n"
+                ),
+            )
+        };
+        // This body names nothing, so a reading of it would drop the oracle.
+        generate("o.push(257);")?;
+        write_file(&root.join("data/pg/keep"), "")?;
+        let _fault = if overflow {
+            faults::entries(root.clone(), 1)
+        } else {
+            faults::error(root.join("data/pg"), std::io::ErrorKind::PermissionDenied)
+        };
+        let keeps = |classified: &[ClassifiedSeam]| {
+            classified.iter().any(|c| {
+                c.seam.kind() == SeamKind::ReturnValue
+                    && c.seam.expression().contains("| 256")
+                    && c.evidence.related_tests.iter().any(|test| {
+                        test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+                    })
+            })
+        };
+        let cache = RepoSeamFactCache::at(&root);
+        let cold = super::inventory_classified_seams_at(&root)?;
+        assert!(keeps(&cold), "doubt keeps credit, overflow={overflow}");
+        let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;
+        assert!(matches!(
+            cache.load_classified_seams_with_fallback(&key)?,
+            CacheLoad::Hit(_)
+        ));
+        let marker: Vec<ClassifiedSeam> = cold
+            .iter()
+            .filter(|c| c.seam.expression().contains("| 256"))
+            .cloned()
+            .collect();
+        assert!(marker.len() < cold.len(), "the marker is a strict subset");
+        cache.store_classified_seams_with_limit_and_fallback(&key, &marker, None, &[], 20_000)?;
+        let warm = super::inventory_classified_seams_at(&root)?;
+        assert_eq!(warm.len(), marker.len(), "disk hit, overflow={overflow}");
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
