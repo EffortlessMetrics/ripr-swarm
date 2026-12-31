@@ -81,23 +81,22 @@ fn exposed(rest: &str, test: &str, more: &[(&str, &str)]) -> Result<bool, String
 
 const TEST: &str = "use gauge::high;\n\n#[test]\nfn at_the_limit() {\n    assert_eq!(high(6), vec![2]);\n    assert_eq!(high(7), vec![1]);\n}\n";
 
-/// A macro whose function returns an iterator that captures `$name`, with
-/// `extra` as a further item of its body.
-fn macro_with(extra: &str) -> String {
-    format!(
-        "macro_rules! names {{\n    ($($name:ident),*) => {{\n        {extra}\n        pub fn all<$($name),*>(_: ($($name,)*)) -> impl Iterator<Item = u32> + use<$($name,)*> {{\n            std::iter::empty()$(.chain(std::iter::empty::<u32>().take(size_of::<$name>())))*\n        }}\n    }};\n}}\nnames!(A, B);\n"
-    )
-}
+/// A macro whose function returns an iterator that captures every `$name`.
+const MACRO: &str = "#[macro_export]\nmacro_rules! names {\n    ($($name:ident),*) => {\n        pub fn all<$($name),*>(_: ($($name,)*)) -> impl Iterator<Item = u32> + use<$($name,)*> {\n            std::iter::empty()\n        }\n    };\n}\nnames!(A, B);\n";
 
 #[test]
 fn a_capture_list_in_a_macro_body_leaves_the_credit() -> Result<(), String> {
-    assert!(exposed(&macro_with(""), TEST, &[])?);
+    assert!(exposed(MACRO, TEST, &[])?);
     Ok(())
 }
 
 #[test]
 fn an_import_beside_a_capture_list_is_still_read() -> Result<(), String> {
-    let beside = |extra: &str| format!("{TEST}{}", macro_with(extra));
+    let beside = |extra: &str| {
+        format!(
+            "{TEST}macro_rules! lend {{\n    ($name:ident) => {{\n        {extra}\n        fn $name<'a>(v: &'a [u32]) -> impl Iterator<Item = u32> + use<'a> {{\n            v.iter().copied()\n        }}\n    }};\n}}\nlend!(all);\n"
+        )
+    };
     assert!(exposed("", &beside(""), &[])?, "premise: no import");
     assert!(!exposed("", &beside("use outer::list as vec;"), &[])?);
     Ok(())
