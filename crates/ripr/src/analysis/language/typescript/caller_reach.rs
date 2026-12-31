@@ -926,7 +926,9 @@ impl<'a> CallerReachIndex<'a> {
                 users.push(User::Setup(file.clone()));
             }
             if module.tests_use(locals, member.as_deref(), place) {
-                users.push(User::Test(file.clone(), None));
+                // The related-test graph does not read a picked module.
+                let through = picked.then(|| import.local.clone());
+                users.push(User::Test(file.clone(), through));
             } else if let Some(through) = used_by_a_test(module, path, found) {
                 users.push(User::Test(file.clone(), Some(through)));
             }
