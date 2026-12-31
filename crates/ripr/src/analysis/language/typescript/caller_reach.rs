@@ -19,7 +19,7 @@ use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
-use super::related_tests::normalized_module_path;
+use super::related_tests::{normalized_module_path, specifier_mocks_module};
 use super::source_type_for;
 use super::types::{TypeScriptMethodKind, TypeScriptOwner, TypeScriptTest};
 use oxc_ast::ast::*;
@@ -315,6 +315,8 @@ pub(crate) struct CallerReachIndex<'a> {
     /// Test files with a test that asserts something, and the modules each
     /// one mocks.
     asserting: HashMap<String, Vec<String>>,
+    /// The members each of those files replaces, or a module it loads does.
+    replaced: HashMap<String, Vec<String>>,
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
     modules: RefCell<HashMap<String, Rc<ModuleNames>>>,
@@ -327,7 +329,16 @@ pub(crate) struct CallerReachIndex<'a> {
 impl<'a> CallerReachIndex<'a> {
     pub(crate) fn for_tests(inputs: &'a ModuleGraphInputs<'a>, tests: &[TypeScriptTest]) -> Self {
         let mut asserting: HashMap<String, Vec<String>> = HashMap::new();
-        for test in tests.iter().filter(|test| !test.assertions.is_empty()) {
+        let mut replaced: HashMap<String, Vec<String>> = HashMap::new();
+        // The extraction reads no assertion in the callback of a helper it
+        // does not know: `withSize((s) => { expect(s.of(5)).toBe(7) })`.
+        let asserts = |test: &&TypeScriptTest| {
+            !test.assertions.is_empty()
+                || ["expect(", "assert"]
+                    .iter()
+                    .any(|word| test.body_text.contains(word))
+        };
+        for test in tests.iter().filter(asserts) {
             asserting
                 .entry(normalized_path(&test.file))
                 .or_insert_with(|| {
@@ -336,10 +347,14 @@ impl<'a> CallerReachIndex<'a> {
                         .map(|mock| mock.specifier().to_string())
                         .collect()
                 });
+            replaced
+                .entry(normalized_path(&test.file))
+                .or_insert_with(|| test.member_replacements_in_file.to_vec());
         }
         Self {
             graph: ModuleGraph::new(inputs),
             asserting,
+            replaced,
             importers: OnceCell::new(),
             modules: RefCell::default(),
             links: RefCell::default(),
@@ -556,6 +571,7 @@ impl<'a> CallerReachIndex<'a> {
                         if !self.far_below_an_entry(&place, &seen)
                             && !self.replaces(&test_file, &place, &seen)
                             && !self.supplies(&test_file, &place, &seen, owner)
+                            && !(place.owner && self.hides(&test_file, owner))
                         {
                             tests.push((test_file, through));
                         }
@@ -642,6 +658,26 @@ impl<'a> CallerReachIndex<'a> {
             at = seen.get(place).and_then(Option::as_ref);
         }
         modules.len() > 2
+    }
+
+    /// Whether a test file that calls the changed method itself may get another
+    /// one: it mocks the module, perhaps by a path that is not read here, or a
+    /// module that it loads writes the method.
+    fn hides(&self, test_file: &Path, owner: &TypeScriptOwner) -> bool {
+        let key = normalized_path(test_file);
+        let module = normalized_module_path(&owner.file);
+        let mut mocks = self.asserting.get(&key).into_iter().flatten();
+        let mut replaced = self.replaced.get(&key).into_iter().flatten();
+        mocks.any(|mock| {
+            specifier_mocks_module(
+                mock,
+                test_file,
+                &module,
+                self.graph.inputs.alias_map,
+                self.graph.inputs.workspace_root,
+            )
+        }) || owner.method_kind != TypeScriptMethodKind::Getter
+            && replaced.any(|name| *name == owner.name)
     }
 
     /// Whether the test file mocks a module between it and the owner, or
@@ -2863,6 +2899,14 @@ impl<'a> Visit<'a> for Uses {
                 if name == "this" || members.len() > 1 {
                     self.look((name, members), false);
                 }
+            }
+            // `typeof new Size(1).of` looks at the method of what it makes.
+            None if unary.operator == UnaryOperator::Typeof
+                && let Some(member) = unary.argument.as_member_expression()
+                && let Some(name) = member.static_property_name() =>
+            {
+                self.use_member(name, root_of(member.object()), false);
+                self.visit_expression(member.object());
             }
             _ => walk::walk_unary_expression(self, unary),
         }

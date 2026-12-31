@@ -100,6 +100,9 @@ a function of the test file that makes the object (`run((s) => s.m(5))`). The wo
 does not follow". For a getter or setter, `x.member = ..`, its partner in the
 class and a key of `new Known({ member: .. })` put nothing in its place, and
 `expect(x.member)` runs the getter.
+Not named is a test file that may get another method: it mocks the module, also
+by a path that is not read here, or loads a module that writes the method.
+`typeof x.m` runs nothing.
 
 A test file with an asserting test that calls the changed function in a top-level
 statement of its own, as immer's suites do with `enableMapSet()`, is named too

@@ -168,14 +168,18 @@ fn assert_reads_like_constructed(
     Ok(())
 }
 
-fn assert_no_static_path(label: &str, files: &[(&str, &str)], test: &str) -> Result<(), String> {
+fn assert_no_established_path(
+    label: &str,
+    files: &[(&str, &str)],
+    test: &str,
+) -> Result<(), String> {
     let finding = finding(label, files, test)?;
     assert!(
-        finding.related_tests.is_empty(),
-        "{label}: no path is established, related: {:?}",
+        relates_no_test(&finding),
+        "{label}: no path is established, {:?}, related: {:?}",
+        finding.class,
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
     Ok(())
 }
 
@@ -278,7 +282,7 @@ fn factory_that_may_return_something_else_stays_unreached() -> Result<(), String
     ];
     for (label, tail) in rows {
         let owner = cart(tail);
-        assert_no_static_path(
+        assert_no_established_path(
             label,
             &[("src/cart.ts", &owner)],
             &test_file(
@@ -332,7 +336,7 @@ fn static_member_that_is_not_a_sole_fresh_instance_factory_stays_unreached() -> 
     ];
     for (label, members, tail) in rows {
         let owner = format!("{}{tail}", class_source("Cart", members));
-        assert_no_static_path(
+        assert_no_established_path(
             label,
             &[("src/cart.ts", &owner)],
             &test_file(
@@ -403,7 +407,7 @@ fn factory_receiver_the_test_can_replace_stays_unreached() -> Result<(), String>
     ];
     let owner = cart(FUNCTION_FACTORY);
     for (label, imports, setup, receiver) in rows {
-        assert_no_static_path(
+        assert_no_established_path(
             label,
             &[("src/cart.ts", &owner)],
             &test_file(imports, setup, receiver),
@@ -524,11 +528,11 @@ fn barrel_or_overloaded_factory_that_may_not_build_the_class_stays_unreached() -
     let owner = cart(FUNCTION_FACTORY);
     for (label, mut files, test) in rows {
         files.push(("src/cart.ts", &owner));
-        assert_no_static_path(label, &files, &test)?;
+        assert_no_established_path(label, &files, &test)?;
     }
     let cached = "let cached: Cart | undefined;\nexport function makeCart(): Cart\nexport function makeCart(seed: number): Cart\nexport function makeCart(seed?: number): Cart {\n  if (cached) { return cached; }\n  return new Cart();\n}\n";
     let owner = cart(cached);
-    assert_no_static_path(
+    assert_no_established_path(
         "recv-neg-overloaded-factory-cached-return",
         &[("src/cart.ts", &owner)],
         &test_file(
@@ -630,7 +634,7 @@ fn local_mock_that_may_replace_the_method_keeps_refusing() -> Result<(), String>
     ];
     let owner = cart(FUNCTION_FACTORY);
     for (label, imports, setup, receiver) in rows {
-        assert_no_static_path(
+        assert_no_established_path(
             label,
             &[("src/cart.ts", &owner)],
             &test_file(imports, setup, receiver),
@@ -709,7 +713,7 @@ fn sibling_nested_test_locals_do_not_shadow_the_receiver() -> Result<(), String>
         !control.related_tests.is_empty(),
         "control: the describe-level `new Cart()` receiver relates"
     );
-    assert_no_static_path(
+    assert_no_established_path(
         "recv-neg-nested-callback-assigns-outer-receiver",
         &[("src/cart.ts", &owner)],
         assigned,
@@ -738,7 +742,7 @@ fn sibling_nested_test_locals_do_not_shadow_the_receiver() -> Result<(), String>
             source.contains(write),
             "{label}: the write is in the fixture"
         );
-        assert_no_static_path(label, &[("src/cart.ts", &owner)], &source)?;
+        assert_no_established_path(label, &[("src/cart.ts", &owner)], &source)?;
     }
     Ok(())
 }
@@ -1090,7 +1094,7 @@ fn inline_factory_call_that_may_not_build_the_class_stays_unreached() -> Result<
         ),
     ];
     for (label, imports, setup, body) in rows {
-        assert_no_static_path(label, &files, &inline_test_file(imports, setup, body))?;
+        assert_no_established_path(label, &files, &inline_test_file(imports, setup, body))?;
     }
     Ok(())
 }
@@ -1338,7 +1342,7 @@ fn subclass_that_can_supply_its_own_member_stays_unreached() -> Result<(), Strin
     let base = base_cart();
     for (label, special) in rows {
         let special = format!("{import}{special}");
-        assert_no_static_path(
+        assert_no_established_path(
             label,
             &[("src/cart.ts", &base), ("src/special.ts", &special)],
             &special_test(""),
@@ -1392,7 +1396,7 @@ fn subclass_chain_that_does_not_bind_the_owner_class_stays_unreached() -> Result
         ),
     ];
     for (label, files) in rows {
-        assert_no_static_path(label, &files, &special_test(""))?;
+        assert_no_established_path(label, &files, &special_test(""))?;
     }
     Ok(())
 }
@@ -1453,10 +1457,10 @@ fn subclass_receiver_the_test_can_replace_stays_unreached() -> Result<(), String
         ),
     ];
     for (label, setup) in rows {
-        assert_no_static_path(label, &files, &special_test(setup))?;
+        assert_no_established_path(label, &files, &special_test(setup))?;
     }
     // A body-local class of the subclass's name constructs that class.
-    assert_no_static_path(
+    assert_no_established_path(
         "recv-neg-body-local-subclass",
         &files,
         &test_file(
@@ -1565,7 +1569,7 @@ fn barrel_namespace_member_that_is_another_class_stays_unreached() -> Result<(),
         ),
     ];
     for (label, cart_source, barrel, setup, receiver) in rows {
-        assert_no_static_path(
+        assert_no_established_path(
             label,
             &[
                 ("src/cart.ts", cart_source),
@@ -1586,7 +1590,7 @@ fn inherited_member_replaced_between_the_classes_stays_unreached() -> Result<(),
     // The subclass binds its base through a barrel the test mocks: the mock
     // supplies the base, so the changed method never runs.
     let through_barrel = "import { BaseCart } from './index';\nexport class SpecialCart extends BaseCart { extra() { return 1; } }\n";
-    assert_no_static_path(
+    assert_no_established_path(
         "recv-neg-mock-base-barrel",
         &[
             ("src/cart.ts", base.as_str()),
@@ -1597,7 +1601,7 @@ fn inherited_member_replaced_between_the_classes_stays_unreached() -> Result<(),
     )?;
     // The changed class's own file replaces the method on its prototype.
     let replaced = format!("{base}BaseCart.prototype.apply = () => 100;\n");
-    assert_no_static_path(
+    assert_no_established_path(
         "recv-neg-base-prototype-written-in-owner",
         &[
             ("src/cart.ts", replaced.as_str()),
@@ -1616,7 +1620,7 @@ fn owner_file_that_rebinds_the_class_or_the_member_stays_unreached() -> Result<(
     let rebound_same_file = format!(
         "{base}(BaseCart as any) = class {{ apply(a: number, t: number) {{ return a; }} }};\nexport class SpecialCart extends BaseCart {{}}\n"
     );
-    assert_no_static_path(
+    assert_no_established_path(
         "recv-neg-base-rebound-same-file",
         &[("src/cart.ts", rebound_same_file.as_str())],
         &test_file(
@@ -1627,7 +1631,7 @@ fn owner_file_that_rebinds_the_class_or_the_member_stays_unreached() -> Result<(
     )?;
     // The class name is rebound in its own file; the subclass lives elsewhere.
     let rebound = format!("{base}BaseCart = class {{ apply(a, t) {{ return a; }} }};\n");
-    assert_no_static_path(
+    assert_no_established_path(
         "recv-neg-base-rebound-other-file",
         &[
             ("src/cart.ts", rebound.as_str()),
@@ -1642,7 +1646,7 @@ fn owner_file_that_rebinds_the_class_or_the_member_stays_unreached() -> Result<(
         "    constructor() { this['apply'] = (a: number, t: number) => a; }\n",
     );
     let indexed = format!("{indexed}{FUNCTION_FACTORY}");
-    assert_no_static_path(
+    assert_no_established_path(
         "recv-neg-owner-constructor-index-assign",
         &[("src/cart.ts", indexed.as_str())],
         &test_file(

@@ -855,7 +855,20 @@ fn a_method_called_on_an_object_that_is_not_followed_is_named() -> Result<(), St
             "object-handed-other",
             "const run = (use: (s: { of(n: number): number }) => number) => use({ of: () => 6 });\nconst size = () => new Size(1);\nit(\"grows\", () => {\n  expect(run((s) => s.of(5))).toBe(6);\n});",
         ),
+        // The test may get a stand-in from a mock whose path is not read.
+        (
+            "object-mocked",
+            "const target = \"../src/size\";\nvi.mock(target);\nit(\"grows\", () => {\n  let s = new Size(0);\n  s = new Size(1);\n  expect(s.of(5)).toBe(6);\n});",
+        ),
         // The test does not call it, or checks nothing.
+        (
+            "object-typeof",
+            "it(\"grows\", () => {\n  expect(typeof new Size(1).of).toBe(\"function\");\n});",
+        ),
+        (
+            "object-handed-unchecked",
+            "function withSize(use: (s: Size) => void) {\n  use(new Size(1));\n}\nit(\"grows\", () => {\n  withSize((s) => {\n    s.of(5);\n  });\n});",
+        ),
         (
             "object-not-called",
             "it(\"grows\", () => {\n  let s = new Size(0);\n  s = new Size(1);\n  expect(s.k).toBe(1);\n});",
