@@ -130,7 +130,7 @@ fn an_unparametrized_expect_name_stays_weak() {
 
 #[test]
 fn dynamic_argvalues_keep_is_expect_weak() {
-    let tests = "import pytest\nfrom m import parse\nROWS = [(\"YES\", True)]\n\n\n@pytest.mark.parametrize((\"value\", \"expect\"), ROWS)\ndef test_parse(value, expect):\n    assert parse(value) is expect\n";
+    let tests = "import pytest\nfrom m import load_rows, parse\nROWS = load_rows()\n\n\n@pytest.mark.parametrize((\"value\", \"expect\"), ROWS)\ndef test_parse(value, expect):\n    assert parse(value) is expect\n";
     let extracted = extract_tests(Path::new(TESTS), tests);
     assert_eq!(
         (
