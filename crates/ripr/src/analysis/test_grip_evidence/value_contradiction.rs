@@ -1999,10 +1999,7 @@ fn text_fold_collapses_change(
         return false;
     }
     if count_name_tokens(oracle_text, &owner.name) == 0
-        || test
-            .let_bindings
-            .iter()
-            .any(|binding| binding.name == owner.name)
+        || crate::analysis::extract::test_binds_an_asserted_or_every_call(test, &owner.name)
         || body_declares_same_name_fn(test, &owner.name)
         || body_imports_same_name(test, &owner.name)
     {
@@ -3527,10 +3524,7 @@ pub(super) fn bare_owner_call_is_shadowed(
     if owner.name.is_empty() {
         return false;
     }
-    if test
-        .let_bindings
-        .iter()
-        .any(|binding| binding.name == owner.name)
+    if crate::analysis::extract::test_binds_an_asserted_or_every_call(test, &owner.name)
         || file_shadow::test_file_shadows_owner_name(test, owner, index)
     {
         return true;
@@ -3785,9 +3779,7 @@ fn owner_name_rebinds_in_test(
     owner: &FunctionSummary,
     index: Option<&RustIndex>,
 ) -> bool {
-    test.let_bindings
-        .iter()
-        .any(|binding| binding.name == owner.name)
+    crate::analysis::extract::test_binds_an_asserted_or_every_call(test, &owner.name)
         || body_declares_same_name_fn(test, &owner.name)
         || body_imports_same_name(test, &owner.name)
         || index.is_some_and(|index| file_shadow::test_file_shadows_owner_name(test, owner, index))
