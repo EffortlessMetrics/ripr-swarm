@@ -806,6 +806,12 @@ struct PythonOwner {
     /// #13706). Empty until the workspace pass fills it.
     #[serde(default)]
     test_local_shadows: Vec<related_tests::TestLocalShadow>,
+    /// Imported names of the owner's file that stand for functions which cannot
+    /// run a method of this name (`stranger_method/quiet_imports.rs`, #23094).
+    /// Only filled for a method of a changed file that another class of the file
+    /// defines too.
+    #[serde(default)]
+    quiet_imports: Vec<String>,
     /// Dotted module paths of other workspace source files that define a
     /// free function with this owner's name (`related_tests.rs`, #8759). A
     /// test that imports the name from one of them (and from no module that
@@ -823,12 +829,6 @@ struct PythonOwner {
     /// file it does not read (`owner_calls_all_read`, #21846).
     #[serde(default)]
     used_beyond_raises: bool,
-    /// Imported names of the owner's file that stand for functions which cannot
-    /// run a method of this name (`stranger_method/quiet_imports.rs`, #23094).
-    /// Only filled for a method of a changed file that another class of the file
-    /// defines too.
-    #[serde(default)]
-    quiet_imports: Vec<String>,
     /// Module-scope literal constants visible in a function/method owner
     /// (not shadowed locally). Empty for class and module owners. Used only
     /// to resolve named predicate boundary operands (`boundary.rs`, #4227).
@@ -2731,13 +2731,6 @@ impl PythonAdapter {
             &workspace_read.sources,
             &all_tests,
         );
-        sink_alignment::mark_quiet_imports(
-            &mut all_owners,
-            python_changed_files
-                .iter()
-                .map(|changed| changed.path.as_path()),
-            &workspace_read.sources,
-        );
         let glob_doctests = std::cell::OnceCell::new();
         let typing_shadowed =
             type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
@@ -2757,6 +2750,13 @@ impl PythonAdapter {
                 unreadable_conftest,
             );
         }
+        sink_alignment::mark_quiet_imports(
+            &mut all_owners,
+            python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path()),
+            &workspace_read.sources,
+        );
         // Doctest examples (RIPR-SPEC-0238 rule 26) are tests that live in a
         // changed owner file; they need the file's old source to prove the
         // example held before the edit.
