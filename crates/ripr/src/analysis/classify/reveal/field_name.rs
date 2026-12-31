@@ -141,20 +141,61 @@ fn statement(text: &str) -> &str {
 /// Whether `text`, which holds the word `token`, names the field where the
 /// assertion may observe it. `another_local`: the test gives the bare word to
 /// something else. A word that only stands in a string is left to the caller.
+/// `in_closure`: the changed line reads the field inside a closure. The readings
+/// of the owner's result leave most of those to this one, so an exact check of
+/// the whole result counts here.
 pub(super) fn names_field(
     text: &str,
     token: &str,
     owner: Option<&str>,
     another_local: bool,
+    in_closure: bool,
 ) -> bool {
     let masked = mask_comments_and_strings(text);
     let mut named = mentions(&masked, token).peekable();
     named.peek().is_none()
         || named.any(|at| match place_of(&masked, at, owner) {
-            Place::Input => false,
+            Place::Input => {
+                in_closure && owner.is_some_and(|owner| pins_owner_result(&masked, owner))
+            }
             Place::Literal => true,
             Place::Elsewhere => !another_local || follows_dot(&masked[..at]),
         })
+}
+
+/// Whether `line` holds a closure: a `|` where a value starts.
+pub(super) fn has_closure(line: &str) -> bool {
+    let masked = mask_comments_and_strings(line);
+    masked.match_indices('|').any(|(at, _)| {
+        let before = masked[..at].trim_end();
+        before.ends_with(['(', ',', '=', '{']) || before.ends_with("move") || before.is_empty()
+    })
+}
+
+/// Whether `masked` is an `assert_eq!` with nothing but a call of `owner` on
+/// one side. It reads the whole result, whatever the call is given.
+fn pins_owner_result(masked: &str, owner: &str) -> bool {
+    let Some(inside) = masked
+        .trim_start()
+        .strip_prefix("assert_eq!")
+        .map(str::trim_start)
+        .filter(|rest| rest.starts_with('('))
+        .and_then(|rest| rest[1..rest.len() - after_group(rest).len()].strip_suffix(')'))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    inside
+        .split(|ch: char| {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            ch == ',' && depth == 0
+        })
+        .take(2)
+        .any(|side| is_owner_result(side, owner))
 }
 
 enum Place {

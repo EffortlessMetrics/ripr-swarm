@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
-use super::{is_another_local, names_field, only_reads_field};
+use super::{has_closure, is_another_local, names_field, only_reads_field};
 
 fn reads(line: &str) -> bool {
     only_reads_field([line].into_iter(), "size")
@@ -75,7 +75,10 @@ fn the_value_the_owner_is_called_on_does_not_name_the_field() {
         "assert_eq!(total(item.size), 45);",
         "assert_eq!(Item { size: 9, cap: 5 }.total(), 45, \"size\");",
     ] {
-        assert!(!names_field(text, "size", Some("total"), false), "{text}");
+        assert!(
+            !names_field(text, "size", Some("total"), false, false),
+            "{text}"
+        );
     }
     for text in [
         "assert_eq!(item.size, 9);",
@@ -84,7 +87,10 @@ fn the_value_the_owner_is_called_on_does_not_name_the_field() {
         "assert_eq!(size, 9);",
         "assert_eq!(item.to_string(), \"size 9\");",
     ] {
-        assert!(names_field(text, "size", Some("total"), false), "{text}");
+        assert!(
+            names_field(text, "size", Some("total"), false, false),
+            "{text}"
+        );
     }
 }
 
@@ -94,12 +100,40 @@ fn a_namesake_local_counts_only_where_the_field_is_named() {
         "assert_eq!(size, 2);",
         "size",
         Some("total"),
-        true
+        true,
+        false
     ));
     assert!(names_field(
         "assert_eq!(item.size, size);",
         "size",
         Some("total"),
-        true
+        true,
+        false
     ));
+}
+
+/// `lines.iter().map(|l| l.size + 50).sum()`: an exact check of the result
+/// notices the change, and nothing else reads it.
+#[test]
+fn an_exact_check_of_the_result_counts_for_a_field_read_in_a_closure() {
+    let names = |text| names_field(text, "size", Some("total"), false, true);
+    assert!(names("assert_eq!(total(&[Item { size: 9 }], None), 59);"));
+    assert!(names("assert_eq!(59, Item { size: 9 }.total().unwrap());"));
+    for text in [
+        "assert_eq!(total(&[Item { size: 9 }]).to_string().len(), 2);",
+        "assert!(total(&[Item { size: 9 }]) > 1);",
+        "assert_ne!(total(&[Item { size: 9 }]), 1);",
+        "assert_eq!(2, 2, \"{}\", total(&[Item { size: 9 }]));",
+    ] {
+        assert!(!names(text), "{text}");
+    }
+    for (line, closure) in [
+        ("lines.iter().map(|l| l.size + 50).sum()", true),
+        ("extra.map_or_else(|| self.size, |v| v)", true),
+        ("spawn(move |x| x + self.size)", true),
+        ("self.size | self.cap", false),
+        ("self.size > 1 || self.cap > 2", false),
+    ] {
+        assert_eq!(has_closure(line), closure, "{line}");
+    }
 }
