@@ -76,6 +76,7 @@ impl Fixture {
                 &[LanguageId::Rust],
                 &RustLanguageConfig::default(),
                 &LanguagesConfig::default(),
+                None,
             )
             .map_err(|error| error.to_string())
     }

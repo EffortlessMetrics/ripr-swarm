@@ -17,7 +17,9 @@ use crate::output::gap_decision_ledger::{GapRecord, preview_receipt_write_comman
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
 use crate::output::markdown::{code_span, inline_prose_literal};
 use crate::output::placeholder_assertion::fill_in_note_line;
-use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
+use crate::output::preview_actionability::{
+    PreviewActionability, is_preview_actionability_missing_summary, preview_actionability_for,
+};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use serde_json::Value;
 use std::path::Path;
@@ -583,7 +585,7 @@ fn diagnostic_hover_markdown(diagnostic: &Diagnostic) -> String {
     let mut lines = vec![
         hover_header(&classification),
         String::new(),
-        diagnostic.message.clone(),
+        super::diagnostics::message_in_hover(&diagnostic.message),
     ];
     if let Some(data) = &diagnostic.data {
         if let Some(finding_id) = data.get("finding_id").and_then(|value| value.as_str()) {
@@ -856,7 +858,7 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         lines.push(String::new());
     }
     lines.extend([
-        diagnostic.message.clone(),
+        super::diagnostics::message_in_hover(&diagnostic.message),
         String::new(),
         "## RIPR Evidence".to_string(),
         stage_line("reach", &finding.ripr.reach),
@@ -889,7 +891,11 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         {
             witness.changed_expression = joined;
         }
-        push_diagnostic_witness(&mut lines, &witness);
+        push_diagnostic_witness(
+            &mut lines,
+            &witness,
+            super::diagnostics::FixSiteRole::of(finding, &witness),
+        );
         let summary = crate::domain::FixInstructionSummary::from_witness(&witness);
         // A blank line ends the witness list; without it Markdown folds this
         // line into the last bullet (#14464).
@@ -925,6 +931,9 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                 ),
                 (Some(why), None) => format!(" {label}: {why}"),
                 (why, Some(oracle)) => {
+                    // The assertion is source text: as plain Markdown a
+                    // wrapped call ends the list row, and `__name__` or `*args`
+                    // loses its characters to emphasis.
                     let mut text = format!(
                         " \u{2014} {}: {}",
                         crate::output::related_test_miss::oracle_projection(
@@ -932,10 +941,11 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                             &test.oracle_kind,
                             true,
                         ),
-                        oracle
+                        code_span(&crate::output::related_test_miss::checked_assertion_text(
+                            oracle
+                        ))
                     );
                     if let Some(why) = why {
-                        text.truncate(text.trim_end_matches(';').len());
                         text.push_str(&format!("; {label}: {why}"));
                     }
                     text
@@ -966,10 +976,18 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         }
     }
 
-    if !finding.missing.is_empty() {
+    // The preview summary among them repeats the reason that "Preview
+    // Actionability" gives above, and adds a to-do for ripr's own developers
+    // (#20306).
+    let weaknesses: Vec<&String> = finding
+        .missing
+        .iter()
+        .filter(|item| !is_preview_actionability_missing_summary(item))
+        .collect();
+    if !weaknesses.is_empty() {
         lines.push(String::new());
         lines.push("## Weakness".to_string());
-        for item in &finding.missing {
+        for item in weaknesses {
             lines.push(format!("- {}", plain_observation_wording(item)));
         }
     }
@@ -997,9 +1015,7 @@ fn fix_instruction_label(
         // unresolved source) keeps the limitation label: pointing it at
         // related tests would offer a repair route the other surfaces
         // withhold (#11821).
-        FixInstructionState::StaticLimitation
-            if finding.static_limit_kind.is_some() || !finding.is_candidate_actionable() =>
-        {
+        state if super::diagnostics::is_static_limit_instruction(state, finding) => {
             "none — this is a limit of static analysis, so ripr offers no repair step"
         }
         FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
@@ -1016,7 +1032,11 @@ fn fix_instruction_label(
     .to_string()
 }
 
-fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness) {
+fn push_diagnostic_witness(
+    lines: &mut Vec<String>,
+    witness: &DiagnosticWitness,
+    role: super::diagnostics::FixSiteRole,
+) {
     lines.push(String::new());
     lines.push("## Missing check details".to_string());
     lines.push(format!("- kind: {}", code_span(&witness.kind)));
@@ -1054,7 +1074,8 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     }
     if let Some(fix_site) = &witness.fix_site {
         lines.push(format!(
-            "- fix site: {} {}",
+            "- {}: {} {}",
+            role.hover_label(),
             code_span(&format!("{}:{}", fix_site.file, fix_site.line)),
             code_span(&fix_site.test_name)
         ));
@@ -1371,6 +1392,23 @@ fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
     starts
 }
 
+/// A producer summary may close with the rule it follows, such as
+/// ` (RIPR-SPEC-0027).`. The number says nothing to a reader of the hover
+/// (#20306); JSON and the CLI keep it.
+fn without_spec_number(text: &str) -> &str {
+    // user-text-exempt: the spec suffix this function strips; never shown
+    const OPEN: &str = " (RIPR-SPEC-";
+    let Some((head, tail)) = text.rsplit_once(OPEN) else {
+        return text;
+    };
+    let number = tail.trim_end_matches('.').strip_suffix(')');
+    if number.is_some_and(|number| number.chars().all(|c| c.is_ascii_digit())) {
+        head
+    } else {
+        text
+    }
+}
+
 /// Hover-only glossary pass over a producer stage summary (#12213). The
 /// summary strings are shared with JSON, SARIF and the CLI Evidence line (which
 /// the glossary exempts), so they are not rewritten at the source; the editor
@@ -1383,6 +1421,7 @@ fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
 /// their code does not contain. An unbalanced backtick means source text may
 /// hold a lone backtick, so the summary is then left verbatim.
 fn plain_hover_summary(text: &str) -> String {
+    let text = without_spec_number(text);
     if text.matches('`').count() % 2 == 1 {
         return text.to_string();
     }
@@ -1629,34 +1668,42 @@ fn selected_new_test_proposal(
 
 fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    lines.push(String::new());
-    lines.push("## Suggested test shape".to_string());
+    let mut shape = Vec::new();
     // #13204: the selected new-test proposal reads from the one shared
     // projection the repair card, agent packet and MCP also consume, so the
     // hover never names a different target than they do.
     if let Some(selected) = selected_new_test_proposal(entry) {
-        lines.push(format!("- proposed new test: {}", selected.statement()));
+        shape.push(format!("- proposed new test: {}", selected.statement()));
     }
-    lines.push(format!("- file: {}", code_span(&outline.suggested_file)));
-    lines.push(format!("- name: {}", code_span(&outline.suggested_name)));
-    if let Some(candidate) = outline.candidate_value {
-        lines.push(format!("- candidate value: {}", code_span(&candidate)));
-    }
-    lines.push(format!("- assertion shape: {}", outline.assertion_shape));
-    if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
-        lines.push(note);
+    let applicable = !outline.is_not_applicable();
+    if applicable {
+        shape.push(format!("- file: {}", code_span(&outline.suggested_file)));
+        shape.push(format!("- name: {}", code_span(&outline.suggested_name)));
+        if let Some(candidate) = &outline.candidate_value {
+            shape.push(format!("- candidate value: {}", code_span(candidate)));
+        }
+        shape.push(format!("- assertion shape: {}", outline.assertion_shape));
+        if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
+            shape.push(note);
+        }
     }
     // #9244 item 3: do not print a second "assertion template" line. That
     // label reads as unfilled template text; the outline already carries the
     // shape, and a distinct suggested assertion is still a shape, not a
     // paste-ready template.
     if let Some(assertion) = suggested_assertion_for_classified_seam(entry)
-        && assertion != outline.assertion_shape
+        && !(applicable && assertion == outline.assertion_shape)
     {
-        lines.push(format!("- assertion shape: {}", code_span(&assertion)));
+        shape.push(format!("- assertion shape: {}", code_span(&assertion)));
         if let Some(note) = fill_in_note_line("  ", &assertion) {
-            lines.push(note);
+            shape.push(note);
         }
+    }
+    // With nothing to suggest, the next step already says why.
+    if !shape.is_empty() {
+        lines.push(String::new());
+        lines.push("## Suggested test shape".to_string());
+        lines.extend(shape);
     }
 }
 
@@ -1760,6 +1807,10 @@ fn push_editor_commands(
     if !entry.class.is_static_limitation() {
         lines.push(format!("- brief: {}", code_span(&commands.brief)));
     }
+    lines.push(format!(
+        "- before snapshot (run before adding the test): {}",
+        code_span(&commands.before_snapshot)
+    ));
     lines.push(format!(
         "- after snapshot: {}",
         code_span(&commands.after_snapshot)
@@ -2117,3 +2168,6 @@ mod witness_change_lines_tests;
 
 #[cfg(test)]
 mod typescript_repair_hover_tests;
+
+#[cfg(test)]
+mod related_test_row_tests;

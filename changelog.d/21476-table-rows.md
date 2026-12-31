@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that loops over a table written as `vec![..]`, `&[..]` or a `const` in the test, or read with `.iter()`, is credited like one that loops over a plain array. A table read by reference (`for &(input, want) in &rows`) and a table of texts are now read row by row, so a table whose rows all give the same answer before and after the change no longer reads `exposed` (#21476).

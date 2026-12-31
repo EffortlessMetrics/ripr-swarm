@@ -628,6 +628,13 @@ pub(super) fn is_comment_or_whitespace_only_change(old: &str, new: &str) -> bool
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whole-file lexes by [`multi_line_string_line_ranges`] on this thread.
+    pub(super) static STRING_LINE_SCANS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// One-based line spans of every string literal that crosses a line break
 /// (triple-quoted strings, f-strings, a backslash-continued string), taken from
 /// a lex of the whole `source`. A line inside one is string content, so a
@@ -637,9 +644,12 @@ pub(super) fn multi_line_string_line_ranges(
     source: &str,
 ) -> Option<Vec<std::ops::RangeInclusive<usize>>> {
     use rustpython_parser::{Mode, Tok, lexer::lex};
+    #[cfg(test)]
+    STRING_LINE_SCANS.set(STRING_LINE_SCANS.get() + 1);
     // One running count of line breaks, so a file with many strings is read
     // once.
     let (mut line, mut scanned) = (1usize, 0usize);
+    crate::analysis::work_counts::record_python_text_read(source.len());
     let mut line_at = |offset: usize| {
         line += source
             .get(scanned..offset)

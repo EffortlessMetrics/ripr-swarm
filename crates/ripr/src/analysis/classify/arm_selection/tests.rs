@@ -1768,6 +1768,37 @@ fn an_earlier_arm_that_may_match_blocks_selection() -> Result<(), String> {
     Ok(())
 }
 
+/// #22773: a guard runs only for an input its pattern matches, and an unbraced
+/// `if` body needs no comma.
+#[test]
+fn an_earlier_guarded_arm_that_misses_does_not_block_selection() -> Result<(), String> {
+    let selects = |arms: &str, input: &str| -> Result<bool, String> {
+        let body =
+            format!("fn width(n: u8, on: bool) -> u8 {{\n    match n {{\n{arms}    }}\n}}\n");
+        let line = body
+            .lines()
+            .position(|line| line.contains("=> 20,"))
+            .ok_or("premise: no changed arm")?;
+        let changed = body.lines().nth(line).ok_or("premise: no line")?.trim();
+        let selector =
+            ArmSelector::establish(&arm_probe(changed, line + 1), &owner(&body, "width"))
+                .ok_or_else(|| format!("premise: unread arm in {arms}"))?;
+        Ok(selector.assertion_selects(&format!("assert_eq!(width({input}, true), 20);")))
+    };
+    let guarded = "        1 if on => 10,\n        _ => 20,\n";
+    assert!(selects(guarded, "2")?);
+    assert!(!selects(guarded, "1")?);
+    let bound = "        v if on => v,\n        _ => 20,\n";
+    assert!(!selects(bound, "2")?);
+    let constant = "        LIMIT if on => 10,\n        _ => 20,\n";
+    assert!(!selects(constant, "2")?);
+    let unbraced = "        1 => if on { 10 } else { 11 }\n        3 => 12,\n        _ => 20,\n";
+    assert!(selects(unbraced, "2")?);
+    assert!(!selects(unbraced, "1")?);
+    assert!(!selects(unbraced, "3")?);
+    Ok(())
+}
+
 #[test]
 fn non_ascii_receivers_and_mut_self_methods_are_read_safely() -> Result<(), String> {
     let body = "pub fn flip(&mut self, mode: Mode) -> u8 {\n    match mode {\n        Mode::Cold => 0,\n        Mode::Hot => 1,\n    }\n}\n";

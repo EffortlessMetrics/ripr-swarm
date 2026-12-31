@@ -372,17 +372,21 @@ fn a_moved_threshold_is_not_credited_from_the_new_boundary_row() -> Result<(), S
 
 #[test]
 fn operators_that_agree_at_the_boundary_are_not_credited() -> Result<(), String> {
-    // `<=` to `>=` both hold at 5000.
+    // `<=` to `>=` both hold at 5000. They differ at 4999, which only the
+    // second test passes.
     let patch = PATCH.replace(
         "-    if order_cents > FREE_OVER_CENTS && !express {",
         "-    if order_cents <= FREE_OVER_CENTS && !express {",
     );
-    let tests = test_fn(
-        "pins",
-        "assert_eq!(shipping_cost(100, 5000, false), 0);\n        assert_eq!(shipping_cost(100, 4999, false), 100);",
-    );
+    let on_boundary = "assert_eq!(shipping_cost(100, 5000, false), 0);";
+    let tests = test_fn("pins", on_boundary);
     let finding = TempRepo::create_with(AFTER, &patch, &tests)?.guarded_finding()?;
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+
+    let below = "assert_eq!(shipping_cost(100, 4999, false), 100);";
+    let tests = test_fn("pins", &format!("{on_boundary}\n        {below}"));
+    let finding = TempRepo::create_with(AFTER, &patch, &tests)?.guarded_finding()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
 
@@ -425,12 +429,6 @@ fn a_declined_guarded_shape_is_unknown_with_the_guards_named() -> Result<(), Str
         "pins",
         "assert_eq!(shipping_cost(100, 5000, false), 0);\n        assert_eq!(shipping_cost(100, 4999, false), 100);",
     );
-    // Operators that agree at the boundary.
-    let agree = PATCH.replace(
-        "-    if order_cents > FREE_OVER_CENTS && !express {",
-        "-    if order_cents <= FREE_OVER_CENTS && !express {",
-    );
-    assert_declined_and_named(&TempRepo::create_with(AFTER, &agree, &tests)?.guarded_finding()?);
     // A guard that is not the caller's argument by the changed line.
     let rebound = AFTER.replace("express: bool", "mut express: bool");
     let rebound_patch = PATCH.replace("express: bool", "mut express: bool");

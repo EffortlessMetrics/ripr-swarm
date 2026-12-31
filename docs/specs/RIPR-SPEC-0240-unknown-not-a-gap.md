@@ -146,6 +146,12 @@ read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
+Under the same condition an outer `#[cfg_attr(P, ..)]` on a test, with `P`
+false on every native host, is dropped by the host build, so it is no refusal
+either (#20686): `#[test] #[cfg_attr(target_family = "wasm",
+wasm_bindgen_test)]` is read as a plain `#[test]`. It stays a refusal when it
+would apply `test` or a path ending in `::test`, since that function is no test
+on the host.
 Under the same native-host condition the positive form is read too
 (#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
 native host as above, is not compiled, so it is treated as absent in two
@@ -766,6 +772,17 @@ test that may notice the change (#9440):
   `else` block of a `let ... else` (not its initializer), in an owner whose
   every other `return`, `?`, `break` or `continue` outside closures is inside
   an `else` block too.
+- **propagated error** (#20932): an `error_path` or `return_value` probe whose
+  changed line is in the arguments of `callee(..)?`, where `callee` is a free
+  function and that `?` is the only one in the owner. The pin is an exact
+  `assert_eq!` of the owner's whole call with an `Err(..)` whose variant the
+  one indexed `callee` names and the owner does not. No other call in the owner
+  may produce the error: not a second call of `callee` (`parse(a)?` before the
+  changed `parse(b)?` can return first), not a workspace function that names
+  the variant or returns a `Result`, and not a macro ripr does not know. ripr
+  does not follow the changed arguments into that error. An edit beside the call
+  (`Ok(check(x)? / 2)` to `Ok(check(x)? >> 1)`) runs only after a success, so
+  the gap stays. An `Ok(..)` pin, an error the owner builds itself, and an empty or zero input keep the gap.
 
 `pinned_shape::withhold_pinned_shape_gap` withholds a `weakly_exposed` finding
 with no `static_limit_kind` under `rust_pinned_shape_unresolved` when the
@@ -1691,6 +1708,48 @@ function body, and a line that begins or ends inside a
 multi-line string keep today's reading. Nothing is credited: the golden-file
 test is not read as an oracle.
 
+### An exact check of the object a method changes (#22603)
+
+`headers.retain(keep); assert_eq!(headers["te"], "trailers");` calls a method
+that takes `&mut self` and returns nothing, so its result can show only in the
+object, and the test compares the object. No assertion text names the changed
+call inside the method, so the finding read `weakly_exposed`, while its own
+next step said that the assertion may already notice the change.
+
+`receiver_state::withhold_receiver_state_gap` withholds a `weakly_exposed`
+finding of the family `call_deletion`, `side_effect` or `field_construction`
+as `static_unknown` under `rust_receiver_state_unresolved` when every link
+holds:
+
+- the discriminator is unconfirmed only because no assertion names the changed
+  expression, and no missing discriminator is named. A finding that names an
+  input the tests do not use keeps its gap;
+- the owner takes `&mut self` and its signature has no return type;
+- a test related by `direct_owner_call`, not `#[ignore]`, calls the owner as a
+  statement of its own block on a plain local that the test built as a value of
+  the owner's type. A method of the same name on another type, such as `insert`
+  of a standard map in the same test, is no call of the owner;
+- a later strong assertion of that block reads the local, and every statement
+  between the two that names the local is an assertion;
+- the assertion compares content: no count or status projection
+  (`map.len()`, `map.is_empty()`), no field the owner does not name, and no
+  getter of the same type whose body reads only fields the owner does not name.
+
+Two shapes keep the gap because ripr follows them already:
+
+- the changed line only appends to a field (`self.log.push(x);`, `insert`,
+  `extend` and the like) or assigns one (`self.balance += amount;`). The field
+  readings decide those, and a pre-seeded or restated field is a real gap;
+- the changed line is the last statement of the owner and a call whose reach
+  into the object is known: `&mut self.low` arguments, or a callee whose body
+  reads and writes fields only. The test must then read one of those fields.
+  Code after the changed line can carry the change to another field, so the
+  bound holds for the last statement only.
+
+The next step names the test and the assertion and asks the reader to undo the
+line and run it. A changed match arm keeps its gap: a test of a sibling arm
+does not run it (#5432). Nothing is credited.
+
 ## Scope boundary
 
 - Rust check findings, the TypeScript truncated-discovery and byte-read-limit
@@ -2049,6 +2108,10 @@ The never-polled future rule (#13702) is exercised by
 `rust_async_future_unpolled`, `rust_async_future_awaited_control` and
 `rust_async_future_block_on_control`.
 
+The changed-object rule (#22603) is pinned by
+`crates/ripr/tests/receiver_state_check.rs`: the forms that lose the gap, and
+the forms that keep it.
+
 Wire strings are pinned by
 `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
 and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_clean_prose`.
@@ -2084,6 +2147,8 @@ and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_cle
   never-polled future decision (#13702).
 - `crates/ripr/src/analysis/classify/unowned_literal.rs` owns the
   string-literal-outside-every-function decision (#13843).
+- `crates/ripr/src/analysis/classify/receiver_state.rs` owns the changed-object
+  decision (#22603).
 - `crates/ripr/src/analysis/language/rust/mod.rs` calls it last in
   `apply_probe_and_oracle_limits`.
 - `crates/ripr/src/analysis/language/typescript/mod.rs` applies byte-read

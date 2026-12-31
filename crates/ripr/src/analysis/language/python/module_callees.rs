@@ -348,8 +348,22 @@ pub(super) fn own_scope_callees(
 /// name the scope binds is not a module name. The parse reads a comment, a
 /// string and an attribute (`obj.name`) as no reference. Facts are advisory:
 /// they name an untraced reach path, never grant credit.
-pub(super) fn own_scope_value_refs(body: &[Stmt], args: &Arguments) -> Vec<String> {
-    let mut state = ValueRefs::default();
+///
+/// In a method, `receiver.name` in the same positions is kept as `self.name`,
+/// whatever the receiver is called (#21718): `loads(text, hook=self._revive)`
+/// hands the bound method on. A receiver the method binds again, or that a
+/// `lambda` or comprehension binds, is not read.
+pub(super) fn own_scope_value_refs(
+    body: &[Stmt],
+    args: &Arguments,
+    receiver: Option<&str>,
+) -> Vec<String> {
+    let mut state = ValueRefs {
+        receiver: receiver
+            .filter(|receiver| !own_scope_binds(body, receiver))
+            .map(str::to_string),
+        ..ValueRefs::default()
+    };
     own_scope_statements(body, &mut |stmt| match stmt {
         Stmt::Return(stmt) => {
             if let Some(value) = &stmt.value {
@@ -373,7 +387,10 @@ pub(super) fn own_scope_value_refs(body: &[Stmt], args: &Arguments) -> Vec<Strin
         _ => {}
     });
     own_scope_expressions(body, &mut |expr| state.visit(expr));
-    let mut refs = state.finish();
+    let (mut methods, mut refs): (Vec<String>, Vec<String>) = state
+        .finish()
+        .into_iter()
+        .partition(|name| name.starts_with(RECEIVER_VALUE_PREFIX));
     if !refs.is_empty() {
         let mut bound: BTreeSet<String> = argument_names(args).collect();
         own_scope_bindings(body, &mut |name| {
@@ -389,8 +406,16 @@ pub(super) fn own_scope_value_refs(body: &[Stmt], args: &Arguments) -> Vec<Strin
     refs.sort();
     refs.dedup();
     refs.truncate(MAX_CALLEES);
+    methods.sort();
+    methods.dedup();
+    methods.truncate(MAX_CALLEES);
+    refs.extend(methods);
     refs
 }
+
+/// How [`own_scope_value_refs`] spells a method of the receiver. No module
+/// name holds a dot, so the two kinds cannot be mixed up.
+pub(super) const RECEIVER_VALUE_PREFIX: &str = "self.";
 
 fn argument_names(args: &Arguments) -> impl Iterator<Item = String> {
     args.posonlyargs
@@ -716,9 +741,28 @@ struct ValueRefs {
     /// Module-scope literal tables only: lambdas whose body may call a helper
     /// when a reader invokes the stored callable (#19922).
     lambda_ranges: Vec<TextRange>,
+    /// A method scope only: the name of its `self` or `cls`.
+    receiver: Option<String>,
 }
 
 impl ValueRefs {
+    /// `receiver.name`, spelled `self.name`.
+    fn receiver_method(&self, expr: &Expr) -> Option<(String, TextRange)> {
+        let Expr::Attribute(attribute) = expr else {
+            return None;
+        };
+        let Expr::Name(base) = &*attribute.value else {
+            return None;
+        };
+        (attribute.ctx == ExprContext::Load && self.receiver.as_deref() == Some(base.id.as_str()))
+            .then(|| {
+                (
+                    format!("{RECEIVER_VALUE_PREFIX}{}", attribute.attr),
+                    attribute.range(),
+                )
+            })
+    }
+
     /// Visits one expression of the scope, in pre-order, so a `lambda` or
     /// comprehension registers its shadow before the names inside it.
     fn visit(&mut self, expr: &Expr) {
@@ -726,7 +770,7 @@ impl ValueRefs {
             Expr::Call(call) => {
                 if let Expr::Name(name) = &*call.func {
                     self.called.push((name.id.to_string(), name.range()));
-                } else {
+                } else if self.receiver_method(&call.func).is_none() {
                     // The selected arm of a conditional or walrus can be
                     // the callable. Direct calls keep their own relation.
                     self.escape(&call.func);
@@ -823,7 +867,7 @@ impl ValueRefs {
             }
             Expr::BoolOp(bool_op) => bool_op.values.iter().for_each(|value| self.escape(value)),
             Expr::NamedExpr(named) => self.escape(&named.value),
-            _ => {}
+            _ => self.escaped.extend(self.receiver_method(expr)),
         }
     }
 
@@ -835,13 +879,28 @@ impl ValueRefs {
                 .or_default()
                 .push((name.id.to_string(), name.range())),
             (Expr::Subscript(_) | Expr::Attribute(_), _) => self.escape(value),
+            (Expr::Name(alias), _) => {
+                if let Some(method) = self.receiver_method(value) {
+                    self.aliases
+                        .entry(alias.id.to_string())
+                        .or_default()
+                        .push(method);
+                }
+            }
             _ => {}
         }
     }
 
     fn finish(mut self) -> Vec<String> {
         let shadows = std::mem::take(&mut self.shadows);
-        let visible = |(name, range): &(String, TextRange)| !shadowed(&shadows, name, *range);
+        let receiver = self.receiver.take();
+        let visible = |(name, range): &(String, TextRange)| {
+            let name = match &receiver {
+                Some(receiver) if name.starts_with(RECEIVER_VALUE_PREFIX) => receiver,
+                _ => name,
+            };
+            !shadowed(&shadows, name, *range)
+        };
         // Follow each name's assignments at most once, including cycles.
         // A shadowed call cannot activate an outer alias. A direct call
         // can activate an alias but is never itself a value reference.

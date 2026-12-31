@@ -80,6 +80,23 @@ fn verbose_env_value_enables_on_any_value_but_the_off_spellings() {
     assert_eq!(VERBOSE_ENV, "RIPR_VERBOSE");
 }
 
+/// #21570: piped git-base machine check must not bypass `RIPR_QUIET`.
+#[test]
+fn piped_git_base_progress_respects_ripr_quiet() {
+    assert!(
+        !check_enables_piped_git_base_progress_with(
+            quiet_env_value(Some("1")),
+            true,
+            true,
+            false,
+            false,
+            false,
+            None,
+        ),
+        "RIPR_QUIET must block the piped git-base exception"
+    );
+}
+
 /// #11598: the full decision table. Machine format plus a non-terminal
 /// stderr is silent by default; a terminal, a human format, or
 /// `RIPR_PROGRESS` keeps progress; `--quiet` / `RIPR_QUIET` always win.
@@ -1145,6 +1162,10 @@ fn projection_tokens_cover_the_closed_producer_vocabulary() {
     assert_eq!(
         stage_token(AnalysisProgressStage::LoadingInput),
         "loading_input"
+    );
+    assert_eq!(
+        stage_token(AnalysisProgressStage::PreparingWorkspace),
+        "preparing_workspace"
     );
     assert_eq!(stage_token(AnalysisProgressStage::Analyzing), "analyzing");
     assert_eq!(

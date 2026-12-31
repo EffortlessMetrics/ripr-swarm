@@ -381,7 +381,7 @@ has several inline test modules enabled under plain `cfg(test)`, the stub goes
 into the one that already names the owner, else the nearest one after it, else
 the nearest one before it; feature- or target-gated modules are never chosen.
 An owner behind a cfg in its own file that a plain `cargo test` build may not
-enable (a gate on the parent's `mod` declaration is refused via the declaring-module chain, #5616), or in an impl
+enable (a gate on the parent's `mod` declaration is refused via the declaring-module chain, #5616, unless a default feature switches it on, #22726), or in an impl
 local to a function body or `const` block, is refused as `owner_unsupported`.
 The expected value is a labelled `todo!()`, so the test fails until it is
 written. `--write` applies it; `--json` emits the `rust_test_stub` document.
@@ -398,7 +398,9 @@ admitted `allowed_edit_surface`, and — when the stub's placement differs from
 that surface — a `placement_divergence` naming both files. The `next_repair`
 block was introduced in schema `0.3` (#8727) and is retained in schema `0.4`.
 It is absent once the stub is in its file, because the repair starts from the
-committed test file (#20912): start the repair before `--write`, or finish the
+committed test file (#20912). Changes made before the stub are named in
+`uncommitted_files`; commit them first. Start the repair before `--write`, or
+finish the
 stub by hand.
 `--at --kind` retains shape selection and ambiguity checks, then reuses the
 exact classified gap entry when available for placement and the divergence
