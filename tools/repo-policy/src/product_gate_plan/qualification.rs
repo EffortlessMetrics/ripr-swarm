@@ -304,8 +304,8 @@ impl ProductGateId {
             BaseFormatRecovery => (GATES, "git.base", &[BaseCompilerRecovery]),
             BaseUserText => (GATES, "base.user-text", &[BaseFormatRecovery]),
             BaseMerge => (GATES, "git.merge-preview", &[Precommit]),
-            WorkspaceDocTests => (GATES, "workspace.rustdoc.default", &[Precommit]),
             WorkspacePreparation => (TESTS, WORKSPACE_TESTS, &[]),
+            WorkspaceDocTests => (TESTS, "workspace.rustdoc.default", &[WorkspacePreparation]),
             CoveredBy | PartitionOne | PartitionTwo => {
                 (TESTS, WORKSPACE_TESTS, &[WorkspacePreparation])
             }
