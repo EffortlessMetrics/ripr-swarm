@@ -245,9 +245,9 @@ when the repository has Rust, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source
-directly inside a child directory such as `web/`, and Python packages beside
-nested Rust crates when the root itself is neither (for example
-`packages/billing/pyproject.toml` with `crates/core/Cargo.toml`). In a repository with no Rust,
+directly inside a child directory such as `web/`, and Python packages below the
+root (for example `packages/billing/pyproject.toml` with `Cargo.toml` or
+`crates/core/Cargo.toml`), the same ones a check with no config file reads. In a repository with no Rust,
 `init` also lists the preview languages whose source files are present in layouts
 the project markers miss (for example `mypkg/price.py` with no
 `pyproject.toml`); a root with Python project markers gains nothing this way.
@@ -1180,7 +1180,8 @@ pass it the `ripr check --format json` output produced with the same policy as
 Finding ids hash the parsed expression, so editing a suppressed function
 changes its id and silently drops an id-keyed entry. To keep suppressing a
 function across edits, select it by owner with an exact `path` plus `function`
-(a Rust owner name such as `retry_allowed` or `impl Retry::allowed`):
+(the owner ripr prints: `retry_allowed` or `impl Retry::allowed` in Rust,
+`shipping` or `Cart.total` in Python and TypeScript):
 
 ```toml
 [[suppressions]]
@@ -1202,7 +1203,7 @@ When `ripr check --suppression-policy` finds an id-keyed entry that matches
 no current finding and is not a known ripr 0.10 id (those get the id that now
 selects the same finding instead), its warning names this `path` + `function`
 form as the selector that survives edits. Run `ripr check --format json` on
-the same diff. In `findings[]`, locate the current Rust finding for the
+the same diff. In `findings[]`, locate the current finding for the
 intended function. When it has a canonical gap and an unambiguous owner,
 copy `canonical_gap.file` into `path` and `canonical_gap.owner` into
 `function`. Use the literal repository-relative filename if the report
@@ -1625,10 +1626,13 @@ layout of a Laravel app, selects `typescript` in the same way as one beside
 | --- | --- | --- | --- |
 | `enabled` | array of strings | `["rust"]`, plus detected preview languages whenever no `enabled` list is set: with no `ripr.toml` (at the root or any ancestor up to the repository boundary), or a `ripr.toml` that does not set `enabled` (for example one that only tunes severities), `["rust", "python"]` when Python project markers (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `noxfile.py`) or detectable non-generated `.py` files under root `src/`, `tests/` or `test/` are found, plus `typescript` when a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (a Deno project, with or without a `package.json`), or detectable non-generated, non-declaration `.ts`, `.tsx`, `.mts` or `.cts` files under `src/` or `tests/`, are found at the root, in a directory one level below it, or in a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package (vendored and excluded directories never count; below the root, hidden directories do not count either; `package.json` alone, or tooling config files such as `eslint.config.js`, does not select it; a root with a `package.json` and JavaScript or TypeScript source at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/` does, including beside a Python project, and so does a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package shaped that way, which is how a JavaScript-only workspace is selected; beside a `Cargo.toml`, only the root and `src/` count, because Rust `tests/` hold integration tests and fixtures). Set `enabled = ["rust"]` in `ripr.toml` to keep Python preview off, and TypeScript preview off too; an explicit `enabled` list replaces detection. | Language adapters the analysis pipeline will dispatch to. Valid values: `rust`, `typescript`, `javascript` (alias for `typescript`; listing both is a duplicate), `python`, `perl`. Unknown values and duplicate entries are rejected. An empty list is accepted and turns every adapter off: `ripr doctor` reports each language as not enabled and `ripr check` lists each changed source file as not analyzed; `ripr config validate` and `ripr doctor` warn about it and name the fix. TypeScript covers `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`; Python covers `.py`. Perl consumes externally-produced `ripr-perl-facts-v1` packets and does not parse Perl source directly. Supply one with `--perl-facts <path>`, or configure a managed exporter under `[perl]`; without a packet or available exporter, Perl analysis is unavailable. `perl` is accepted only by a ripr built with Cargo feature `lang-perl`; default builds reject it at config load. Rust remains the reference adapter and the only adapter that may be `stable` per [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md); TypeScript, Python, and Perl remain preview adapters. See [Support Tiers](status/SUPPORT_TIERS.md) and Campaign 31, #1379. |
 
-Detection also turns Python on at a root that no Rust, TypeScript or JavaScript
-project claims when Python packages (`pyproject.toml`, `setup.py`, `setup.cfg`
-or `pytest.ini`) sit up to three directories below it, as in
-`libs/core/pyproject.toml`.
+Detection also turns Python on when Python packages (`pyproject.toml`,
+`setup.py`, `setup.cfg` or `pytest.ini`) sit up to three directories below the
+root, as in `libs/core/pyproject.toml`. Below a Rust, TypeScript or JavaScript
+root, such as `Cargo.toml` with `python/pyproject.toml`, a package inside a
+test, fixture, example, benchmark, template, documentation or `third_party`
+directory does not count. A change that touches no Python file does not run the
+Python analysis.
 
 `[languages.rust]` configures the stable Rust adapter:
 

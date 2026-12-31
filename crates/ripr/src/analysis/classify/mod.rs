@@ -208,8 +208,9 @@ pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
     WRAPPER_ERROR_BINDING_NEXT_STEP, asserted_error_next_step, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,
-    exact_oracle_gap_next_step, is_unsafe_obligation, missing_evidence, recommended_next_step,
-    recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
+    error_path_step_for_listed_tests, exact_oracle_gap_next_step, is_unsafe_obligation,
+    missing_evidence, recommended_next_step, recommended_next_step_with_boundary,
+    self_comparison_next_step, stop_reasons,
 };
 pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
 pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
@@ -294,6 +295,9 @@ pub(in crate::analysis) use owner_baseline::{
 pub(in crate::analysis) use owner_pin::OldOwner;
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
+pub(in crate::analysis) use owner_pin::constant_body::{
+    changes_whole_boolean_body, returned_call_became_a_constant,
+};
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{

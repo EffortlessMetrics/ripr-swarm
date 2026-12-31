@@ -116,6 +116,9 @@ struct ClearPlan {
     layers: Vec<CacheLayerPlan>,
     total_size_bytes: u64,
     entry_count: usize,
+    /// Set when planning observed a recognized layer and then `NotFound`, for
+    /// example because a concurrent clear removed it mid-plan (#20771).
+    saw_vanished_layer: bool,
 }
 
 /// Parse the shared `--root PATH` flag for `cache status` and `cache clear`
@@ -503,6 +506,7 @@ fn layer_from_status(
 
 fn build_clear_plan(cache_dir: &Path) -> Result<ClearPlan, String> {
     let mut plan = ClearPlan::default();
+    let mut saw_present_layer = false;
     for &marker in cache_layer_names() {
         let layer_path = cache_dir.join(marker);
         match std::fs::symlink_metadata(&layer_path) {
@@ -519,15 +523,24 @@ fn build_clear_plan(cache_dir: &Path) -> Result<ClearPlan, String> {
                 ));
             }
             Ok(_) => {
+                saw_present_layer = true;
                 reject_symlinked_ancestor(&layer_path)?;
                 let status = inspect_cache_dir(&layer_path);
+                if status.state == "not_found" {
+                    plan.saw_vanished_layer = true;
+                    continue;
+                }
                 let layer = layer_from_status(cache_dir, marker, layer_path, status)?;
                 plan.total_size_bytes =
                     plan.total_size_bytes.saturating_add(layer.total_size_bytes);
                 plan.entry_count = plan.entry_count.saturating_add(layer.entry_count);
                 plan.layers.push(layer);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if saw_present_layer {
+                    plan.saw_vanished_layer = true;
+                }
+            }
             Err(error) => {
                 return Err(format!(
                     "failed to inspect cache layer {}: {error}; no files were removed; check permissions on that path, then rerun",
@@ -595,6 +608,7 @@ fn verify_layer_before_delete(cache_dir: &Path, layer: &CacheLayerPlan) -> Resul
             cache_dir.display(),
             layer.name
         )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
             "refusing to clear {}: cache layer `{}` changed after inspection ({error}); no further files were removed; rerun once nothing else is writing the cache",
             cache_dir.display(),
@@ -633,8 +647,13 @@ fn remove_owned_layers_for_host(
         verify_layer_before_delete(cache_dir, layer)?;
     }
     for layer in &plan.layers {
-        std::fs::remove_dir_all(&layer.path)
-            .map_err(|error| layer_removal_failure_message(&layer.path, &error, windows))?;
+        match std::fs::remove_dir_all(&layer.path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(layer_removal_failure_message(&layer.path, &error, windows));
+            }
+        }
     }
     Ok(())
 }
@@ -651,6 +670,14 @@ fn clear_cache_dir(cache_dir: &Path, options: ClearOptions) -> Result<String, St
     let plan = build_clear_plan(cache_dir)?;
     if plan.layers.is_empty() {
         if root_has_entries(cache_dir)? {
+            // #20771: only treat an empty plan as success when this pass
+            // observed a recognized layer vanish mid-plan; unknown-only roots
+            // never set `saw_vanished_layer` and stay fail-closed under `--force`.
+            if options.force && !options.dry_run && plan.saw_vanished_layer {
+                return Ok(format!(
+                    "Recognized cache layers at {display} hold no entries; removed nothing."
+                ));
+            }
             return Err(format!(
                 "refusing to clear {display}: it contains no independently recognized ripr cache layers; \
                  the cache root and all files were preserved. Check {CACHE_DIR_ENV}."

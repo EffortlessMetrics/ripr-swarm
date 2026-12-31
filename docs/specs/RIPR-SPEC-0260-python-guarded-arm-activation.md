@@ -208,9 +208,10 @@ bind:
   `import` statement that binds the name. Before, the guard was evaluated
   against the call-time argument although the statement had replaced it, and
   a test that enters the branch read as excluded. `owner_binding_lines`,
-  which the gap-reporting readers use, is unchanged. Still missed: a capture
-  or `for` target on a continuation line of a multi-line header
-  (`case (` / `    name,` / `):`), and an import line with a trailing
+  which the gap-reporting readers use, is unchanged. Multi-line `for` and
+  `case` headers read their full joined target list, including a target split
+  across lines (`for (` / `    num,` / `) in`) and bare continuation target
+  lines ending in a comma. Still missed: an import line with a trailing
   comment (`from m import name  # note`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is

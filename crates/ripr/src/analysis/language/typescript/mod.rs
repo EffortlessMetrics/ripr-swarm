@@ -166,12 +166,14 @@ mod passed_closure_guard;
 mod pending_promise_guard;
 mod push_argument_guard;
 mod react_hook_edit;
+mod returned_array_effect;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod skipped_calls;
 mod spy_test_file_names;
 mod strictness_edit;
+mod strictness_pair;
 mod tap;
 mod then_handler_rejected;
 mod unseen_write;
@@ -315,6 +317,7 @@ mod loop_scale_guard;
 mod module_siblings;
 mod parse;
 mod paths;
+mod plain_blanks;
 mod probe_shape;
 mod pure_reads;
 mod rebound_export_names;
@@ -323,6 +326,7 @@ mod reindented_lines;
 mod rejection_equality_tests;
 mod related_tests;
 mod relation_index;
+mod render_hook_result;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
@@ -333,6 +337,7 @@ mod response_body_guard;
 mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
+mod returned_method_guard;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rewritten_owner;
@@ -377,6 +382,7 @@ mod typeof_kind_tests;
 mod unread_components;
 mod unused_default_guard;
 mod version_run;
+mod wait_for;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -1085,6 +1091,10 @@ impl TypeScriptAdapter {
         let source_cache = workspace_read.sources;
         let workspace_test_loads = workspace_test_loads::WorkspaceTestLoads::build(&source_cache);
         let consumed_sources = workspace_read.consumed;
+        // The diff spells a line as its file does (#22792).
+        let plain_changes =
+            plain_blanks::changed_files_with_plain_blanks(changed_files, &source_cache);
+        let changed_files = plain_changes.as_deref().unwrap_or(changed_files);
         // #17556: a file named like a test (`src/scripts/test.js`) that a
         // readable Jest config excludes is production code, so its edits are
         // probed.
@@ -1593,7 +1603,11 @@ impl TypeScriptAdapter {
                         vitest_lines.insert(relative.clone(), lines);
                     }
                 }
-                all_tests.extend(tests);
+                // #21818: `tsd` and Vitest type tests are compiled, never run,
+                // so no change to what the code does can fail one.
+                if !runner_test_exclude::is_type_test_file(relative) {
+                    all_tests.extend(tests);
+                }
             } else {
                 // #10071/#10044: owners came out of the same single parse as
                 // the parse check; the process-lifetime cache lets an LSP
@@ -1721,6 +1735,10 @@ impl TypeScriptAdapter {
             alias_map_ref,
             Some(&options.root),
         );
+
+        // An asserted `result.current` of a Testing Library `renderHook` reads
+        // as the hook call it holds (RIPR-SPEC-0243 rule 30, #21694).
+        render_hook_result::apply(&options.root, &source_cache, &mut all_tests);
 
         // #18359: a test that loads modules by a computed path may reach any
         // module under its directory, so an owner one of them imports reads
@@ -2628,6 +2646,7 @@ impl TypeScriptAdapter {
                                 .iter()
                                 .map(|changed| changed.path.clone())
                                 .collect();
+                            context.handwritten_files.clone_from(handwritten);
                             context
                         });
                         // #22501: only the verified split/join may retain this

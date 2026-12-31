@@ -27,7 +27,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,10 @@ pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate block
 /// The warning that marks a calibrated-gate block caused by a changed file
 /// missing from the working tree the analysis read (#17231).
 pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
+
+/// The warning that marks a calibrated-gate block caused by guidance that was
+/// read from files other than the head commit's (#21184).
+pub(crate) const HEAD_UNBOUND_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the PR guidance was not shown to be read from the head commit: a gap in that commit can be missing from it, so the listed decisions are not evidence that the change is tested; check out the head commit with no uncommitted changes to tracked files and rerun, or run in a mode that does not block on unjudged changes";
 
 /// The warning that marks a calibrated-gate block caused by the review cap
 /// dropping seams that a card would place on a changed line (#21204).
@@ -226,9 +230,16 @@ pub(crate) fn build_gate_decision_report_for(
     // #19107: a receipt that is not bound to its head commit is disclosed
     // here, which also keeps the status off `pass`: a clean result read from
     // other files is not a clean result for that commit.
+    // #21184: in calibrated-gate it also blocks, by the rule for a changed file
+    // nobody judged. The other modes keep the warning.
+    let mut head_unbound_blocking = 0usize;
     if let Some(producer) = producer_subject_from_pr_guidance(&pr_guidance)
         && let Some(limitation) = producer.worktree_limitation
     {
+        if input.mode == GateMode::CalibratedGate {
+            head_unbound_blocking = 1;
+            warnings.push(HEAD_UNBOUND_BLOCK_WARNING.to_string());
+        }
         warnings.push(limitation.warning(&producer.head_sha));
     }
     let causal_subject = causal_delta_subject(&input.root, &pr_guidance);
@@ -553,6 +564,13 @@ pub(crate) fn build_gate_decision_report_for(
             ));
         }
     }
+    warnings.extend(policy_entry_warnings(
+        &decisions,
+        structured_acknowledgements.as_ref(),
+        &pr_guidance,
+        &gate_root,
+        &today,
+    ));
     let summary = summarize_decisions(&decisions);
     let new_unsuppressed = compute_new_unsuppressed(
         &decisions,
@@ -577,7 +595,7 @@ pub(crate) fn build_gate_decision_report_for(
         &warnings,
         &config_errors,
         input.mode,
-        exception_blocking + unjudged_blocking,
+        exception_blocking + unjudged_blocking + head_unbound_blocking,
     )
     .to_string();
     Ok(GateDecisionReport {
@@ -1080,6 +1098,58 @@ fn unrecorded_guidance_warning(outside: &GuidanceOutsideLedger) -> Option<String
     ))
 }
 
+/// What the policy files say about the decisions beyond the decisions
+/// themselves (#21201): an acknowledgement past its `review_after` date, a
+/// ledger row that names a blocking gap but was not applied to it, and an
+/// expired suppression when something blocks. None changes a decision.
+fn policy_entry_warnings(
+    decisions: &[GateDecision],
+    ledger: Option<&structured_acknowledgements::StructuredAcknowledgementLedger>,
+    pr_guidance: &Value,
+    gate_root: &str,
+    today: &str,
+) -> Vec<String> {
+    let mut warnings = BTreeSet::new();
+    for decision in decisions {
+        if let (Some(id), Some(date)) = (
+            decision.policy.acknowledgement_id.as_deref(),
+            decision.policy.acknowledgement_review_after.as_deref(),
+        ) && date <= today
+        {
+            warnings.insert(format!(
+                "acknowledgement `{id}` was due for review on {date} and still applies; review it, then move `review_after` or remove the row"
+            ));
+        }
+        if decision.decision == "blocking"
+            && let Some(ledger) = ledger
+            && let Some(canonical) = decision.canonical_gap_id.as_deref()
+        {
+            warnings.extend(ledger.rows_not_applied(
+                canonical,
+                decision.seam_id.as_deref(),
+                decision.repair_route.changed_behavior.as_deref(),
+                gate_root,
+            ));
+        }
+    }
+    if decisions
+        .iter()
+        .any(|decision| decision.decision == "blocking")
+    {
+        warnings.extend(
+            pr_guidance
+                .get("warnings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|warning| warning.get("message").and_then(Value::as_str))
+                .filter(|message| message.starts_with("expired exposure_gap suppression "))
+                .map(str::to_string),
+        );
+    }
+    warnings.into_iter().collect()
+}
+
 fn candidates_from_gap_ledger(records: &[GapRecord]) -> Vec<GateCandidate> {
     records.iter().map(candidate_from_gap_record).collect()
 }
@@ -1143,6 +1213,13 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         .and_then(Value::as_str)
         .or_else(|| item.get("suppression_reason").and_then(Value::as_str))
         .map(ToOwned::to_owned);
+    // #21201: a policy-suppressed item names its policy file and entry, and
+    // keeps its class.
+    let policy_suppression = (suppressed
+        && suppression_reason.as_deref()
+            == Some(super::review_comments::SUPPRESSED_BY_POLICY_REASON))
+    .then_some(item);
+    let suppression_detail = policy_suppression.and_then(|item| string_field(item.get("message")));
     let summary_reason = string_field(item.get("summary_reason"));
     let why_not_actionable = (route_facts.gap_state.as_deref() == Some("static_limitation"))
         .then(|| string_field(item.get("why_not_actionable")))
@@ -1156,7 +1233,10 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         check_gap_id: check_gap_id_from_card(item),
         seam_id: route_facts.seam_id.clone(),
         gap_state: route_facts.gap_state.clone(),
-        static_class: route_facts.classification.clone(),
+        static_class: route_facts
+            .classification
+            .clone()
+            .or_else(|| policy_suppression.and_then(|item| string_field(item.get("class")))),
         severity: string_field(item.get("severity")),
         placement,
         missing_discriminator: route_facts.missing_discriminator.clone(),
@@ -1181,6 +1261,7 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         configured_off: suppression_reason.as_deref()
             == Some(crate::app::agent_brief::SEVERITY_OFF_CHANGED_GAP_REASON),
         suppression_reason,
+        suppression_detail,
         summary_reason,
         why_not_actionable,
         gap_ledger_gate_candidate: false,
@@ -1264,6 +1345,7 @@ fn candidate_from_gap_record(record: &GapRecord) -> GateCandidate {
         // records. The ledger has no explicit configured-off fact to carry.
         configured_off: false,
         suppression_reason: (record.policy_state == "suppressed").then(|| "suppressed".to_string()),
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: gate_candidate,
@@ -1333,6 +1415,7 @@ fn gate_decision(
             gate_root,
             candidate.canonical_gap_id.as_deref(),
             candidate.seam_id.as_deref(),
+            candidate.route_facts.changed_behavior.as_deref(),
             legacy_acknowledgement_label,
             structured_loaded,
         )
@@ -1699,6 +1782,9 @@ fn gate_reason(
     {
         return super::review_comments::PACKAGE_ROOT_RECOVERY.to_string();
     }
+    if let Some(detail) = candidate.suppression_detail.as_deref() {
+        return detail.to_string();
+    }
     if candidate.suppressed || candidate.configured_off {
         return format!(
             "configured-hidden or suppressed candidate preserved as `{}`",
@@ -1846,6 +1932,18 @@ fn gate_reason(
             && context.mutation_calibration.confidence_effect == "keeps_advisory" =>
         {
             "imported mutation calibration keeps this candidate advisory".to_string()
+        }
+        // #21194: this mode blocks a new gap only on supporting calibration, so
+        // say that none was found for it and which inputs carry it.
+        _ if context.mode == GateMode::CalibratedGate
+            && !context.recommendation_calibration.available
+            && !context.mutation_calibration.available =>
+        {
+            "new gap stays advisory: calibrated-gate blocks a gap only when calibration \
+             supports it, and no calibration result was supplied for this one; pass \
+             `--recommendation-calibration PATH` or `--mutation-calibration PATH`, or use \
+             `--mode baseline-check` to block every new gap"
+                .to_string()
         }
         _ => "candidate remains advisory under current policy inputs".to_string(),
     }
