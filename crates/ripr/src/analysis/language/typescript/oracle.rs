@@ -3468,6 +3468,18 @@ fn node_assert_error_payload(
     })
 }
 
+/// A `toThrow` pattern whose text ripr can compare with a message: one that
+/// is anchored, or one that only searches for plain text (#23515).
+fn message_regex_payload_text(arg: &Argument<'_>, source: &str) -> Option<String> {
+    anchored_regex_payload_text(arg, source).or_else(|| {
+        let Argument::RegExpLiteral(_) = arg else {
+            return None;
+        };
+        let text = source_text_for_argument(arg, source)?;
+        super::error_payload_guard::plain_unanchored_regex_text(&text).map(|_| text)
+    })
+}
+
 /// Source text of a regex literal argument whose pattern is anchored with
 /// `^` and an unescaped `$`, carries no unescaped `|` outside a character
 /// class, and has no flags other than `u` (RIPR-SPEC-0243 rule 10). A flag
@@ -4541,7 +4553,7 @@ pub(crate) fn error_payload_from_assertion(
             let arg = matcher_call.arguments.first()?;
             // Priority: string literal > object literal > class/constructor ref.
             // Fail-closed: any form we can't confirm is exact stays None (→ BroadError).
-            if let Some(expected) = anchored_regex_payload_text(arg, source) {
+            if let Some(expected) = message_regex_payload_text(arg, source) {
                 Some(TypeScriptErrorPayload {
                     expected,
                     kind: TypeScriptErrorPayloadKind::ThrowsRegex,
@@ -4565,7 +4577,7 @@ pub(crate) fn error_payload_from_assertion(
         }
         (Some("rejects"), "toThrow" | "toThrowError") if matcher_call.arguments.len() == 1 => {
             let arg = matcher_call.arguments.first()?;
-            if let Some(expected) = anchored_regex_payload_text(arg, source) {
+            if let Some(expected) = message_regex_payload_text(arg, source) {
                 Some(TypeScriptErrorPayload {
                     expected,
                     kind: TypeScriptErrorPayloadKind::RejectsThrowRegex,

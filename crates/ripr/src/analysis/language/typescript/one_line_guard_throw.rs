@@ -320,6 +320,9 @@ fn assertion_passes(
         }
         // Jest and Vitest test the regex against `error.message`.
         Kind::ThrowsRegex | Kind::RejectsThrowRegex => {
+            if let Some(part) = plain_unanchored_regex_text(expected) {
+                return Some(message.contains(&part));
+            }
             Some(message == plain_anchored_regex_text(expected)?)
         }
         Kind::AssertThrowsRegex | Kind::AssertRejectsRegex => {

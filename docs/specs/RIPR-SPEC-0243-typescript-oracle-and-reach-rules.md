@@ -3841,6 +3841,10 @@ plain form in seven places:
    by `^` and `$`, no top-level `|` and no flag but `u` pins the whole
    message, like rule 10's `node:assert` regex. Jest and Vitest test the
    regex against `error.message`, so `/^blank$/` matches `blank`.
+   A pattern with no anchor, no flag but `u` and no sign but escaped ones
+   (`/bad/`, `/v1\.2/`) searches the message for that text, so it separates
+   the versions as the string payload `toThrow('bad')` does (#23515). A
+   class such as `\d`, an alternative or the flag `i` stays broad.
 4. A moved threshold of an unchanged returned conditional
    (`weightKg > 5 ? 900 : 400` becoming `> 25`: same parameter, same
    comparison, one number differing, arms distinct constants) is a
