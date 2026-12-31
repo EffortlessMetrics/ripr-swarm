@@ -686,6 +686,7 @@ test = [
   { name = "typescript_effect_literal_pair", path = "tests/typescript_effect_literal_pair.rs", test = false },
   { name = "typescript_effect_owner_result_alias", path = "tests/typescript_effect_owner_result_alias.rs", test = false },
   { name = "typescript_effect_unrelated_state_assertion", path = "tests/typescript_effect_unrelated_state_assertion.rs", test = false },
+  { name = "typescript_entry_differential", path = "tests/typescript_entry_differential.rs", test = false },
   { name = "typescript_environment_conditional_assertion", path = "tests/typescript_environment_conditional_assertion.rs", test = false },
   { name = "typescript_equal_partial_expected", path = "tests/typescript_equal_partial_expected.rs", test = false },
   { name = "typescript_erased_signature", path = "tests/typescript_erased_signature.rs", test = false },

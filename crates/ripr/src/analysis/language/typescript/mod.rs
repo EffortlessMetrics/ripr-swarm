@@ -2371,6 +2371,15 @@ impl TypeScriptAdapter {
                     .iter()
                     .all(|(line, removed)| *line == removed.line);
             let mut old_file: Option<Option<old_owner::OldFile>> = None;
+            let changed_line_runs =
+                std::rc::Rc::new(classifier::entry_differential::ChangedLineRuns {
+                    added: changed.added_lines.iter().map(|added| added.line).collect(),
+                    removed: changed
+                        .removed_lines
+                        .iter()
+                        .map(|removed| (removed.new_side_line, removed.text.clone()))
+                        .collect(),
+                });
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             let mut type_lines: Option<Option<type_only_lines::TypeOnlyLines>> = None;
             // #11250: one facts lookup and one line-table build per
@@ -2657,6 +2666,8 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.changed_line_runs =
+                                Some(std::rc::Rc::clone(&changed_line_runs));
                             context.owner_brace_structure_changed = changed
                                 .added_lines
                                 .iter()
