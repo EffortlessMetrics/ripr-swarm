@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0117"
 tests = [
-  "crates/ripr/tests/attribute_path_argument.rs::a_path_argument_of_another_attribute_keeps_the_credit",
-  "crates/ripr/tests/attribute_path_argument.rs::a_path_attribute_still_takes_it",
+  "crates/ripr/tests/utoipa_route_path_argument.rs::a_path_argument_of_another_attribute_keeps_the_credit",
+  "crates/ripr/tests/utoipa_route_path_argument.rs::a_path_attribute_still_takes_it",
   "crates/ripr/src/analysis/classify/call_identity/tests.rs::only_the_path_attribute_moves_a_module",
 ]
