@@ -39,16 +39,17 @@ Static exposure
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
 
 Evidence
-  - reach yes: 1 related Python test(s) found for owner `check`
+  - reach yes: 2 related Python test(s) found for owner `check`
   - infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError("amount must not be negative")`
   - propagation yes: Changed Python error path propagates through the exception/control boundary
-  - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
-  - discriminator yes: Related Python test uses an `exact_error_variant` oracle; static evidence suggests the changed behavior is discriminated
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
   - local flow reaches error variant: raise ValueError("amount must not be negative") (line 3)
-  - related test tests/test_checks.py:6 test_negative_amount uses strong exact error variant oracle: pytest.raises(ValueError)
+  - related test tests/test_checks.py:6 test_negative_amount uses strong exact value oracle: assert message == "amount must not be negative"
+  - related test tests/test_checks.py:6 test_negative_amount uses weak broad error oracle: pytest.raises(ValueError)
 
 Weakness
-  - Related Python test reaches `check` with an `exact_error_variant` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
+  - Related Python test reaches `check` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
 
 Next step
   Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
@@ -57,4 +58,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_caught_message_local_control/input --diff <cwd>/fixtures/python_caught_message_local_control/diff.patch --mode fast probe:checks.py:python_preview:v1-6c659f1f
   ripr context --root <cwd>/fixtures/python_caught_message_local_control/input --diff <cwd>/fixtures/python_caught_message_local_control/diff.patch --mode fast --at probe:checks.py:python_preview:v1-6c659f1f
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
