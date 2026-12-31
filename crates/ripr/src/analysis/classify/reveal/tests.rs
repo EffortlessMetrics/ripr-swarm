@@ -3646,6 +3646,8 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             owner_recurses: false,
             call_head_tokens: &[],
             owner_result_locals: &[],
+            read_field_tokens: &[],
+            field_namesake_locals: &[],
             arm_selector: None,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,

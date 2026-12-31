@@ -1,0 +1,15 @@
+# Registers the refusal of a read field's name spelled for another reason (#23146) under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/rust_field_name_for_another_reason.rs::the_field_name_spelled_for_another_reason_reads_as_another_name_does",
+  "crates/ripr/tests/rust_field_name_for_another_reason.rs::an_assertion_that_sees_the_change_keeps_its_credit",
+  "crates/ripr/src/analysis/classify/reveal/field_name/tests.rs::a_local_that_holds_something_else_is_a_namesake",
+  "crates/ripr/src/analysis/classify/reveal/field_name/tests.rs::the_value_the_owner_is_called_on_does_not_name_the_field",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal/field_name.rs",
+]
+fixtures = [
+  "fixtures/rust_field_name_for_another_reason",
+]
