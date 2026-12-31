@@ -100,7 +100,7 @@ impl StandIns<'_> {
                     && path.is_empty()
                     && function.decorator_list.is_empty()
                     && names_none_of(&all_argument_names(&function.args), |visit| {
-                        visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
+                        visit_every_expr(&function.body, visit);
                     });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str() == local => {
@@ -108,7 +108,7 @@ impl StandIns<'_> {
                     && path.is_empty()
                     && function.decorator_list.is_empty()
                     && names_none_of(&all_argument_names(&function.args), |visit| {
-                        visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
+                        visit_every_expr(&function.body, visit);
                     });
             }
             _ => {}
@@ -390,6 +390,69 @@ fn all_argument_names(args: &ast::Arguments) -> Vec<String> {
     let mut names = argument_names(args);
     names.extend(["self".to_string(), "cls".to_string()]);
     names
+}
+
+/// Visits every expression in the body of a stand-in, also those a shared walk
+/// leaves out: the annotations of an inner function, the class of an `except`
+/// and the values in a `case`.
+pub(in crate::analysis::language::python) fn visit_every_expr(
+    body: &[Stmt],
+    visit: &mut dyn FnMut(&Expr),
+) {
+    visit_exprs_in_statements(body, &mut |expr| visit(expr));
+    visit_statements(body, &mut |statement| {
+        let (args, handlers) = match statement {
+            Stmt::FunctionDef(function) => (Some(&function.args), None),
+            Stmt::AsyncFunctionDef(function) => (Some(&function.args), None),
+            Stmt::Try(attempt) => (None, Some(&attempt.handlers)),
+            Stmt::TryStar(attempt) => (None, Some(&attempt.handlers)),
+            Stmt::Match(choice) => {
+                for case in &choice.cases {
+                    visit_pattern(&case.pattern, visit);
+                }
+                (None, None)
+            }
+            _ => (None, None),
+        };
+        for annotation in args
+            .into_iter()
+            .flat_map(|args| {
+                args.posonlyargs
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonlyargs)
+            })
+            .filter_map(|argument| argument.def.annotation.as_deref())
+        {
+            walk_expr(annotation, &mut |expr| visit(expr));
+        }
+        for ast::ExceptHandler::ExceptHandler(handler) in handlers.into_iter().flatten() {
+            if let Some(caught) = handler.type_.as_deref() {
+                walk_expr(caught, &mut |expr| visit(expr));
+            }
+        }
+    });
+}
+
+fn visit_pattern(pattern: &ast::Pattern, visit: &mut dyn FnMut(&Expr)) {
+    let (values, inner): (&[Expr], Vec<&ast::Pattern>) = match pattern {
+        ast::Pattern::MatchValue(value) => (std::slice::from_ref(&value.value), Vec::new()),
+        ast::Pattern::MatchSequence(sequence) => (&[], sequence.patterns.iter().collect()),
+        ast::Pattern::MatchMapping(mapping) => (&mapping.keys, mapping.patterns.iter().collect()),
+        ast::Pattern::MatchClass(class) => (
+            std::slice::from_ref(&class.cls),
+            class.patterns.iter().chain(&class.kwd_patterns).collect(),
+        ),
+        ast::Pattern::MatchAs(named) => (&[], named.pattern.as_deref().into_iter().collect()),
+        ast::Pattern::MatchOr(choices) => (&[], choices.patterns.iter().collect()),
+        ast::Pattern::MatchSingleton(_) | ast::Pattern::MatchStar(_) => (&[], Vec::new()),
+    };
+    for value in values {
+        walk_expr(value, &mut |expr| visit(expr));
+    }
+    for pattern in inner {
+        visit_pattern(pattern, visit);
+    }
 }
 
 /// Whether what `walk` visits names none of `parameters`, and no builtin that

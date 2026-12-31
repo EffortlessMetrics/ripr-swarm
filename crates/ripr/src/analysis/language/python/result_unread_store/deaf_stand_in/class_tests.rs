@@ -96,6 +96,43 @@ fn a_stub_class_that_may_read_the_argument_keeps_the_credit() -> Result<(), Stri
     Ok(())
 }
 
+/// Places that a walk over a function's expressions easily leaves out.
+#[test]
+fn an_argument_read_in_a_corner_of_the_stub_keeps_the_credit() -> Result<(), String> {
+    for body in [
+        "return (lambda j=x: j)()",
+        "return (lambda *, j=x: j)()",
+        "match 1:\n    case _ if x == 2:\n        return 5\nreturn 6",
+        "match 2:\n    case x.real:\n        return 5\nreturn 6",
+        "match [2]:\n    case [x.real]:\n        return 5\nreturn 6",
+        "def q(a: x): ...\nreturn q.__annotations__[\"a\"]",
+        "try:\n    raise KeyError\nexcept x:\n    return 5",
+    ] {
+        let stub = format!(
+            "class Stub:\n    def get(self, x):\n        {}",
+            body.replace('\n', "\n        ")
+        );
+        let inline = "assert load(Stub(), 1) == 5";
+        assert_eq!(with_class(&stub, inline)?, ExposureClass::Exposed, "{body}");
+        let local = format!(
+            "def get(x):\n    {}\n\nassert load(get, 1) == 5",
+            body.replace('\n', "\n    ")
+        );
+        let source = "def load(get, x):\n    return get(x + 1)\n";
+        assert_eq!(
+            class_of(
+                source,
+                ("    return get(x)", "    return get(x + 1)"),
+                "from lib import load",
+                &local
+            )?,
+            ExposureClass::Exposed,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_method_that_may_be_replaced_keeps_the_credit() -> Result<(), String> {
     let inline = "assert load(Stub(), 1) == 1";
