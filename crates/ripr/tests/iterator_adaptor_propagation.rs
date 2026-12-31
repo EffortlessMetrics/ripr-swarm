@@ -394,17 +394,28 @@ fn a_chain_over_several_lines_reads_like_one_line() -> Result<(), String> {
 #[test]
 fn a_wrapped_chain_is_not_credited_where_one_line_is_not() -> Result<(), String> {
     for test in [
-        // Both versions give this result.
-        "assert_eq!(total(&[0, 0]), 0);",
-        "assert_eq!(total(&[]), 0);",
         "assert!(total(&[1, 5]) > 3);",
         "let _ = total(&[1, 5]);",
+        // Both versions give this result.
+        "assert_eq!(total(&[]), 0);",
+        "assert_eq!(total(&[0, 0]), 0);",
     ] {
+        let one_line = check_json(
+            TOTAL,
+            "xs.iter().map(|x| x * 3).sum()",
+            "xs.iter().map(|x| x * 2).sum()",
+            test,
+            "",
+        )?;
         assert_eq!(
             wrapped_class(TOTAL, SUM, DOUBLED, test)?,
-            "weakly_exposed",
+            family_finding(&one_line, "return_value")?["classification"],
             "{test}"
         );
     }
+    assert_eq!(
+        wrapped_class(TOTAL, SUM, DOUBLED, "assert!(total(&[1, 5]) > 3);")?,
+        "weakly_exposed"
+    );
     Ok(())
 }
