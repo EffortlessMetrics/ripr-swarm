@@ -72,6 +72,8 @@ mod outside_target_haystack;
 mod overwritten_local_boundary_pairing;
 #[path = "own_crate_test_helper_hop.rs"]
 mod own_crate_test_helper_hop;
+#[path = "own_test_harness.rs"]
+mod own_test_harness;
 #[path = "owner_call_input_separation.rs"]
 mod owner_call_input_separation;
 #[path = "owner_pin_execution.rs"]

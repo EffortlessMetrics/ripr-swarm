@@ -9882,6 +9882,9 @@ fn analyzer_limit_refusals_are_limits_of_ripr_reading() {
     for refusal in [
         AssertionRefusal::LexicalFallback,
         AssertionRefusal::UnresolvedModule("orphan".to_string()),
+        AssertionRefusal::OwnHarness {
+            root: PathBuf::from("src/lib.rs"),
+        },
         AssertionRefusal::IncludedFile {
             parent: PathBuf::from("src/lib.rs"),
             line: 2,
