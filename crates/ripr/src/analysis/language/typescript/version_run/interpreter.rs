@@ -607,6 +607,10 @@ impl<'a> Run<'a> {
                 let ForStatementLeft::VariableDeclaration(left) = &each.left else {
                     return None;
                 };
+                // A `var` lives on after the loop, and may be a parameter.
+                if left.kind.is_var() {
+                    return None;
+                }
                 let [declarator] = left.declarations.as_slice() else {
                     return None;
                 };
