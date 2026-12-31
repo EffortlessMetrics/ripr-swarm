@@ -24,12 +24,15 @@ use super::error_payload_guard::{
 use super::*;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    BinaryOperator, BindingPattern, BlockStatement, Expression, FormalParameters, FunctionBody,
-    IfStatement, LogicalOperator, ObjectPropertyKind, PropertyKey, PropertyKind,
-    SimpleAssignmentTarget, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
+    BinaryOperator, BindingPattern, BlockStatement, ClassElement, Expression, FormalParameters,
+    FunctionBody, IfStatement, LogicalOperator, MethodDefinitionKind, ObjectPropertyKind,
+    PropertyKey, PropertyKind, SimpleAssignmentTarget, UnaryOperator, VariableDeclaration,
+    VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
+
+mod member_call;
 
 /// The braced reading of one changed one-line guarded throw.
 pub(crate) struct BracedGuardThrow {
@@ -172,6 +175,8 @@ pub(crate) fn entry_is_witnessed(
     let Some(source) = owner.source_text.as_deref() else {
         return false;
     };
+    let source = member_call::without_parameter_modifiers(source, owner);
+    let source = source.as_ref();
     let Some(conditions) = enclosing_conditions(source, owner.start_line, line, &view.statement)
     else {
         return false;
@@ -194,14 +199,19 @@ pub(crate) fn entry_is_witnessed(
     let Some((params, defaults, options)) = shapes else {
         return false;
     };
+    let member = member_call::OwnerClass::read(root, original);
     candidates.iter().any(|candidate| {
-        if !matches!(
-            candidate.relation,
+        let related = match candidate.relation {
             TypeScriptRelationKind::DirectOwnerCall
-                | TypeScriptRelationKind::ImportAliasOwnerCall
-                | TypeScriptRelationKind::ImportedOwnerCall
-                | TypeScriptRelationKind::ReExportChainFollowed
-        ) {
+            | TypeScriptRelationKind::ImportAliasOwnerCall
+            | TypeScriptRelationKind::ImportedOwnerCall
+            | TypeScriptRelationKind::ReExportChainFollowed => owner.class_name.is_none(),
+            TypeScriptRelationKind::ReceiverOwnerCall | TypeScriptRelationKind::ClassMethodCall => {
+                member.is_some()
+            }
+            _ => false,
+        };
+        if !related {
             return false;
         }
         let test = candidate.test;
@@ -214,6 +224,12 @@ pub(crate) fn entry_is_witnessed(
         };
         let receivers =
             unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        let member = member
+            .as_ref()
+            .and_then(|class| member_call::MemberCalls::of(class, test, owner, alias_map, root));
+        if owner.class_name.is_some() && member.is_none() {
+            return false;
+        }
         test.assertions
             .iter()
             .filter(|assertion| {
@@ -231,9 +247,9 @@ pub(crate) fn entry_is_witnessed(
                 // matcher runs, and an `async` one only rejects.
                 let observed = observed.trim_start();
                 match (kind, expects_rejection(payload.kind)) {
-                    (OwnerKind::Throws, true) => observed.starts_with("async"),
-                    (OwnerKind::Throws, false) => observed.starts_with("()"),
-                    (OwnerKind::Rejects, rejection) => rejection && hands_promise_on(observed),
+                    (ErrorPath::Throws, true) => observed.starts_with("async"),
+                    (ErrorPath::Throws, false) => observed.starts_with("()"),
+                    (ErrorPath::Rejects, rejection) => rejection && hands_promise_on(observed),
                 }
             })
             .filter(|(payload, _)| {
@@ -242,15 +258,23 @@ pub(crate) fn entry_is_witnessed(
                 matches!((old, new), (Some(old), Some(new)) if old != new)
             })
             .any(|(_, observed)| {
-                names.iter().any(|name| {
-                    !local_identifier_declared_in_test_body(&test.body_text, name)
-                        && sole_owner_call(observed, name, &receivers).is_some_and(|arguments| {
+                let calls: Vec<Vec<String>> = match &member {
+                    Some(member) => member.arguments(observed).into_iter().collect(),
+                    None => names
+                        .iter()
+                        .filter(|name| {
+                            !local_identifier_declared_in_test_body(&test.body_text, name)
+                        })
+                        .filter_map(|name| sole_owner_call(observed, name, &receivers))
+                        .collect(),
+                };
+                calls.iter().any(|arguments| {
                             let inputs = CallInputs {
                                 owner_source: source,
                                 params: &params,
                                 defaults: &defaults,
                                 options: &options,
-                                arguments: &arguments,
+                                arguments,
                                 test_file: &test.file,
                             };
                             arguments
@@ -258,10 +282,9 @@ pub(crate) fn entry_is_witnessed(
                                 .all(|argument| is_literal_argument(&original.file, argument))
                                 && needs
                                     .iter()
-                                    .all(|need| need.holds(&original.file, &arguments))
+                                    .all(|need| need.holds(&original.file, arguments))
                                 && call_enters_arm(&inputs, &conditions)
                                 && exits.iter().all(|exit| call_excludes_arm(&inputs, exit))
-                        })
                 })
             })
             // Last, because it parses the whole test file.
@@ -768,7 +791,7 @@ fn total_condition(
 
 /// How the error of the owner reaches the test.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum OwnerKind {
+enum ErrorPath {
     /// The call throws.
     Throws,
     /// The owner is `async`: the call gives a promise that rejects.
@@ -779,16 +802,28 @@ enum OwnerKind {
 /// body that nothing runs before except inert declarations and `if` exits
 /// whose conditions cannot throw, returning whether the owner is `async` and
 /// what the call's arguments must be for that. The owner must be a plain
-/// function or a `const` bound to one, not a generator, with plain identifier
-/// parameters: a helper
-/// that throws first, a `try` around the guard, a member read of `null` or a
+/// function, a `const` bound to one, or a method or constructor of a class,
+/// not a generator, with plain identifier parameters: a helper that throws
+/// first, a `try` around the guard, a member read of `null` or a
 /// generator that never starts would each let a pinned error pass or fail on
 /// both versions.
 fn guard_runs_first(
     file: &Path,
     source: &str,
     offset: usize,
-) -> Option<(OwnerKind, Vec<ArgumentNeed>)> {
+) -> Option<(ErrorPath, Vec<ArgumentNeed>)> {
+    // A method parses only inside a class; the lines keep their numbers.
+    let in_class = format!("class __ripr {{ {source}\n}}");
+    [source, in_class.as_str()]
+        .into_iter()
+        .find_map(|source| function_guard_runs_first(file, source, offset))
+}
+
+fn function_guard_runs_first(
+    file: &Path,
+    source: &str,
+    offset: usize,
+) -> Option<(ErrorPath, Vec<ArgumentNeed>)> {
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if !parsed.errors.is_empty() || parsed.panicked {
@@ -845,12 +880,12 @@ fn guard_runs_first(
 /// The parameters and body of the owner's one plain function.
 fn plain_function<'p, 'a>(
     statement: &'p Statement<'a>,
-) -> Option<(OwnerKind, &'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
+) -> Option<(ErrorPath, &'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
     let kind = |is_async| {
         if is_async {
-            OwnerKind::Rejects
+            ErrorPath::Rejects
         } else {
-            OwnerKind::Throws
+            ErrorPath::Throws
         }
     };
     let function = |function: &'p oxc_ast::ast::Function<'a>| {
@@ -868,6 +903,18 @@ fn plain_function<'p, 'a>(
     // declared function's is the declaration without its `export`.
     match statement {
         Statement::FunctionDeclaration(declared) => function(declared),
+        Statement::ClassDeclaration(class) => match class.body.body.as_slice() {
+            [ClassElement::MethodDefinition(method)]
+                if method.decorators.is_empty()
+                    && matches!(
+                        method.kind,
+                        MethodDefinitionKind::Method | MethodDefinitionKind::Constructor
+                    ) =>
+            {
+                function(&method.value)
+            }
+            _ => None,
+        },
         Statement::ExpressionStatement(expression) => match &expression.expression {
             Expression::ArrowFunctionExpression(arrow) => {
                 (!arrow.expression).then_some((kind(arrow.r#async), &*arrow.params, &*arrow.body))

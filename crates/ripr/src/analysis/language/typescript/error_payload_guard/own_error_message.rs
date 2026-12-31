@@ -167,12 +167,7 @@ fn step(program: &Program<'_>, name: &str, exported: bool, arguments: Vec<Value>
     } else {
         name.to_string()
     };
-    let mut bindings = Bindings {
-        name: &local,
-        bound: 0,
-        written: false,
-    };
-    bindings.visit_program(program);
+    let bindings = Bindings::of(program, &local);
     if bindings.written {
         return None;
     }
@@ -201,10 +196,10 @@ fn step(program: &Program<'_>, name: &str, exported: bool, arguments: Vec<Value>
 
 /// How often a file binds a name, and whether it writes to it or to one of
 /// its members (`NotFoundError.prototype.message = ..`).
-struct Bindings<'n> {
+pub(in super::super) struct Bindings<'n> {
     name: &'n str,
-    bound: usize,
-    written: bool,
+    pub(in super::super) bound: usize,
+    pub(in super::super) written: bool,
 }
 
 impl<'a> Visit<'a> for Bindings<'_> {
@@ -247,7 +242,17 @@ impl<'a> Visit<'a> for Bindings<'_> {
     fn visit_ts_type_alias_declaration(&mut self, _: &oxc_ast::ast::TSTypeAliasDeclaration<'a>) {}
 }
 
-impl Bindings<'_> {
+impl<'n> Bindings<'n> {
+    pub(in super::super) fn of(program: &Program<'_>, name: &'n str) -> Self {
+        let mut bindings = Self {
+            name,
+            bound: 0,
+            written: false,
+        };
+        bindings.visit_program(program);
+        bindings
+    }
+
     fn leads_to_name(&self, expression: &Expression<'_>) -> bool {
         match expression.get_inner_expression() {
             Expression::Identifier(id) => id.name == self.name,
@@ -327,7 +332,10 @@ fn exported_binding(program: &Program<'_>, name: &str) -> Option<Exported> {
 }
 
 /// The class the module declares at its top level under `name`.
-fn declared_class<'p, 'a>(program: &'p Program<'a>, name: &str) -> Option<&'p Class<'a>> {
+pub(in super::super) fn declared_class<'p, 'a>(
+    program: &'p Program<'a>,
+    name: &str,
+) -> Option<&'p Class<'a>> {
     program
         .body
         .iter()
@@ -581,7 +589,7 @@ fn is_stack_or_prototype_call(call: &CallExpression<'_>) -> bool {
 }
 
 /// Whether evaluating `expression` runs no code of the project.
-fn stores_only(expression: &Expression<'_>) -> bool {
+pub(in super::super) fn stores_only(expression: &Expression<'_>) -> bool {
     match expression.get_inner_expression() {
         Expression::StringLiteral(_)
         | Expression::NumericLiteral(_)

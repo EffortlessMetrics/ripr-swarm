@@ -1283,7 +1283,8 @@ boundary without changing the guards (#4104 E):
     semicolon, spacing, parenthesis, escape or `new`-only respelling, a
     `cause` or other argument edit, and an edit of both message and class give
     no credit.
-  - The owner is a declared function or a block-bodied arrow function, not a
+  - The owner is a declared function, a block-bodied arrow function, or a
+    method or constructor of a top-level class (#23159), not a
     generator, every parameter is a plain identifier (no
     destructuring, default, rest or `this`), and no function declaration in
     the body reuses a parameter name.
@@ -1323,8 +1324,16 @@ boundary without changing the guards (#4104 E):
   refuses, and neither `typescript_error_message_pin` nor
   `typescript_error_class_pin`. A line that keeps its previous reading carries
   no such fact and gets no packet, as before.
-  Receiver calls, methods, `const` function expressions and variable arguments
-  are not read. A comment naming the owner does not count as a second use in
+  A method is called on an object the test builds from the class, in the check
+  or before it, or on the class when it is `static`. Three things refuse it:
+  the class is decorated or assigns the method itself (`this.add = ..`); the
+  test hands the object to a function other than `expect`; or the object is
+  built inside the checked call and that could throw too, because of a base
+  class, a field or constructor that does more than store values, a setter, or
+  an argument that is no literal. A changed constructor is called as
+  `new C(..)`, and the fields of its class only store values.
+  Object-literal methods, getters, setters, `const` function expressions and
+  variable arguments are not read. A comment naming the owner does not count as a second use in
   the guard-entry rule, for either spelling.
   `crates/ripr/tests/typescript_inline_guard_throw.rs` checks these rules.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check

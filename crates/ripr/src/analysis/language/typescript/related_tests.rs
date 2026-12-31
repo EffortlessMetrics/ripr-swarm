@@ -6478,7 +6478,7 @@ fn inheriting_constructor_names(
 }
 
 /// The names the test constructs the owner's OWN class under.
-fn own_constructor_names_for_method_owner(
+pub(crate) fn own_constructor_names_for_method_owner(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
