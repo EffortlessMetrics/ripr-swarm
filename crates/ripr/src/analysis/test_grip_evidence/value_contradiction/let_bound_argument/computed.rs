@@ -132,7 +132,7 @@ impl ComputedArguments {
 
     /// `arguments` with each name of the call `operand` spells replaced by
     /// the literal it holds there, held to the parameter type. `None` when
-    /// there is no name, or any name is not proven.
+    /// there is no name, or any name is not established.
     pub(in super::super) fn arguments_for(
         &self,
         operand: &str,
