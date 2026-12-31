@@ -393,7 +393,7 @@ fn reading(body: &str) -> Option<Reading<'_>> {
             .find(|c: char| !is_ident_char(c))
             .unwrap_or(member.len())];
         let lower = name.to_ascii_lowercase();
-        name == "rejects" || lower.contains("satisfy") || lower.contains("throw")
+        name == "rejects" || lower.contains("satisf") || lower.contains("throw")
     }) {
         return None;
     }
@@ -725,8 +725,14 @@ fn mapping_names_library(text: &str) -> bool {
     // The shape around a key is read with comments and string contents
     // blanked in place, so `//` in a URL or a brace in a string is not
     // structure; the key and the library's name are read from the text.
-    let masked = aligned_mask(text);
-    let code = masked.as_deref().unwrap_or(text);
+    // A config the mask cannot keep in place (malformed text) is not read:
+    // any mention of a mapping key refuses.
+    let Some(masked) = aligned_mask(text) else {
+        return ["moduleNameMapper", "alias", "paths"]
+            .iter()
+            .any(|key| text.contains(key));
+    };
+    let code = masked.as_str();
     ["moduleNameMapper", "alias", "paths"].iter().any(|key| {
         text.match_indices(key).any(|(at, _)| {
             let rest = &text[at + key.len()..];

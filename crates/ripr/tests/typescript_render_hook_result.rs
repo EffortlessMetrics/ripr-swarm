@@ -298,6 +298,7 @@ fn a_value_the_test_can_change_after_the_render_keeps_its_reading() -> Result<()
         "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).rejects.toBe(1);\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).to.not.throw();\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(useOther).not. toThrow();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).not.satisfies(Boolean);\n  expect(result.current.label).toBe('yes');",
         // No asserted read of the value at all.
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1);",
     ] {
@@ -579,6 +580,12 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "vitest.config.ts",
             "import alias from './aliases';\nexport default {\n  resolve: {\n    alias // shared\n  },\n};\n",
         ),
+        // A config the mask cannot keep in place is not read: no crash,
+        // and a mapping key in it refuses.
+        (
+            "vite.config.ts",
+            "// \u{e9}\nconst s = paths\u{fc};\nconst x = '\\",
+        ),
         (
             "jest.config.js",
             "const config = { moduleNameMapper: {} };\nconfig.moduleNameMapper['^@testing-library/react$'] = './src/test-utils';\nmodule.exports = config;\n",
@@ -610,12 +617,6 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         (
             "package.json",
             r#"{"scripts":{"build":"tsc && tsc-alias"},"devDependencies":{"jest":"*","@testing-library/react":"*","tsconfig-paths":"*","vite-tsconfig-paths":"*"}}"#,
-        ),
-        // A config the mask cannot keep in place is read as written, with
-        // no crash.
-        (
-            "vite.config.ts",
-            "// \u{e9}\nconst s = paths\u{fc};\nconst x = '\\",
         ),
         // Literal mappings that name other things, and the word in a comment.
         (

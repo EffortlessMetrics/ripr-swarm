@@ -3445,7 +3445,8 @@ read the call's arguments see them. The test must establish the reading:
   or a string (`[lib]`), a literal that is built on (`[].concat(more)`) and
   a member written or called through the key (`config.alias[..] = ..`,
   `config.alias.push(..)`) cannot be read
-  and refuse (#23026). This is a text read of those names only: a pattern that matches the
+  and refuse (#23026); so does any mention of such a key in a config whose
+  comments and strings cannot be told apart from its code. This is a text read of those names only: a pattern that matches the
   package without spelling it, or a config under another name, is not seen.
 - Only assertions follow the render: the declaration binds the result alone
   (`const { result } = ..`, `const { result: hook } = ..` or `const view =
@@ -3469,7 +3470,7 @@ read the call's arguments see them. The test must establish the reading:
   binding included), a write through `current` in any spelling (inside an
   `expect` argument too), an alias or destructure of `current`, a result or
   `current` handed to a call, an asserted expression with a call or an
-  operator in it, a `toSatisfy` or `satisfy` matcher, which runs the test's own
+  operator in it, a `toSatisfy`, `satisfy` or `satisfies` matcher, which runs the test's own
   function on the value, and a throw or rejection matcher anywhere in the
   test (a member named `rejects` or with `throw` in its name), which calls
   the function `expect` was handed. Another object's `result` member and a member named
