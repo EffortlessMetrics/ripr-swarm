@@ -64,6 +64,8 @@ mod generic_dispatch;
 #[cfg(test)]
 mod issue_21935_tests;
 pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
+mod equal_length_text;
+pub(in crate::analysis) use equal_length_text::compares_an_unmoved_length;
 mod helper_transfer;
 mod hop_polling;
 mod implicit_effect;

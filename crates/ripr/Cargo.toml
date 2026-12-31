@@ -126,6 +126,7 @@ test = [
   { name = "compound_assign_verify_15274", path = "tests/compound_assign_verify_15274.rs", test = false },
   { name = "compound_predicate_boundary", path = "tests/compound_predicate_boundary.rs", test = false },
   { name = "computed_arm_input", path = "tests/computed_arm_input.rs", test = false },
+  { name = "computed_behind_local_23087", path = "tests/computed_behind_local_23087.rs", test = false },
   { name = "computed_edge_argument_fold", path = "tests/computed_edge_argument_fold.rs", test = false },
   { name = "computed_return_tail_13037", path = "tests/computed_return_tail_13037.rs", test = false },
   { name = "computed_return_tail_crate_qualified", path = "tests/computed_return_tail_crate_qualified.rs", test = false },
