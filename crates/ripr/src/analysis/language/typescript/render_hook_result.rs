@@ -376,9 +376,16 @@ fn reading(body: &str) -> Option<Reading<'_>> {
     }
     let (binding, pattern_at) = binding_before(masked, call_at)?;
     // A matcher that runs the test's own function on the value can write
-    // it, and `toThrow` calls the function `expect` was handed
-    // (`expect(result.current.reset).not.toThrow()`).
-    if masked.contains(".toSatisfy(") || masked.contains(".toThrow") {
+    // it, and a throw or rejection matcher calls the function `expect` was
+    // handed (`expect(result.current.reset).not.toThrow()`, `.rejects`,
+    // chai's `.to.throw()`).
+    if masked.match_indices('.').any(|(at, _)| {
+        let member = masked[at + 1..].trim_start();
+        let name = &member[..member
+            .find(|c: char| !is_ident_char(c))
+            .unwrap_or(member.len())];
+        name == "toSatisfy" || name == "rejects" || name.to_ascii_lowercase().contains("throw")
+    }) {
         return None;
     }
     let raw_at = call_at;
@@ -703,30 +710,18 @@ fn runner_config_maps_library(
     false
 }
 
-/// `text` without the comments and blanks at its end.
-fn before_comments(text: &str) -> &str {
-    let mut text = text.trim_end();
-    loop {
-        if text.ends_with("*/")
-            && let Some(open) = text.rfind("/*")
-        {
-            text = text[..open].trim_end();
-            continue;
-        }
-        let line_at = text.rfind('\n').map_or(0, |at| at + 1);
-        match text[line_at..].find("//") {
-            Some(comment) => text = text[..line_at + comment].trim_end(),
-            None => return text,
-        }
-    }
-}
-
 /// `true` when the bracketed value after a mapping key of `text` mentions
 /// Testing Library.
 fn mapping_names_library(text: &str) -> bool {
+    // The shape around a key is read with comments and string contents
+    // blanked in place, so `//` in a URL or a brace in a string is not
+    // structure; the key and the library's name are read from the text.
+    let masked = aligned_mask(text);
+    let code = masked.as_deref().unwrap_or(text);
     ["moduleNameMapper", "alias", "paths"].iter().any(|key| {
         text.match_indices(key).any(|(at, _)| {
             let rest = &text[at + key.len()..];
+            let rest_code = &code[at + key.len()..];
             // A whole key only: `tsconfig-paths` or `tsc-alias` in a
             // dependency list is not a mapping.
             let starts_word = text[..at]
@@ -736,8 +731,7 @@ fn mapping_names_library(text: &str) -> bool {
             let after_key = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start();
             // A member written through the key (`config.alias[..] = ..`,
             // `config.alias = more`) is a mapping this text cannot read.
-            let member = text[..at].ends_with('.')
-                && text[..at].trim_end_matches('.').ends_with(is_ident_char);
+            let member = text[..at].ends_with('.') && !text[..at].ends_with("..");
             // `config.alias.push(more)`: a method called on the member.
             let method_call = after_key.strip_prefix('.').is_some_and(|method| {
                 method
@@ -756,8 +750,8 @@ fn mapping_names_library(text: &str) -> bool {
             }
             // A shorthand property (`{ alias }`, `{ alias, plugins }`), not
             // the word in a sentence.
-            let shorthand = after_key.starts_with([',', '}'])
-                && before_comments(&text[..at]).ends_with(['{', ',']);
+            let shorthand =
+                after_key.starts_with([',', '}']) && code[..at].trim_end().ends_with(['{', ',']);
             if !shorthand && !after_key.starts_with([':', '=']) {
                 return false;
             }
@@ -770,12 +764,12 @@ fn mapping_names_library(text: &str) -> bool {
             if !value.starts_with(['{', '[']) {
                 return true;
             }
-            let Some(open) = rest.find(['{', '[']) else {
-                return false;
+            let Some(open) = rest_code.find(['{', '[']) else {
+                return true;
             };
             let mut depth = 0usize;
-            let mut end = rest.len();
-            for (offset, c) in rest[open..].char_indices() {
+            let mut end = rest_code.len();
+            for (offset, c) in rest_code[open..].char_indices() {
                 match c {
                     '{' | '[' => depth += 1,
                     '}' | ']' => {
@@ -788,11 +782,13 @@ fn mapping_names_library(text: &str) -> bool {
                     _ => {}
                 }
             }
-            let literal = &rest[open..end];
+            let (Some(literal), literal_code) = (rest.get(open..end), &rest_code[open..end]) else {
+                return true;
+            };
             // An array of anything but object or string entries (`[lib]`)
             // and a value built on from the literal (`[].concat(more)`)
             // hold entries this text does not show; so does a spread.
-            let opaque_array = literal.strip_prefix('[').is_some_and(|entries| {
+            let opaque_array = literal_code.strip_prefix('[').is_some_and(|entries| {
                 let mut depth = 0usize;
                 entries
                     .split(|c: char| {
@@ -806,11 +802,11 @@ fn mapping_names_library(text: &str) -> bool {
                     .map(str::trim)
                     .any(|entry| !entry.is_empty() && !entry.starts_with(['{', '"', '\'']))
             });
-            let built_on = rest[(end + 1).min(rest.len())..]
+            let built_on = rest_code[(end + 1).min(rest_code.len())..]
                 .trim_start()
                 .starts_with('.');
             literal.contains("testing-library")
-                || literal.contains("...")
+                || literal_code.contains("...")
                 || opaque_array
                 || built_on
         })

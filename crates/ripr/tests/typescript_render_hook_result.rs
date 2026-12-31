@@ -295,6 +295,9 @@ fn a_value_the_test_can_change_after_the_render_keeps_its_reading() -> Result<()
         "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).not.toThrow();\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(useOther).not.toThrow();\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(useOther().count <<= 1).toBe(2);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).rejects.toBe(1);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).to.not.throw();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(useOther).not. toThrow();\n  expect(result.current.label).toBe('yes');",
         // No asserted read of the value at all.
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1);",
     ] {
@@ -557,6 +560,18 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "import { lib } from './aliases';\nconst config = { resolve: { alias: [] as unknown[] } };\nconfig.resolve.alias.push(lib);\nexport default config;\n",
         ),
         (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  base: 'https://cdn.example.com/',\n  alias,\n};\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nconst config: any = {};\nconfig.resolve?.alias.push(lib);\nexport default config;\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nexport default { resolve: { alias: [{ find: '{', replacement: '/src' }, lib] } };\n",
+        ),
+        (
             "jest.config.js",
             "const config = { moduleNameMapper: {} };\nconfig.moduleNameMapper['^@testing-library/react$'] = './src/test-utils';\nmodule.exports = config;\n",
         ),
@@ -596,6 +611,10 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         (
             "vite.config.ts",
             "export default { resolve: { alias: [{ find: '@', replacement: '/src' }] } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "export default {\n  base: 'https://cdn.example.com/',\n  resolve: {\n    alias: [\n      // src\n      { find: '@', replacement: '/src' }, // the app\n    ],\n  },\n};\n",
         ),
         (
             "tsconfig.json",

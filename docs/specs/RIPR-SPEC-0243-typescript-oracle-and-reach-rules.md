@@ -3470,8 +3470,9 @@ read the call's arguments see them. The test must establish the reading:
   `expect` argument too), an alias or destructure of `current`, a result or
   `current` handed to a call, an asserted expression with a call or an
   operator in it, a `toSatisfy` matcher, which runs the test's own
-  function on the value, and a `toThrow` matcher anywhere in the test,
-  which calls the function `expect` was handed. Another object's `result` member and a member named
+  function on the value, and a throw or rejection matcher anywhere in the
+  test (a member named `rejects` or with `throw` in its name), which calls
+  the function `expect` was handed. Another object's `result` member and a member named
   `expect` are not the bound name or the assertion entry.
 - The callback holds the test's only call of the hook, and every assertion
   that reads the value compares it with a literal. A second call or a
