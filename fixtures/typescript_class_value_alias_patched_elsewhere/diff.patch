@@ -1,0 +1,12 @@
+diff --git a/src/box.ts b/src/box.ts
+--- a/src/box.ts
++++ b/src/box.ts
+@@ -1,7 +1,7 @@
+ class BoxImpl {
+   constructor(readonly v: number) {}
+   double(): number {
+-    return this.v * 3;
++    return this.v * 5;
+   }
+ }
+ export const Box = BoxImpl;
