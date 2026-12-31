@@ -2729,7 +2729,10 @@ a call whose text holds a comment marker, or `Object.assign` read without a
 call may
 replace any method, so no instance or static method of the file keeps its
 tier-1 relation. `Object.assign({}, ...)` builds a fresh object and replaces
-nothing.
+nothing, and so does a target that is an arrow function, `vi.fn()`,
+`jest.fn()` or `new X()` of a built-in class (`Error`, `Map`, `EventEmitter`
+of `node:events`, ...) whose name the file does not declare, import or assign
+itself (#23421).
 
 Replaced object-literal method (#17990): an owner whose initializer is an
 object literal (`export const api = { rate(region) { ... } }`) is related on
