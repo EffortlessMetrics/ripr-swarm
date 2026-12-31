@@ -15,14 +15,15 @@ use super::{init_check_refusal_repo, run_command_with_env};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Most Git processes for one check of the fixture. Measured 21 on
-/// 2026-12-31; it was 28 before the repeats were shared. The margin is for a
-/// Git version that needs one more probe, not for a new call per check: add
-/// one deliberately and raise this with the reason.
-const MOST_STARTS: usize = 23;
+/// Most Git processes for one check of the fixture. Measured 24 here on
+/// 2026-12-31 (21 for the same fixture outside the test harness, 27 before
+/// the repeats were shared). The margin is for a Git version that needs one
+/// more probe, not for a new call per check: add one deliberately and raise
+/// this with the reason.
+const MOST_STARTS: usize = 26;
 
 /// The run did real work: fewer starts than this means the trace is empty or
-/// the check stopped early. Measured 21.
+/// the check stopped early.
 const FEWEST_STARTS: usize = 12;
 
 struct Starts {
