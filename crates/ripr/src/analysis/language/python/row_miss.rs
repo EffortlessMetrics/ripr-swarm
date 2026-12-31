@@ -112,6 +112,7 @@ pub(super) struct RowMissChange<'a> {
     pub(super) owner_source: Option<&'a str>,
     /// The result fields the change leaves alone (#21283).
     pub(super) fields_apart: Option<&'a super::sink_alignment::field_apart::FieldsApart>,
+    pub(super) owner_call: Option<&'a super::mock_call_checks::OwnerCall>,
     /// The changed store reaches no result and no test reads it (#17962).
     pub(super) unread_store: bool,
     /// Members of the built object that cannot read the changed argument (#20390).
@@ -347,6 +348,7 @@ fn strong_row_miss(
             self_returned_fields: change.self_returned_fields,
             owner_source: change.owner_source,
             fields_apart: change.fields_apart,
+            owner_call: change.owner_call,
             unread_store: change.unread_store,
             unread_members: change.unread_members,
         },
@@ -390,6 +392,7 @@ fn strong_row_miss(
             self_returned_fields: change.self_returned_fields,
             owner_source: change.owner_source,
             fields_apart: change.fields_apart,
+            owner_call: change.owner_call,
             unread_store: change.unread_store,
             unread_members: change.unread_members,
         },

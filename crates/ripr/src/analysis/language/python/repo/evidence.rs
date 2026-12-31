@@ -1100,6 +1100,7 @@ fn build_behavior_item(
             self_returned_fields: &[],
             owner_source: Some(ctx.owner_source),
             fields_apart: None,
+            owner_call: None,
             unread_store: false,
             unread_members: &[],
         },
