@@ -1,0 +1,15 @@
+# A changed argument of a call on a mock whose call alone is checked (#23232), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/effect_alignment/mock_call_count_tests.rs::a_check_that_a_mock_was_called_tells_no_argument",
+  "crates/ripr/src/analysis/language/python/effect_alignment/mock_call_count_tests.rs::any_other_use_of_the_mock_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_mock_called_not_with_what",
+  "fixtures/python_mock_called_and_arguments_read_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_mock_called_not_with_what"]
