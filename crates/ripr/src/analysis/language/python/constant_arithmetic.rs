@@ -81,9 +81,7 @@ pub(super) fn python_constant_arithmetic_evidence(
     }
     let Some((old_expr, new_expr, old_text, new_text)) = changed_expression(old_line, new_line)
     else {
-        // The string twin: a changed string literal in a method chain over
-        // one parameter (#17798).
-        return super::string_transform::python_string_transform_evidence(
+        return added_lower_on_param_compare_evidence(
             old_line,
             new_line,
             line,
@@ -91,7 +89,20 @@ pub(super) fn python_constant_arithmetic_evidence(
             owner_source,
             related_candidates,
             focus,
-        );
+        )
+        .or_else(|| {
+            // The string twin: a changed string literal in a method chain over
+            // one parameter (#17798).
+            super::string_transform::python_string_transform_evidence(
+                old_line,
+                new_line,
+                line,
+                owner,
+                owner_source,
+                related_candidates,
+                focus,
+            )
+        });
     };
     let names_one_edge = match (&old_expr, &new_expr) {
         (Expr::Compare(old), Expr::Compare(new)) => {
@@ -1836,6 +1847,135 @@ fn body_calls_enumerated(
         }
     }
     true
+}
+
+/// `return param == "lit"` to `return param.lower() == "lit"` when every strong
+/// related call binds `param` to a string both comparisons treat the same
+/// (#21865 row check for credited `is expect` gates).
+fn added_lower_on_param_compare_evidence(
+    old_line: &str,
+    new_line: &str,
+    line: usize,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonCallVariantEvidence> {
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+    ) || owner.term_facts.calls_own_name()
+    {
+        return None;
+    }
+    let (_, old_expr, old_text) = statement_expression(old_line)?;
+    let (_, new_expr, new_text) = statement_expression(new_line)?;
+    let (param, lit) = param_name_eq_string_literal(&old_expr)?;
+    let (param2, lit2) = param_lower_eq_string_literal(&new_expr)?;
+    if param != param2 || lit != lit2 {
+        return None;
+    }
+    if !owner
+        .parameters
+        .iter()
+        .any(|parameter| parameter.name == param)
+        || !owner.term_facts.is_stable_parameter(&param)
+    {
+        return None;
+    }
+    let rows = strong_owner_call_values(owner, related_candidates, focus)?;
+    if rows.is_empty() {
+        return None;
+    }
+    for row in &rows {
+        let input = row_string_value(row.values.get(&param)?)?;
+        let old_bool = input == lit;
+        let new_bool = input.to_lowercase() == lit;
+        if old_bool != new_bool {
+            return None;
+        }
+    }
+    let example = owner_source
+        .is_some_and(|source| runs_on_every_call(source, owner, line))
+        .then(|| lower_compare_witness(&lit))
+        .flatten();
+    Some(PythonCallVariantEvidence {
+        discriminator: format!(
+            "`{param}` with a value that `{old_text}` and `{new_text}` evaluate differently{}",
+            match example {
+                Some(example) => format!(", such as `\"{example}\"`"),
+                None => String::new(),
+            }
+        ),
+        old_call: old_text,
+        new_call: new_text,
+    })
+}
+
+fn param_name_eq_string_literal(expr: &Expr) -> Option<(String, String)> {
+    let Expr::Compare(compare) = expr else {
+        return None;
+    };
+    let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return None;
+    };
+    let Expr::Name(left) = compare.left.as_ref() else {
+        return None;
+    };
+    let Expr::Constant(ast::ExprConstant {
+        value: ast::Constant::Str(lit),
+        ..
+    }) = right
+    else {
+        return None;
+    };
+    Some((left.id.to_string(), lit.clone()))
+}
+
+fn param_lower_eq_string_literal(expr: &Expr) -> Option<(String, String)> {
+    let Expr::Compare(compare) = expr else {
+        return None;
+    };
+    let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return None;
+    };
+    let Expr::Constant(ast::ExprConstant {
+        value: ast::Constant::Str(lit),
+        ..
+    }) = right
+    else {
+        return None;
+    };
+    let Expr::Call(call) = compare.left.as_ref() else {
+        return None;
+    };
+    if !call.args.is_empty() || !call.keywords.is_empty() {
+        return None;
+    }
+    let Expr::Attribute(attr) = call.func.as_ref() else {
+        return None;
+    };
+    if attr.attr.as_str() != "lower" {
+        return None;
+    }
+    let Expr::Name(name) = attr.value.as_ref() else {
+        return None;
+    };
+    Some((name.id.to_string(), lit.clone()))
+}
+
+fn row_string_value(text: &str) -> Option<String> {
+    literal(text).and_then(|value| match value {
+        Value::Str(text) => Some(text),
+        _ => None,
+    })
+}
+
+fn lower_compare_witness(lit: &str) -> Option<String> {
+    let upper = lit.to_uppercase();
+    (upper != lit && upper.to_lowercase() == lit).then_some(upper)
 }
 
 /// Whether the token at `end` closes a call by plain name, `Box(3)`. That call
