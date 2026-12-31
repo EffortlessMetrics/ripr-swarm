@@ -88,6 +88,8 @@ mod block_path_mod_libtest_credit;
 mod block_value_item_owner_name;
 #[path = "bool_assertion_of_parsed_value.rs"]
 mod bool_assertion_of_parsed_value;
+#[path = "bool_guard_exact_pin.rs"]
+mod bool_guard_exact_pin;
 #[path = "bool_owner_next_step.rs"]
 mod bool_owner_next_step;
 #[path = "bool_truth_table_infection.rs"]

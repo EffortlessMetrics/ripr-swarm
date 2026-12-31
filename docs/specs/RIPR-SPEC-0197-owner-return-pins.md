@@ -4123,6 +4123,30 @@ tail on both versions, stays `weakly_exposed`
 reads a bare owner call only; a crate-qualified call (`pkg::capped(4)`)
 keeps its earlier reading.
 
+A parameter may also be `bool` when at least one parameter is an integer
+(#23190). It is read only as a condition, `flag` or `!flag`, also joined by
+`&&` and `||`, and its argument is `true` or `false`. A comparison of it, or a
+branch that returns it, is outside the subset. An `Err(..)` whose payload is a
+plain string literal turned into owned text (`"no".to_string()`,
+`"no".to_owned()`, `"no".into()`, `String::from("no")`, `String::new()`) is
+read as an `Err` without its payload; another call or a macro in the payload
+of a `Result<_, String>` refuses, because it can stop the call. So in
+
+```rust
+pub fn discount(total: i64, member: bool) -> Result<i64, String> {
+    if total < 0 {
+        return Err("negative".to_string());
+    }
+    if member && total > 100 {
+        return Ok(total - total / 5); // was total / 10
+    }
+    Ok(total)
+}
+```
+
+`assert_eq!(discount(200, true), Ok(180))` is `exposed`, and a call with
+`false`, or at a total of 100, stays `weakly_exposed`.
+
 A literal that takes an earlier guard or the tail, a pinned value that
 neither version returns, a non-literal argument, an `Err(..)` result whose
 payload the subset leaves unevaluated, and two versions that agree at the
