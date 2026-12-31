@@ -8,7 +8,7 @@
 //! comparisons, conditionals and `Math.min` / `Math.max` / `Math.abs` /
 //! `Math.floor` / `Math.ceil` / `Math.trunc`, both sides can be evaluated
 //! exactly. Anything else (a free identifier, a call, a non-literal
-//! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
+//! argument, coercion other than `"a" + 1`) is unsupported and evaluates to `None`, so
 //! the caller keeps the existing verdict. Rule 18 uses it only to withdraw
 //! credit by showing two expressions agree. Two rules grant on `Some(false)`
 //! only, when the two sides are shown to differ on the asserted literal
@@ -652,7 +652,13 @@ fn separated_on_probe_grid(
             // #17985: a flag is flipped and a string re-cased, padded and
             // emptied, so `a && b` against `a || b` and `s.toLowerCase()`
             // against `s` are separated.
-            other => string_methods::probe_axis(other),
+            // #20446: and made longer than each number the edit names, so
+            // `s.slice(0, 100)` is separated from `s`.
+            other => {
+                let mut axis = string_methods::probe_axis(other);
+                axis.extend(string_methods::longer_than_named(other, constants));
+                axis
+            }
         })
         .collect();
     let mut combinations: usize = 1;
@@ -846,6 +852,10 @@ pub(super) fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> 
     let next = depth + 1;
     match expression {
         Expression::ParenthesizedExpression(inner) => evaluate(&inner.expression, env, next),
+        // TypeScript erases these, so the value is the inner expression's.
+        Expression::TSAsExpression(inner) => evaluate(&inner.expression, env, next),
+        Expression::TSSatisfiesExpression(inner) => evaluate(&inner.expression, env, next),
+        Expression::TSNonNullExpression(inner) => evaluate(&inner.expression, env, next),
         Expression::NumericLiteral(literal) => Some(Val::Num(literal.value)),
         Expression::StringLiteral(literal) => Some(Val::Str(literal.value.to_string())),
         Expression::BooleanLiteral(literal) => Some(Val::Bool(literal.value)),
@@ -992,6 +1002,10 @@ fn binary_value(operator: BinaryOperator, left: Val, right: Val) -> Option<Val> 
     match (operator, left, right) {
         (Op::Addition, Val::Num(a), Val::Num(b)) => finite(a + b),
         (Op::Addition, Val::Str(a), Val::Str(b)) => Some(Val::Str(a + &b)),
+        // `"id-" + 7`: adding to text joins the two as text.
+        (Op::Addition, a @ Val::Str(_), b) | (Op::Addition, a, b @ Val::Str(_)) => {
+            Some(Val::Str(to_text(&a)? + &to_text(&b)?))
+        }
         (Op::Subtraction, Val::Num(a), Val::Num(b)) => finite(a - b),
         (Op::Multiplication, Val::Num(a), Val::Num(b)) => finite(a * b),
         (Op::Division, Val::Num(a), Val::Num(b)) => finite(a / b),
