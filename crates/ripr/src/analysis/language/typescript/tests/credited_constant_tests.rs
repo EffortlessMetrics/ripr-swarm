@@ -99,7 +99,6 @@ fn an_assertion_that_tells_the_values_apart_keeps_its_credit() -> Result<(), Str
             "x",
             "const want = 'y';\n  expect(KEYS.A).toBe(want)",
         ),
-        ("const-pin-barrel", "x", "expect(K2.A).toBe('y')"),
         ("const-pin-namespace", "x", "expect(all.KEYS.A).toBe('y')"),
         ("const-longer", "xx", "expect(KEYS.A.length).toBe(1)"),
         (

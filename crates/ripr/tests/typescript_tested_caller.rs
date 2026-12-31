@@ -505,11 +505,11 @@ export function greet(name: string): string {
     new: "'hi'",
 };
 
-/// A constant has readers and no callers: a test that already expects its new
-/// value keeps the gap and the remedy that names the value. The function that
-/// returns a literal, in the test above, reads unknown.
+/// A constant has readers and no callers: a test that expects its new value
+/// fails on the previous one (#23161), whatever its reader's test does. The
+/// function that returns a literal, in the test above, reads unknown.
 #[test]
-fn a_pinned_constant_keeps_its_gap_beside_a_tested_reader() -> Result<(), String> {
+fn a_pinned_constant_is_noticed_beside_a_tested_reader() -> Result<(), String> {
     assert_reads(
         &[(
             "a constant and a tested reader",
@@ -523,7 +523,7 @@ it("reads", () => {
 "#,
             &[],
         )],
-        "weakly_exposed",
-        "pin the previous value",
+        "exposed",
+        "",
     )
 }
