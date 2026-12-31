@@ -20,12 +20,14 @@
 //! read closure passes the file or byte budget (charged before each read), a
 //! manifest target outside the member, a non-literal or nested `#[path]`,
 //! `#![path]`, `r#path` or a `cfg_attr`-introduced path, an `include!` that
-//! is not one literal or that leaves the member, and a mounted file that
+//! is neither one literal nor build output ([`super::build_output`]) or that
+//! leaves the member, and a mounted file that
 //! itself declares `mod name;`, `#[path]` or `include!`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use super::build_output::{BuildOutput, call_text, includes_build_output, may_write_mounts};
 use super::{
     ModulePathTarget, RustIndex, cfg_attr_may_introduce_path, mask_comments_and_strings,
     module_path_targets, own_path_literals, source_may_declare_file_module, whole_word_offsets,
@@ -51,8 +53,12 @@ const MANIFEST_BYTES: usize = 1024 * 1024;
 /// The indexed files, relative to the workspace root, that some unindexed
 /// member may compile into a crate ripr does not see. Empty when no member
 /// is unindexed or none mounts a file outside itself. `None` when a member's
-/// effect cannot be bounded, so no file may be placed.
-pub(super) fn unseen_member_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
+/// effect cannot be bounded, so no file may be placed. `output` gathers what
+/// the members' sources say about build output.
+pub(super) fn unseen_member_mounts(
+    index: &RustIndex,
+    output: &mut BuildOutput,
+) -> Option<BTreeSet<PathBuf>> {
     let Some(root) = index
         .workspace_authority
         .as_ref()
@@ -82,7 +88,7 @@ pub(super) fn unseen_member_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf
         if indexed {
             continue;
         }
-        for file in member_mounts(member_canon)? {
+        for file in member_mounts(member_canon, output)? {
             // A mount outside the repository is no indexed file.
             if let Ok(relative) = file.strip_prefix(&root_canon) {
                 mounted.insert(relative.to_path_buf());
@@ -95,12 +101,32 @@ pub(super) fn unseen_member_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf
 /// The canonical files outside `member_dir` (canonical) that the member
 /// mounts through a top-level literal `#[path]`, or `None` when its sources
 /// cannot be bounded.
-fn member_mounts(member_dir: &Path) -> Option<BTreeSet<PathBuf>> {
-    member_mounts_within(member_dir, MEMBER_FILES)
+fn member_mounts(member_dir: &Path, output: &mut BuildOutput) -> Option<BTreeSet<PathBuf>> {
+    member_mounts_within(member_dir, MEMBER_FILES, output)
+}
+
+/// Whether a source of the indexed package at `package_dir`, its build
+/// script included, may write a mount into its build output. An unreadable
+/// package may.
+pub(super) fn package_may_write_mounts(package_dir: &Path) -> bool {
+    let read = || {
+        let mut bytes_read = 0usize;
+        for path in member_sources(&package_dir.canonicalize().ok()?, MEMBER_FILES)? {
+            if may_write_mounts(&read_bounded(&path, &mut bytes_read)?) {
+                return None;
+            }
+        }
+        Some(())
+    };
+    read().is_none()
 }
 
 /// [`member_mounts`] with `file_cap` as the most distinct files it may read.
-fn member_mounts_within(member_dir: &Path, file_cap: usize) -> Option<BTreeSet<PathBuf>> {
+fn member_mounts_within(
+    member_dir: &Path,
+    file_cap: usize,
+    output: &mut BuildOutput,
+) -> Option<BTreeSet<PathBuf>> {
     let roots = manifest_targets(member_dir)?;
     let mut pending = member_sources(member_dir, file_cap)?;
     // A declared root that is not `.rs` was not listed; read it too.
@@ -126,6 +152,8 @@ fn member_mounts_within(member_dir: &Path, file_cap: usize) -> Option<BTreeSet<P
         }
         let source = read_bounded(&path, &mut bytes_read)?;
         let reading = file_reading(&path, &source, member_dir)?;
+        output.read |= reading.reads_build_output;
+        output.writes_mounts = output.writes_mounts || may_write_mounts(&source);
         if reading.resolves_paths {
             resolving.insert(path);
         }
@@ -310,6 +338,8 @@ struct FileReading {
     mounted: Vec<PathBuf>,
     /// Whether the file names any `#[path]` or `include!` target.
     resolves_paths: bool,
+    /// Whether the file includes its package's build output.
+    reads_build_output: bool,
 }
 
 fn file_reading(path: &Path, source: &str, member_dir: &Path) -> Option<FileReading> {
@@ -324,6 +354,7 @@ fn file_reading(path: &Path, source: &str, member_dir: &Path) -> Option<FileRead
         return None;
     }
     let mut included = Vec::new();
+    let mut reads_build_output = false;
     for offset in whole_word_offsets(&masked, "include") {
         let after = offset + "include".len();
         if !masked
@@ -332,7 +363,13 @@ fn file_reading(path: &Path, source: &str, member_dir: &Path) -> Option<FileRead
         {
             continue;
         }
-        let literal = include_literal(source, &masked, after)?;
+        let Some(literal) = include_literal(source, &masked, after) else {
+            if !includes_build_output(call_text(source, &masked, offset)?) {
+                return None;
+            }
+            reads_build_output = true;
+            continue;
+        };
         let target = canonicalize_at(&directory.join(literal)).ok()?;
         if !target.starts_with(member_dir) {
             return None;
@@ -349,6 +386,7 @@ fn file_reading(path: &Path, source: &str, member_dir: &Path) -> Option<FileRead
             modules,
             mounted,
             resolves_paths,
+            reads_build_output,
         });
     }
     let mut literals = 0;
@@ -378,6 +416,7 @@ fn file_reading(path: &Path, source: &str, member_dir: &Path) -> Option<FileRead
         modules,
         mounted,
         resolves_paths,
+        reads_build_output,
     })
 }
 

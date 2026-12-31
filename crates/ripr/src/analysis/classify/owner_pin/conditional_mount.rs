@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+use super::build_output::{call_text, includes_build_output};
 use super::{
     ModulePathTarget, RustIndex, cfg_attr_may_introduce_path, mask_comments_and_strings,
     source_may_declare_file_module, whole_word_offsets,
@@ -80,7 +81,8 @@ fn loaded_with(
     Some(files)
 }
 
-/// Whether `source` may load a file by a path it writes.
+/// Whether `source` may load a file by a path it writes. An `include!` of the
+/// package's build output is judged with the output itself (#23287).
 fn mounts_by_path(source: &str) -> bool {
     let masked = mask_comments_and_strings(source);
     let compact: String = masked.chars().filter(|ch| !ch.is_whitespace()).collect();
@@ -94,6 +96,7 @@ fn mounts_by_path(source: &str) -> bool {
                 masked[offset + "include".len()..]
                     .trim_start()
                     .starts_with('!')
+                    && !call_text(source, &masked, offset).is_some_and(includes_build_output)
             })
 }
 

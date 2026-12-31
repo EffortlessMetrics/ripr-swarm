@@ -1,0 +1,7 @@
+# A chosen module may include its package's build output (#23287), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/conditional_module_path.rs::a_module_chosen_by_configuration_leaves_other_crates_placed",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin/conditional_mount.rs"]

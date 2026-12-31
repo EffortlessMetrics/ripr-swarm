@@ -102,6 +102,18 @@ fn a_module_chosen_by_configuration_leaves_other_crates_placed() -> Result<(), S
         ];
         assert_eq!(class(&files)?, "exposed", "{files:?}");
     }
+    // Generated code stays in its package, as in Embassy's drivers (#23287).
+    let output = "pub mod pac { include!(concat!(env!(\"OUT_DIR\"), \"/_generated.rs\")); }\n";
+    let mut files = vec![
+        ("src/lib.rs", library.as_str()),
+        ("src/first.rs", output),
+        ("src/second.rs", "pub fn f() {}\n"),
+        ("build.rs", "fn main() {}\n"),
+    ];
+    assert_eq!(class(&files)?, "exposed");
+    // Unless the build script may load another file through it.
+    files[3].1 = "fn main() { write(\"#[path = \\\"/app/src/lib.rs\\\"] mod app;\"); }\n";
+    assert_ne!(class(&files)?, "exposed");
     // In a test folder, as Diesel's command line tool has it.
     let files = [
         ("src/lib.rs", FOREIGN),

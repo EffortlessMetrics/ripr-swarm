@@ -16,6 +16,8 @@ mod gap_ledger_summary_buckets;
 mod gate_visible_only_warning;
 #[path = "gated_doctest_unread.rs"]
 mod gated_doctest_unread;
+#[path = "generated_include_placement.rs"]
+mod generated_include_placement;
 #[path = "generator_header_skip.rs"]
 mod generator_header_skip;
 #[path = "generic_trait_dispatch_reach.rs"]
