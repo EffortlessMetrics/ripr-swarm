@@ -649,11 +649,16 @@ const TEST_MODULES: [&str; 9] = [
 
 /// Names that mock, stub, focus, skip or patch what a test calls. A setup
 /// hook can skip the test that follows it.
-const INTERFERING: [&str; 21] = [
+const INTERFERING: [&str; 24] = [
     "before",
     "beforeAll",
     "beforeEach",
     "vi",
+    // The alias `vitest` exports for `vi`, and the stubs it offers, which
+    // name what they replace in a string.
+    "vitest",
+    "stubGlobal",
+    "stubEnv",
     "jest",
     "mock",
     "spyOn",
@@ -677,6 +682,74 @@ fn test_text_is_closed(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     module_text_is_closed(source)
         && identifier_tokens(&masked).all(|(token, _)| !INTERFERING.contains(&token))
+}
+
+/// Objects whose members decide what a test asserts or calls.
+const RUNNER_OBJECTS: [&str; 5] = ["expect", "assert", "vi", "vitest", "jest"];
+
+/// Whether every use of a runner object, and of any name a test module exports,
+/// is the root of a call through members written out. A computed key, an alias,
+/// an assignment or a renaming binding would change a matcher or a module under
+/// a name the token scan above cannot see.
+fn runner_members_are_written(program: &oxc_ast::ast::Program<'_>, imports: &TestImports) -> bool {
+    struct Reach<'n> {
+        guarded: BTreeSet<&'n str>,
+        named: usize,
+        called: usize,
+        renamed: bool,
+    }
+    impl Reach<'_> {
+        fn guards(&self, name: &str) -> bool {
+            self.guarded.contains(name)
+        }
+    }
+    impl<'a> Visit<'a> for Reach<'_> {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.named += usize::from(self.guards(&id.name));
+        }
+        // `context.expect` names the object as well as the bare identifier.
+        fn visit_static_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::StaticMemberExpression<'a>,
+        ) {
+            self.named += usize::from(self.guards(&member.property.name));
+            walk::walk_static_member_expression(self, member);
+        }
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            let mut callee = call.callee.get_inner_expression();
+            while let Expression::StaticMemberExpression(member) = callee {
+                self.called += usize::from(self.guards(&member.property.name));
+                callee = member.object.get_inner_expression();
+            }
+            if let Expression::Identifier(id) = callee {
+                self.called += usize::from(self.guards(&id.name));
+            }
+            walk::walk_call_expression(self, call);
+        }
+        // `({ expect: e }) => e['extend']` renames a runner object.
+        fn visit_binding_property(&mut self, property: &oxc_ast::ast::BindingProperty<'a>) {
+            self.renamed |= property.computed
+                || (!property.shorthand
+                    && property
+                        .key
+                        .static_name()
+                        .is_some_and(|name| self.guards(&name)));
+            walk::walk_binding_property(self, property);
+        }
+    }
+    let exported = imports
+        .bound
+        .iter()
+        .filter(|name| !imports.entries.contains_key(*name))
+        .map(String::as_str);
+    let mut reach = Reach {
+        guarded: RUNNER_OBJECTS.into_iter().chain(exported).collect(),
+        named: 0,
+        called: 0,
+        renamed: false,
+    };
+    reach.visit_program(program);
+    !reach.renamed && reach.named == reach.called
 }
 
 /// The one workspace file a relative `specifier` written in `from` can name.
@@ -911,6 +984,7 @@ fn test_file_cases(
         };
         if !names_are_unshadowed(&parsed.program, &imports)
             || !rebinds_nothing(&parsed.program)
+            || !runner_members_are_written(&parsed.program, &imports)
             || !registers_all(&parsed.program.body, 0)
         {
             return Vec::new();

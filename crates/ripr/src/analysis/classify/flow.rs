@@ -1,7 +1,7 @@
 use super::super::rust_index::FunctionSummary;
 use super::propagation_witness::{
-    PropagationWitnessV1, complete_direct_witness, is_direct_collection_state_write,
-    normalize_semantic_text, valid_owner_bound_partial_witness,
+    PropagationWitnessV1, complete_direct_witness, flow_sink_identity,
+    is_direct_collection_state_write, valid_owner_bound_partial_witness,
 };
 use super::text::{
     changed_error_variant, exact_error_variant, question_mark_error_variant, spells_result_err,
@@ -61,8 +61,7 @@ pub(in crate::analysis) fn propagation_evidence_with_witness(
         flow_sinks.iter().find(|sink| {
             sink.owner.as_ref() == Some(&witness.behavior.owner)
                 && sink.kind.as_str() == witness.sink.kind
-                && normalize_semantic_text(&sink.text)
-                    == normalize_semantic_text(&witness.sink.identity)
+                && flow_sink_identity(&sink.text) == witness.sink.identity
         })
     } else {
         flow_sinks
@@ -89,8 +88,7 @@ pub(in crate::analysis) fn propagation_evidence_with_witness(
             && complete_direct_witness(probe, witness)
             && witness.is_some_and(|witness| {
                 witness.sink.kind == sink.kind.as_str()
-                    && normalize_semantic_text(&witness.sink.identity)
-                        == normalize_semantic_text(&sink.text)
+                    && witness.sink.identity == flow_sink_identity(&sink.text)
             })
         {
             return StageEvidence::new(
@@ -587,7 +585,7 @@ fn generic_item_name(item: &str) -> Option<&str> {
         return None;
     }
     let end = item
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(item.len());
     (end > 0).then(|| &item[..end])
 }
@@ -599,13 +597,13 @@ fn generic_item_name(item: &str) -> Option<&str> {
 /// found anywhere later in the function body regardless of relevance.
 fn predicate_operand_tokens(expression: &str) -> Vec<String> {
     expression
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .filter(|token| !token.is_empty())
         .filter(|token| {
             token
                 .chars()
                 .next()
-                .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+                .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
         })
         .filter(|token| !token.chars().all(|ch| ch == '_'))
         .map(str::to_string)
@@ -635,7 +633,7 @@ fn contains_operand_token(text: &str, token: &str) -> bool {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 fn return_value_sink(
@@ -750,6 +748,21 @@ fn return_value_reading(
             flow_sink(
                 FlowSinkKind::ReturnValue,
                 return_sink_text(&accumulator.local),
+                probe.location.line,
+                owner,
+            ),
+            false,
+        );
+    }
+    // #21084: `true` or `false` that is the owner's whole body is the returned
+    // value, as `None` or `0` there is.
+    if owner_fn.is_some_and(|function| {
+        super::owner_pin::constant_body::is_the_whole_boolean_body(&probe.expression, function)
+    }) {
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&probe.expression),
                 probe.location.line,
                 owner,
             ),
@@ -939,12 +952,12 @@ fn compares_one_parameter_to_items(expression: &str, function: &FunctionSummary)
 /// Each identifier in `text` with the character before it and the text after
 /// it.
 fn identifiers(text: &str) -> impl Iterator<Item = (&str, Option<char>, &str)> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut at = 0;
     std::iter::from_fn(move || {
         loop {
             let rest = text.get(at..)?;
-            let start = at + rest.find(|ch: char| ch.is_ascii_alphabetic() || ch == '_')?;
+            let start = at + rest.find(|ch: char| ch.is_alphabetic() || ch == '_')?;
             let before = text[..start].chars().next_back();
             let len = text[start..]
                 .find(|ch: char| !is_word(ch))
@@ -1579,10 +1592,11 @@ fn bare_name_returned_tail(
     let is_identifier = name
         .chars()
         .next()
-        .is_some_and(|ch| ch == '_' || ch.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_lowercase() || ch.is_ascii_digit())
+        .is_some_and(|ch| ch == '_' || crate::analysis::starts_value_name(ch))
+        && name.chars().all(|ch| {
+            ch == '_'
+                || crate::analysis::name_letter::is_settled_name_letter(ch) && !ch.is_uppercase()
+        })
         && !matches!(name.as_str(), "_" | "self" | "true" | "false");
     if !is_identifier || probe.after.as_deref().map(code).as_deref() != Some(name.as_str()) {
         return None;
@@ -2105,11 +2119,11 @@ fn is_plain_identifier(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && text
             .chars()
             .next()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
 }
 
 /// A plain identifier or a `::` path of plain identifiers (`Level::High`,
@@ -2152,7 +2166,9 @@ fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
         .expression
         .trim_start()
         .strip_prefix("return")
-        .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        .is_some_and(|rest| {
+            !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+        })
     {
         return false;
     }
@@ -2245,7 +2261,9 @@ fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
                     .trim()
                     .strip_prefix(variant.as_str())
                     .is_some_and(|rest| {
-                        !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                        !rest.starts_with(|ch: char| {
+                            crate::analysis::is_name_letter(ch) || ch == '_'
+                        })
                     })
         })
 }
@@ -2837,7 +2855,7 @@ fn collection_receiver(text: &str) -> Option<String> {
             // Walk backwards to find the receiver name
             let before = &text[..dot_pos];
             let receiver = before
-                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                 .next_back()
                 .unwrap_or("")
                 .to_string();
@@ -3143,7 +3161,9 @@ fn owner_error_type_names_variant_enum(owner_fn: Option<&FunctionSummary>, varia
     let error_type = local_path(error_type);
     !error_type.is_empty()
         && error_type.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == ':'
+            crate::analysis::name_letter::is_settled_name_letter(character)
+                || character == '_'
+                || character == ':'
         })
         && error_type == enum_path
         && fn_generic_parameters(&function.body).is_some_and(|names| !names.contains(&error_type))
@@ -3157,7 +3177,7 @@ fn fn_generic_parameters(definition: &str) -> Option<Vec<&str>> {
     let masked_fn = definition.find("fn ")?;
     let after_fn = definition[masked_fn + "fn ".len()..].trim_start();
     let name_len = after_fn
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(after_fn.len());
     let rest = after_fn[name_len..].trim_start();
     if rest.starts_with('(') {
@@ -3273,7 +3293,9 @@ fn plain_block_head(head: &str) -> bool {
     !head.contains('|')
         && !head.contains('!')
         && !head
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .split(|character: char| {
+                !crate::analysis::is_name_letter(character) && character != '_'
+            })
             .any(|word| {
                 matches!(
                     word,
@@ -3316,8 +3338,17 @@ fn result_error_text(text: &str) -> String {
     return_sink_text(text)
 }
 
-fn return_sink_text(text: &str) -> String {
-    without_trailing_comment(text)
+/// Every line's trailing `//` or `/* */` comment removed; string contents are
+/// kept intact (#21935).
+pub(in crate::analysis) fn strip_trailing_line_comments(text: &str) -> String {
+    text.lines()
+        .map(without_trailing_comment)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(in crate::analysis) fn return_sink_text(text: &str) -> String {
+    strip_trailing_line_comments(text)
         .trim()
         .trim_start_matches("return ")
         .trim_end_matches(';')
@@ -3364,11 +3395,11 @@ fn looks_like_field_assignment(text: &str) -> bool {
     !field.is_empty()
         && field
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && field
             .chars()
             .next()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
 }
 
 fn looks_like_branch_tail_expression(text: &str) -> bool {

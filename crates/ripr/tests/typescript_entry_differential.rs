@@ -211,12 +211,45 @@ fn a_replaced_line_is_credited_only_where_the_old_line_differs() -> Result<(), S
     Ok(())
 }
 
+/// A sibling test that replaces the matcher or the built-in the assertion is
+/// read through leaves the change unnoticed, so it earns nothing.
+#[test]
+fn a_sibling_that_replaces_an_assert_method_or_a_built_in_earns_nothing() -> Result<(), String> {
+    let asserted = test_of("assert.strictEqual(show(100), '1H');").replace(
+        "import { expect, it } from 'vitest';",
+        "import assert from 'node:assert';\nimport { it } from 'node:test';",
+    );
+    for write in [
+        "assert.strictEqual = () => {};",
+        "Object.assign(assert, { strictEqual: () => {} });",
+        "Object.assign(assert.strict, { strictEqual: () => {} });",
+        "delete assert.strictEqual;",
+    ] {
+        let test = format!("{asserted}it('z', () => {{\n  {write}\n}});\n");
+        let findings = helper_findings(OLD, &added(), &test)?;
+        uncredited(write, &findings);
+    }
+
+    let new = added();
+    let floored = new.replace("Math.round", "Math.floor");
+    let plain =
+        test_of("expect(show(250)).toBe('2H');").replace("{ expect, it }", "{ expect, it, vitest }");
+    let findings = helper_findings(&new, &floored, &plain)?;
+    assert_eq!(credited(&findings), [5], "{findings:?}");
+    let stubbed = format!(
+        "{plain}it('z', () => {{\n  vitest.stubGlobal('Math', {{ round: (x) => x }});\n}});\n"
+    );
+    let findings = helper_findings(&new, &floored, &stubbed)?;
+    uncredited("vitest.stubGlobal", &findings);
+    Ok(())
+}
+
 /// Nothing is credited when the assertion cannot tell the edit, or when it is
 /// not shown to run against this module.
 #[test]
 fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), String> {
     let exact = test_of(AT_BOUNDARY);
-    let cases: [(&str, String); 24] = [
+    let cases: [(&str, String); 36] = [
         (
             "another branch of the caller",
             test_of("expect(show(100, { long: true })).toBe('100 units');"),
@@ -308,6 +341,57 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
         (
             "a callback with a context",
             exact.replace("() =>", "(context) =>"),
+        ),
+        (
+            "a matcher patched through a computed key",
+            format!("{exact}it('z', () => {{ expect['extend']({{}}); }});\n"),
+        ),
+        (
+            "a computed key on a wrapped expect",
+            format!("{exact}it('z', () => {{ (expect as any)['ext' + 'end']({{}}); }});\n"),
+        ),
+        (
+            "an aliased expect",
+            format!("{exact}it('z', () => {{ const e = expect; e['extend']({{}}); }});\n"),
+        ),
+        (
+            "a renamed context expect",
+            format!("{exact}it('z', ({{ expect: e }}) => {{ e['extend']({{}}); }});\n"),
+        ),
+        (
+            "a computed key on a context expect",
+            format!("{exact}it('z', (context) => {{ context.expect['extend']({{}}); }});\n"),
+        ),
+        (
+            "a computed key on jest",
+            format!("{exact}it('z', () => {{ jest['spyOn'](Math, 'round'); }});\n"),
+        ),
+        (
+            "a computed key on assert",
+            format!("{exact}it('z', () => {{ assert['strictEqual'] = () => {{}}; }});\n"),
+        ),
+        (
+            "a computed key on an aliased import",
+            format!("{exact}it('z', () => {{ test['on' + 'ly']('y', () => {{}}); }});\n")
+                .replace("{ expect, it }", "{ expect, it, test }"),
+        ),
+        (
+            "an alias of a context expect",
+            format!(
+                "{exact}it('z', (context) => {{ const e = context.expect; e['extend']({{}}); }});\n"
+            ),
+        ),
+        (
+            "the exported alias of vi",
+            format!("{exact}it('z', () => {{ vitest.stubGlobal('Math', {{}}); }});\n"),
+        ),
+        (
+            "a global stub",
+            format!("{exact}it('z', () => {{ helpers.stubGlobal('Math', {{}}); }});\n"),
+        ),
+        (
+            "an environment stub",
+            format!("{exact}it('z', () => {{ helpers.stubEnv('TZ', 'UTC'); }});\n"),
         ),
     ];
     for (label, test) in cases {
