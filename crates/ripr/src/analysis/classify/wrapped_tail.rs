@@ -13,7 +13,7 @@ use crate::analysis::diff::{ChangedFile, ChangedLine};
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::{parse_clean_source_file, ra::summarize_file_with_parser};
 use crate::domain::{Probe, ProbeFamily};
-use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, ast};
 
 /// A change read as if the owner's tail stood on one line.
 pub(in crate::analysis) struct OneLineTail {
@@ -28,7 +28,8 @@ pub(in crate::analysis) struct OneLineTail {
 /// that line is one piece of the owner's wrapped tail, in both versions.
 ///
 /// `None` for a tail with a block, a `match`, an `if`, a loop or an early exit
-/// in it: such a tail runs only in part, and its lines are judged one by one.
+/// in it, or with `&&` or `||` outside a closure: such a tail runs only in
+/// part, and its lines are judged one by one.
 pub(in crate::analysis) fn one_line_tail(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -159,7 +160,8 @@ fn joined_tail(body: &str, at: usize) -> Option<JoinedTail> {
                 | SyntaxKind::RETURN_EXPR
                 | SyntaxKind::TRY_EXPR
         )
-    }) {
+    }) || joins_conditions(tail.syntax())
+    {
         return None;
     }
     let range = tail.syntax().text_range();
@@ -181,6 +183,21 @@ fn joined_tail(body: &str, at: usize) -> Option<JoinedTail> {
         text,
         first,
     })
+}
+
+/// Whether `&&` or `||` decides in `tail` itself what runs. One inside a
+/// closure decides for one item only, which the one-line readers know.
+fn joins_conditions(tail: &SyntaxNode) -> bool {
+    tail.descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|binary| matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+        .any(|binary| {
+            !binary
+                .syntax()
+                .ancestors()
+                .take_while(|node| node != tail)
+                .any(|node| node.kind() == SyntaxKind::CLOSURE_EXPR)
+        })
 }
 
 #[cfg(test)]

@@ -28,7 +28,13 @@ fn a_tail_that_may_run_in_part_is_left_alone() {
         "    xs.iter()\n        .map(|x| {\n            x * 3\n        })\n        .sum()",
         "    xs.first()?\n        .abs()",
         "    parse(\"a\n b\")\n        .abs()",
+        "    a > 0\n        && b > 3\n        && a < 9",
+        "    a > 5\n        || b > 3",
+        "    (a > 0\n        && b > 3)\n        .then_some(1)",
     ] {
         assert_eq!(joined(tail, 2), None, "{tail}");
     }
+    // Inside a closure the operator decides for one item only.
+    let closure = "    xs.iter()\n        .filter(|x| **x > 0 && **x > 3)\n        .count()";
+    assert!(joined(closure, 2).is_some());
 }
