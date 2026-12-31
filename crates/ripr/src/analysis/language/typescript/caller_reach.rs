@@ -45,6 +45,9 @@ pub(crate) struct CallerReach {
     pub(crate) test_file: PathBuf,
     /// The test file calls the changed function itself, outside any test.
     pub(crate) setup: bool,
+    /// It uses the changed function in checks that ripr does not read as a
+    /// test: `const t = require("tap")`, a plain script.
+    pub(crate) unread: bool,
 }
 
 /// What one module declares, imports and exports, by name only.
@@ -308,6 +311,8 @@ pub(crate) struct CallerReachIndex<'a> {
     /// Test files with a test that asserts something, and the modules each
     /// one mocks.
     asserting: HashMap<String, Vec<String>>,
+    /// The files that ripr read a test of.
+    read: HashSet<String>,
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
     modules: RefCell<HashMap<String, Rc<ModuleNames>>>,
@@ -333,6 +338,10 @@ impl<'a> CallerReachIndex<'a> {
         Self {
             graph: ModuleGraph::new(inputs),
             asserting,
+            read: tests
+                .iter()
+                .map(|test| normalized_path(&test.file))
+                .collect(),
             importers: OnceCell::new(),
             modules: RefCell::default(),
             links: RefCell::default(),
@@ -465,6 +474,31 @@ impl<'a> CallerReachIndex<'a> {
         (barrel || source.contains("throw ")).then_some(false)
     }
 
+    /// Whether `file` loads a runner that hands each test what it checks with
+    /// (#23405): `t.is(..)`, `({ same }) => same(..)`. ripr reads few of these as
+    /// assertions.
+    fn hands_checks(&self, file: &Path) -> bool {
+        let source = self.graph.sources.get(&normalized_path(file));
+        source.is_some_and(|source| loads(source, &HANDING_RUNNERS) || is_a_script(source))
+    }
+
+    /// Whether `file` holds checks of which ripr read no test (#23405), at its
+    /// top level or on what tap itself exports. The other runners check only
+    /// inside a test: a file of theirs without one binds the runner's name to
+    /// something else, or has the answer that names the runner.
+    fn checks_unread(&self, file: &Path) -> bool {
+        let source = self.graph.sources.get(&normalized_path(file));
+        !self.read.contains(&normalized_path(file))
+            && source.is_some_and(|source| loads(source, &["tap"]) || is_a_script(source))
+    }
+
+    fn a_runner_hands_checks(&self) -> bool {
+        let mut sources = self.graph.inputs.sources.iter();
+        sources.any(|(file, source)| {
+            is_test_file(file) && (loads(source, &HANDING_RUNNERS) || is_a_script(source))
+        })
+    }
+
     /// Every link to `module`, read once.
     fn links(&self, module: &str) -> Option<Rc<Importers>> {
         if let Some(known) = self.links.borrow().get(module) {
@@ -506,7 +540,7 @@ impl<'a> CallerReachIndex<'a> {
 
     /// The nearest test that uses something whose code leads to `owner`.
     pub(crate) fn caller_reach_of(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
-        if self.asserting.is_empty() {
+        if self.asserting.is_empty() && !self.a_runner_hands_checks() {
             return None;
         }
         let module = self.names_of(&owner.file)?;
@@ -540,7 +574,19 @@ impl<'a> CallerReachIndex<'a> {
                 match next {
                     // A test that names the owner itself is the related-test
                     // graph's to read.
-                    User::Test(_, None) if place.owner => {}
+                    User::Test(test_file, None) if place.owner => {
+                        if self.checks_unread(&test_file)
+                            && !self.replaces(&test_file, &place, &seen)
+                            && !self.supplies(&test_file, &place, &seen, owner)
+                        {
+                            return Some(CallerReach {
+                                caller: shown(&place),
+                                test_file,
+                                setup: true,
+                                unread: true,
+                            });
+                        }
+                    }
                     User::Test(test_file, through) => {
                         used = true;
                         if !self.far_below_an_entry(&place, &seen)
@@ -559,6 +605,7 @@ impl<'a> CallerReachIndex<'a> {
                                 caller: shown(&place),
                                 test_file,
                                 setup: true,
+                                unread: false,
                             });
                         }
                     }
@@ -589,6 +636,7 @@ impl<'a> CallerReachIndex<'a> {
                     caller: through.unwrap_or_else(|| shown(&place)),
                     test_file,
                     setup: false,
+                    unread: false,
                 });
             }
         }
@@ -895,7 +943,9 @@ impl<'a> CallerReachIndex<'a> {
         };
         let locals = std::slice::from_ref(&import.local);
         let mut found = declarations_using(module, path, locals, member.as_deref(), place);
-        if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
+        if is_test_file(file)
+            && (self.asserting.contains_key(&normalized_path(file)) || self.hands_checks(file))
+        {
             // `lib.parse(..)` runs one member of a default export, and which
             // one leads to the owner is not known here.
             let whole = matches!(import.imported.as_deref(), None | Some(DEFAULT));
@@ -978,6 +1028,10 @@ fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<
 fn shown(place: &Place) -> String {
     let member = place.member.as_deref().map(plain);
     match member.filter(|member| !member.is_empty()) {
+        // A class that has no name where it is used from.
+        Some(CONSTRUCTOR) if place.name == DEFAULT => {
+            format!("the default export of {}", place.module)
+        }
         Some(CONSTRUCTOR) => format!("new {}", place.name),
         Some(member) if place.name == DEFAULT => member.to_string(),
         Some(member) => format!("{}.{member}", place.name),
@@ -2524,6 +2578,27 @@ const ASSERTS: [&str; 5] = ["expect", "assert", "should", "check", "verify"];
 /// itself with: `toThrow`, `rejects`, `RangeError`. A `throw` statement and a
 /// `catch` clause go by their keywords.
 const ERRORS: [&str; 6] = ["throw", "reject", "error", "catch", "fail", "status"];
+
+/// Runners whose tests get their checks as an argument.
+const HANDING_RUNNERS: [&str; 4] = ["ava", "tap", "tape", "zora"];
+
+/// Whether `source` imports or requires one of `runners`.
+fn loads(source: &str, runners: &[&str]) -> bool {
+    runners.iter().any(|runner| {
+        source.match_indices(runner).any(|(at, _)| {
+            let quote = |ch: char| matches!(ch, '\'' | '"');
+            let before = source[..at].strip_suffix(quote).map(str::trim_end);
+            source[at + runner.len()..].starts_with(quote)
+                && before.is_some_and(|it| it.ends_with("from") || it.ends_with("require("))
+        })
+    })
+}
+
+/// A plain script checks at its top level: `assert.equal(run(1), 2)`.
+fn is_a_script(source: &str) -> bool {
+    let mut lines = source.lines();
+    lines.any(|line| line.starts_with("assert(") || line.starts_with("assert."))
+}
 
 /// Whether `body` is a function that a test named by `names` runs, and then
 /// whether the runner hands it something. `test.describe(..)` is a suite and
