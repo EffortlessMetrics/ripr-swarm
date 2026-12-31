@@ -1661,7 +1661,8 @@ fn line_is_assignment(line: &str) -> bool {
 /// a list that began on an earlier line, a parenthesis after a keyword
 /// (`for(word, other) in ..`), a `case` header, whose class pattern
 /// `Point(x=word, y=1)` captures inside what reads as a call, a name after
-/// `as`, and a name the scan reaches inside a string or a comment.
+/// `as`, a name the scan reaches inside a string or a comment, and any line
+/// with a triple quote, which may close a string that began above.
 fn may_be_assignment_target(line: &str, at: usize) -> bool {
     const KEYWORDS: [&str; 25] = [
         "and", "as", "assert", "async", "await", "case", "del", "elif", "else", "except", "for",
@@ -1670,7 +1671,11 @@ fn may_be_assignment_target(line: &str, at: usize) -> bool {
     ];
     let at = at.min(line.len());
     let before = &line[..at];
-    if case_header_opens(line.trim_start()) || before.trim_end().ends_with(" as") {
+    if case_header_opens(line.trim_start())
+        || before.trim_end().ends_with(" as")
+        || line.contains("\"\"\"")
+        || line.contains("'''")
+    {
         return true;
     }
     let bytes = before.as_bytes();
@@ -2132,7 +2137,17 @@ fn multiline_header_end(lines: &[&str], start: usize, end: usize) -> Option<usiz
     } else {
         return None;
     };
-    (start..end.min(lines.len())).find(|index| outside_brackets(lines[*index].trim(), closes_with))
+    (start..end.min(lines.len())).find(|index| {
+        if closes_with == ":" {
+            // A pattern's own brackets may hold a colon on a line of their
+            // own (`case {` / `"a": 1,` / `"b": Point(x=name, y=1),` / `}:`),
+            // so the closing colon is read against every bracket the header
+            // has opened so far (review on #23716).
+            outside_brackets(&joined_header_text(lines, start, *index), closes_with)
+        } else {
+            outside_brackets(lines[*index].trim(), closes_with)
+        }
+    })
 }
 
 fn joined_header_text(lines: &[&str], start: usize, end: usize) -> String {

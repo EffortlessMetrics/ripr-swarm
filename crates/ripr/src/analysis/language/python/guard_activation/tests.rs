@@ -873,9 +873,14 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
         // The scan cannot place a name behind an open string or a comment.
         ("value = lookup('open, total, 1)", true),
         ("value = 1  # lookup(total, 1)", true),
+        ("see g(\" \"\"\"; total, y = 1, 2", true),
     ] {
         assert_eq!(line_rebinds_parameter(line, "total"), binds, "{line}");
     }
+    // A `case` pattern split over lines keeps its capture: the colon of a
+    // mapping pattern's own line does not end the header.
+    let split = "def quote(total):\n    match rows():\n        case {\n            \"a\": 1,\n            \"b\": Point(x=total, y=1),\n        }:\n            pass\n    if total > 1000:\n        return 42\n";
+    assert!(parameter_rebound_before(split, 1, 7, "total"));
     // The guard stays readable below such a call.
     let row = test_row(&[("total", "100.0")]);
     let source = "def quote(total):\n    value = lookup(total, {})\n    if total > 1000:\n        return 42\n";

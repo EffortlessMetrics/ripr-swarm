@@ -224,11 +224,13 @@ bind:
   on below (`first = (word,` / `other) = pair`), a parenthesis after a
   keyword (`for(word, other) in ..`), a line that starts with `case`, whose
   class pattern `Point(x=word, y=1)` captures inside what reads as a call, a
-  name after `as`, and a name behind an open string or a comment mark. Still
-  missed: a class pattern on a continuation line of a multi-line `case`
-  header reads as a call where the single-line scan is used (the loop-entry
-  and lookup-table readers), and, as before, a target list split over lines
-  with no `=` on the name's line.
+  name after `as`, a name behind an open string or a comment mark, and any
+  line with a triple quote. A `case` header split over lines is read as one
+  header up to the colon outside all of its brackets, so a mapping pattern's
+  own `"a": 1,` line does not end it. Still missed: a class pattern on a
+  continuation line of a multi-line `case` header where only the single-line
+  scan is used (the loop-entry and lookup-table readers), and, as before, a
+  target list split over lines with no `=` on the name's line.
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
