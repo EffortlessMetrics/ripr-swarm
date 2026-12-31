@@ -648,8 +648,9 @@ wrong credits.
    written: the loop is in no other loop or closure, its pattern binds the row
    or its fields (`&` in front allowed), its body holds no `break`,
    `continue`, `return`, `?`, branch, inner loop, closure, `&&` or `||`, and a
-   row name is only passed whole to a check or to one call in it (`f(a)`,
-   `f(*a)`), not projected (`row.0`) or converted (`f(g(a))`). A `break` or
+   row name is only passed to a check or to one call in it (`f(a)`, `f(*a)`),
+   by field (`f(row.0)`, #23002) or taken apart by a `let`, not converted
+   (`f(g(a))`). A `break` or
    `continue` anywhere in the loop before the assertion refuses any table, as
    for `loop`.
    Non-empty literal ranges (#17829): the loop's iterable may also be a
