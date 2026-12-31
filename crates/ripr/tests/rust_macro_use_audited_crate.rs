@@ -137,6 +137,26 @@ fn an_audited_registry_crate_keeps_the_assertion_credited() -> Result<(), String
             "doc-comment = \"0.3\"",
             ("doc-comment", "0.3.3"),
         ),
+        (
+            "#[macro_use]\nextern crate serde_derive;",
+            "serde_derive = \"1\"",
+            ("serde_derive", "1.0.228"),
+        ),
+        (
+            "#[macro_use]\nextern crate thiserror;",
+            "thiserror = \"1\"",
+            ("thiserror", "1.0.69"),
+        ),
+        (
+            "#[macro_use]\nextern crate thiserror;",
+            "thiserror = \"2\"",
+            ("thiserror", "2.0.20"),
+        ),
+        (
+            "#[macro_use]\nextern crate tracing;",
+            "tracing = \"0.1\"",
+            ("tracing", "0.1.44"),
+        ),
         // Only some of its macros, still none of them trusted.
         (
             "#[macro_use(bail, ensure)]\nextern crate anyhow;",
@@ -160,6 +180,11 @@ fn an_unproven_macro_use_crate_keeps_the_refusal() -> Result<(), String> {
             "#[macro_use]\nextern crate anyhow;",
             "anyhow = \"1\"",
             &[("anyhow", "1.0.99")][..],
+        ),
+        (
+            "#[macro_use]\nextern crate thiserror;",
+            "thiserror = \"2\"",
+            &[("thiserror", "2.0.3")][..],
         ),
         // A version the manifest does not allow, though the lock names an
         // audited one.

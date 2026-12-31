@@ -164,6 +164,30 @@ const AUDITED_MACRO_USE_VERSIONS: &[(&str, &str, &[&str])] = &[
         "serde",
         &["1.0.225", "1.0.226", "1.0.227", "1.0.228", "1.0.230"],
     ),
+    // Its two derives, and no other macro.
+    (
+        "serde_derive",
+        "serde_derive",
+        &[
+            "1.0.222", "1.0.223", "1.0.224", "1.0.225", "1.0.226", "1.0.227", "1.0.228", "1.0.230",
+        ],
+    ),
+    // Its crate root re-exports the derive `Error`, and no other macro.
+    (
+        "thiserror",
+        "thiserror",
+        &[
+            "1.0.69", "2.0.15", "2.0.16", "2.0.17", "2.0.18", "2.0.19", "2.0.20", "2.0.21",
+            "2.0.22", "2.0.23", "2.0.24", "2.0.25", "2.0.26", "2.0.27", "2.0.28",
+        ],
+    ),
+    // Level, span, event and callsite macros and `instrument`. The `core`
+    // macros it re-exports sit in `__macro_support`.
+    (
+        "tracing",
+        "tracing",
+        &["0.1.40", "0.1.41", "0.1.43", "0.1.44", "0.1.45"],
+    ),
 ];
 
 /// The key a binding scan passes to its verification callback for a
