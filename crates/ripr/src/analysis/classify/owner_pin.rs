@@ -4634,7 +4634,7 @@ fn source_may_declare_file_module(source: &str) -> bool {
 /// How many `mod name;` spellings `source` holds lexically (comments and
 /// strings masked), whether or not the module index parsed them. A name
 /// spelled `$name`, `$ name` or `r#name` counts.
-fn lexical_file_module_count(source: &str) -> usize {
+pub(super) fn lexical_file_module_count(source: &str) -> usize {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, "mod")
         .into_iter()

@@ -150,6 +150,8 @@ mod rust_macro_crate_scope;
 mod rust_macro_use_audited_crate;
 #[path = "rust_moved_item.rs"]
 mod rust_moved_item;
+#[path = "rust_moved_module.rs"]
+mod rust_moved_module;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]
