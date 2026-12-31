@@ -46,11 +46,11 @@ const SMALL_TEST_JOBS_CEILING: usize = 4;
 
 /// Below this much memory the exception does not apply. It was last measured
 /// on 2026-12-31 on a host reporting 15.7 GiB, where the build peaked at
-/// 12.9 GB (12.0 GiB) in use with four jobs against 11.2 GB with one. A host
-/// under 15 GiB has not been measured at four jobs and can have room for the
-/// one-job build only, so it keeps one job. The peak follows the size of the
-/// `ripr` library (it was 10.1 GB a week earlier); measure again before
-/// lowering this.
+/// 12.9 GB (12.0 GiB) in use with four jobs against 11.2 GB with one. No
+/// smaller host has been measured at either job count; one that small may
+/// have room for the one-job build only, so it keeps one job. The largest
+/// `rustc` process in this build grew from 9.4 GB to 12.7 GB in a week, so
+/// measure again before lowering this.
 const SMALL_TEST_MIN_MEMORY_BYTES: u64 = 15 * 1024 * 1024 * 1024;
 
 type JobEnv = (&'static str, &'static str);
@@ -965,12 +965,12 @@ mod tests {
         for (memory, expected) in [
             (SMALL_TEST_MIN_MEMORY_BYTES - 1, "1"),
             (8 * GIB, "1"),
-            // 12 GiB was the first floor; the four-job build no longer fits
-            // a host that small (it peaks at 12.0 GiB in use).
+            // 12 GiB was the first floor. The four-job build now peaks at
+            // 12.0 GiB in use, which leaves such a host no room.
             (12 * GIB, "1"),
             (14 * GIB, "1"),
             (SMALL_TEST_MIN_MEMORY_BYTES, "4"),
-            // What a nominal 16 GB machine reports, as measured.
+            // `MemTotal` of the host the floor was measured on (15.7 GiB).
             (16_473_216 * 1024, "4"),
         ] {
             let envs = job_envs(false, Some(memory), Some(4));
