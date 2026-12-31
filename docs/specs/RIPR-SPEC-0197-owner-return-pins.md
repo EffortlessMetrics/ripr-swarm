@@ -349,7 +349,8 @@ wrong credits.
    `super::*` into an enclosing in-file module that meets the same rule. The
    crate name is trusted: a manifest `package = ..` rename that points
    `serial_test` at another crate is outside what source can show. An
-   `async fn` test is admitted only under `#[tokio::test]` (#5040), which runs the body to completion
+   `async fn` test is admitted only under `#[tokio::test]` (#5040) (never a bare
+   `test` imported from tokio), which runs the body to completion
    on a fresh runtime and fails the test when it panics, as libtest does for a
    plain body. `tokio` must be the crate in the test's module under the same
    rule as `serial_test` (a module using both crates' attributes must hold
@@ -365,9 +366,10 @@ wrong credits.
    runs the unchanged body after installing a logger: it is admitted bare on a
    sync `fn`, or as exactly `#[test_log::test(tokio::test)]` on an `async fn`,
    with neither `test_log` nor `tokio` rebound in the test's module.
-   A bare `#[test]` is the attribute of one of these crates, on the same terms,
-   when the test's module imports exactly that `test`: `use test_log::test;`,
-   `use tokio::test;` (#23339). The import must be the only item of the module
+   Since #23339, and in place of "never a bare `test`" above, a bare `#[test]`
+   is the attribute of one of these crates, on the same terms, when the test's
+   module imports exactly that `test`: `use test_log::test;`,
+   `use tokio::test;`. The import must be the only item of the module
    that binds `test`, carry no attribute and rename nothing.
    `#[tracing_test::traced_test]` (#14213) installs a subscriber and enters a
    span before the unchanged body: it is admitted by its crate-qualified path,
