@@ -15,6 +15,10 @@ function in it is no such part: the file would have to write to the table to
 replace it. A function that asks for `this` is one, since `table.turn()` can
 write to the table.
 
+**Two files for one import.** Runners differ in what they load for `./k.js`
+when `k.ts` stands beside it, so a run that would grant credit does not follow
+such an import.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/classifier/unseen_change.rs`:

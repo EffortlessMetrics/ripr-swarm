@@ -414,3 +414,25 @@ fn a_table_that_other_code_changes_earns_nothing() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Vitest loads `k.js` here, which gives the same on both versions.
+#[test]
+fn an_import_that_two_files_answer_earns_nothing() -> Result<(), String> {
+    let twins = verdict(
+        "import-twins",
+        &[
+            ("src/m.ts", &below_clamp("")),
+            (
+                "src/k.ts",
+                "import { clamp } from './m';\nexport const total = (n: number): string => clamp(n);\n",
+            ),
+            ("src/k.js", "export const total = () => 'small';\n"),
+            (
+                "src/k.test.ts",
+                "import { expect, it } from 'vitest';\nimport { total } from './k.js';\nit('sizes', () => {\n  expect(total(1)).toBe('small');\n});\n",
+            ),
+        ],
+    )?;
+    assert_ne!(twins, ExposureClass::Exposed);
+    Ok(())
+}
