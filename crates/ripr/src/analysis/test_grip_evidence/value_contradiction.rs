@@ -6528,6 +6528,126 @@ pub(in crate::analysis) fn compared_owner_call_arguments(
     }
 }
 
+/// #23526: the arguments of the one owner call a `matches!` assertion reads
+/// as its scrutinee: `assert!(matches!(owner(..), PATTERN))` or
+/// `assert_matches!(owner(..), PATTERN)`, the scrutinee written in place or
+/// bound by the one `let` the macro names. [`compared_owner_call_arguments`]
+/// reads an equality only, so a variant pin on a call that leaves the owner
+/// before the changed line had no reader.
+///
+/// `None`, which keeps the reading the assertion had, when:
+/// - the pattern has an `if` guard: a guard is code, and it may itself
+///   check a call that does run the changed line;
+/// - the scrutinee is a binding that may hold another value by then
+///   ([`binding_may_be_rebound`]);
+/// - the test binds the owner's own name (`let owner = |..| ..`, a nested
+///   `fn owner`), so the call may not be the owner's;
+/// - the assertion is any other shape, a negated or compound `matches!`
+///   included.
+pub(in crate::analysis) fn matched_owner_call_arguments(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<Vec<String>> {
+    let spelled = spell_owner_bare(owner, oracle_text, qualified_owner_path, test);
+    let (oracle_text, test_body) = match &spelled {
+        Some((oracle, body)) => (oracle.as_str(), body.as_str()),
+        None => (oracle_text, test.body.as_str()),
+    };
+    let scrutinee = unguarded_matches_scrutinee(oracle_text)?;
+    if test_binds_name(test_body, &owner.name, test.name == owner.name) {
+        return None;
+    }
+    let [operand] =
+        <[ResolvedOperand; 1]>::try_from(resolve_operands(vec![scrutinee], oracle_text, test_body))
+            .ok()?;
+    if operand
+        .binding
+        .as_deref()
+        .is_some_and(|name| binding_may_be_rebound(test_body, name))
+    {
+        return None;
+    }
+    owner_call_arguments(&operand.text, &owner.name)
+}
+
+/// The scrutinee of `assert!(matches!(SCRUTINEE, PATTERN) [, message])` or
+/// `assert_matches!(SCRUTINEE, PATTERN [, message])` (their `debug_`
+/// spellings and the `std`/`core` paths the shared macro reader accepts),
+/// when `PATTERN` has no `if` guard. The inner `matches!` must be the whole
+/// asserted condition, so `!matches!(..)` and `matches!(..) && other` are
+/// `None`.
+fn unguarded_matches_scrutinee(oracle_text: &str) -> Option<String> {
+    use crate::analysis::extract::complete_macro_arguments;
+    let mut arguments = ["assert_matches!", "debug_assert_matches!"]
+        .into_iter()
+        .find_map(|name| complete_macro_arguments(oracle_text, name))
+        .or_else(|| {
+            let condition = ["assert!", "debug_assert!"].into_iter().find_map(|name| {
+                complete_macro_arguments(oracle_text, name)?
+                    .into_iter()
+                    .next()
+            })?;
+            complete_macro_arguments(&condition, "matches!").filter(|inner| inner.len() == 2)
+        })?
+        .into_iter();
+    let scrutinee = arguments.next()?;
+    let pattern = crate::analysis::mask_comments_and_strings(&arguments.next()?);
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let guarded = pattern.match_indices("if").any(|(at, word)| {
+        !pattern[..at].chars().next_back().is_some_and(ident)
+            && !pattern[at + word.len()..].starts_with(ident)
+    });
+    (!guarded).then_some(scrutinee)
+}
+
+/// Whether `body` declares `name` itself: in a `let` pattern, in a `for`
+/// pattern, as a nested `fn name`, or as the alias of a `use .. as name`.
+/// Comments and strings are masked. Conservative: any `let` statement that
+/// spells the name before its `=` counts. A closure parameter of that name
+/// is not read. `own_header` says the test function itself has this name,
+/// so one `fn name` is its own header and only a second one counts.
+fn test_binds_name(body: &str, name: &str, own_header: bool) -> bool {
+    let masked = crate::analysis::mask_comments_and_strings(body);
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let names = |text: &str| {
+        text.match_indices(name).any(|(at, _)| {
+            !text[..at].chars().next_back().is_some_and(ident)
+                && !text[at + name.len()..].starts_with(ident)
+        })
+    };
+    let after_keyword = |word: &'static str| -> Vec<&str> {
+        masked
+            .match_indices(word)
+            .filter_map(|(at, _)| {
+                let after = &masked[at + word.len()..];
+                (!masked[..at].chars().next_back().is_some_and(ident) && !after.starts_with(ident))
+                    .then_some(after)
+            })
+            .collect()
+    };
+    let declared = |after: &str| {
+        after
+            .trim_start()
+            .strip_prefix(name)
+            .is_some_and(|rest| !rest.starts_with(ident))
+    };
+    after_keyword("let").into_iter().any(|after| {
+        let pattern = after.find(['=', ';']).map_or(after, |end| &after[..end]);
+        names(pattern)
+    }) || after_keyword("for").into_iter().any(|after| {
+        // `impl Trait for Type` has no ` in ` before its `{`.
+        let header = after.find(['{', ';']).map_or(after, |end| &after[..end]);
+        header.find(" in ").is_some_and(|end| names(&header[..end]))
+    }) || after_keyword("as").into_iter().any(&declared)
+        || after_keyword("fn")
+            .into_iter()
+            .filter(|after| declared(after))
+            .count()
+            > usize::from(own_header)
+}
+
 /// `qualified_owner_path` is the one path the caller established as the
 /// owner's own-crate spelling (`pkg::owner`). The assertion and the test
 /// body are read with that path spelled bare, together, so a `let` the
