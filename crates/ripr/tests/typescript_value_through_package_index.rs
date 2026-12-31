@@ -89,6 +89,8 @@ fn classes(source: &str, index: &str, test_file: &str, test: &str) -> Result<Vec
 
 const LIMIT: &str = "export const LIMIT = 5;\n";
 const DEFAULT: &str = "export function f(n = 5) {\n  return n;\n}\n";
+const PARSE: &str =
+    "export function parse(n: number) {\n  if (n < 0) throw new Error('bad 5');\n  return n;\n}\n";
 const STAR: &str = "export * from './m';\n";
 const IN_A: &str = "packages/a/test/m.test.ts";
 const IN_B: &str = "packages/b/test/m.test.ts";
@@ -103,8 +105,13 @@ fn test_of(name: &str, from: &str, body: &str) -> String {
 fn a_value_tested_through_the_package_index_is_credited() -> Result<(), String> {
     let limit = "test('limit', () => {\n  expect(LIMIT).toBe(5);\n});\n";
     let omitted = "test('omitted', () => {\n  expect(f()).toBe(5);\n});\n";
+    let thrown = "test('thrown', () => {\n  expect(() => parse(-1)).toThrow('bad 5');\n});\n";
     let mut lost = Vec::new();
-    for (source, name, body) in [(LIMIT, "LIMIT", limit), (DEFAULT, "f", omitted)] {
+    for (source, name, body) in [
+        (LIMIT, "LIMIT", limit),
+        (DEFAULT, "f", omitted),
+        (PARSE, "parse", thrown),
+    ] {
         for (from, test_file) in [
             ("../src/m", IN_A),
             ("../src", IN_A),

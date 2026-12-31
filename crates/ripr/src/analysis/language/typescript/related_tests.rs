@@ -4396,14 +4396,24 @@ fn reexport_owner_call_locals_from<'t>(
             if enclosing_scope_shadows(test, local) {
                 return false;
             }
-            reexport_index.resolve_to_owner(
-                test,
-                &import.source,
-                imported_name,
-                owner,
-                alias_map,
-                workspace_root,
-            )
+            // The barrel rewrite already made such an import direct (#23616).
+            (imported_name == owner.name
+                && reexport_index.import_local_followed_barrel(test, local)
+                && import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ))
+                || reexport_index.resolve_to_owner(
+                    test,
+                    &import.source,
+                    imported_name,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
         })
         .map(|import| import.local.as_str())
         .collect()
