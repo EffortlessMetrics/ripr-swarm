@@ -408,7 +408,19 @@ fn parser_oracles_for_function_uncached(
 ///
 /// A gated statement may not run, so a caller that credits the function's
 /// other statements must not count the facts on these lines.
+///
+/// Pure in the text, and asked once per test that calls the helper, so the
+/// run memo keeps it (#8629).
 pub(crate) fn cfg_gated_statement_lines(function_text: &str) -> Option<Vec<(usize, usize)>> {
+    super::run_memo::memoize(
+        super::run_memo::Product::CfgGatedStatements,
+        0,
+        function_text,
+        || cfg_gated_statement_lines_uncached(function_text),
+    )
+}
+
+fn cfg_gated_statement_lines_uncached(function_text: &str) -> Option<Vec<(usize, usize)>> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
         .tree()
@@ -4330,6 +4342,20 @@ pub(crate) fn assertion_root_binding_is_unrebound(
         })
 }
 
+/// Explicit `std::` / `core::` spellings whose root is not shadowed by a
+/// file-local `mod std` / `mod core` or `extern crate .. as std`. Foreign
+/// crate globs are not considered here; see [`std_macro_root_is_unrebound`]
+/// for the workspace proof that pins a later `std::assert_eq!` (#7857, #21935).
+pub(crate) fn std_macro_explicit_root_unrebound(
+    path: &str,
+    node: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    let unrooted = path.strip_prefix("::").unwrap_or(path);
+    matches!(unrooted.split_once("::"), Some(("std" | "core", leaf)) if !leaf.contains("::"))
+        && !drop_in_root_may_be_rebound(path, node, DropInScope::WholeFile)
+        && assertion_root_is_available(path, node)
+}
+
 /// Whether a `std::`- or `core::`-qualified macro path (`std::assert_eq`,
 /// `::core::assert`) names the standard macro as far as its file shows
 /// (#7857). The root must pass the drop-in rebinding checks and be
@@ -4339,10 +4365,7 @@ pub(crate) fn assertion_root_binding_is_unrebound(
 /// (`pretty_assertions::`) also need a manifest check, which this file-local
 /// proof cannot make, so they stay unproved here.
 pub(crate) fn std_macro_root_is_unrebound(path: &str, node: &ra_ap_syntax::SyntaxNode) -> bool {
-    let unrooted = path.strip_prefix("::").unwrap_or(path);
-    matches!(unrooted.split_once("::"), Some(("std" | "core", leaf)) if !leaf.contains("::"))
-        && !drop_in_root_may_be_rebound(path, node, DropInScope::WholeFile)
-        && assertion_root_is_available(path, node)
+    std_macro_explicit_root_unrebound(path, node)
         && node.ancestors().last().is_some_and(|file| {
             file.descendants()
                 .filter_map(ast::UseTree::cast)

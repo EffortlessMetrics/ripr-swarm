@@ -410,12 +410,25 @@ pub(crate) fn function_gates_hold_by_default(
     }) else {
         return false;
     };
-    gate_attributes(function.syntax()).all(|attribute| {
+    let settling: Vec<String> = gate_attributes(function.syntax()).collect();
+    // Owner-pin nesting treats any `cfg_attr` as gated, but [`gate_attributes`]
+    // drops hint-only `cfg_attr` payloads. Those predicates still settle when
+    // provably on (`test`) or off (`feature = "inherent"`) in the default build.
+    let attributes = if settling.is_empty() {
+        hint_only_cfg_attr_attributes(function.syntax()).collect()
+    } else {
+        settling
+    };
+    if attributes.is_empty() {
+        return false;
+    }
+    attributes.into_iter().all(|attribute| {
         possible.is_some_and(|possible| {
             facts::cfg_predicates::attribute_availability_with_features_off(&attribute, possible)
                 == Some(true)
-        }) || !has_word(&attribute, "test")
-            && facts::test_gate_is_default_enabled(&attribute, defaults)
+        }) || facts::cfg_attr_hint_only_holds_by_default(&attribute, defaults)
+            || !has_word(&attribute, "test")
+                && facts::test_gate_is_default_enabled(&attribute, defaults)
     })
 }
 
@@ -427,6 +440,18 @@ fn gate_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
         .filter_map(ast::AnyHasAttrs::cast)
         .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
         .filter(is_cfg_attr)
+        .map(|attr| attr.syntax().text().to_string())
+}
+
+fn hint_only_cfg_attr_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
+    node.ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(|attr| {
+            matches!(attr.meta(), Some(ast::Meta::CfgAttrMeta(_)))
+                && cfg_attr_only_lints_or_docs(attr)
+        })
         .map(|attr| attr.syntax().text().to_string())
 }
 
@@ -1707,7 +1732,7 @@ impl ModuleDeclarations {
     /// some module is named like each directory above it. A file reached
     /// only through `include!` (or a macro) has no such declaration. Names
     /// approximate the chain, as in [`ModuleDeclarations::chain_gated`].
-    fn declares(&self, file: &Path) -> bool {
+    pub(crate) fn declares(&self, file: &Path) -> bool {
         let Some(mut path) = module_path(file) else {
             return false;
         };

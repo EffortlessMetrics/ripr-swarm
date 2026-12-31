@@ -364,29 +364,37 @@ impl SessionFilters<'_> {
         found
     }
 
-    /// The project modules a conftest names in `pytest_plugins`.
+    /// Whether a project module that a conftest names in `pytest_plugins` can
+    /// add the keyword, or the conftest cannot be read.
     fn plugins_may_add(&self, conftest: &Path, text: &str, keyword: &str) -> bool {
-        text.contains("pytest_plugins")
-            && string_values(text).iter().any(|module| {
-                project_module(self.root, conftest, module).is_some_and(|plugin| match read_source(
-                    self.root, &plugin,
-                ) {
+        if !text.contains("pytest_plugins") {
+            return false;
+        }
+        let Some(modules) = string_values(text) else {
+            return true;
+        };
+        modules.iter().any(|module| {
+            project_module(self.root, conftest, module).is_some_and(|plugin| {
+                match read_source(self.root, &plugin) {
                     Source::Text(text) => may_add_keyword(&text, keyword),
                     Source::Missing | Source::Unreadable => true,
-                })
+                }
             })
+        })
     }
 }
 
-/// The string literals of a module.
-fn string_values(source: &str) -> Vec<String> {
-    lex(source, Mode::Module)
-        .flatten()
-        .filter_map(|(token, _)| match token {
-            Tok::String { value, .. } => Some(value),
-            _ => None,
-        })
-        .collect()
+/// The string literals of a module, or `None` at the first text the tokenizer
+/// cannot read: at the end of an open bracket it returns the same error for
+/// ever (#22134).
+fn string_values(source: &str) -> Option<Vec<String>> {
+    let mut values = Vec::new();
+    for token in lex(source, Mode::Module) {
+        if let Tok::String { value, .. } = token.ok()?.0 {
+            values.push(value);
+        }
+    }
+    Some(values)
 }
 
 /// Whether `dir` holds a file pytest reads as its configuration. An unreadable
@@ -412,7 +420,9 @@ fn module_name_selected(
     unittest_class: impl FnOnce() -> bool,
 ) -> bool {
     let stem = file_stem(file);
-    let importable = stem.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    let importable = stem
+        .chars()
+        .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     if stem.starts_with("test_") || stem.ends_with("_test") {
         return true;
     }
@@ -543,7 +553,7 @@ fn words_of(text: &str) -> FileWords {
     for line in text.lines() {
         let code = line.split('#').next().unwrap_or(line);
         let words = || {
-            code.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            code.split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                 .filter(|word| !word.is_empty())
                 .map(str::to_string)
         };

@@ -17067,13 +17067,12 @@ fn doctor_lists_nested_python_without_enabling_or_probing_it()
     }
     std::fs::remove_file(root.join("ripr.toml"))?;
     let defaults = doctor_json_for(root)?;
-    if json_array(&defaults, "languages")?
+    // #22769: without a ripr.toml the nested package turns Python on.
+    if !json_array(&defaults, "languages")?
         .iter()
         .any(|lang| lang == "python")
     {
-        return Err(
-            format!("nested package auto-enabled Python at the web root: {defaults}").into(),
-        );
+        return Err(format!("nested package left Python off by default: {defaults}").into());
     }
     Ok(())
 }

@@ -93,3 +93,27 @@ fn one_pass_matches_the_line_by_line_edits() {
         "{read} read, {refused} refused"
     );
 }
+
+/// A blank line at the end of the old file keeps its line number, so a diff
+/// that deletes it still finds it (#22410).
+#[test]
+fn a_deleted_blank_line_at_the_end_is_a_line_of_the_old_source() {
+    for (new_source, removed, old_source) in [
+        ("a\n", vec![line(2, "")], "a\n\n"),
+        ("a\n", vec![line(2, ""), line(3, "")], "a\n\n\n"),
+        ("a\n", vec![line(2, "  ")], "a\n  "),
+        ("", vec![line(1, "a"), line(2, "")], "a\n\n"),
+        ("", vec![line(1, "")], "\n"),
+        ("a\n", vec![line(2, "b")], "a\nb"),
+        ("a\n\n", vec![line(1, "b")], "b\na\n\n"),
+    ] {
+        let count = new_source.lines().count() + removed.len();
+        let changed = ChangedFile {
+            removed_lines: removed,
+            ..ChangedFile::default()
+        };
+        let old = reconstruct_old_source(new_source, &changed);
+        assert_eq!(old.as_deref(), Some(old_source));
+        assert_eq!(old.map(|old| old.lines().count()), Some(count));
+    }
+}

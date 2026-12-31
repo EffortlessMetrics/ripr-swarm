@@ -72,9 +72,10 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `27`: closure entries identify a factory that receives the
 /// changed owner as a bare argument (#18334). `28`: that entry also names
 /// the decorating wrapper and the source of a decorated matcher's symbol key.
-/// `29`: value aliases include the default or listed export of a top-level
+/// `29`: assertions of an awaited `waitFor` callback are collected (#21732).
+/// `30`: value aliases include the default or listed export of a top-level
 /// alias, and a `const` alias of a static factory is a factory (#20687).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "29";
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "30";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
@@ -419,14 +420,6 @@ impl TypeScriptFileFactStore {
             }
             Err(reason) => corrupt_entry(&path, format!("decode failed: {reason}")),
         }
-    }
-
-    /// True when an envelope file for `key` exists, so a [`Self::load`] could
-    /// serve it. Existence only: the load still validates identity and
-    /// integrity. The parallel lookahead skips such files, leaving them to the
-    /// loop's own lookup.
-    pub(crate) fn entry_exists(&self, key: &TypeScriptFileFactKey) -> bool {
-        self.dir.join(key.filename()).exists()
     }
 
     /// True when a schema- and analyzer-matching entry for `normalized_file`

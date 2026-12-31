@@ -220,10 +220,10 @@ fn tokenize(expression: &str) -> Option<Vec<Token>> {
                 let text: String = chars[start..index].iter().collect();
                 tokens.push(Token::Number(parse_integer(&text)?));
             }
-            ch if ch == '_' || ch.is_ascii_alphabetic() => {
+            ch if ch == '_' || ch.is_alphabetic() => {
                 let start = index;
                 while index < chars.len()
-                    && (chars[index] == '_' || chars[index].is_ascii_alphanumeric())
+                    && (chars[index] == '_' || crate::analysis::is_name_letter(chars[index]))
                 {
                     index += 1;
                 }
