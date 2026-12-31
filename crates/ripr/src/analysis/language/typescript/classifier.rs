@@ -15855,6 +15855,10 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
+            // Every related call passes the field, and the verdict says so.
+            && !(shape.shape == "default_parameter"
+                && weak
+                && ts_filled_field_default(&post_ladder_context).is_some())
             // What the tested inputs show is known: both versions were run.
             && (shape.behavior_neutral || !inputs_hide_change)
         {
