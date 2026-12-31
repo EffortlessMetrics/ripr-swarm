@@ -23,6 +23,8 @@ pub(super) mod rival_definition_modules;
 pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 
 #[cfg(test)]
+mod assignment_counts_tests;
+#[cfg(test)]
 mod bound_receiver_tests;
 #[cfg(test)]
 mod fstring_call_tests;
@@ -39,9 +41,13 @@ mod rival_definition_modules_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
+mod built_objects;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
+pub(super) mod imported_module_calls;
+#[cfg(test)]
+mod imported_module_calls_tests;
 mod keyword_binds;
 mod project_names;
 mod repair_receiver;
@@ -53,6 +59,7 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+use imported_module_calls::method_named_only_on_other_modules;
 #[cfg(test)]
 pub(super) use project_names::apply_project_module_names;
 use project_names::project_name_binds_rival_definition;
@@ -128,6 +135,8 @@ pub(super) enum PythonRelationKind {
     CliRunnerInvoke,
     /// A literal stdlib runner reaches the changed entry guard or its call.
     RunModuleAsMain,
+    /// The test compares a function annotation. No call or oracle credit.
+    AnnotationRead,
     /// A direct owner call has an explicit sibling argument the reader cannot establish.
     UnreadCallArguments,
     ActivationLimited,
@@ -155,7 +164,7 @@ impl PythonRelationKind {
             Self::HelperOwnerCall => 2,
             Self::RouteHelperCall => 2,
             Self::CrossModuleCallerCall => 2,
-            Self::CliRunnerInvoke | Self::RunModuleAsMain => 2,
+            Self::CliRunnerInvoke | Self::RunModuleAsMain | Self::AnnotationRead => 2,
             Self::UnreadCallArguments | Self::ActivationLimited => 0,
         }
     }
@@ -204,6 +213,7 @@ impl PythonRelationKind {
             Self::CrossModuleCallerCall => "cross_module_caller_call",
             Self::CliRunnerInvoke => "cli_runner_invoke",
             Self::RunModuleAsMain => "run_module_as_main",
+            Self::AnnotationRead => "annotation_read",
             Self::UnreadCallArguments => "call_arguments_unestablished",
             Self::ActivationLimited => "test_activation_unestablished",
         }
@@ -538,7 +548,7 @@ fn keep_attribute_helper_rows_first(
 /// Whether `text` mentions `name` as a bare name. An attribute of the same
 /// spelling (`policy.max_age`) is another value, not the parameter.
 fn reads_python_name(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let before = &text.as_bytes()[..start];
@@ -738,8 +748,15 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     // A method a function of its module calls through an attribute of a
     // typed receiver (`out.flags.is_(...)`, #19633): the tests that reach
     // that function, for a test no other caller already related.
-    let chain = receiver_attribute_caller_chain(owner, owners);
-    if !chain.callers.is_empty() {
+    // Then a function a method calls, reached through the functions that run
+    // that method on an object they build (#21667).
+    for chain in [
+        receiver_attribute_caller_chain(owner, owners),
+        method_entry_caller_chain(owner, owners),
+    ] {
+        if chain.callers.is_empty() {
+            continue;
+        }
         let mut scan = CallerScan::default();
         scan.seen.extend(found.iter().map(|helper| {
             (
@@ -905,7 +922,121 @@ fn receiver_attribute_caller_chain<'o>(
     chain
 }
 
+/// The functions that run a method calling the top-level function `owner` on
+/// an object of a known class (#21667): `parse` returns `Parser().run(x)`, and
+/// `run` calls `convert(x)`. This joins two walks that already exist and adds
+/// no hop of its own: the methods the helper walk finds above `owner`, each
+/// through a call its own scope makes, then the caller chain of that method
+/// ([`receiver_attribute_caller_chain`]) under its conditions. The methods are
+/// never callers again, so nothing is followed through a second object.
+/// `via` always names the method, which keeps these rows ungraded reach.
+fn method_entry_caller_chain<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> CallerChain<'o> {
+    let mut chain = CallerChain {
+        callers: Vec::new(),
+        cut: false,
+        rebound_unfollowed: false,
+        method_caller: None,
+    };
+    // Most modules call no method this way; do not walk for them.
+    if !top_level_function(owner)
+        || owners
+            .iter()
+            .all(|other| other.class_facts.receiver_method_callees.is_empty())
+        || !helper_owner_is_unique_top_level_function(owner, owners)
+    {
+        return chain;
+    }
+    for (method, _, via) in module_function_caller_chain(owner, owners, CallScope::Own).callers {
+        if method.owner_kind != Some(OwnerKind::Method) || method.file != owner.file {
+            continue;
+        }
+        let entries = receiver_attribute_caller_chain(method, owners);
+        chain.cut |= entries.cut;
+        chain.rebound_unfollowed |= entries.rebound_unfollowed;
+        for (caller, crossed, above) in entries.callers {
+            if std::ptr::eq(caller, owner)
+                || chain
+                    .callers
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, caller))
+            {
+                continue;
+            }
+            let through = above
+                .into_iter()
+                .chain(std::iter::once(method.qualified_name.clone()))
+                .chain(via.iter().cloned())
+                .collect();
+            chain.callers.push((caller, crossed, through));
+        }
+    }
+    // Same-module callers first, so the cap drops a cross-module one first.
+    chain.callers.sort_by_key(|(_, crossed, _)| *crossed);
+    if chain.callers.len() > MAX_HELPER_CALLERS {
+        chain.callers.truncate(MAX_HELPER_CALLERS);
+        chain.cut = true;
+    }
+    chain
+}
+
 fn class_or_module_helper_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+    by_class: Option<&DunderOwnerIndex>,
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let found = own_class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    if !found.is_empty() {
+        return found;
+    }
+    let found = subclass_candidates(owner, owners, all_tests);
+    if !found.is_empty() {
+        return found;
+    }
+    built_objects::built_object_candidates(owner, owners, all_tests)
+}
+
+/// The tests that reach the method `owner` on an instance of a subclass that
+/// inherits it (`String(...)` runs `Field.__init__`, which calls the owner).
+/// Reach only, by the rules of the same-class relation, asked for the subclass.
+fn subclass_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let mut found: Vec<HelperOwnerCallCandidate<'a>> = Vec::new();
+    for (inherited, callers) in same_class_callers::inherited_by_descendants(owner, owners) {
+        let entries = callers
+            .iter()
+            .map(|caller| (caller, false, Vec::new()))
+            .collect();
+        for candidate in
+            helper_candidates_from_callers(&inherited, entries, all_tests, false, owners)
+        {
+            let test = candidate.candidate.test;
+            if !found
+                .iter()
+                .any(|seen| std::ptr::eq(seen.candidate.test, test))
+                && same_class_callers::test_keeps_same_class_reach(
+                    test,
+                    &candidate.caller,
+                    &inherited,
+                    owners,
+                    &callers,
+                )
+            {
+                found.push(candidate);
+            }
+        }
+    }
+    sort_candidates(&mut found);
+    found
+}
+
+fn own_class_or_module_helper_candidates<'a>(
     owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
@@ -1127,6 +1258,7 @@ pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner
             let chain = receiver_attribute_caller_chain(owner, owners);
             chain.cut || chain.method_caller.is_some()
         }
+        || method_entry_caller_chain(owner, owners).cut
 }
 
 /// The method on a path to the method `owner` through an attribute of a
@@ -1151,7 +1283,8 @@ pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[Pytho
         return chain.cut || chain.rebound_unfollowed;
     }
     let chain = module_function_caller_chain(owner, owners, CallScope::Textual);
-    chain.cut || chain.rebound_unfollowed
+    let entries = method_entry_caller_chain(owner, owners);
+    chain.cut || chain.rebound_unfollowed || entries.cut || entries.rebound_unfollowed
 }
 
 fn module_function_caller_chain<'o>(
@@ -2601,6 +2734,9 @@ fn related_test_relation_scan(
     if let Some(class) = dunder_method_class(owner) {
         return dunder_method_relation(test, owner, class);
     }
+    if super::module_namesake::test_uses_namesake(test, owner) {
+        return None;
+    }
     let scanned = related_test_relation_by_name(test, owner);
     // A model validator runs when the test builds its model (#18099). The
     // owner's `decorator_indirection` limit stays, so this is reach evidence
@@ -2732,7 +2868,7 @@ fn related_test_relation_by_name(
     // sibling owner in the same module (flat layout: `loyalty_price` in
     // `pricing.py` was linked to `tests/test_pricing.py` tests that only call
     // `discounted_total`).
-    if !test_references_owner(test, owner) {
+    if !test_references_owner(test, owner) || method_named_only_on_other_modules(test, owner) {
         return None;
     }
     if same_stem_related(test, owner) {
@@ -2917,9 +3053,10 @@ fn path_is_below_dotted_dir(file: &str, dir: &str) -> bool {
         && segments.next().is_some()
 }
 
-/// Records on each free-function owner the module paths of other workspace
-/// files defining a free function of the same name (#8759), the affirmative
-/// evidence [`bare_name_bound_to_other_module`] needs.
+/// Records on each free-function or method owner the module paths of other
+/// workspace files defining a free function of the same name (#8759), the
+/// affirmative evidence [`bare_name_bound_to_other_module`] and
+/// [`method_named_only_on_other_modules`] need.
 pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
     let index = RivalDefinitionIndex::from_owners(owners.iter());
     index.apply(owners);
@@ -2929,13 +3066,53 @@ pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
 /// cross-file input of [`apply_rival_definition_modules`]. Repo mode reads one
 /// production file at a time, so it builds this once from the files its tests
 /// import names from (#13880 follow-up).
-type RivalDefinitionFilePaths = (PathBuf, Arc<[String]>);
-type RivalDefinitionsByName = BTreeMap<String, Arc<RivalDefinitionsForName>>;
+type RivalDefinitionsByName = BTreeMap<String, FrozenRivalDefinitions>;
 
 pub(super) struct RivalDefinitionIndex {
-    modules_by_name: BTreeMap<String, Vec<RivalDefinitionFilePaths>>,
+    modules_by_name: BTreeMap<String, Vec<FreeFunctionDefinition>>,
     paths_by_file: BTreeMap<PathBuf, Arc<[String]>>,
     frozen_by_name: Mutex<Option<Arc<RivalDefinitionsByName>>>,
+}
+
+struct FreeFunctionDefinition {
+    file: PathBuf,
+    module_paths: Arc<[String]>,
+    /// The file's code reads an attribute of this name, so the function may
+    /// wrap the method of that name
+    /// (`PythonClassFacts::name_read_as_attribute`).
+    may_wrap_method: bool,
+}
+
+/// The rivals of one name, shared by every owner that has it.
+struct FrozenRivalDefinitions {
+    for_functions: Arc<RivalDefinitionsForName>,
+    /// Without the files whose function may wrap the method. The same
+    /// allocation as `for_functions` when there are none.
+    for_methods: Arc<RivalDefinitionsForName>,
+}
+
+impl FrozenRivalDefinitions {
+    fn new(defs: &[FreeFunctionDefinition]) -> Self {
+        let shared = |for_method: bool| {
+            Arc::new(RivalDefinitionsForName {
+                entries: defs
+                    .iter()
+                    .filter(|def| !(for_method && def.may_wrap_method))
+                    .map(|def| (def.file.clone(), Arc::clone(&def.module_paths)))
+                    .collect(),
+            })
+        };
+        let for_functions = shared(false);
+        let for_methods = if defs.iter().any(|def| def.may_wrap_method) {
+            shared(true)
+        } else {
+            Arc::clone(&for_functions)
+        };
+        Self {
+            for_functions,
+            for_methods,
+        }
+    }
 }
 
 impl Default for RivalDefinitionIndex {
@@ -2957,8 +3134,8 @@ impl RivalDefinitionIndex {
     ) -> Option<std::sync::Arc<[String]>> {
         self.modules_by_name.get(name).and_then(|defs| {
             defs.iter()
-                .find(|(path, _)| path.as_path() == file)
-                .map(|(_, paths)| std::sync::Arc::clone(paths))
+                .find(|def| def.file == file)
+                .map(|def| std::sync::Arc::clone(&def.module_paths))
         })
     }
 
@@ -2975,15 +3152,19 @@ impl RivalDefinitionIndex {
                 continue;
             }
             let defs = self.modules_by_name.entry(owner.name.clone()).or_default();
-            if !defs.iter().any(|(file, _)| *file == owner.file) {
-                let paths = self
+            if !defs.iter().any(|def| def.file == owner.file) {
+                let module_paths = self
                     .paths_by_file
                     .entry(owner.file.clone())
                     .or_insert_with(|| {
                         rival_definition_modules::rival_module_paths_for_file(&owner.file)
                     })
                     .clone();
-                defs.push((owner.file.clone(), paths));
+                defs.push(FreeFunctionDefinition {
+                    file: owner.file.clone(),
+                    module_paths,
+                    may_wrap_method: owner.class_facts.name_read_as_attribute,
+                });
             }
         }
         *self
@@ -3002,37 +3183,35 @@ impl RivalDefinitionIndex {
                 Arc::new(
                     self.modules_by_name
                         .iter()
-                        .map(|(name, defs)| {
-                            let entries: Arc<[(PathBuf, Arc<[String]>)]> = defs
-                                .iter()
-                                .map(|(file, paths)| (file.clone(), Arc::clone(paths)))
-                                .collect::<Vec<_>>()
-                                .into();
-                            (
-                                name.clone(),
-                                Arc::new(rival_definition_modules::RivalDefinitionsForName {
-                                    entries,
-                                }),
-                            )
-                        })
+                        .map(|(name, defs)| (name.clone(), FrozenRivalDefinitions::new(defs)))
                         .collect(),
                 )
             })
             .clone()
     }
 
-    /// Records on each free-function owner the module paths of the other
-    /// indexed files defining a free function of its name.
+    /// Records on each free-function or method owner the module paths of the
+    /// other indexed files defining a free function of its name. For a method,
+    /// a file whose code reads an attribute of that name is left out: its
+    /// function may call the method (`json.dumps`, #22526).
     pub(super) fn apply(&self, owners: &mut [PythonOwner]) {
         let shared_by_name = self.frozen_by_name();
         for owner in owners.iter_mut() {
-            if !is_free_function(owner) {
+            let is_method = matches!(
+                owner.owner_kind,
+                Some(OwnerKind::Method | OwnerKind::ClassMethod)
+            );
+            let shared = shared_by_name
+                .get(&owner.name)
+                .filter(|_| is_method || is_free_function(owner));
+            let Some(shared) = shared else {
                 owner.rival_definition_modules.clear();
                 continue;
-            }
-            let Some(shared) = shared_by_name.get(&owner.name) else {
-                owner.rival_definition_modules.clear();
-                continue;
+            };
+            let shared = if is_method {
+                &shared.for_methods
+            } else {
+                &shared.for_functions
             };
             owner
                 .rival_definition_modules
@@ -3838,7 +4017,8 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
 
 /// [`body_calls_owner`] for a test, except that a method owner's bare
 /// `.name(` match does not count when every such call runs on an instance of
-/// a class the test module defines with its own `name` (#17644).
+/// a class the test module defines with its own `name` (#17644), or on an
+/// imported module that defines a function of that name (#22526).
 fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonOwner) -> bool {
     if !body_calls_owner(&test.body_text, owner) {
         return false;
@@ -3847,7 +4027,10 @@ fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonO
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    if !is_method || !method_calls_only_on_test_module_classes(test, &owner.name) {
+    if !is_method
+        || !(method_calls_only_on_test_module_classes(test, &owner.name)
+            || method_named_only_on_other_modules(test, owner))
+    {
         return true;
     }
     contains_call_name(&test.body_text, &owner.name)
@@ -4282,6 +4465,22 @@ fn plain_assignment_lines(body_text: &str, name: &str) -> usize {
         .count()
 }
 
+/// How many lines [`plain_assignment_lines`] counts for each name `body_text`
+/// assigns, from one pass over the text.
+fn plain_assignment_counts(body_text: &str) -> std::collections::HashMap<&str, usize> {
+    let mut counts = std::collections::HashMap::new();
+    for line in body_text.lines() {
+        let trimmed = line.trim_start();
+        let rest = trimmed.trim_start_matches(is_python_identifier_char);
+        let name = &trimmed[..trimmed.len() - rest.len()];
+        let rest = rest.trim_start();
+        if !name.is_empty() && rest.starts_with('=') && !rest.starts_with("==") {
+            *counts.entry(name).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
 fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
     // A method/classmethod cannot be imported directly by its bare name, so the
     // `import.imported == owner.name` branch would only ever match a same-named
@@ -4389,6 +4588,7 @@ pub(super) fn owner_result_locals(
     awaited: bool,
 ) -> Vec<String> {
     let body = test.body_text.as_str();
+    let assigned = plain_assignment_counts(body);
     let mut locals = Vec::new();
     let mut line_start = 0usize;
     for line in body.split_inclusive('\n') {
@@ -4398,6 +4598,11 @@ pub(super) fn owner_result_locals(
             continue;
         };
         let (target, value) = (line[..eq].trim(), &line[eq + 1..]);
+        // The checks below read the test up to this line, so a name assigned
+        // again (`got = f(1)`, `got = f(2)`, ..) is dropped before them.
+        if assigned.get(target) != Some(&1) {
+            continue;
+        }
         let mut value_start = start + eq + 1 + (value.len() - value.trim_start().len());
         let mut value = value.trim_start();
         if awaited {
@@ -4470,6 +4675,7 @@ pub(super) fn owner_method_result_locals(
                         .is_some_and(|close| close + 1 == receiver.len())
             })
     };
+    let assigned = plain_assignment_counts(body);
     let mut locals = Vec::new();
     let mut line_start = 0usize;
     for line in body.split_inclusive('\n') {
@@ -4482,7 +4688,10 @@ pub(super) fn owner_method_result_locals(
         let raw_value = &line[eq + 1..];
         let value_start = start + eq + 1 + (raw_value.len() - raw_value.trim_start().len());
         let value = raw_value.trim();
-        if value.starts_with('=') || !super::static_limits::is_simple_python_identifier(target) {
+        if value.starts_with('=')
+            || assigned.get(target) != Some(&1)
+            || !super::static_limits::is_simple_python_identifier(target)
+        {
             continue;
         }
         // The whole value is one `<receiver>.method(...)` call.
@@ -6408,8 +6617,8 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
             inline_construct_callee(before)
         } else {
             let start = before
-                .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
-                .map_or(0, |idx| idx + 1);
+                .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+                .len();
             Some(&before[start..])
         };
         let bound = receiver.is_some_and(|receiver| {
@@ -6492,9 +6701,7 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
             let code = super::route_client::blank_strings_and_comments(before);
             inline_construct_callee(code.trim_end()).is_some_and(is_test_class)
         } else {
-            let start = before
-                .rfind(|ch: char| !is_python_identifier_char(ch))
-                .map_or(0, |idx| idx + 1);
+            let start = before.trim_end_matches(is_python_identifier_char).len();
             let receiver = &before[start..];
             // `a.b.get(` or a receiver ending in another token is not resolved.
             !receiver.is_empty() && !before[..start].ends_with('.') && local_instance(receiver)
@@ -6584,8 +6791,8 @@ pub(super) fn method_call_receiver_is_foreign(
         });
     }
     let start = before
-        .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
-        .map_or(0, |idx| idx + 1);
+        .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+        .len();
     let receiver = &before[start..];
     if receiver.is_empty() || receiver.contains('.') {
         return false;
@@ -6646,8 +6853,8 @@ fn inline_construct_callee(before: &str) -> Option<&str> {
                 if depth == 0 {
                     let head = &before[..idx];
                     let start = head
-                        .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
-                        .map_or(0, |found| found + 1);
+                        .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+                        .len();
                     return Some(&head[start..]);
                 }
             }
@@ -7834,7 +8041,7 @@ pub(super) fn normalize_similarity_key(text: &str) -> String {
     let mut out = String::new();
     let mut last_was_separator = true;
     for ch in text.chars().flat_map(char::to_lowercase) {
-        if ch.is_ascii_alphanumeric() {
+        if crate::analysis::is_name_letter(ch) {
             out.push(ch);
             last_was_separator = false;
         } else if !last_was_separator {

@@ -71,6 +71,56 @@ fn helper_path_finding(kind: crate::domain::StaticLimitKind, route: Option<&str>
 const DIRECT_ROUTE: &str = "limitation_direct_test_route: `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives";
 
 #[test]
+fn a_partial_search_keeps_its_rerun_advice() {
+    let mut finding = helper_path_finding(
+        crate::domain::StaticLimitKind::RustTransitiveReachUnresolved,
+        Some("limitation_analyzer_route: analysis/workspace/select"),
+    );
+    finding.class = ExposureClass::StaticUnknown;
+    finding.ripr.reach = StageEvidence::new(StageState::Unknown, Confidence::Low, "search stopped");
+    finding.related_tests.clear();
+    finding.activation.missing_discriminators.clear();
+    finding.missing = vec!["The search left possible callers outside the index.".to_string()];
+    let rerun = "Raise RIPR_DIFF_NARROW_INDEX_FILES to search more files.";
+    finding.recommended_next_step = Some(rerun.to_string());
+    assert_eq!(reconcile_next_step(&finding), rerun);
+    assert!(!tests_cannot_close_limitation(&finding));
+    let mut output = check_output_for(finding.clone());
+    output.summary = crate::analysis::summary::summarize_findings(1, &output.findings);
+    let config = RiprConfig::default();
+    for text in [
+        human_render_with_config(&output, &config),
+        crate::output::human::render_full_with_config(&output, &config),
+    ] {
+        let text = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        assert!(text.contains("ripr_diff_narrow_index_files"), "{text}");
+        assert!(text.contains("rerun with a wider index"), "{text}");
+        assert!(!text.contains("call the changed owner directly"), "{text}");
+        assert!(
+            !text.contains("tests through the public api cannot close"),
+            "{text}"
+        );
+    }
+    for class in [
+        ExposureClass::InfectionUnknown,
+        ExposureClass::ReachableUnrevealed,
+        ExposureClass::WeaklyExposed,
+    ] {
+        finding.class = class;
+        finding.ripr.reach.state = StageState::Weak;
+        let mut output = check_output_for(finding.clone());
+        output.summary = crate::analysis::summary::summarize_findings(1, &output.findings);
+        let text = human_render_with_config(&output, &config);
+        assert!(text.contains("Analyzer limit: The search left"), "{text}");
+        assert!(!text.contains("Missing check:"), "{text}");
+    }
+}
+
+#[test]
 fn a_test_in_the_owners_file_gets_the_direct_test_route() {
     // #18998: `double_quoted_ok` is private, yet a test beside the one that
     // reaches `try_quote` can call it, and ripr reads that call.
@@ -321,6 +371,7 @@ fn complete_ts_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -668,4 +719,96 @@ fn unread_expected_value_step_checks_the_existing_test_first() {
         step.starts_with("TypeScript preview advisory: check by hand whether the test at `tests/discount.test.ts:7` already covers this change; only if it does not, add or strengthen a focused assertion for the missing check `amount == threshold`; no actionable repair packet"),
         "{step}"
     );
+}
+
+/// #21856: machine surfaces must carry the typed refusal reason; human keeps the
+/// separate `Not credited:` line and the referrer sentence in the next step.
+const GUARDED_SKIP_REASON: &str = "the assertion is inside a block that an earlier `if std::env::var(\"SKIP_FEES\").is_ok() { return; }` can skip";
+const NOT_CREDITED_REFERRER_STEP: &str = "ripr did not credit the `assert_eq!` in fees at src/lib.rs:10; the \"not credited\" note says why. That shape can keep the assertion from checking the change: move the check before the conditional return or onto a path that always runs.";
+
+fn not_credited_refusal_finding() -> Finding {
+    let mut finding = complete_ts_finding();
+    finding.class = ExposureClass::ReachableUnrevealed;
+    finding.ripr.reveal.observe = StageEvidence::new(
+        StageState::No,
+        Confidence::Medium,
+        crate::domain::ASSERTION_CONTEXT_UNESTABLISHED,
+    );
+    finding.recommended_next_step = Some(NOT_CREDITED_REFERRER_STEP.to_string());
+    finding.evidence = vec![format!(
+        "{}{}",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX,
+        format!("`assert_eq!` in fees at src/lib.rs:10: {GUARDED_SKIP_REASON}")
+    )];
+    finding
+}
+
+#[test]
+fn self_contained_next_step_inlines_not_credited_reason() {
+    let finding = not_credited_refusal_finding();
+    let step = self_contained_next_step(&finding);
+    assert!(step.contains("SKIP_FEES"), "{step}");
+    assert!(step.contains(GUARDED_SKIP_REASON), "{step}");
+    assert!(!step.contains("\"not credited\" note says why"), "{step}");
+    let human = reconcile_next_step(&finding);
+    assert!(human.contains("\"not credited\" note says why"), "{human}");
+}
+
+#[test]
+fn self_contained_next_step_without_evidence_reason_drops_referrer() {
+    let mut finding = not_credited_refusal_finding();
+    finding.evidence.clear();
+    let step = self_contained_next_step(&finding);
+    assert!(!step.contains("\"not credited\" note says why"), "{step}");
+    assert!(
+        step.starts_with("ripr did not credit the `assert_eq!` in fees at src/lib.rs:10."),
+        "{step}"
+    );
+}
+
+#[test]
+fn self_contained_next_step_leaves_unrelated_findings_unchanged() {
+    let finding = complete_ts_finding();
+    assert_eq!(
+        self_contained_next_step(&finding),
+        reconcile_next_step(&finding)
+    );
+}
+
+#[test]
+fn self_contained_next_step_keeps_colon_inside_refusal_reason() {
+    const ALWAYS_FAILING_STEP: &str = "ripr did not credit the `assert_eq!` in t at tests/t.rs:3; the \"not credited\" note says why. Remove or fix the statement that fails on every run so the test can pass when the owner is right.";
+    const REASON: &str = "the test holds `panic!(\"setup: missing fixture\")` before the assertion, so it fails on every run";
+    let mut finding = not_credited_refusal_finding();
+    finding.recommended_next_step = Some(ALWAYS_FAILING_STEP.to_string());
+    finding.evidence = vec![format!(
+        "{}{}",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX,
+        format!("`assert_eq!` in t at tests/t.rs:3: {REASON}")
+    )];
+    let step = self_contained_next_step(&finding);
+    assert!(step.contains("setup: missing fixture"), "{step}");
+    assert!(step.contains("panic!"), "{step}");
+    assert!(!step.contains("note says why"), "{step}");
+    assert!(
+        !step.contains(".."),
+        "must not double the sentence-ending period: {step}"
+    );
+}
+
+#[test]
+fn self_contained_next_step_trims_trailing_period_before_inlining() {
+    const REASON: &str = "the assertion is inside an ignored test.";
+    let mut finding = not_credited_refusal_finding();
+    finding.evidence = vec![format!(
+        "{}{}",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX,
+        format!("`assert_eq!` in fees at src/lib.rs:10: {REASON}")
+    )];
+    let step = self_contained_next_step(&finding);
+    assert!(
+        step.contains("; the assertion is inside an ignored test."),
+        "{step}"
+    );
+    assert!(!step.contains("test.."), "{step}");
 }

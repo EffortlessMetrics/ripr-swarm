@@ -831,7 +831,10 @@ fn preserving_attribute(
             };
             match name.as_str() {
                 "crate_name" => {
-                    !value.is_empty() && value.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    !value.is_empty()
+                        && value
+                            .chars()
+                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 }
                 "crate_type" => matches!(
                     value.as_str(),

@@ -1,3 +1,5 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
+
 use super::MovedDeclarations;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 
@@ -58,7 +60,31 @@ fn associated_items_aliases_and_trait_impls_move_by_type() {
         "impl A for Quota {}\n",
         "impl B for Quota {}\n",
     );
-    assert!(swapped.associated("Quota", "ANY"));
+    assert!(!swapped.associated("Quota", "ANY"));
+    let swapped_from = moved(
+        "src/lib.rs",
+        "impl From<u8> for Quota {}\n",
+        "impl From<u16> for Quota {}\n",
+    );
+    assert!(!swapped_from.associated("Quota", "ANY"));
+    let swapped_eq = moved(
+        "src/lib.rs",
+        "impl PartialEq for Quota { fn eq(&self, other: &Self) -> bool { true } }\n",
+        "impl PartialEq for Quota { fn eq(&self, other: &Self) -> bool { false } }\n",
+    );
+    assert!(swapped_eq.associated("Quota", "ANY"));
+    let qualified_partial_eq = moved(
+        "src/lib.rs",
+        "impl PartialEq for Error { fn eq(&self, other: &Self) -> bool { true } }\n",
+        "impl std::cmp::PartialEq for Error { fn eq(&self, other: &Self) -> bool { false } }\n",
+    );
+    assert!(qualified_partial_eq.associated("Error", "ANY"));
+    let from_debug_info = moved(
+        "src/lib.rs",
+        "struct DebugInfo;\nimpl From<DebugInfo> for Quota {}\n",
+        "struct DebugInfo;\nimpl From<EqKey> for Quota {}\n",
+    );
+    assert!(!from_debug_info.associated("Quota", "ANY"));
     let gained = moved(
         "src/lib.rs",
         "impl A for Quota {}\n",

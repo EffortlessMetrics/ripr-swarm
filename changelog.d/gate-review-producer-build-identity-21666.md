@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Gate: saved `review-comments` guidance now records the writing build in `run_receipt.analyzer_version`, and `ripr gate evaluate` warns when that identity is missing or differs from the evaluating binary instead of trusting build-sensitive `analysis_scope` statements such as `cap_omitted_seams_may_include_changed_lines: false` from an older producer (#21666).

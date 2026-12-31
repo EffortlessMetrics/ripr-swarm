@@ -17,7 +17,7 @@ impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 55] = [
+    pub const ALL: [StaticLimitKind; 56] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -41,6 +41,7 @@ impl StaticLimitKind {
         StaticLimitKind::PythonTransitiveReachUnresolved,
         StaticLimitKind::RustAssertionContextUnresolved,
         StaticLimitKind::RustLogCaptureUnresolved,
+        StaticLimitKind::RustReceiverStateUnresolved,
         StaticLimitKind::RustPanicOutcomeUnresolved,
         StaticLimitKind::RustDebugAssertionProfileUnresolved,
         StaticLimitKind::RustCallFactBudget,
@@ -177,6 +178,10 @@ impl StaticLimitKind {
             StaticLimitKind::RustLogCaptureUnresolved => {
                 "Assert on the return value or a returned error in addition to the captured log \
                  records."
+            }
+            StaticLimitKind::RustReceiverStateUnresolved => {
+                "Run the named test with the changed line undone. Add an assertion on what the \
+                 changed line does to the object only if that test still passes."
             }
             StaticLimitKind::RustPanicOutcomeUnresolved => {
                 "Pin the panic with `#[should_panic(expected = \"...\")]` naming the message, or \

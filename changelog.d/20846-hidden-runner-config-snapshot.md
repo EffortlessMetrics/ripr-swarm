@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript committed snapshot checks in the same Git worktree now withhold strong credit when a parent or root runner config is hidden by `git update-index --skip-worktree` or `--assume-unchanged`, matching the superproject check (#20846).

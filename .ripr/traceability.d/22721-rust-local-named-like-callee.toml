@@ -1,0 +1,15 @@
+# Registers the call-head token refusal for a same-named test local (#22721) under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/rust_local_named_like_callee.rs::a_local_named_like_the_changed_callee_reads_as_another_name_does",
+  "crates/ripr/tests/rust_local_named_like_callee.rs::the_changed_fixture_parses_as_one_changed_call",
+  "crates/ripr/src/analysis/classify/reveal/owner_call_name.rs::a_changed_call_names_its_callee_only_as_a_call_head",
+  "crates/ripr/src/analysis/classify/reveal/owner_call_name.rs::a_local_named_like_the_callee_does_not_call_it",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal/owner_call_name.rs",
+]
+fixtures = [
+  "fixtures/rust_local_named_like_callee",
+]

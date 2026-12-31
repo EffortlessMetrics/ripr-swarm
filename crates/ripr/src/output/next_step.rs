@@ -10,7 +10,7 @@
 ///
 /// RIPR-SPEC-0088 §PR8: the correction happens at render time in the output
 /// layer. The analysis layer stays clean.
-use crate::domain::{ExposureClass, Finding, LanguageId};
+use crate::domain::{ASSERTION_NOT_CREDITED_PREFIX, ExposureClass, Finding, LanguageId};
 use crate::output::gap_vocabulary::unresolved_expected_value_site;
 use crate::output::human::plain_static_limit;
 use crate::output::preview_actionability::preview_actionability_for;
@@ -19,6 +19,67 @@ use crate::output::python_repair_card::python_repair_card;
 /// Opening of the TypeScript producer's generic "add an assertion" step.
 const ADD_ASSERTION_STEP: &str =
     "TypeScript preview advisory: add or strengthen a focused assertion for the missing check";
+
+/// Sentence embedded in producer next steps when the human report carries the
+/// typed `Not credited:` line separately (#21856).
+const NOT_CREDITED_NOTE_REFERRER: &str = r#"the "not credited" note says why"#;
+
+/// Reconciled next step for machine-only surfaces (GitHub annotations, SARIF)
+/// that do not print the human `Not credited:` field.
+///
+/// Inlines the typed refusal reason from evidence instead of pointing at the
+/// human-only note.
+pub(crate) fn self_contained_next_step(finding: &Finding) -> String {
+    inline_not_credited_note_reference(reconcile_next_step(finding), finding)
+}
+
+/// [`structured_next_step`] for the same machine-only surfaces: the by-hand step
+/// of a Python limit, and the refusal reason in full.
+pub(crate) fn self_contained_structured_step(finding: &Finding) -> String {
+    inline_not_credited_note_reference(structured_next_step(finding), finding)
+}
+
+fn inline_not_credited_note_reference(step: String, finding: &Finding) -> String {
+    if !step.contains(NOT_CREDITED_NOTE_REFERRER) {
+        return step;
+    }
+    let referrer_with_period = format!("; {NOT_CREDITED_NOTE_REFERRER}.");
+    let referrer_without_period = format!("; {NOT_CREDITED_NOTE_REFERRER}");
+    let Some(collapsed) = not_credited_reason_for_machine_surfaces(&finding.evidence) else {
+        return step
+            .replace(&referrer_with_period, ".")
+            .replace(&referrer_without_period, "");
+    };
+    if collapsed.is_empty() {
+        return step
+            .replace(&referrer_with_period, ".")
+            .replace(&referrer_without_period, "");
+    }
+    let replacement = format!("; {collapsed}.");
+    step.replace(&referrer_with_period, &replacement)
+        .replace(&referrer_without_period, &format!("; {collapsed}"))
+}
+
+/// Full refusal reason for machine surfaces (#21856).
+///
+/// Classifier evidence is `{PREFIX}{location}: {reason}` where `location`
+/// ends with `path:line` (no space after `:`). Split on the first `": "`
+/// so a reason that contains `": "` (for example inside `panic!("a: b")`) is
+/// not truncated the way [`crate::domain::assertion_not_credited_reason`]'s
+/// last-split read-back is.
+fn not_credited_reason_for_machine_surfaces(evidence: &[String]) -> Option<String> {
+    let entry = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(ASSERTION_NOT_CREDITED_PREFIX))?;
+    let entry = entry.trim();
+    let (_, reason) = entry.split_once(": ")?;
+    let collapsed = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = collapsed.trim_end_matches('.').trim();
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed.to_string())
+}
 
 /// Return the reconciled next-step string for `finding`.
 ///
@@ -119,6 +180,14 @@ pub(crate) fn python_limit_step(finding: &Finding) -> Option<String> {
     ))
 }
 
+/// The caller search stopped before it covered every candidate file.
+/// A wider run can resolve this limit without editing any tests.
+pub(crate) fn partial_reach_search(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved)
+        && limitation_detail(finding, crate::domain::LIMITATION_ANALYZER_ROUTE_PREFIX)
+            == Some("analysis/workspace/select")
+}
+
 /// Evidence-specific guidance for a named unresolved edge. This changes only
 /// the explanation; it neither clears the limitation nor admits a repair.
 pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
@@ -139,6 +208,11 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
         return None;
     }
     let detail = |prefix: &str| limitation_detail(finding, prefix);
+    // A partial search can be retried with a wider index. Keep its scope
+    // and rerun instructions instead of describing a known helper path.
+    if partial_reach_search(finding) {
+        return Some(step.clone());
+    }
     // The proc-macro abstention names its own cause and next step; the helper
     // path retained beside it must not offer a second explanation (#15309).
     if finding
@@ -211,7 +285,9 @@ pub(crate) fn analyzer_limitation_guidance(finding: &Finding) -> Option<String> 
 /// not. False when the guidance names a direct test that ripr can read
 /// (#18998): there a co-located test is the right advice.
 pub(crate) fn tests_cannot_close_limitation(finding: &Finding) -> bool {
-    analyzer_limitation_guidance(finding).is_some() && direct_test_route(finding).is_none()
+    !partial_reach_search(finding)
+        && analyzer_limitation_guidance(finding).is_some()
+        && direct_test_route(finding).is_none()
 }
 
 #[cfg(test)]

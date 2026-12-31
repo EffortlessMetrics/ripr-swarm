@@ -1,0 +1,6 @@
+# The files of one library walk are parsed on the workers (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/library_modules/tests.rs::many_library_files_are_parsed_on_the_workers_in_order",
+]

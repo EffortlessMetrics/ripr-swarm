@@ -68,7 +68,7 @@ fn scaled_operand(text: &str) -> Option<(String, String, f64)> {
         !part.is_empty()
             && part
                 .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+                .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
             && !part.chars().next().is_some_and(|c| c.is_ascii_digit())
     };
     let (variable, factor) = if is_ident(left) {
@@ -93,7 +93,7 @@ fn scale_line(text: &str) -> Option<(String, String, String, f64)> {
     if accumulator.is_empty()
         || !accumulator
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
     {
         return None;
     }
@@ -102,7 +102,7 @@ fn scale_line(text: &str) -> Option<(String, String, String, f64)> {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
+    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
 
 fn word_count(text: &str, word: &str) -> usize {

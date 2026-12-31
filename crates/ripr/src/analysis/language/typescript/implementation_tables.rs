@@ -598,7 +598,7 @@ fn picked_member_guards_registration(
 }
 
 fn mentions_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut from = 0;
     while let Some(found) = text.get(from..).and_then(|rest| rest.find(name)) {
         let start = from + found;
@@ -676,7 +676,7 @@ fn identifier_values(init: &Expression<'_>) -> Option<(bool, Vec<String>)> {
 /// the iterable after `of`. A comment or string that mentions the name
 /// refuses the table, which only ever withholds reach.
 fn only_enumerated(source: &str, name: &str, declared_at: usize) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut from = 0;
     while let Some(found) = source.get(from..).and_then(|rest| rest.find(name)) {
         let start = from + found;

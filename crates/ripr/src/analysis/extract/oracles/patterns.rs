@@ -103,7 +103,7 @@ pub(crate) fn contains_macro_invocation(line: &str, macro_name: &str) -> bool {
             || !line[..index]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         let suffix_start = index + macro_name.len();
         let suffix_ok = line[suffix_start..]
             .trim_start()
@@ -195,7 +195,7 @@ fn err_constructor_is_not_directly_credited(line: &str) -> bool {
 
 fn is_err_constructor_token(masked: &str, index: usize) -> bool {
     let is_token =
-        |ch: Option<char>| ch.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+        |ch: Option<char>| ch.is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
     let before_ok = is_token(masked[..index].chars().next_back());
     let after = &masked[index + "Err".len()..];
     before_ok && after.trim_start().starts_with('(')
@@ -309,7 +309,7 @@ fn enclosing_frame(prefix: &str) -> Option<(&str, usize, bool)> {
                 let start = head
                     .char_indices()
                     .rev()
-                    .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+                    .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_'))
                     .map_or(0, |(i, c)| i + c.len_utf8());
                 let name = &head[start..];
                 // A grouping parenthesis has no callee: keep walking outward to
@@ -414,6 +414,61 @@ pub(crate) fn is_inline_unwrap_err_error_assertion(line: &str) -> bool {
     pins_against(left, right) || pins_against(right, left)
 }
 
+/// The inline pin with the call bound first (#20742): `let actual = f(1);`
+/// then `assert_eq!(actual.unwrap_err(), E::V)` pins the same value as
+/// `assert_eq!(f(1).unwrap_err(), E::V)`, and is read by the same rule.
+/// `call_results` holds the names the test binds once to a call's own result.
+pub(crate) fn is_bound_result_error_assertion(
+    line: &str,
+    call_results: &std::collections::BTreeSet<String>,
+) -> bool {
+    if call_results.is_empty() {
+        return false;
+    }
+    let oracle_text = assertion_oracle_text(line);
+    let line = oracle_text.as_deref().unwrap_or(line);
+    if contains_macro_invocation(line, "assert_ne!")
+        || contains_macro_invocation(line, "debug_assert_ne!")
+    {
+        return false;
+    }
+    let Some(args) = equality_assertion_arguments(line) else {
+        return false;
+    };
+    let (Some(left), Some(right)) = (args.first(), args.get(1)) else {
+        return false;
+    };
+    // `actual.unwrap_err()` spelled as the call it holds.
+    let as_call = |operand: &str| {
+        let operand = peel_grouping(operand);
+        call_results.iter().find_map(|name| {
+            let rest = operand.strip_prefix(name.as_str())?;
+            rest.trim_start()
+                .starts_with('.')
+                .then(|| format!("{name}(){rest}"))
+        })
+    };
+    let (left_call, right_call) = (as_call(left), as_call(right));
+    (left_call.is_some() || right_call.is_some())
+        && is_inline_unwrap_err_error_assertion(&format!(
+            "assert_eq!({}, {});",
+            left_call.as_deref().unwrap_or(left),
+            right_call.as_deref().unwrap_or(right)
+        ))
+}
+
+/// Whether `value`, already masked, is a call's own result with its error
+/// intact: not an `Err(..)` or `Ok(..)` the test builds, and not read through
+/// an adapter that can replace the error.
+pub(super) fn is_owner_call_result(value: &str) -> bool {
+    let builds_result = value
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|word| matches!(word, "Err" | "Ok"));
+    !builds_result
+        && super::scan::receiver_keeps_call_error(&format!("{}.unwrap_err()", value.trim()))
+        && !has_error_replacing_adapter(value)
+}
+
 /// Looks through outer grouping parentheses around an assertion operand.
 fn peel_grouping(operand: &str) -> &str {
     let mut operand = operand.trim();
@@ -472,7 +527,7 @@ fn has_replacing_adapter_call(masked: &str, name: &str) -> bool {
         let before_ok = masked[..index]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
         let after = masked[index + name.len()..].trim_start();
         before_ok && after.starts_with('(')
     })
@@ -582,7 +637,9 @@ fn literal_has_fixed_payload_text(literal: &str) -> bool {
 pub(crate) fn contains_named_enum_variant(line: &str) -> bool {
     // Split on non-identifier chars, find tokens containing "::" with an
     // uppercase final component.
-    for token in line.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')) {
+    for token in
+        line.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
+    {
         if !token.contains("::") {
             continue;
         }
@@ -606,13 +663,13 @@ fn line_references_variable(line: &str, var: &str) -> bool {
             || !line[..idx]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         let after_start = idx + var.len();
         let after_ok = after_start >= line.len()
             || !line[after_start..]
                 .chars()
                 .next()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         before_ok && after_ok
     })
 }
@@ -769,8 +826,8 @@ fn is_method_ident(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        .is_some_and(|first| (first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_')
+        && bytes.all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
 }
 
 fn balanced(text: &str) -> bool {
@@ -803,7 +860,7 @@ fn receiver_start(masked: &str, end: usize) -> usize {
             b'(' | b'[' if depth > 0 => depth -= 1,
             _ if depth > 0 => {}
             b'.' | b':' | b'_' | b'&' | b'*' | b'?' => {}
-            _ if byte.is_ascii_alphanumeric() => {}
+            _ if (byte.is_ascii_alphanumeric() || !byte.is_ascii()) => {}
             _ => break,
         }
         index -= 1;
@@ -833,7 +890,7 @@ fn has_method_segment(text: &str, name: &str) -> bool {
         let whole = !rest
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         let called = rest.trim_start().starts_with('(');
         whole && ((method && called) || path)
     })
@@ -895,7 +952,7 @@ fn is_struct_literal(operand: &str) -> bool {
             !segment.is_empty()
                 && segment
                     .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         })
 }
 
@@ -1225,7 +1282,7 @@ pub(super) fn boolean_literal_value(operand: &str) -> Option<bool> {
 pub(super) fn pattern_invocation_spans(text: &str) -> Vec<(usize, usize)> {
     let masked = mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     masked
         .match_indices("matches!")
         .filter_map(|(found, name)| {
@@ -1297,7 +1354,7 @@ pub(super) fn contains_negated_pattern(line: &str) -> bool {
     };
     let masked = mask_comments_and_strings(&condition);
     let bytes = masked.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     pattern_invocation_spans(&condition)
         .into_iter()
         .any(|(start, end)| {
@@ -1332,7 +1389,7 @@ pub(super) fn is_inequality_named_assertion_macro(line: &str) -> bool {
 fn first_macro_name(line: &str) -> Option<String> {
     let masked = mask_comments_and_strings(line);
     let bytes = masked.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     masked.match_indices('!').find_map(|(bang, _)| {
         let opens = masked
             .get(bang + 1..)?
@@ -1753,7 +1810,7 @@ fn result_ufcs_expect_err_start(masked: &str, name_at: usize) -> Option<usize> {
 }
 
 fn is_expect_err_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// `line` with every `Result::expect_err(<message>)` call reduced to `.()`,
@@ -1887,12 +1944,12 @@ fn identifiers_with_position(text: &str) -> impl Iterator<Item = (usize, &str)> 
         .char_indices()
         .chain(std::iter::once((text.len(), ' ')))
     {
-        let ident = ch.is_ascii_alphanumeric() || ch == '_';
+        let ident = crate::analysis::is_name_letter(ch) || ch == '_';
         match (start, ident) {
             (None, true) => start = Some(index),
             (Some(begin), false) => {
                 let word = &text[begin..index];
-                if word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                if word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
                     out.push((begin, word));
                 }
                 start = None;
@@ -2331,8 +2388,8 @@ fn is_ident_or_index(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        .is_some_and(|first| (first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_')
+        && bytes.all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
 }
 
 /// The bound parameter and masked body of a `|param| body` closure with a
@@ -2621,8 +2678,8 @@ fn is_path_ident(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        .is_some_and(|first| (first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_')
+        && bytes.all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
 }
 
 #[cfg(test)]
