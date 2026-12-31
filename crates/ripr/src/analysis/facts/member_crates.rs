@@ -114,6 +114,7 @@ pub(crate) struct LibraryExportSummary {
     pub(crate) value_names: OnceLock<BTreeSet<String>>,
 }
 
+mod own_harness;
 mod test_profile;
 pub(crate) use test_profile::TestProfileOption;
 
@@ -148,6 +149,8 @@ pub(crate) struct MemberCrates {
     /// library export summary asks it for every indexed file of every owner
     /// crate root, so without the memo each question re-reads a manifest.
     declared_target_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative crate root: [`Self::brings_own_harness`] (#23344).
+    own_harness_roots: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     /// Per root-relative crate root: [`Self::is_custom_lib_path_root`],
     /// asked once per indexed file like the entry above.
     custom_lib_path_roots: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
@@ -189,6 +192,7 @@ impl MemberCrates {
             imported_macro_exports: Arc::default(),
             declared_test_only_entries: Arc::default(),
             declared_target_entries: Arc::default(),
+            own_harness_roots: Arc::default(),
             custom_lib_path_roots: Arc::default(),
             custom_lib_roots: Arc::default(),
             foreign_dependencies: Arc::default(),
