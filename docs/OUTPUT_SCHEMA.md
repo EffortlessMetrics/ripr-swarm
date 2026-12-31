@@ -12295,6 +12295,13 @@ Field contract:
   caps, or missing guidance.
 - `summary.unchanged_tests` - `true` when selected recommendations did not have
   a nearby test change in the pull request.
+- A `warnings` entry starting with `weakened_tests:` - no production Rust code
+  changed, and the named tests lost assertions or had them replaced by weaker
+  ones. An assertion that moved, or that another at least as strong in the same
+  test replaced, does not count. A deleted test file or inline test module counts
+  with all its assertions; a test switched off by an attribute (`#[ignore]`) does
+  not. `gate evaluate` repeats the entry, so the result
+  is `advisory`, not `pass`, and exits 0 (#21179).
 - `comments[]` - line-placeable advisory recommendations. These are the only
   items eligible for check annotations or inline review comments.
 - `comments[].id` - stable report-local ID derived from the seam when possible.
@@ -13870,7 +13877,11 @@ Options:
 
 The command includes `advisory`, `acknowledged`, and `blocking` gate decisions.
 It skips `suppressed`, configured-off, `not_applicable`, and malformed
-decisions. The command refuses to overwrite an existing baseline unless
+decisions. One `not_applicable` decision is included: a gap ledger's record of a
+gap that is still open (`source = "gap_decision_ledger"` with `gap_state`
+`actionable`, `static_limitation`, or `unknown`), which the gate does not judge
+because the ledger covers the whole workspace (#21191). `baseline diff` counts a
+reviewed entry with such a record as `still_present`. The command refuses to overwrite an existing baseline unless
 `--force` is supplied. It does not run analysis, change gate policy, edit
 source, generate tests, run mutation testing, or make CI blocking by default.
 

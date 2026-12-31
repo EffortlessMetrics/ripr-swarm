@@ -409,8 +409,8 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
-    MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
-    owner_returns_record, predicate_initialized_field,
+    MovedExpectations, OwnerGuardChange, RecordFieldLine, ReturnOracleAdmission,
+    contains_as_whole_word, owner_returns_record, predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
     NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
@@ -446,6 +446,7 @@ pub(in crate::analysis) use transitive_reach::{
 };
 
 pub(in crate::analysis) use arm_selection::test_shadows_owner;
+pub(in crate::analysis) use helper_transfer::namesake_delegation_chain;
 pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};

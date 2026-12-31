@@ -25,6 +25,7 @@ use super::{
     LanguageAdapter, LanguageDiffResult, LanguageId, LanguageRepoResult, PreviewFactCacheStats,
     route,
 };
+mod added_condition;
 mod admission;
 mod annotation_reads;
 #[cfg(test)]
@@ -403,6 +404,7 @@ mod math_infinity;
 // The may-reach graph is built and measured by tests and the corpus report
 // only; no verdict reads it yet (#11425), so it is not part of the shipped
 // build.
+mod class_constant;
 #[cfg(test)]
 mod may_reach;
 mod membership_activation;
@@ -453,6 +455,7 @@ mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
+mod method_default;
 mod method_result_local;
 mod mixin_run_hooks;
 mod module_constants;
@@ -490,6 +493,7 @@ mod reindented_lines;
 mod related_tests;
 mod replaced_checks;
 mod repo;
+mod result_other_member;
 mod returned_dict_local;
 mod route_apps;
 mod route_client;
@@ -821,6 +825,12 @@ struct PythonOwner {
     /// Only filled for the functions of a changed file.
     #[serde(default)]
     used_otherwise: bool,
+    /// For a method whose header line the diff adds: whether a file other
+    /// than its own spells its name other than as a method call in a test
+    /// file (`method_default::mark_method_uses_elsewhere`, #21821). `None`
+    /// when not read.
+    #[serde(default)]
+    method_named_elsewhere: Option<bool>,
     /// [`Self::used_otherwise`], except that a call `raises(Error, f, ...)` of
     /// a test is no such use. Only for a rule that also refuses every test
     /// file it does not read (`owner_calls_all_read`, #21846).
@@ -2748,6 +2758,16 @@ impl PythonAdapter {
             &workspace_read.sources,
             &all_tests,
         );
+        method_default::mark_method_uses_elsewhere(
+            &mut all_owners,
+            python_changed_files.iter().map(|changed| {
+                (
+                    changed.path.as_path(),
+                    changed.added_lines.iter().map(|added| added.line).collect(),
+                )
+            }),
+            &workspace_read.sources,
+        );
         let glob_doctests = std::cell::OnceCell::new();
         let typing_shadowed =
             type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
@@ -3433,6 +3453,42 @@ impl PythonAdapter {
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
+                    added_if_arm_all_new: old_line.is_none()
+                        && added.text.trim_start().starts_with("if ")
+                        && !changed
+                            .removed_lines
+                            .iter()
+                            .any(|removed| added_condition::chooses(&removed.text))
+                        && workspace_read
+                            .sources
+                            .get(&changed.path)
+                            .is_some_and(|source| {
+                                added_condition::added_if_arm_is_all_new(
+                                    source,
+                                    added.line,
+                                    |line| {
+                                        changed.added_lines.iter().any(|other| other.line == line)
+                                            && !counterparts.contains_key(&line)
+                                    },
+                                    |text| {
+                                        changed
+                                            .removed_lines
+                                            .iter()
+                                            .any(|removed| removed.text.trim() == text)
+                                    },
+                                )
+                            })
+                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                            .is_some_and(|owner| {
+                                added_condition::owner_named_only_in_tests(
+                                    owner,
+                                    workspace_read
+                                        .sources
+                                        .iter()
+                                        .map(|(file, source)| (file.as_path(), source.as_str())),
+                                    &all_tests,
+                                )
+                            }),
                     inserted_guard: inserted_guards.contains(&added.line),
                     wrapped_guard: wrapped_guards.contains(&added.line),
                     in_added_function: owner_for_changed_line(
@@ -4012,6 +4068,8 @@ mod imported_literal_tests;
 mod owner_method_result_tests;
 #[cfg(test)]
 mod owner_result_field_tests;
+#[cfg(test)]
+mod property_read_21864_tests;
 #[cfg(test)]
 mod property_read_tests;
 #[cfg(test)]

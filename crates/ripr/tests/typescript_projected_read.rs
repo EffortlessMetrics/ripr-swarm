@@ -251,13 +251,18 @@ fn an_assertion_this_rule_cannot_read_keeps_the_reading() -> Result<(), String> 
             // So does one that replaces a member of it.
             "Math.round = (n) => n;\n  expect(Math.round(f(10))).toBe(2);",
             "vi.spyOn(Math, \"round\").mockImplementation((n) => n);\n  expect(Math.round(f(10))).toBe(2);",
-            // A non-literal argument.
-            "const n = 10;\n  expect(Math.round(f(n))).toBe(2);",
             // A `toFixed` tie is not read.
             r#"expect((f(10) + 0.4).toFixed(0)).toBe("2");"#,
         ],
         "exposed",
     )
+}
+
+/// The argument may be a name: running both versions reads it.
+#[test]
+fn a_named_argument_is_read() -> Result<(), String> {
+    let body = "const n = 10;\n  expect(Math.round(f(n))).toBe(2);";
+    assert_class(&TAX, &[body], "weakly_exposed")
 }
 
 /// The same for a global the test file binds or replaces outside the test.
@@ -351,21 +356,17 @@ fn a_mention_no_assertion_reads_keeps_the_reading() -> Result<(), String> {
             misses.push(format!("{setup}: expected {expected}, got {class}"));
         }
     }
-    // The caller in another source, and in a helper of the tests.
-    for (path, contents) in [
-        (
-            "src/total.ts",
-            "import { f } from \"./m\";\nexport const total = (a: number) => f(a);\n",
-        ),
-        (
-            "test/helpers/h.ts",
-            "import { f } from \"../../src/m\";\nexport const go = (a: number) => f(a);\n",
-        ),
-    ] {
-        let class = class_with_files(&TAX, "", round, &[(path, contents)])?;
-        if class != "exposed" {
-            misses.push(format!("{path}: expected exposed, got {class}"));
-        }
+    // The caller in a helper of the tests.
+    let go = "import { f } from \"../../src/m\";\nexport const go = (a: number) => f(a);\n";
+    let class = class_with_files(&TAX, "", round, &[("test/helpers/h.ts", go)])?;
+    if class != "exposed" {
+        misses.push(format!("helper: expected exposed, got {class}"));
+    }
+    // No test runs the caller in another source.
+    let total = "import { f } from \"./m\";\nexport const total = (a: number) => f(a);\n";
+    let class = class_with_files(&TAX, "", round, &[("src/total.ts", total)])?;
+    if class != "weakly_exposed" {
+        misses.push(format!("caller: expected weakly_exposed, got {class}"));
     }
     let barrel = [("src/index.ts", "export { f } from \"./m\";\n")];
     let class = class_with_files(&TAX, "", round, &barrel)?;

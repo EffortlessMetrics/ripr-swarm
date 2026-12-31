@@ -124,10 +124,10 @@ fn tokenize(text: &str) -> Option<Vec<LineToken>> {
             }
             continue;
         }
-        if ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.' {
             let start = i;
             while i < chars.len()
-                && (chars[i].is_alphanumeric()
+                && (crate::analysis::is_name_letter(chars[i])
                     || chars[i] == '_'
                     || chars[i] == '$'
                     || chars[i] == '.')
@@ -234,7 +234,7 @@ pub(super) fn masked_invocation_may_throw(
     }
     let mut start = end;
     while start > 0
-        && (body_chars[start - 1].is_alphanumeric()
+        && (crate::analysis::is_name_letter(body_chars[start - 1])
             || matches!(body_chars[start - 1], '_' | '$' | '.'))
     {
         start -= 1;
@@ -315,7 +315,7 @@ fn calls_unknown_function_except(masked: &str, params: &[String], pure_math: boo
 /// guessed. A throwing setter or coercion hook is not read.
 pub(crate) fn removed_line_may_throw(line: &str) -> bool {
     let names = |word: &str| {
-        line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        line.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
             .any(|token| token == word)
     };
     if ["throw", "reject", "Promise", "new", "await", "yield"]
@@ -371,7 +371,9 @@ fn inside_try_block(chars: &[char], at: usize) -> bool {
                         .rev()
                         .skip_while(|c| c.is_whitespace())
                         .nth(3)
-                        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
+                        .is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')
+                        });
                 stack.push(is_try);
             }
             '}' => {
@@ -436,7 +438,7 @@ fn throws_forwarded_local(throw: &[LineToken]) -> bool {
         if keyword == "throw"
             && name != "new"
             && name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
-            && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
+            && name.chars().all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
 }
 
 /// Drop a statement-ending `;`, which adds no behavior.
@@ -895,7 +897,7 @@ impl ErrorChangeFacts {
     ) -> Self {
         let mut pure_math_sole = false;
         self.sole_throw_site = owner_source.is_some_and(|source| {
-            let masked = ts_mask_literals_and_comments(source);
+            let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
             // The one throw site must be the changed line itself: another
             // sole throw elsewhere says nothing about the pinned change.
             let changed_is_the_throw = masked.len() == source.len()
@@ -904,7 +906,9 @@ impl ErrorChangeFacts {
                     .zip(source.lines())
                     .find(|(masked_line, _)| {
                         masked_line
-                            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                            .split(|c: char| {
+                                !(crate::analysis::is_name_letter(c) || c == '_' || c == '$')
+                            })
                             .any(|word| word == "throw")
                     })
                     .is_some_and(|(_, line)| line.trim() == changed_line.trim());
@@ -917,8 +921,11 @@ impl ErrorChangeFacts {
                     .filter(|(at, _)| {
                         let before = masked[..*at].chars().next_back();
                         let after = masked[at + word.len()..].chars().next();
-                        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
-                            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                        !before.is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || c == '_' || c == '$'
+                        }) && !after.is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || c == '_' || c == '$'
+                        })
                     })
                     .count()
             };
@@ -970,6 +977,11 @@ impl ErrorChangeFacts {
                 match_object_keys::moved_error_keys(file, &source, line, old_line, new_line);
         }
         self
+    }
+
+    /// Whether an object payload is read by the properties the edit moves.
+    pub(crate) fn reads_moved_error_keys(&self) -> bool {
+        self.moved_error_keys.is_some()
     }
 
     /// Whether another throw or reject site of the owner may throw

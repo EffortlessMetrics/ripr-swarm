@@ -16,6 +16,8 @@ mod javascript_loose_literal_type_change;
 mod javascript_node_test_selection;
 #[path = "javascript_owner_double_object_assign.rs"]
 mod javascript_owner_double_object_assign;
+#[path = "javascript_require_other_file.rs"]
+mod javascript_require_other_file;
 #[path = "javascript_shared_keyword_token.rs"]
 mod javascript_shared_keyword_token;
 #[path = "javascript_strict_value_witnesses.rs"]
@@ -36,6 +38,8 @@ mod typescript_alias_scan_nesting_budget;
 mod typescript_argument_boundary;
 #[path = "typescript_argument_shape_guard.rs"]
 mod typescript_argument_shape_guard;
+#[path = "typescript_asserted_binding.rs"]
+mod typescript_asserted_binding;
 #[path = "typescript_ava_serial_registration.rs"]
 mod typescript_ava_serial_registration;
 #[path = "typescript_ava_snapshot.rs"]
@@ -48,6 +52,8 @@ mod typescript_bom_source;
 mod typescript_boolean_projection;
 #[path = "typescript_callback_argument.rs"]
 mod typescript_callback_argument;
+#[path = "typescript_callers_with_tests.rs"]
+mod typescript_callers_with_tests;
 #[path = "typescript_class_field_initializer.rs"]
 mod typescript_class_field_initializer;
 #[path = "typescript_class_source_prototype_writes.rs"]

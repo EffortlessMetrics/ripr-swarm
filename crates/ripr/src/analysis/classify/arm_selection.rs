@@ -987,9 +987,12 @@ enum ScrutineeBinding {
 pub(in crate::analysis) struct ArmSelector {
     alternatives: Vec<PatternHead>,
     /// The alternatives of each arm before the changed one, in source
-    /// order. `None` for an arm that cannot be read (a guard): such an arm
-    /// may take any input first.
+    /// order. `None` for an arm that cannot be read: such an arm may take
+    /// any input first.
     earlier: Vec<Option<Vec<PatternHead>>>,
+    /// Whether each arm of `earlier` carries a guard: it may let an input its
+    /// pattern matches fall through, and never takes one it does not (#22773).
+    earlier_guarded: Vec<bool>,
     pattern_text: String,
     scrutinee: String,
     /// The scrutinee's type name (`Mode` for `mode: Mode`, the impl's self
@@ -1414,10 +1417,13 @@ impl ArmSelector {
         // old line when another arm of the owner changed too, so a whole
         // old line, even with an equal body, never reads as one.
         let original_same_body = before_head_cut;
-        let earlier = earlier_patterns
+        let (earlier, earlier_guarded): (Vec<_>, Vec<_>) = earlier_patterns
             .iter()
-            .map(|pattern| earlier_arm(pattern))
-            .collect::<Vec<_>>();
+            .map(|arm| {
+                let (pattern, guard) = split_guard(arm);
+                (earlier_arm(pattern.trim()), guard.is_some())
+            })
+            .unzip();
         let field = tuple_scrutinee::scrutinee_parameters(&scrutinee)
             .is_none()
             .then(|| scrutinee.split_once('.'))
@@ -1607,6 +1613,7 @@ impl ArmSelector {
         Some(Self {
             alternatives,
             earlier,
+            earlier_guarded,
             pattern_text,
             scrutinee,
             scrutinee_type,
@@ -2955,7 +2962,9 @@ impl ArmSelector {
         if self
             .earlier
             .iter()
-            .flatten()
+            .zip(&self.earlier_guarded)
+            .filter(|(_, guarded)| !**guarded)
+            .filter_map(|(arm, _)| arm.as_ref())
             .any(|arm| judge_alternatives(arm, input) == ArmSelection::Selects)
         {
             return ArmSelection::SelectsOther;
@@ -5344,12 +5353,21 @@ pub(super) fn arm_expression_end(masked: &str, from: usize, end: usize) -> Optio
         index += 1;
     }
     let block = bytes.get(index) == Some(&b'{');
+    // #22773: an unbraced `if`, `match`, `unsafe` or loop needs no `,`.
+    let block_like = starts_block_like(masked.get(index..end)?);
     let mut depth = 0usize;
     while index < end {
         match bytes[index] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
                 depth = depth.checked_sub(1)?;
+                if block_like
+                    && depth == 0
+                    && bytes[index] == b'}'
+                    && let Some(next) = next_pattern_after(masked, index + 1)
+                {
+                    return Some(next.min(end));
+                }
                 if block && depth == 0 {
                     let mut next = index + 1;
                     while next < end && bytes[next].is_ascii_whitespace() {
@@ -5362,15 +5380,40 @@ pub(super) fn arm_expression_end(masked: &str, from: usize, end: usize) -> Optio
                 }
             }
             b',' if depth == 0 => return Some(index + 1),
-            // A block-like body (`match`, `if .. else`, `unsafe`, a labeled
-            // block) may end without a comma; a second `=>` before the
-            // comma means the next arm was swallowed.
+            // A block-like body this scan did not see end (a labeled block)
+            // may have no comma; a second `=>` before the comma means the
+            // next arm was swallowed.
             b'=' if depth == 0 && !block && bytes.get(index + 1) == Some(&b'>') => return None,
             _ => {}
         }
         index += 1;
     }
     None
+}
+
+/// Whether `expression` starts with a keyword whose block ends an arm without
+/// a comma.
+fn starts_block_like(expression: &str) -> bool {
+    ["if", "match", "unsafe", "loop", "while", "for"]
+        .iter()
+        .any(|keyword| {
+            expression
+                .strip_prefix(keyword)
+                .is_some_and(|rest| rest.starts_with([' ', '\n', '\r', '\t', '{', '(']))
+        })
+}
+
+/// The offset of the pattern that starts after a block-like body whose block
+/// closes just before `from`. `None` when something else follows: a `,`, an
+/// `else`, the block of a condition that itself ends in one, a method call or
+/// an operator. Only a name, a number or `_` is read as a pattern.
+fn next_pattern_after(masked: &str, from: usize) -> Option<usize> {
+    let rest = masked.get(from..)?;
+    let next = rest.trim_start();
+    let word = next
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next()?;
+    (!word.is_empty() && !matches!(word, "else" | "as")).then_some(from + rest.len() - next.len())
 }
 
 /// The type segment before the variant in a qualified input path

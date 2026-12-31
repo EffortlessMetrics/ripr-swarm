@@ -1,0 +1,10 @@
+# A change inside an inner function that nothing uses earns no credit (#22908).
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::an_inner_function_nothing_uses_is_no_exposed_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::an_inner_function_something_uses_keeps_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/passed_closure_guard.rs",
+]

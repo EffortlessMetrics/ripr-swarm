@@ -1834,6 +1834,29 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
 `opaque_wrapper_*` and `value_preserving_wrapper_*` classify tests and the
 `wrapped_call` unit table.
 
+A whole-dict `==` on a changed dict-literal return also credits nothing when
+the compared dict no longer holds the owner's value under a changed key
+(#21905): a local bound to the result that the test writes or drops there
+before the assertion (`r["size"] = 6`, `del r["size"]`,
+`r.pop("size")`, `r.update(size=6)`, `r.update({"size": 6})`), or a compared
+operand that puts its own value there (`{**f(2), "size": 6}`,
+`f(2) | {"size": 6}`, `dict(f(2), size=6)`) or leaves the key out
+(`{k: v for k, v in f(2).items() if k != "size"}` or `k not in (...)`).
+An augmented write (`r["size"] += 1`) or a write whose value reads the local
+(`r["size"] = r["size"] + 1`) still reads the owner's value. Only a key both
+versions of the line spell, with only its value changed, is read; after a
+renamed, added or dropped key the key names are what changed. Only a compared
+side that carries the owner's value counts: an owner call in it, or a local
+bound once to one, so `info(2) == {**BASE, "size": 5}` keeps its credit.
+Writing or dropping a key that did not change, a write after the assertion, and
+a key spelled before the `**` unpacking keep the earlier reading. The rule only
+withholds. A comparison of the keys alone credits nothing either (#21906):
+`list(..)`, `set(..)`, `frozenset(..)`, `sorted(..)` or `tuple(..)` of the
+owner's dict or of its `.keys()`, or `.keys()` itself, where the dict is an
+owner call or a local the test binds once, before the assertion, to an owner
+call (`r = info(2)`). `.values()`, `.items()` and a local bound to anything
+else keep the earlier reading. Pinned by the `key_overridden` unit table.
+
 9. **A method owner's class token is not identity alone.** For a method
    or class-method owner, the class name in the assertion does not
    credit the identity branch. Such an owner credits `direct` only
@@ -1943,6 +1966,22 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
    removed only).
+   An assertion that reads the owner's result only through other members than
+   the one the changed line stores earns no credit through any branch, for a
+   function or a method, called inline or through a result local (#17865):
+   `headers_for(500)["Content-Type"]` does not observe a changed
+   `headers["Cache-Control"] = ..`. The proof fails open to the existing
+   credit. Both versions of the line store to the same literal key or
+   attribute of one local, and the new value cannot raise or call anything
+   the old one did not. The local is a dict display, `dict(..)`,
+   `SimpleNamespace(..)` or an instance of a same-file class with no base,
+   property or attribute hook, and the undecorated owner mentions it only to
+   build it, store literal members and return it bare, and does not name
+   itself (a recursive call can read the stored member back). The test uses a
+   result local nowhere but in its bind and its assertions, reads no dunder of
+   the result (`__dict__`), and compares with no name taken from the result.
+   Known limit: a property the test itself assigns to the class
+   (`m.Out.c = property(..)`) is not read, so its credit is withheld. The missing-check text names the stored member.
    The bound-receiver credit reads the method's return value, so two shapes
    withhold it (#19409). A changed `self.<field>` store (`self.f = v`,
    `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a tuple

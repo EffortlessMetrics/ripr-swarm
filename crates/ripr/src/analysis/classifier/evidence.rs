@@ -1652,6 +1652,23 @@ impl ClassifiedProbeEvidence {
             }
             _ => propagate,
         };
+        // #5330: nor through a method named like the owner (fail closed).
+        let propagate = match context.owner_fn {
+            Some(owner)
+                if context.namesake_delegation_only_reach
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the related tests reach `{}` only through the method of its own name, which is not shown to forward its result ({HELPER_RESULT_NOT_FORWARDED})",
+                        owner.name
+                    ),
+                )
+            }
+            _ => propagate,
+        };
         // #15104: nor may the sinks alone credit it (fail closed).
         let propagate = match context.owner_fn {
             Some(owner)
@@ -2119,7 +2136,17 @@ impl ClassifiedProbeEvidence {
                     .moved_expectations
                     .zip(context.owner_fn)
                     .is_some_and(|(moved, owner)| {
-                        moved.expected_side_moves(context.index, test, assertion, owner)
+                        moved.expected_side_moves(
+                            context.index,
+                            test,
+                            assertion,
+                            owner,
+                            crate::analysis::classify::OwnerGuardChange {
+                                sole_line: context.owner_sole_change.as_deref(),
+                                line: context.probe.location.line,
+                                old_body: context.owner_old_body.as_deref(),
+                            },
+                        )
                     })
         };
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {
@@ -5868,7 +5895,9 @@ fn names_stay_in_their_readers(
 ) -> bool {
     let occurrences = |text: &str| {
         mask_comments_and_strings(text)
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .split(|character: char| {
+                !crate::analysis::is_name_letter(character) && character != '_'
+            })
             .filter(|token| names.contains(token))
             .count()
     };
