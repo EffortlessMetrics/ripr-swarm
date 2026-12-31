@@ -43,6 +43,7 @@ fn primed_star_answers_match_the_lazy_reader() {
         bodies: HashMap::new(),
         dynamic: HashMap::new(),
         primed: HashMap::new(),
+        bound: HashMap::new(),
     };
     let mut lazy = fresh();
     let mut primed = fresh();
@@ -95,4 +96,21 @@ fn primed_star_answers_match_the_lazy_reader() {
     let two = Path::new("two.py");
     assert_eq!(primed.binds_once(two, "h"), lazy.binds_once(two, "h"));
     assert!(primed.binds_once(two, "h"), "`h` binds once in two.py");
+    // Names a plain module imports are answered ahead whether `__all__` lists
+    // them or not, and the answers are the lazy reader's (#20592).
+    let mut bound = fresh();
+    bound.prime_bound(asked.iter().map(|(file, name)| (file.as_path(), *name)));
+    let mut seen = HashSet::new();
+    for (file, name) in asked.iter().filter(|(file, _)| sources.contains_key(file)) {
+        let answer = bound.binds_once(file, name);
+        assert_eq!(
+            answer,
+            lazy.binds_once(file, name),
+            "{} {name}",
+            file.display()
+        );
+        seen.insert(answer);
+    }
+    assert_eq!(seen.len(), 2, "both answers occur");
+    assert!(bound.bodies.is_empty(), "{:?}", bound.bodies.keys());
 }
