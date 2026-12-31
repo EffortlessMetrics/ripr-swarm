@@ -1677,6 +1677,18 @@ impl TypeScriptAdapter {
             &options.root,
         );
 
+        // The methods of a changed object literal are no owners of the file, so
+        // they are read on their own (#21708).
+        if !changed_object_methods.is_empty() {
+            loaded_module_prototype_writes::apply_loaded_module_prototype_writes(
+                &options.root,
+                &workspace_files,
+                &source_cache,
+                &changed_object_methods,
+                &changed_paths,
+                &mut all_tests,
+            );
+        }
         // A member a loaded module replaces on a class it imports is replaced
         // for every test of the loading file, exactly like a replacement in
         // the test's own file (#18873, #22263).
@@ -1684,7 +1696,7 @@ impl TypeScriptAdapter {
             &options.root,
             &workspace_files,
             &source_cache,
-            all_owners.iter().chain(&changed_object_methods),
+            &all_owners,
             &changed_paths,
             &mut all_tests,
         );

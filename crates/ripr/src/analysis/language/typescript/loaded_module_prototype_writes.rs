@@ -175,10 +175,10 @@ struct Reach {
     open: bool,
 }
 
-/// The static methods, and methods of an object, the diff can change: the
-/// files that declare one, by member name.
-fn changed_static_methods<'o>(
-    owners: impl Iterator<Item = &'o TypeScriptOwner>,
+/// The static methods the diff can change: the files that declare one, by
+/// member name.
+fn changed_static_methods(
+    owners: &[TypeScriptOwner],
     changed_paths: &[String],
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut statics: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -248,11 +248,11 @@ pub(crate) fn static_member_replaced(
 
 /// Add the members a loaded module replaces to each test's
 /// `member_replacements_in_file`.
-pub(crate) fn apply_loaded_module_prototype_writes<'o>(
+pub(crate) fn apply_loaded_module_prototype_writes(
     root: &Path,
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
-    owners: impl Iterator<Item = &'o TypeScriptOwner>,
+    owners: &[TypeScriptOwner],
     changed_paths: &[String],
     tests: &mut [TypeScriptTest],
 ) {
