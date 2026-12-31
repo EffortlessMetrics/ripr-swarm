@@ -1315,6 +1315,9 @@ fn ready_cli_start(
     seam_id: &str,
 ) -> Result<Value, String> {
     const LIST_IDS: &str = "run `ripr pilot --root .` from the repository root to list repair IDs with their exact commands";
+    // A hold that names its own way out (a commit, a refresh) carries no
+    // pilot hint: the listed commands would be refused for the same reason
+    // (#21582 item 8).
     let withheld = |reason: &str| format!("({reason}); {LIST_IDS}");
     let gap_id = item.canonical_id.as_str();
     if !gap_id.starts_with("gap:rust:") {
@@ -1347,9 +1350,7 @@ fn ready_cli_start(
     let head = revisions.head_commit.as_ref();
     let base_commit = revisions.base_commit.as_ref();
     if head.is_none() || crate::agent::artifact::current_git_head(root).ok().as_ref() != head {
-        return Err(withheld(
-            "HEAD is not the commit this snapshot analyzed; run ripr_refresh",
-        ));
+        return Err("(HEAD is not the commit this snapshot analyzed); run ripr_refresh, then call ripr_prepare_repair again".into());
     }
     if base_commit.is_none()
         || crate::agent::artifact::resolve_commit_rev(root, base)
@@ -1357,9 +1358,7 @@ fn ready_cli_start(
             .as_ref()
             != base_commit
     {
-        return Err(withheld(
-            "the base no longer names the commit this snapshot analyzed; run ripr_refresh",
-        ));
+        return Err("(the base no longer names the commit this snapshot analyzed); run ripr_refresh, then call ripr_prepare_repair again".into());
     }
     match seam_start_hold(root, &snapshot.findings, entry, &producers.candidate_seams) {
         None => {}
@@ -1373,10 +1372,10 @@ fn ready_cli_start(
             ));
         }
         Some(SeamStartHold::Uncommitted(files)) => {
-            return Err(withheld(&format!(
-                "the before phase refuses to start over uncommitted {}; commit or restore it, then run ripr_refresh",
+            return Err(format!(
+                "(the before phase refuses to start over uncommitted {}); commit or stash the change, then run ripr_refresh and call ripr_prepare_repair again",
                 named_files(&files)
-            )));
+            ));
         }
         Some(SeamStartHold::UnreadableWorktree) => {
             return Err(withheld(
@@ -1395,7 +1394,7 @@ fn ready_cli_start(
         }
         Some(SeamStartHold::BuildOutputMissing(output)) => {
             return Err(format!(
-                "(Cargo's build directory `{output}/` does not exist yet, so its ignore rule cannot be checked); add `/{output}/` to .gitignore if it is missing there, build the project once or create the directory, then call ripr_prepare_repair again"
+                "(the before phase checks the ignore rule of Cargo's default build directory `{output}/` under the root, wherever CARGO_TARGET_DIR points, and this read cannot check the rule while that directory does not exist); add `/{output}/` to .gitignore if it is missing there, create the directory `{output}/` under the root, then call ripr_prepare_repair again"
             ));
         }
     }
