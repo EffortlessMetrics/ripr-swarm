@@ -453,7 +453,7 @@ fn no_start_when_the_named_check_cannot_tell_the_versions_apart() -> Result<(), 
     )?;
     refuses(
         "the message was split over two literals",
-        &with("", "raise ValueError(\"width \" \"is below zero\")", OLD),
+        &with("", "raise ValueError(\"width \" + \"is below zero\")", OLD),
     )?;
     refuses(
         "the old message holds the new one",
@@ -695,9 +695,9 @@ fn no_start_when_the_old_code_may_show_the_same_error() -> Result<(), String> {
             below,
         ),
         (
-            "only an escape changed",
+            "the old message is joined and holds an escape",
             "",
-            "raise ValueError(\"width is\\x20below zero\")",
+            "raise ValueError(\"width is\" + \"\\x20below zero\")",
             below,
         ),
         (

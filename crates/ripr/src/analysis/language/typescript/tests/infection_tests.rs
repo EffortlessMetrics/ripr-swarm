@@ -223,8 +223,8 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
         ("noop", "  return n;", "  return n + 0;", "arithmetic_noop"),
         (
             "respell",
-            "  return n === 5;",
-            "  return n === 5.0;",
+            "  return Number('5');",
+            "  return Number(`5`);",
             "literal_respell",
         ),
         (
@@ -437,7 +437,7 @@ fn switch_literal_return_controls() -> Result<(), String> {
         "switch-unsafe-number",
         source,
         4,
-        "      return 9007199254740992;",
+        "      return 9007199254740995;",
         "      return 9007199254740993;",
         test,
     )?;
