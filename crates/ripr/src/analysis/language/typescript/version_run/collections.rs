@@ -5,7 +5,7 @@
 use super::budget;
 use super::interpreter::Run;
 use super::values::{Value, builtin};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The most entries the reader keeps.
@@ -17,6 +17,9 @@ pub(super) struct Collection<'a> {
     /// The call from outside it was made in; `None` outside any call.
     made_in: Option<usize>,
     entries: RefCell<Vec<(Value<'a>, Value<'a>)>>,
+    /// How often it was written to. A write on the way through may change what
+    /// is still to come.
+    pub(super) writes: Cell<usize>,
 }
 
 impl<'a> Collection<'a> {
@@ -26,6 +29,7 @@ impl<'a> Collection<'a> {
             is_map,
             made_in: run.outer_call(),
             entries: RefCell::new(Vec::new()),
+            writes: Cell::new(0),
         };
         let items = match from {
             None | Some(Value::Undefined | Value::Null) => Vec::new(),
@@ -79,8 +83,15 @@ impl<'a> Collection<'a> {
         Some(None)
     }
 
+    fn written(&self) {
+        self.writes.set(self.writes.get() + 1);
+    }
+
     fn put(&self, key: Value<'a>, value: Value<'a>) -> Option<()> {
         let place = self.place(&key)?;
+        if self.is_map || place.is_none() {
+            self.written();
+        }
         let put = value.clone();
         key.fits(1)?;
         // `-0` is kept as `0`.
@@ -153,19 +164,20 @@ pub(super) fn method<'a>(
             let place = collection.place(&first)?;
             if let Some(at) = place {
                 collection.entries.borrow_mut().remove(at);
+                collection.written();
             }
             Some(Value::Bool(place.is_some()))
         }
         "clear" => {
             collection.entries.borrow_mut().clear();
+            collection.written();
             Some(Value::Undefined)
         }
         "forEach" if args.len() == 1 => {
-            let entries = collection.entries()?;
-            for (key, value) in &entries {
+            let writes = collection.writes.get();
+            for (key, value) in &collection.entries()? {
                 run.call(&first, vec![value.clone(), key.clone(), whole()])?;
-                // An entry added or removed on the way would change the rest.
-                if collection.len() != entries.len() {
+                if collection.writes.get() != writes {
                     return None;
                 }
             }
@@ -178,7 +190,7 @@ pub(super) fn method<'a>(
                 _ => Value::array(vec![key, value]),
             };
             let parts: Option<Vec<_>> = collection.entries()?.into_iter().map(part).collect();
-            Some(Value::Iterated(Rc::new(parts?)))
+            Some(Value::Iterated(Rc::new(parts?), collection.clone()))
         }
         _ => None,
     }
