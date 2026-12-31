@@ -32,10 +32,8 @@ fn a_macro_under_a_standard_name_refuses_the_file() {
 }
 
 #[test]
-fn a_macro_that_declares_a_given_name_refuses_the_file() {
+fn a_macro_that_puts_a_name_together_refuses_the_file() {
     for source in [
-        "macro_rules! make { ($n:ident) => { pub fn $n() {} } } make!(run);",
-        "macro_rules! make { ($n:ident) => { struct $n; } }",
         "paste! { fn [<get_ $n>]() {} }",
         "quote! { pub fn #name() {} }",
         "quote! { pub fn # name() {} }",
@@ -43,6 +41,7 @@ fn a_macro_that_declares_a_given_name_refuses_the_file() {
     ] {
         assert_eq!(declared(source), None, "{source}");
     }
+    assert!(declared("macro_rules! make { ($n:ident) => { struct $n; } }").is_some());
     assert!(declared("macro_rules! id { ($e:expr) => { $e } }").is_some());
 }
 
@@ -67,5 +66,5 @@ fn a_file_that_cannot_be_read_may_declare_anything() {
         Path::new(env!("CARGO_MANIFEST_DIR")),
         vec![PathBuf::from("no/such/src/lib.rs")],
     );
-    assert!(scope.may_declare("anything"));
+    assert!(scope.may_declare("anything", &RustIndex::default()));
 }

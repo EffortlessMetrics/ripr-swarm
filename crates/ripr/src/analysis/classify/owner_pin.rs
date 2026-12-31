@@ -24996,7 +24996,7 @@ pub(super) fn type_name_is_the_workspaces_one(name: &str, from: &Path, index: &R
     if index
         .package_scope
         .as_deref()
-        .is_some_and(|scope| scope.may_declare(name))
+        .is_some_and(|scope| scope.may_declare(name, index))
     {
         return false;
     }

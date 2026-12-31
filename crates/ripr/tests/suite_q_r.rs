@@ -132,6 +132,8 @@ mod rust_assertion_provider_macro_inventory;
 mod rust_discovery_comments;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
+#[path = "rust_given_name_macro.rs"]
+mod rust_given_name_macro;
 #[path = "rust_include_compilation_unit.rs"]
 mod rust_include_compilation_unit;
 #[path = "rust_local_named_like_callee.rs"]
@@ -152,9 +154,13 @@ mod rust_owner_named_like_its_method;
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_second_crate_type.rs"]
 mod rust_second_crate_type;
+#[path = "rust_shared_method_name.rs"]
+mod rust_shared_method_name;
 #[path = "rust_trait_default_override_receivers.rs"]
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
 mod rust_trait_default_test_double_override;
+#[path = "rust_trait_unread_import.rs"]
+mod rust_trait_unread_import;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;

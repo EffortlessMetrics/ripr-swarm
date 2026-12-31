@@ -227,9 +227,11 @@ impl RecordType {
 }
 
 /// Whether the workspace declares exactly one item called `name`, and no macro
-/// declares a struct under a name of its caller's choosing.
+/// that declares a struct under a name it is given can have been given this
+/// one (#23414): then it stands in a macro call.
 fn declared_once(index: &RustIndex, name: &str) -> bool {
     let mut declarations = 0usize;
+    let mut macro_takes_a_name = false;
     for facts in index.files().values() {
         let source = &facts.source;
         // Masking only blanks text, so a file without either spelling in its
@@ -238,15 +240,14 @@ fn declared_once(index: &RustIndex, name: &str) -> bool {
             continue;
         }
         let masked = crate::analysis::language::mask_rust_comments_and_strings(source);
-        if masked.contains("struct $") {
-            return false;
-        }
+        macro_takes_a_name |= masked.contains("struct $");
         declarations += super::declaration_offsets(&masked, name).count();
         if declarations > 1 {
             return false;
         }
     }
     declarations == 1
+        && !(macro_takes_a_name && crate::analysis::facts::is_given_to_a_macro(name, index))
 }
 
 /// Attributes that change neither the fields a struct has nor what a function

@@ -1,0 +1,13 @@
+# A macro that declares a given name puts only the names it is given in doubt (#23414), RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/rust_given_name_macro.rs",
+  "crates/ripr/src/analysis/facts/package_scope/given_names/tests.rs",
+]
+code = [
+  "crates/ripr/src/analysis/facts/package_scope/given_names.rs",
+  "crates/ripr/src/analysis/facts/package_scope.rs",
+  "crates/ripr/src/analysis/classify/helper_transfer/receiver_value/record.rs",
+  "crates/ripr/src/analysis/classify/helper_transfer/receiver_value.rs",
+]
