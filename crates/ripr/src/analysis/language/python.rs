@@ -2314,12 +2314,8 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
-        let changed_files: Vec<&Path> = changed_paths.iter().map(Path::new).collect();
-        module_name_taken::mark_lost_modules(
-            &mut all_tests,
-            &workspace_read.sources,
-            &changed_files,
-        );
+        let changed: Vec<&Path> = changed_paths.iter().map(Path::new).collect();
+        module_name_taken::mark_lost_modules(&mut all_tests, &workspace_read.sources, &changed);
         print_readers::mark_output_reads(&mut all_tests, &workspace_read.sources, |file| {
             changed_paths.contains(&normalized_path(file))
         });
