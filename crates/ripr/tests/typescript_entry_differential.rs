@@ -232,8 +232,8 @@ fn a_sibling_that_replaces_an_assert_method_or_a_built_in_earns_nothing() -> Res
 
     let new = added();
     let floored = new.replace("Math.round", "Math.floor");
-    let plain =
-        test_of("expect(show(250)).toBe('2H');").replace("{ expect, it }", "{ expect, it, vitest }");
+    let plain = test_of("expect(show(250)).toBe('2H');")
+        .replace("{ expect, it }", "{ expect, it, vitest }");
     let findings = helper_findings(&new, &floored, &plain)?;
     assert_eq!(credited(&findings), [5], "{findings:?}");
     let stubbed = format!(
@@ -249,7 +249,7 @@ fn a_sibling_that_replaces_an_assert_method_or_a_built_in_earns_nothing() -> Res
 #[test]
 fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), String> {
     let exact = test_of(AT_BOUNDARY);
-    let cases: [(&str, String); 36] = [
+    let cases: [(&str, String); 19] = [
         (
             "another branch of the caller",
             test_of("expect(show(100, { long: true })).toBe('100 units');"),
@@ -292,21 +292,8 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
             exact.replace("it('shows'", "it.skip('shows'"),
         ),
         (
-            "a focused sibling",
-            format!("{exact}it.only('other', () => {{}});\n"),
-        ),
-        (
             "a skip option",
             exact.replace("'shows', ", "'shows', { skip: true }, "),
-        ),
-        (
-            "a skipping hook",
-            format!("{exact}beforeEach((context) => context.skip());\n"),
-        ),
-        ("a module mock", format!("{exact}vi.mock('../src/lib');\n")),
-        (
-            "a spy",
-            format!("{exact}vi.spyOn(Math, 'round').mockReturnValue(1);\n"),
         ),
         (
             "a patched built-in",
@@ -335,63 +322,8 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
             ),
         ),
         (
-            "a custom matcher",
-            format!("expect.extend({{ toBe: () => ({{ pass: true }}) }});\n{exact}"),
-        ),
-        (
             "a callback with a context",
             exact.replace("() =>", "(context) =>"),
-        ),
-        (
-            "a matcher patched through a computed key",
-            format!("{exact}it('z', () => {{ expect['extend']({{}}); }});\n"),
-        ),
-        (
-            "a computed key on a wrapped expect",
-            format!("{exact}it('z', () => {{ (expect as any)['ext' + 'end']({{}}); }});\n"),
-        ),
-        (
-            "an aliased expect",
-            format!("{exact}it('z', () => {{ const e = expect; e['extend']({{}}); }});\n"),
-        ),
-        (
-            "a renamed context expect",
-            format!("{exact}it('z', ({{ expect: e }}) => {{ e['extend']({{}}); }});\n"),
-        ),
-        (
-            "a computed key on a context expect",
-            format!("{exact}it('z', (context) => {{ context.expect['extend']({{}}); }});\n"),
-        ),
-        (
-            "a computed key on jest",
-            format!("{exact}it('z', () => {{ jest['spyOn'](Math, 'round'); }});\n"),
-        ),
-        (
-            "a computed key on assert",
-            format!("{exact}it('z', () => {{ assert['strictEqual'] = () => {{}}; }});\n"),
-        ),
-        (
-            "a computed key on an aliased import",
-            format!("{exact}it('z', () => {{ test['on' + 'ly']('y', () => {{}}); }});\n")
-                .replace("{ expect, it }", "{ expect, it, test }"),
-        ),
-        (
-            "an alias of a context expect",
-            format!(
-                "{exact}it('z', (context) => {{ const e = context.expect; e['extend']({{}}); }});\n"
-            ),
-        ),
-        (
-            "the exported alias of vi",
-            format!("{exact}it('z', () => {{ vitest.stubGlobal('Math', {{}}); }});\n"),
-        ),
-        (
-            "a global stub",
-            format!("{exact}it('z', () => {{ helpers.stubGlobal('Math', {{}}); }});\n"),
-        ),
-        (
-            "an environment stub",
-            format!("{exact}it('z', () => {{ helpers.stubEnv('TZ', 'UTC'); }});\n"),
         ),
     ];
     for (label, test) in cases {
@@ -404,6 +336,32 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
             "{label}: {findings:?}"
         );
     }
+    // A statement after the test that skips, patches or replaces what it reads.
+    #[rustfmt::skip]
+    let after = [
+        "it.only('other', () => {});",
+        "beforeEach((context) => context.skip());",
+        "vi.mock('../src/lib');",
+        "vi.spyOn(Math, 'round').mockReturnValue(1);",
+        "expect.extend({ toBe: () => ({ pass: true }) });",
+        "it('z', () => { expect['extend']({}); });",
+        "it('z', () => { (expect as any)['ext' + 'end']({}); });",
+        "it('z', () => { const e = expect; e['extend']({}); });",
+        "it('z', ({ expect: e }) => { e['extend']({}); });",
+        "it('z', (context) => { context.expect['extend']({}); });",
+        "it('z', (context) => { const e = context.expect; e['extend']({}); });",
+        "it('z', () => { jest['spyOn'](Math, 'round'); });",
+        "it('z', () => { assert['strictEqual'] = () => {}; });",
+        "it('z', () => { it['on' + 'ly']('y', () => {}); });",
+        "it('z', () => { vitest.stubGlobal('Math', {}); });",
+        "it('z', () => { helpers.stubGlobal('Math', {}); });",
+        "it('z', () => { helpers.stubEnv('TZ', 'UTC'); });",
+    ];
+    for statement in after {
+        let findings = helper_findings(OLD, &added(), &format!("{exact}{statement}\n"))?;
+        assert_eq!(findings.len(), 2, "{statement}: {findings:?}");
+        uncredited(statement, &findings);
+    }
     Ok(())
 }
 
@@ -414,63 +372,19 @@ fn a_module_the_evaluator_does_not_fully_read_earns_nothing() -> Result<(), Stri
         assert!(new.contains(to), "{from} -> {to}");
         (old, new)
     };
+    #[rustfmt::skip]
     let modules = [
-        (
-            "a clamped argument",
-            both("return helper(n);", "return helper(Math.min(n, 3));"),
-        ),
-        (
-            "a discarded result",
-            both("return helper(n);", "helper(n);\n  return 'k';"),
-        ),
-        (
-            "a collapsed result",
-            both("return helper(n);", "return helper(n) ? 'y' : 'n';"),
-        ),
-        (
-            "a catching caller",
-            both(
-                "return helper(n);",
-                "try { return helper(n); } catch { return '1H'; }",
-            ),
-        ),
-        (
-            "mutable module state",
-            both("const big = 100;", "const big = 100;\nlet calls = 0;"),
-        ),
-        (
-            "a loaded import",
-            both("const big = 100;", "import './patch';\nconst big = 100;"),
-        ),
-        (
-            "a rebound function",
-            both(
-                "const big = 100;",
-                "const big = 100;\nexport function patch() { helper = () => 'x'; }",
-            ),
-        ),
-        (
-            "a patched built-in",
-            both(
-                "const big = 100;",
-                "const big = 100;\nexport function patch() { Math.round = Math.floor; }",
-            ),
-        ),
-        (
-            "a default parameter",
-            both("helper(n: number)", "helper(n: number, k = 1)"),
-        ),
-        (
-            "a later declaration",
-            both(
-                "return helper(n);",
-                "return helper(n);\n  function helper2() {}",
-            ),
-        ),
-        (
-            "an async helper",
-            both("function helper(", "async function helper("),
-        ),
+        ("a clamped argument", both("return helper(n);", "return helper(Math.min(n, 3));")),
+        ("a discarded result", both("return helper(n);", "helper(n);\n  return 'k';")),
+        ("a collapsed result", both("return helper(n);", "return helper(n) ? 'y' : 'n';")),
+        ("a catching caller", both("return helper(n);", "try { return helper(n); } catch { return '1H'; }")),
+        ("mutable module state", both("const big = 100;", "const big = 100;\nlet calls = 0;")),
+        ("a loaded import", both("const big = 100;", "import './patch';\nconst big = 100;")),
+        ("a rebound function", both("const big = 100;", "const big = 100;\nexport function patch() { helper = () => 'x'; }")),
+        ("a patched built-in", both("const big = 100;", "const big = 100;\nexport function patch() { Math.round = Math.floor; }")),
+        ("a default parameter", both("helper(n: number)", "helper(n: number, k = 1)")),
+        ("a later declaration", both("return helper(n);", "return helper(n);\n  function helper2() {}")),
+        ("an async helper", both("function helper(", "async function helper(")),
     ];
     // One test each, so a failing assertion silences no other.
     let assertions: String = ["1H", "3u", "k", "y"]
@@ -526,6 +440,18 @@ fn a_moved_statement_is_not_credited_for_its_presence() -> Result<(), String> {
         "{findings:?}"
     );
     Ok(())
+}
+
+/// A finding was reported, and evaluation credited none. The ladder names its
+/// own unknown where it reads no oracle.
+fn uncredited(label: &str, findings: &[(u64, String, bool)]) {
+    assert!(!findings.is_empty(), "{label}: no finding");
+    assert!(
+        findings
+            .iter()
+            .all(|(_, class, evaluated)| class != "exposed" && !evaluated),
+        "{label}: {findings:?}"
+    );
 }
 
 /// Every finding of the helper stays `static_unknown`, with no evaluation.

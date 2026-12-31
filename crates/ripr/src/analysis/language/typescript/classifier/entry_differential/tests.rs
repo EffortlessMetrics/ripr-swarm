@@ -43,15 +43,12 @@ fn module_with(body: &str) -> String {
 
 /// Printed by `node` for the same body and arguments.
 fn node_rows() -> Vec<(&'static str, &'static str, Value)> {
-    vec![
+    #[rustfmt::skip]
+    let rows = vec![
         ("return Math.round(a)", "2.5", Value::Number(3.0)),
         ("return Math.round(a)", "-2.5", Value::Number(-2.0)),
         ("return Math.round(a)", "-0.4", Value::Number(-0.0)),
-        (
-            "return Math.round(a)",
-            "0.49999999999999994",
-            Value::Number(0.0),
-        ),
+        ("return Math.round(a)", "0.49999999999999994", Value::Number(0.0)),
         ("return Math.round(a)", "-2.6", Value::Number(-3.0)),
         ("return Math.floor(a)", "-0.5", Value::Number(-1.0)),
         ("return Math.ceil(a)", "-0.5", Value::Number(-0.0)),
@@ -63,11 +60,7 @@ fn node_rows() -> Vec<(&'static str, &'static str, Value)> {
         ("return `${a}`", "-0", text("0")),
         ("return `${a}`", "1.5", text("1.5")),
         ("return `${a}`", "0.1", text("0.1")),
-        (
-            "return `${a}`",
-            "9007199254740991",
-            text("9007199254740991"),
-        ),
+        ("return `${a}`", "9007199254740991", text("9007199254740991")),
         ("return `${a}`", "-1234567", text("-1234567")),
         ("return `${a}`", "NaN", text("NaN")),
         ("return `${a}`", "-Infinity", text("-Infinity")),
@@ -80,11 +73,7 @@ fn node_rows() -> Vec<(&'static str, &'static str, Value)> {
         ("return a + b", "'x', null", text("xnull")),
         ("return a + b", "'x', undefined", text("xundefined")),
         ("return a + b", "'x', true", text("xtrue")),
-        (
-            "return a + b",
-            "0.1, 0.2",
-            Value::Number(0.30000000000000004),
-        ),
+        ("return a + b", "0.1, 0.2", Value::Number(0.30000000000000004)),
         ("return a % b", "-7, 3", Value::Number(-1.0)),
         ("return a % b", "7, -3", Value::Number(1.0)),
         ("return a % b", "7, 0", Value::Number(f64::NAN)),
@@ -110,11 +99,7 @@ fn node_rows() -> Vec<(&'static str, &'static str, Value)> {
         ("return typeof a", "undefined", text("undefined")),
         ("return typeof a", "'s'", text("string")),
         ("return typeof a", "{ x: 1 }", text("object")),
-        (
-            "return typeof a !== 'number' || !Number.isFinite(a)",
-            "Infinity",
-            Value::Flag(true),
-        ),
+        ("return typeof a !== 'number' || !Number.isFinite(a)", "Infinity", Value::Flag(true)),
         ("return Number.isFinite(a)", "'3'", Value::Flag(false)),
         ("return Number.isNaN(a)", "'x'", Value::Flag(false)),
         ("return Number.isInteger(a)", "5.5", Value::Flag(false)),
@@ -123,24 +108,13 @@ fn node_rows() -> Vec<(&'static str, &'static str, Value)> {
         ("return a?.long", "{}", Value::Undefined),
         ("return a.long", "{ long: 0 }", Value::Number(0.0)),
         ("return a ? 'y' : 'n'", "{}", text("y")),
-        (
-            "if (a > 1) { return 'big'; } else if (a < 0) { return 'neg'; } return 'mid'",
-            "-4",
-            text("neg"),
-        ),
+        ("if (a > 1) { return 'big'; } else if (a < 0) { return 'neg'; } return 'mid'", "-4", text("neg")),
         ("if (a > 1) return 'big';", "0", Value::Undefined),
-        (
-            "const c = a + 1; let d = c * 2; { const c = 100; d; } return c + d",
-            "1",
-            Value::Number(6.0),
-        ),
-        (
-            "return helper(a, b) + helper(b)",
-            "1, 2",
-            Value::Number(23.0),
-        ),
+        ("const c = a + 1; let d = c * 2; { const c = 100; d; } return c + d", "1", Value::Number(6.0)),
+        ("return helper(a, b) + helper(b)", "1, 2", Value::Number(23.0)),
         ("return K * a + J", "2", Value::Number(128571.42857142857)),
-    ]
+    ];
+    rows
 }
 
 #[test]
@@ -166,39 +140,20 @@ fn every_modeled_result_is_the_javascript_result() {
 
 #[test]
 fn unmodeled_constructs_give_no_value() {
-    for body in [
-        "return this.x",
-        "return Date.now()",
-        "return String(a)",
-        "return a.toFixed(2)",
-        "return 'abc'.length",
-        "return /x/.test(a)",
-        "return a == b",
-        "return a ** b",
-        "return a | 0",
-        "return parseInt(a, 10)",
-        "return [a]",
-        "throw new Error('x')",
-        "try { return a } catch { return b }",
-        "for (;;) { return a }",
-        "switch (a) { default: return b }",
-        "let c = 1; c = a; return c",
-        "let c = 1; c++; return c",
-        "a.x = 1; return a",
-        "return missing",
-        "return helper",
-        "return later; const later = 1",
-        "return g(a); function g(x) { return x }",
-        "return f(a, b)",
-        "return ((x) => x)(a)",
-        "return await a",
-        "return new Map()",
-        "return `${{}}`",
-        "return 1 + {}",
-        "return Math.random()",
-        "return Math.sign(a)",
+    #[rustfmt::skip]
+    let bodies = [
+        "return this.x", "return Date.now()", "return String(a)", "return a.toFixed(2)",
+        "return 'abc'.length", "return /x/.test(a)", "return a == b", "return a ** b",
+        "return a | 0", "return parseInt(a, 10)", "return [a]", "throw new Error('x')",
+        "try { return a } catch { return b }", "for (;;) { return a }",
+        "switch (a) { default: return b }", "let c = 1; c = a; return c",
+        "let c = 1; c++; return c", "a.x = 1; return a", "return missing", "return helper",
+        "return later; const later = 1", "return g(a); function g(x) { return x }",
+        "return f(a, b)", "return ((x) => x)(a)", "return await a", "return new Map()",
+        "return `${{}}`", "return 1 + {}", "return Math.random()", "return Math.sign(a)",
         "const { x } = a; return x",
-    ] {
+    ];
+    for body in bodies {
         assert_eq!(run(&module_with(body), "1, 2"), None, "{body}");
     }
     // A member of a value that has it, so reading members would be seen.
