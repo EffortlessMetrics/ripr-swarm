@@ -17,13 +17,15 @@ use std::time::Duration;
 pub(crate) struct DiffTestChanges {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) unresolved: bool,
-    /// Test-evidence functions the diff touched, as `(file, function name)`.
+    /// Test-evidence functions the diff adds code to, as `(file, function
+    /// name)`. An edit that only adds comments or blank lines, or only deletes
+    /// lines, gives no test new evidence and is not listed (#21177).
     /// Best-effort positive evidence only: a file whose functions could not
     /// be attributed contributes nothing here, so absence never proves a
     /// test is unchanged (#13893).
     pub(crate) functions: BTreeSet<(PathBuf, String)>,
-    /// Head-side touched test functions with their head start line, so a
-    /// related test can be matched by position as well as name.
+    /// The same functions with their head start line, so a related test can
+    /// be matched by position as well as name.
     pub(crate) head_functions: BTreeSet<(PathBuf, String, usize)>,
     /// Test-evidence function names defined more than once in one file (for
     /// example `checks` in two modules), on either side of the diff. A name
@@ -140,12 +142,13 @@ fn record_functions(changes: &mut DiffTestChanges, path: &Path, sides: ChangedSi
         for name in side.duplicate_names {
             changes.ambiguous_names.insert((path.to_path_buf(), name));
         }
-        for (name, start_line) in side.touched {
-            if head {
-                changes
-                    .head_functions
-                    .insert((path.to_path_buf(), name.clone(), start_line));
-            }
+        if !head {
+            continue;
+        }
+        for (name, start_line) in side.with_added_code {
+            changes
+                .head_functions
+                .insert((path.to_path_buf(), name.clone(), start_line));
             changes.functions.insert((path.to_path_buf(), name));
         }
     }
@@ -157,6 +160,8 @@ fn record_functions(changes: &mut DiffTestChanges, path: &Path, sides: ChangedSi
 #[derive(Debug, Default)]
 struct TouchedSide {
     touched: BTreeSet<(String, usize)>,
+    /// The touched functions in which a changed line of this side holds code.
+    with_added_code: BTreeSet<(String, usize)>,
     duplicate_names: BTreeSet<String>,
 }
 
@@ -284,21 +289,49 @@ fn touches_test(
                 && function.source_role != crate::analysis::facts::FunctionSourceRole::ProofHarness
         })
         .collect::<Vec<_>>();
+    let code_lines = lines_with_code(source);
     let mut seen = BTreeSet::new();
     let mut side = TouchedSide::default();
     for function in &evidence {
         if !seen.insert(function.name.as_str()) {
             side.duplicate_names.insert(function.name.clone());
         }
-        if lines
+        let mut inside = lines
             .iter()
-            .any(|line| function.start_line <= line.line && line.line <= function.end_line)
-        {
-            side.touched
-                .insert((function.name.clone(), function.start_line));
+            .map(|line| line.line)
+            .filter(|line| (function.start_line..=function.end_line).contains(line))
+            .peekable();
+        if inside.peek().is_some() {
+            let key = (function.name.clone(), function.start_line);
+            if inside.any(|line| code_lines.contains(&line)) {
+                side.with_added_code.insert(key.clone());
+            }
+            side.touched.insert(key);
         }
     }
     Some(side)
+}
+
+/// 1-based lines of `source` that hold more than comments and white space. A
+/// line inside a string literal counts, also when it looks like a comment.
+fn lines_with_code(source: &str) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    let mut line = 1;
+    let mut index = 0;
+    while let Some(next) = source.get(index..).and_then(|rest| rest.chars().next()) {
+        let end = super::syntax::non_code_token_end(source, index)
+            .filter(|end| *end > index)
+            .unwrap_or(index + next.len_utf8());
+        let token = source.get(index..end).unwrap_or_default();
+        let last = line + token.matches('\n').count();
+        let comment = token.starts_with("//") || token.starts_with("/*");
+        if !comment && !token.trim().is_empty() {
+            lines.extend(line..=last);
+        }
+        line = last;
+        index = end;
+    }
+    lines
 }
 
 fn is_wrapper_test_attr(attr: &str) -> bool {

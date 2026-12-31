@@ -1047,7 +1047,9 @@ impl CheckSuppressionCandidate {
                 let legacy_finding_id = if wants_legacy && finding.id == finding.probe.id.0 {
                     sources
                         .entry(file)
-                        .or_insert_with(|| std::fs::read_to_string(file).ok())
+                        .or_insert_with(|| {
+                            crate::bounded_input::read_repository_artifact(file).ok()
+                        })
                         .as_deref()
                         .and_then(|source| {
                             crate::analysis::legacy_whole_line_diff_probe_id(
@@ -1178,8 +1180,9 @@ impl CheckSuppressionCandidate {
 ///
 /// Rust owner symbols are `<file>::<module>::<impl ...>::<fn>`, where `<file>`
 /// is the root-relative file the index parsed (`src/retry.rs`; the finding's
-/// own location may be root-joined as `./src/retry.rs`). The function identity
-/// is what follows `<file>::`, whichever of the root-relative path or the
+/// own location may be root-joined as `./src/retry.rs`). The preview adapters
+/// put their language in front (`python:pricing.py::shipping`, #21855). The
+/// function identity is what follows `<file>::`, whichever of the root-relative path or the
 /// location's own path text the owner starts with. Fails closed: a missing owner, an owner that does
 /// not start with its own file, an empty remainder, or a `#<n>` suffix
 /// (the producer's marker for two same-named owners) yields `None`, which
@@ -1197,11 +1200,21 @@ pub(crate) fn owner_function_of(
     let stable_relative = crate::analysis::stable_path_text(Path::new(relative_path));
     let function = [relative_path, stable_relative.as_str(), located.as_str()]
         .iter()
-        .find_map(|path| owner.strip_prefix(&format!("{path}::")))?;
+        .find_map(|path| owner_in_file(&owner, path))?;
     if function.trim().is_empty() || is_ambiguous_owner_function(function) {
         return None;
     }
     Some(function.to_string())
+}
+
+/// What follows `<path>::` or `<language>:<path>::` in an owner symbol.
+fn owner_in_file<'a>(owner: &'a str, path: &str) -> Option<&'a str> {
+    let after = |owner: &'a str| owner.strip_prefix(path)?.strip_prefix("::");
+    after(owner).or_else(|| {
+        let (language, symbol) = owner.split_once(':')?;
+        crate::domain::LanguageId::from_wire(language)?;
+        after(symbol)
+    })
 }
 
 /// True when `function` ends in the `#<ordinal>` suffix the syntax producer
@@ -1209,6 +1222,15 @@ pub(crate) fn owner_function_of(
 /// artifacts from before #18075 carry).
 fn is_ambiguous_owner_function(function: &str) -> bool {
     crate::output::outcome::duplicate_owner_base(function).is_some()
+}
+
+/// The repo seams a manifest's live `exposure_gap` entries accept (#20382),
+/// with a warning for each entry that could not be applied.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RepoSuppressedSeams {
+    /// Seam ids.
+    pub(crate) seams: std::collections::BTreeSet<String>,
+    pub(crate) warnings: Vec<String>,
 }
 
 /// One check finding suppressed by an explicit `--suppression-policy` file.

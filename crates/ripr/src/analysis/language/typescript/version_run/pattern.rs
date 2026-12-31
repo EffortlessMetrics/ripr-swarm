@@ -459,9 +459,13 @@ impl Run<'_> {
                     .any(alternatives, at, &mut |_, end| Some(end))
                     .is_some();
                 if !held || !wanted {
+                    self.groups.clone_from(&before);
+                }
+                let taken = (held == *wanted).then(|| next(self, at)).flatten();
+                if taken.is_none() {
                     self.groups = before;
                 }
-                (held == *wanted).then(|| next(self, at)).flatten()
+                taken
             }
             Node::Repeat {
                 node,

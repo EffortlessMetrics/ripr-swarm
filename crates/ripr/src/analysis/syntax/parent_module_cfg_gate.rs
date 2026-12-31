@@ -8,14 +8,18 @@
 use super::module_tree::enclosing_inline_modules;
 use super::parse_clean_source_file;
 use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
-use crate::analysis::facts::rust_source_text;
+use crate::analysis::facts::member_crates::MemberCrates;
+use crate::analysis::facts::{rust_source_text, test_gate_is_default_enabled};
 use crate::analysis::workspace::module_parent_candidates;
 use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasName};
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
 /// `true` when every parent `mod` declaration that default-resolves to the owner
-/// file carries only cfgs a plain `cargo test` build may not enable.
+/// file carries only cfgs a plain `cargo test` build may not enable. A gate the
+/// package's default features switch on is open there (`similar` keeps its
+/// `merge` module behind the default feature `text`).
 pub(crate) fn owner_gated_by_parent_mod_declarations(
     package_root: &Path,
     owner_file: &Path,
@@ -25,6 +29,18 @@ pub(crate) fn owner_gated_by_parent_mod_declarations(
         .unwrap_or(owner_file)
         .to_path_buf();
     current = PathBuf::from(current.to_string_lossy().replace('\\', "/"));
+    let package = OnceCell::new();
+    let is_open = |attribute: &str| {
+        attribute_test_build_availability(attribute) == Some(true)
+            || test_gate_is_default_enabled(
+                attribute,
+                package
+                    .get_or_init(|| {
+                        MemberCrates::new(package_root).default_test_features(owner_file)
+                    })
+                    .as_ref(),
+            )
+    };
     while let Some(child_name) = out_of_line_module_name(&current) {
         let candidates = declaring_file_candidates(&current);
         if candidates.is_empty() {
@@ -35,7 +51,7 @@ pub(crate) fn owner_gated_by_parent_mod_declarations(
             let path = package_root.join(&candidate);
             // Read as the index does (#14230): a BOM-prefixed declaring file
             // otherwise fails the clean parse and its `#[cfg]` gate is missed.
-            let Ok(bytes) = std::fs::read(&path) else {
+            let Ok(bytes) = crate::analysis::committed_source::read_bytes_at(&path) else {
                 continue;
             };
             let source = rust_source_text(&bytes);
@@ -47,7 +63,7 @@ pub(crate) fn owner_gated_by_parent_mod_declarations(
             if modules.is_empty() {
                 continue;
             }
-            if modules.iter().all(module_is_gated) {
+            if modules.iter().all(|module| is_gated(module, &is_open)) {
                 return true;
             }
             declared_in = Some(candidate);
@@ -162,11 +178,11 @@ fn module_directory_for(declaring_file: &Path, inline: &[String]) -> PathBuf {
     directory
 }
 
-fn module_is_gated(module: &ast::Module) -> bool {
+fn is_gated(module: &ast::Module, is_open: &impl Fn(&str) -> bool) -> bool {
     module.syntax().ancestors().any(|node| {
-        node.children().filter_map(ast::Attr::cast).any(|attr| {
-            attribute_test_build_availability(&attr.syntax().text().to_string()) != Some(true)
-        })
+        node.children()
+            .filter_map(ast::Attr::cast)
+            .any(|attr| !is_open(&attr.syntax().text().to_string()))
     })
 }
 

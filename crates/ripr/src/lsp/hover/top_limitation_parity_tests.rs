@@ -128,6 +128,20 @@ fn hover_names_the_old_line_of_a_finding_on_removed_code() -> Result<(), String>
         ),
         "{with}"
     );
+
+    // #18014: a renamed file names the old path with the old line, here and
+    // in the list of the other removed code at the position.
+    finding.base_file = Some("src/__old__.rs".into());
+    let renamed = hover_text(&finding);
+    assert!(
+        renamed.contains("not a candidate edit target (old line 15 of `src/__old__.rs`)\n"),
+        "{renamed}"
+    );
+    let list = super::other_removed_code_note(&[&finding]).unwrap_or_default();
+    assert!(
+        list.contains("\n- old line 15 of `src/__old__.rs`: "),
+        "{list}"
+    );
     Ok(())
 }
 

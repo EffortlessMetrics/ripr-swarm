@@ -124,6 +124,7 @@ pub(crate) fn complete_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -2467,4 +2468,106 @@ fn a_readable_check_on_a_computed_local_counts_as_an_existing_check() {
         .evidence
         .push("typescript_boundary_local_checks: 1 at a.ts:9".to_string());
     assert!(existing_check_unread(&finding));
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// #22328: structural evidence from a sibling related test, not only the
+// target row's own oracle.
+// ──────────────────────────────────────────────────────────────────────
+
+fn projection_shape(finding: &Finding) -> Option<String> {
+    typescript_gap_record_for(finding)
+        .and_then(|record| record.repair_route)
+        .and_then(|route| route.assertion_shape)
+}
+
+fn sibling_related_test(line: usize, name: &str, oracle: &str) -> RelatedTest {
+    RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/discount.test.ts"),
+        line,
+        oracle_strength: OracleStrength::Weak,
+        oracle_kind: OracleKind::ExactValue,
+        oracle: Some(oracle.to_string()),
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
+}
+
+#[test]
+fn sibling_to_contain_promotes_to_equal_when_target_compares_a_wrapped_primitive() {
+    let mut finding = complete_finding();
+    let baseline = projection_shape(&finding);
+    finding
+        .related_tests
+        .push(sibling_related_test(10, "h", "expect(...).toContain(...)"));
+    assert_eq!(
+        baseline.as_deref(),
+        Some("expect(applyDiscount(100, 100)).toBe(expected)"),
+        "baseline shape"
+    );
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(applyDiscount(100, 100)).toEqual(expected)")
+    );
+}
+
+#[test]
+fn sibling_object_matchers_promote_to_equal_for_the_boundary_call() {
+    for oracle in [
+        "expect(...).toMatchObject(...)",
+        "expect(...).toHaveProperty(...)",
+        "expect(...).toEqual(...)",
+    ] {
+        let mut finding = complete_finding();
+        finding
+            .related_tests
+            .push(sibling_related_test(10, "struct", oracle));
+        assert_eq!(
+            projection_shape(&finding).as_deref(),
+            Some("expect(applyDiscount(100, 100)).toEqual(expected)"),
+            "{oracle}"
+        );
+    }
+}
+
+#[test]
+fn sibling_local_to_contain_promotes_to_equal_on_the_local() {
+    let mut finding = complete_finding();
+    finding.evidence.retain(|line| {
+        !line.starts_with("typescript_oracle_observed: ")
+            && !line.starts_with("typescript_repair_witness: ")
+    });
+    finding
+        .evidence
+        .push("typescript_oracle_observed: made".to_string());
+    finding
+        .evidence
+        .push("typescript_repair_witness: applyDiscount = made".to_string());
+    finding.related_tests.push(sibling_related_test(
+        10,
+        "local",
+        "expect(...).toContain(...)",
+    ));
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(made).toEqual(expected)")
+    );
+}
+
+#[test]
+fn primitive_return_without_structural_siblings_keeps_to_be() {
+    let mut finding = complete_finding();
+    finding.related_tests.push(sibling_related_test(
+        10,
+        "other",
+        "expect(...).toBeGreaterThan(...)",
+    ));
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(applyDiscount(100, 100)).toBe(expected)")
+    );
 }

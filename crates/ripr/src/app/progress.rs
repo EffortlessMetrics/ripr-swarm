@@ -4,20 +4,24 @@
 //! observational and never becomes part of analysis identity or output.
 //! Unknown work totals stay unknown: this layer does not invent percentages.
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use crate::analysis::cancellation::AnalysisAbortKind;
+use crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook;
 
 /// Closed stage vocabulary for one check invocation.
 ///
-/// Substages such as indexing or classification are omitted until those
-/// producers own trustworthy counters. CLI stderr and LSP work-done mapping
-/// are later projections of these same identities.
+/// `PreparingWorkspace` covers diff/repo-scoped discovery and workspace index
+/// preparation before probe classification (#21570). CLI stderr and LSP
+/// work-done mapping are later projections of these same identities.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AnalysisProgressStage {
     LoadingInput,
+    PreparingWorkspace,
     Analyzing,
     BuildingOutput,
     Completed,
@@ -32,6 +36,7 @@ impl AnalysisProgressStage {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::LoadingInput => "loading_input",
+            Self::PreparingWorkspace => "preparing_workspace",
             Self::Analyzing => "analyzing",
             Self::BuildingOutput => "building_output",
             Self::Completed => "completed",
@@ -76,7 +81,7 @@ pub(crate) struct AnalysisProgressEvent {
 }
 
 impl AnalysisProgressEvent {
-    fn boundary(
+    pub(crate) fn boundary(
         stage: AnalysisProgressStage,
         scope: AnalysisProgressScope,
         elapsed_ms: u64,
@@ -121,17 +126,64 @@ pub(crate) trait AnalysisProgressSink {
     fn unit_emitter(&self) -> Option<Arc<dyn Fn(u64, u64) + Send + Sync>> {
         None
     }
+
+    /// Workspace-index counter for diff-scoped Rust preparation (#21570).
+    fn workspace_prep_unit_emitter(&self) -> Option<Arc<dyn Fn(u64, u64) + Send + Sync>> {
+        None
+    }
+
+    /// Records when the in-app check pipeline finished so the CLI can attribute
+    /// `finalizing` wall time after rendering (#21570).
+    fn note_app_pipeline_finished_for_deferred_cli(
+        &self,
+        _app_finished_ms: u64,
+        _scope: AnalysisProgressScope,
+    ) {
+    }
+
+    /// When set, the producer can avoid duplicating a stage the sink already
+    /// projected (for example a workspace-index boundary hook) (#21570).
+    fn current_progress_stage(&self) -> Option<AnalysisProgressStage> {
+        None
+    }
 }
 
-pub(crate) struct ProgressRun<'a> {
+struct ProgressRunState<'a> {
     sink: Option<&'a dyn AnalysisProgressSink>,
     scope: AnalysisProgressScope,
     started: Instant,
     terminal: bool,
-    /// The last stage boundary and its elapsed time, recorded only under
-    /// `-v`/`RIPR_VERBOSE` so the phase-timing lines can name how long each
-    /// stage took. Off, it stays `None` and costs nothing.
+    defer_terminal_to_cli: bool,
+    cli_owns_terminal: bool,
+    last_boundary_ms: u64,
     phase_mark: Option<(AnalysisProgressStage, u64)>,
+}
+
+/// Emits the `preparing_workspace` → `analyzing` boundary when the Rust index is ready (#21570).
+pub(crate) struct WorkspaceIndexReadyBoundary<'a> {
+    inner: Rc<RefCell<ProgressRunState<'a>>>,
+}
+
+impl<'a> WorkspaceIndexReadyBoundary<'a> {
+    pub(crate) fn from_progress(progress: &ProgressRun<'a>) -> Self {
+        Self {
+            inner: Rc::clone(&progress.inner),
+        }
+    }
+
+    pub(crate) fn emit(&mut self) {
+        ProgressRun::emit_workspace_index_ready_boundary_from_inner(&self.inner);
+    }
+}
+
+impl WorkspaceIndexReadyHook for WorkspaceIndexReadyBoundary<'_> {
+    fn emit_rust_workspace_index_ready_boundary(&mut self) {
+        self.emit();
+    }
+}
+
+pub(crate) struct ProgressRun<'a> {
+    inner: Rc<RefCell<ProgressRunState<'a>>>,
 }
 
 impl<'a> ProgressRun<'a> {
@@ -139,75 +191,225 @@ impl<'a> ProgressRun<'a> {
     /// installs one only for a human-format run without `--quiet`, so
     /// default-screen stderr notes follow the same switch (#17615).
     pub(crate) fn reports_to_user(&self) -> bool {
-        self.sink.is_some()
+        self.inner.borrow().sink.is_some()
     }
 
     pub(crate) fn new(
         sink: Option<&'a dyn AnalysisProgressSink>,
         scope: AnalysisProgressScope,
     ) -> Self {
-        Self {
+        Self::new_with_options(sink, scope, false)
+    }
+
+    pub(crate) fn new_deferring_terminal_to_cli(
+        sink: Option<&'a dyn AnalysisProgressSink>,
+        scope: AnalysisProgressScope,
+    ) -> Self {
+        Self::new_with_options(sink, scope, true)
+    }
+
+    fn new_with_options(
+        sink: Option<&'a dyn AnalysisProgressSink>,
+        scope: AnalysisProgressScope,
+        defer_terminal_to_cli: bool,
+    ) -> Self {
+        let inner = Rc::new(RefCell::new(ProgressRunState {
             sink,
             scope,
             started: Instant::now(),
             terminal: false,
+            defer_terminal_to_cli,
+            cli_owns_terminal: false,
+            last_boundary_ms: 0,
             phase_mark: None,
+        }));
+        Self { inner }
+    }
+
+    pub(crate) fn defers_terminal_to_cli(&self) -> bool {
+        self.inner.borrow().defer_terminal_to_cli
+    }
+
+    pub(crate) fn workspace_prep_unit_emitter(
+        &self,
+    ) -> Option<Arc<dyn Fn(u64, u64) + Send + Sync>> {
+        self.inner
+            .borrow()
+            .sink
+            .and_then(AnalysisProgressSink::workspace_prep_unit_emitter)
+    }
+
+    fn emit_workspace_index_ready_boundary_from_inner(inner: &Rc<RefCell<ProgressRunState<'_>>>) {
+        let Ok(mut state) = inner.try_borrow_mut() else {
+            return;
+        };
+        if state.terminal {
+            return;
+        }
+        if state.phase_mark.is_some_and(|(stage, _)| {
+            matches!(
+                stage,
+                AnalysisProgressStage::Analyzing
+                    | AnalysisProgressStage::BuildingOutput
+                    | AnalysisProgressStage::Completed
+            )
+        }) {
+            return;
+        }
+        Self::emit_now(&mut state, AnalysisProgressStage::Analyzing);
+    }
+
+    pub(crate) fn emit_analyzing_if_not_reached(&mut self) {
+        let mut state = self.inner.borrow_mut();
+        if state.terminal
+            || state
+                .phase_mark
+                .is_some_and(|(stage, _)| stage == AnalysisProgressStage::Analyzing)
+            || state
+                .phase_mark
+                .is_some_and(|(stage, _)| stage == AnalysisProgressStage::BuildingOutput)
+        {
+            return;
+        }
+        let skip_sink = state
+            .sink
+            .and_then(AnalysisProgressSink::current_progress_stage)
+            == Some(AnalysisProgressStage::Analyzing);
+        let boundary_ms = elapsed_ms(state.started);
+        if reports_verbose_timing_to_stderr(&state) {
+            for line in phase_timing_lines(
+                state.scope,
+                state.phase_mark,
+                AnalysisProgressStage::Analyzing,
+                boundary_ms,
+            ) {
+                eprintln_best_effort!("{line}");
+            }
+        }
+        state.phase_mark = Some((AnalysisProgressStage::Analyzing, boundary_ms));
+        if skip_sink {
+            return;
+        }
+        let Some(sink) = state.sink else {
+            return;
+        };
+        let event = AnalysisProgressEvent::boundary(
+            AnalysisProgressStage::Analyzing,
+            state.scope,
+            boundary_ms,
+        );
+        let _ = catch_unwind(AssertUnwindSafe(|| sink.emit(event)));
+    }
+
+    /// Close in-app phases and record the handoff instant for CLI final timing.
+    pub(crate) fn handoff_deferred_terminal_to_cli(&mut self) {
+        let mut state = self.inner.borrow_mut();
+        if !state.defer_terminal_to_cli || state.terminal || state.cli_owns_terminal {
+            return;
+        }
+        let finished_ms = elapsed_ms(state.started);
+        if reports_verbose_timing_to_stderr(&state)
+            && let Some((previous_stage, started_ms)) = state.phase_mark
+        {
+            let duration_ms = finished_ms.saturating_sub(started_ms);
+            eprintln_best_effort!(
+                "{}",
+                format_phase_duration_line(state.scope, previous_stage.as_str(), duration_ms)
+            );
+        }
+        state.cli_owns_terminal = true;
+        let scope = state.scope;
+        if let Some(sink) = state.sink {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                sink.note_app_pipeline_finished_for_deferred_cli(finished_ms, scope);
+            }));
         }
     }
 
     pub(crate) fn emit(&mut self, stage: AnalysisProgressStage) {
-        if self.terminal {
+        let mut state = self.inner.borrow_mut();
+        if state.terminal {
             return;
         }
-        self.emit_now(stage);
+        Self::emit_now(&mut state, stage);
     }
 
     /// Close the run as failed because of a user-fixable input problem
     /// (#9922). See [`AnalysisProgressSink::user_fixable_failure`].
     pub(crate) fn fail_user_fixable(&mut self) {
-        if self.terminal {
+        let mut state = self.inner.borrow_mut();
+        if state.terminal {
             return;
         }
-        if let Some(sink) = self.sink {
+        if let Some(sink) = state.sink {
             let _ = catch_unwind(AssertUnwindSafe(|| sink.user_fixable_failure()));
         }
-        self.finish(AnalysisProgressStage::Failed);
+        Self::finish(&mut state, AnalysisProgressStage::Failed);
     }
 
     pub(crate) fn complete(&mut self) {
-        self.finish(AnalysisProgressStage::Completed);
-    }
-
-    fn finish(&mut self, stage: AnalysisProgressStage) {
-        if self.terminal {
+        if self.defers_terminal_to_cli() {
+            self.handoff_deferred_terminal_to_cli();
             return;
         }
-        self.terminal = true;
-        self.emit_now(stage);
+        let mut state = self.inner.borrow_mut();
+        Self::finish(&mut state, AnalysisProgressStage::Completed);
     }
 
-    fn emit_now(&mut self, stage: AnalysisProgressStage) {
-        if crate::stderr_diagnostics() {
-            let now = elapsed_ms(self.started);
-            // Best effort, never `eprintln!`: this also runs from `Drop`
-            // during an unwind, where a closed stderr pipe must not turn
-            // into a second panic and an abort. The macro still closes an
-            // open in-place progress row before the line.
-            for line in phase_timing_lines(self.scope, self.phase_mark, stage, now) {
+    fn finish(state: &mut ProgressRunState<'a>, stage: AnalysisProgressStage) {
+        Self::finish_with_total(state, stage, None);
+    }
+
+    fn finish_with_total(
+        state: &mut ProgressRunState<'a>,
+        stage: AnalysisProgressStage,
+        total_override: Option<u64>,
+    ) {
+        if state.terminal {
+            return;
+        }
+        state.terminal = true;
+        Self::emit_now_with_total(state, stage, total_override);
+    }
+
+    fn emit_now(state: &mut ProgressRunState<'_>, stage: AnalysisProgressStage) {
+        Self::emit_now_with_total(state, stage, None);
+    }
+
+    fn emit_now_with_total(
+        state: &mut ProgressRunState<'_>,
+        stage: AnalysisProgressStage,
+        total_override: Option<u64>,
+    ) {
+        let boundary_ms = elapsed_ms(state.started);
+        state.last_boundary_ms = boundary_ms;
+        if reports_verbose_timing_to_stderr(state)
+            && !(state.defer_terminal_to_cli && stage.is_terminal_stage())
+        {
+            let report_ms = if stage.is_terminal_stage() {
+                total_override.unwrap_or(boundary_ms)
+            } else {
+                boundary_ms
+            };
+            for line in phase_timing_lines(state.scope, state.phase_mark, stage, report_ms) {
                 eprintln_best_effort!("{line}");
             }
-            self.phase_mark = Some((stage, now));
         }
-        let Some(sink) = self.sink else {
+        state.phase_mark = Some((stage, boundary_ms));
+        let Some(sink) = state.sink else {
             return;
         };
-        let event = AnalysisProgressEvent::boundary(stage, self.scope, elapsed_ms(self.started));
+        let event = AnalysisProgressEvent::boundary(stage, state.scope, boundary_ms);
         let _ = catch_unwind(AssertUnwindSafe(|| sink.emit(event)));
     }
 }
 
-impl Drop for ProgressRun<'_> {
+impl<'a> Drop for ProgressRun<'a> {
     fn drop(&mut self) {
+        let mut state = self.inner.borrow_mut();
+        if state.terminal || state.cli_owns_terminal {
+            return;
+        }
         let stage = match crate::analysis::cancellation::current_abort_kind() {
             Some(
                 AnalysisAbortKind::Cancelled
@@ -216,7 +418,7 @@ impl Drop for ProgressRun<'_> {
             ) => AnalysisProgressStage::Cancelled,
             None => AnalysisProgressStage::Failed,
         };
-        self.finish(stage);
+        ProgressRun::finish(&mut state, stage);
     }
 }
 
@@ -231,11 +433,10 @@ fn phase_timing_lines(
 ) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some((previous_stage, started_ms)) = previous {
-        lines.push(format!(
-            "ripr: timing [{}] {} took {} ms",
-            scope.as_str(),
+        lines.push(format_phase_duration_line(
+            scope,
             previous_stage.as_str(),
-            now_ms.saturating_sub(started_ms)
+            now_ms.saturating_sub(started_ms),
         ));
     }
     if stage.is_terminal_stage() {
@@ -249,33 +450,37 @@ fn phase_timing_lines(
     lines
 }
 
+fn format_phase_duration_line(
+    scope: AnalysisProgressScope,
+    phase: &str,
+    duration_ms: u64,
+) -> String {
+    format!(
+        "ripr: timing [{}] {phase} took {duration_ms} ms",
+        scope.as_str()
+    )
+}
+
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+fn reports_verbose_timing_to_stderr(state: &ProgressRunState<'_>) -> bool {
+    crate::stderr_diagnostics() && state.sink.is_some()
+}
+
 /// Bracket one full-repo inventory walk and its artifact assembly with
 /// repo-scope progress boundaries (#4945).
-///
-/// The repo-scoped formats drive the seam walkers from the render layer, so
-/// this is the repo-scope analog of [`crate::app::check::check_with_progress`]: the same closed
-/// stage vocabulary at the same [`AnalysisProgressScope::Repo`] scope, emitted
-/// around the walk the caller owns. `LoadingInput` opens the run at the
-/// diff-path's entry boundary and is followed immediately by `Analyzing`:
-/// the inventory closures own corpus discovery and the walk/classification
-/// compute together, and no separate discovery/compute boundary exists
-/// without re-plumbing the inventory signatures, so `Analyzing` is the one
-/// honest coarse stage for the whole walk (heartbeats report under it).
-/// `BuildingOutput` covers the assembly callback and `Completed` the producer
-/// boundary. The CLI projection holds `Completed` until the command has
-/// committed stdout. An early return through either closure drops the run,
-/// which fail-closes as `failed` (or `cancelled`) exactly like the
-/// diff-scoped path.
 pub(crate) fn repo_inventory_with_progress<T, R>(
     sink: Option<&dyn AnalysisProgressSink>,
     inventory: impl FnOnce() -> Result<T, String>,
     assemble: impl FnOnce(T) -> Result<R, String>,
 ) -> Result<R, String> {
-    let mut run = ProgressRun::new(sink, AnalysisProgressScope::Repo);
+    let mut run = if sink.is_some() {
+        ProgressRun::new_deferring_terminal_to_cli(sink, AnalysisProgressScope::Repo)
+    } else {
+        ProgressRun::new(sink, AnalysisProgressScope::Repo)
+    };
     run.emit(AnalysisProgressStage::LoadingInput);
     run.emit(AnalysisProgressStage::Analyzing);
     let units_listener = sink
