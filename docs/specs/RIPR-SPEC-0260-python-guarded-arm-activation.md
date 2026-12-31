@@ -525,6 +525,24 @@ literal reader does not decide (a string element against a numeric
 bound). Only a proof that no observed element satisfies the condition
 withholds credit; an element that satisfies it keeps `exposed`.
 
+## Changed loop conditions that decide every element alike (#23715)
+
+The same reader covers an edit to the loop's `if` header itself. When the
+changed line is the `if <element> <op> <literal>:` that opens the body of
+such a loop and its earlier text was also one comparison between that
+element and one literal (`if x > 10:` edited to `if x >= 10:`), a row
+whose every element gets the same answer from both comparisons takes the
+same path through the loop under either. When that holds for every row,
+no strong oracle can notice the edit and the finding reads
+`weakly_exposed`; the advice asks for an element the two conditions decide
+differently.
+
+Every limit of the section above applies. In addition the verdict is kept
+when the earlier text is any other shape (a boolean or call condition, a
+comparison against a name, a `while`), when its indentation differs, and
+when either comparison cannot be decided for some element. One element
+the two comparisons decide differently keeps `exposed`.
+
 ## Callers outside the row set (#19203)
 
 Every reading above draws its rows from owner calls in related tests. A test

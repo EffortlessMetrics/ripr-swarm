@@ -577,3 +577,100 @@ fn a_search_loop_after_any_change_to_the_sequence_keeps_credit() -> Result<(), S
     }
     Ok(())
 }
+
+const TALLY: &str = "def tally(xs):
+    n = 0
+    for x in xs:
+        if x >= 10:
+            n += 1
+    return n
+";
+const TALLY_OLD: &str = "        if x > 10:";
+
+#[test]
+fn a_loop_condition_that_decides_every_observed_element_alike_does_not_credit() -> Result<(), String>
+{
+    for assertion in [
+        // `15` is counted by `x > 10` and by `x >= 10` (#23715).
+        "assert tally([15]) == 1",
+        // Elements on both sides of the bound, none on it.
+        "assert tally([15, 3]) == 1",
+        "assert tally((15, 20)) == 2",
+        // No element at all.
+        "assert tally([]) == 0",
+    ] {
+        let class = classify_at(TALLY, 4, TALLY_OLD, &test_of("tally", assertion))?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{assertion}");
+    }
+    // The bound moved, and no element sits between the two bounds.
+    let class = classify_at(
+        TALLY,
+        4,
+        "        if x >= 13:",
+        &test_of("tally", "assert tally([15]) == 1"),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn a_loop_condition_that_decides_an_observed_element_differently_keeps_credit() -> Result<(), String>
+{
+    for assertion in [
+        // `10` is the element the two conditions disagree on.
+        "assert tally([10]) == 1",
+        "assert tally([15, 10]) == 2",
+        "assert tally([15]) == 1\n    assert tally([3, 10]) == 1",
+    ] {
+        let class = classify_at(TALLY, 4, TALLY_OLD, &test_of("tally", assertion))?;
+        assert_eq!(class, ExposureClass::Exposed, "{assertion}");
+    }
+    // An element between the old bound and the new one.
+    let class = classify_at(
+        TALLY,
+        4,
+        "        if x >= 13:",
+        &test_of("tally", "assert tally([11]) == 1"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn a_loop_condition_the_reader_cannot_compare_keeps_credit() -> Result<(), String> {
+    // The old condition is not one comparison of the element.
+    for old in [
+        "        if x > 10 and x < 99:",
+        "        if keep(x):",
+        "        if x > limit:",
+        "        while x > 10:",
+    ] {
+        let class = classify_at(TALLY, 4, old, &test_of("tally", "assert tally([15]) == 1"))?;
+        assert_eq!(class, ExposureClass::Exposed, "{old}");
+    }
+    // The element is rebound before the condition reads it.
+    let rebound = "def tally(xs):
+    n = 0
+    for x in xs:
+        x = x + 1
+        if x >= 10:
+            n += 1
+    return n
+";
+    let class = classify_at(
+        rebound,
+        5,
+        TALLY_OLD,
+        &test_of("tally", "assert tally([9]) == 1"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    // A string element against a numeric bound is not decided.
+    let class = classify_at(
+        TALLY,
+        4,
+        TALLY_OLD,
+        &test_of("tally", "assert tally(['a']) == 1"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}

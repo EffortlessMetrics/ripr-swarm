@@ -2824,6 +2824,18 @@ fn classify_change_for_owner_inner<'a>(
                         &focus,
                     )
                 })
+                .or_else(|| {
+                    // #23715: a changed condition on a loop element that
+                    // decides every observed element as it did before.
+                    loop_entry::python_in_loop_condition_same_answer_gap(
+                        owner,
+                        source,
+                        line,
+                        old_line_text,
+                        related_candidates,
+                        &focus,
+                    )
+                })
             })
             })
             .flatten();
