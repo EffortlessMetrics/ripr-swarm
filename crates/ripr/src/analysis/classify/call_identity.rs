@@ -2463,7 +2463,12 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
 }
 
 pub(super) fn has_path_attribute(source: &str) -> bool {
-    let bytes = source.as_bytes();
+    if !source.contains("path") {
+        return false;
+    }
+    // A bracket in a string (`feature = "a]"`) closes no attribute.
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let bytes = masked.as_bytes();
     let skip_space = |mut at: usize| {
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
@@ -2548,8 +2553,10 @@ fn attribute_sets_path(attribute: &str) -> bool {
         .unwrap_or(name.len());
     match &name[..end] {
         "" => true,
-        "path" => name[end..].trim_start().starts_with('='),
-        // rustc takes `unsafe(path = "x.rs")` for `path = "x.rs"`.
+        "path" => crate::analysis::extract::mask_comments_and_strings(&name[end..])
+            .trim_start()
+            .starts_with('='),
+        // rustc refuses `unsafe(path = "x.rs")`, so it proves nothing.
         "unsafe" => true,
         "cfg_attr" => {
             let plain = name.replace("r#cfg_attr", "cfg_attr");
@@ -2564,9 +2571,11 @@ fn attribute_sets_path(attribute: &str) -> bool {
 
 /// Whether the attribute text holds `path =` as a whole word.
 fn attribute_names_path(attribute: &str) -> bool {
+    // A comment may stand before the `=`.
+    let attribute = crate::analysis::extract::mask_comments_and_strings(attribute);
     attribute.match_indices("path").any(|(start, _)| {
         let end = start + "path".len();
-        if ident_char_before(attribute, start) {
+        if ident_char_before(&attribute, start) {
             return false;
         }
         let tail = attribute[end..].trim_start();
