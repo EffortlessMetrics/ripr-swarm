@@ -6644,6 +6644,8 @@ fn a_wrapped_macro_use_extern_crate_stays_in_its_crate() {
         "wrap! { #[macro_use] extern crate bencher; }",
         "wrap! { #[cfg(test)] #[macro_use] #[doc(hidden)] extern crate bencher; pub mod client; }",
         "wrap! { #[r#macro_use] extern crate one; #[macro_use] extern crate two; }",
+        // The open bracket keeps the file from parsing (#23182).
+        "wrap! { #[macro_use] #[doc(hidden) extern crate bencher; }",
     ] {
         assert_eq!(
             weight_refusal(tests, &[("benches/b.rs", other)]),
@@ -6664,7 +6666,6 @@ fn a_wrapped_macro_use_extern_crate_stays_in_its_crate() {
         "wrap! { #[cfg_attr(all(), macro_use)] extern crate bencher; }",
         "wrap! { #[macro_use(assert_eq)] extern crate bencher; }",
         "wrap! { macro_use extern crate bencher; }",
-        "wrap! { #[macro_use] #[doc(hidden) extern crate bencher; }",
         "wrap! { #[macro_use] }",
         "wrap! { #![no_implicit_prelude] #[macro_use] extern crate bencher; }",
         // The rest of the arguments are still judged.
