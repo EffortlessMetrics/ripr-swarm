@@ -99,7 +99,6 @@ fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
         "((s) => { try { return decodeURIComponent(s); } catch { return s; } })(\"%E4%F6\")",
         "[1, , 3].join()",
         "((a) => { const b = a; b[0] = 1; return a; })([2])",
-        "((a) => { a.fill(1); return a; })([2])",
         "((a) => Object.assign(a, { b: 1 }))({})",
         "((a) => { const b = []; b[3] = a; return b; })(1)",
         "Array(-1)",
@@ -531,7 +530,6 @@ fn an_expression_outside_the_model_is_not_read() {
         "((o) => (() => o.xs)().reverse())({ xs: [2, 1] })",
         "((m) => m.get(1).sort())(new Map([[1, [2, 1]]]))",
         "((keep) => keep().sort())(((xs) => () => xs)([2, 1]))",
-        "((xs) => [...xs, xs.sort().length])([2, 1])",
         "\"a\".localeCompare(\"b\")",
         "(null).a",
         "\"ab\".replace(/(a)/, \"$1\")",
@@ -1538,6 +1536,64 @@ fn a_call_near_the_tested_one_tells_the_versions_apart() {
             reading.is_some_and(|reading| reading.example.is_some()),
             "{new} for {seen}"
         );
+    }
+}
+
+/// A list that only one name holds changes where it stands (#23103).
+#[test]
+fn a_list_changed_where_it_stands_is_followed() {
+    for (expression, value) in [
+        (
+            r#"((a) => { a.sort(); return a; })([2, 10, 1])"#,
+            r#"[1, 10, 2]"#,
+        ),
+        (
+            r#"((a) => { a.sort((x, y) => x - y); return a; })([2, 10, 1])"#,
+            r#"[1, 2, 10]"#,
+        ),
+        (
+            r#"((a) => { a.reverse(); return a; })([1, 2, 3])"#,
+            r#"[3, 2, 1]"#,
+        ),
+        (r#"((a) => { a.fill(1); return a; })([2])"#, r#"[1]"#),
+        (
+            r#"((xs) => [...xs, xs.sort().length])([2, 1])"#,
+            r#"[2, 1, 2]"#,
+        ),
+        (r#"((a) => a.sort())(["b", "a"])"#, r#"["a", "b"]"#),
+        (
+            r#"((a) => { const b = [a.pop(), a.shift()]; return [b, a]; })([1, 2, 3])"#,
+            r#"[[3, 1], [2]]"#,
+        ),
+        (
+            r#"((a) => [a.pop(), a.shift(), a.length])([])"#,
+            r#"[undefined, undefined, 0]"#,
+        ),
+        (
+            r#"((a) => { const cut = a.splice(1, 1); return [cut, a]; })([1, 2, 3])"#,
+            r#"[[2], [1, 3]]"#,
+        ),
+        (
+            r#"((a) => { a.splice(1, 0, 8, 9); return a; })([1, 2])"#,
+            r#"[1, 8, 9, 2]"#,
+        ),
+        (r#"((a) => { a.fill(0); return a; })([1, 2])"#, r#"[0, 0]"#),
+        (
+            r#"((a) => { const b = [...a]; b.reverse(); return [a, b]; })([1, 2])"#,
+            r#"[[1, 2], [2, 1]]"#,
+        ),
+    ] {
+        assert_eq!(read(expression).as_deref(), Some(value), "{expression}");
+    }
+    // Another name, or a member, holds the same list.
+    for expression in [
+        "((a) => { const b = a; a.sort(); return b; })([2, 1])",
+        "((a) => { const b = { a }; a.pop(); return b.a; })([2, 1])",
+        "((a) => { const b = a.sort(); a.push(3); return b; })([2, 1])",
+        "((a) => { a.sort((x, y) => { a.pop(); return x - y; }); return a; })([2, 1])",
+        "((a) => { a.splice(-1, 1); return a; })([2, 1])",
+    ] {
+        assert_eq!(read(expression), None, "{expression}");
     }
 }
 

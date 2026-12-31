@@ -181,6 +181,52 @@ impl<'a> Run<'a> {
             .is_some_and(|(_, held)| matches!(held, Binding::Value(Value::Instance(_))))
     }
 
+    /// Whether `name` is a variable that holds an array now.
+    pub(super) fn holds_an_array(&self, name: &str, frame: usize) -> bool {
+        self.find(name, frame)
+            .and_then(|(at, slot)| self.frames.get(at)?.names.get(slot))
+            .is_some_and(|(_, held)| matches!(held, Binding::Value(Value::Arr(_))))
+    }
+
+    /// `out.sort()`, `out.pop()` on an array nothing else holds (#23103).
+    pub(super) fn rewrite(
+        &mut self,
+        name: &str,
+        method: &str,
+        args: Vec<Value<'a>>,
+        frame: usize,
+    ) -> Option<Value<'a>> {
+        for value in &args {
+            value.fits(1)?;
+        }
+        let Value::Arr(items) = self.held(name, frame)? else {
+            return None;
+        };
+        if !matches!(method, "sort" | "reverse" | "fill") {
+            return change_items(Rc::get_mut(items)?, method, args);
+        }
+        // A comparison function runs while the array is read, and may not
+        // change it.
+        let before = Rc::clone(items);
+        let after = match method {
+            "sort" => builtins::sorted(self, &before, &args)?,
+            "reverse" => {
+                budget::spend(1 + before.len() / 16)?;
+                Value::array(before.iter().rev().cloned().collect())?
+            }
+            _ => builtins::array_method(self, &before, method, &args)?,
+        };
+        drop(before);
+        let Value::Arr(after) = after else {
+            return None;
+        };
+        let Value::Arr(items) = self.held(name, frame)? else {
+            return None;
+        };
+        *Rc::get_mut(items)? = after.to_vec();
+        Some(Value::Arr(Rc::clone(items)))
+    }
+
     /// `this.items` where `this` changes; the inner `None` for any other
     /// expression.
     pub(super) fn changing_field(
@@ -283,6 +329,15 @@ fn observes_at(callee: &Expression<'_>, arguments: &[Argument<'_>], at: u32) -> 
     }
 }
 
+/// The methods besides `push` and `unshift` that change the array they are
+/// called on.
+pub(super) fn rewrites_an_array(method: &str) -> bool {
+    matches!(
+        method,
+        "pop" | "shift" | "splice" | "sort" | "reverse" | "fill"
+    )
+}
+
 pub(super) fn changes_an_array(method: &str) -> bool {
     matches!(method, "push" | "pop" | "shift" | "unshift" | "splice")
 }
@@ -357,7 +412,15 @@ pub(super) fn change_array<'a>(
     let Value::Arr(items) = held else {
         return None;
     };
-    let items = Rc::get_mut(items)?;
+    change_items(Rc::get_mut(items)?, method, args)
+}
+
+/// `items.push(..args)` and its like, with what the call returns.
+fn change_items<'a>(
+    items: &mut Vec<Value<'a>>,
+    method: &str,
+    args: Vec<Value<'a>>,
+) -> Option<Value<'a>> {
     budget::spend(1 + items.len() / 16)?;
     let taken = |item: Option<Value<'a>>| Some(item.map_or(Value::Undefined, Value::filled));
     match method {

@@ -1,0 +1,23 @@
+{
+  "id": "ts_in_place_order_equal_numbers",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_in_place_order_equal_numbers",
+  "vector": "equal_numbers_have_one_order",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

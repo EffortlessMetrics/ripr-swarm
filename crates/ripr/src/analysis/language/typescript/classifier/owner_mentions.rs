@@ -16,6 +16,7 @@ use super::{
 };
 
 mod callers;
+mod printed;
 pub(in super::super) use callers::CallerText;
 
 /// Calls that take the owner as a title and run nothing with it.
@@ -149,8 +150,9 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
 
 /// `true` when `source` names the owner in code that may be a check ripr does
 /// not judge. Not such a check: an import, a mention inside one of `reads`,
-/// and a value the test holds (`const r = f(1)`, `const run = () => f(1)`)
-/// when every use of the name that holds it is inside one of `reads`.
+/// a call that only prints (`console.log(r)`), and a value the test holds
+/// (`const r = f(1)`, `const run = () => f(1)`) when every use of the name that
+/// holds it is inside one of `reads`.
 pub(super) fn owner_call_left_unread(
     source: &str,
     owner_name: &str,
@@ -163,7 +165,9 @@ pub(super) fn owner_call_left_unread(
         return true;
     }
     let imports = import_spans(&code);
-    let read = read_spans(source, reads);
+    let mut read = read_spans(source, reads);
+    read.extend(printed::printing_calls(&code));
+    let read = merged(read);
     let initializers: Vec<Range<usize>> = reads
         .iter()
         .filter(|read| read.held)
@@ -896,7 +900,7 @@ fn read_spans(source: &str, reads: &[Read<'_>]) -> Vec<Range<usize>> {
         lines.push(at..at + line.len());
         at += line.len();
     }
-    let mut found: Vec<Range<usize>> = reads
+    let found = reads
         .iter()
         .filter(|read| !read.held)
         .filter_map(|read| {
@@ -912,6 +916,11 @@ fn read_spans(source: &str, reads: &[Read<'_>]) -> Vec<Range<usize>> {
             Some(start..lines.get(after.checked_sub(1)?)?.end)
         })
         .collect();
+    merged(found)
+}
+
+/// `found` in the order of the text, with those that touch joined.
+fn merged(mut found: Vec<Range<usize>>) -> Vec<Range<usize>> {
     found.sort_unstable_by_key(|span| (span.start, span.end));
     let mut spans: Vec<Range<usize>> = Vec::new();
     for span in found {
