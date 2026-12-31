@@ -18,7 +18,7 @@ use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 
 /// `body` with those imports in place of their blocks.
 pub(super) fn with_guarded_imports_open(source: &str, body: Vec<Stmt>) -> Vec<Stmt> {
-    if !body.iter().any(|statement| is_block(statement)) {
+    if !body.iter().any(is_block) {
         return body;
     }
     body.into_iter()
@@ -68,8 +68,17 @@ fn opened(source: &str, statement: &Stmt) -> Option<Vec<Stmt>> {
     }
 }
 
+/// An import under the names of the module. `from pkg.core import limit as
+/// real` in a block often stands beside a stand-in called `limit`.
 fn is_import(statement: &Stmt) -> bool {
-    matches!(statement, Stmt::Import(_) | Stmt::ImportFrom(_))
+    match statement {
+        Stmt::Import(_) => true,
+        Stmt::ImportFrom(import) => import
+            .names
+            .iter()
+            .all(|alias| alias.asname.as_ref().is_none_or(|name| *name == alias.name)),
+        _ => false,
+    }
 }
 
 fn all_imports(body: &[Stmt]) -> bool {
@@ -137,15 +146,21 @@ fn only_replaces_a_failed_import(
                     .iter()
                     .flat_map(bound_names)
                     .any(|(tried_name, tried_module)| {
-                        name == tried_name && last_part(&module) == last_part(&tried_module)
+                        name == tried_name && is_same_module(&module, &tried_module)
                     })
             }),
             _ => false,
         })
 }
 
-fn last_part(module: &str) -> &str {
-    module.rsplit('.').next().unwrap_or(module)
+/// `core` is `pkg.core` from inside the package; `stubs.core` is another file.
+fn is_same_module(one: &str, other: &str) -> bool {
+    let ends_with = |whole: &str, end: &str| {
+        whole
+            .strip_suffix(end)
+            .is_some_and(|before| before.is_empty() || before.ends_with('.'))
+    };
+    ends_with(one, other) || ends_with(other, one)
 }
 
 /// The names an import binds, each with the module it comes from.
