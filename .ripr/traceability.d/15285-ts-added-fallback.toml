@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
-  "crates/ripr/tests/typescript_added_fallback.rs::the_issue_shape_reads_weak_for_both_the_populated_and_the_missing_slot_test",
+  "crates/ripr/tests/typescript_added_fallback.rs::the_issue_shape_reads_weak_for_the_populated_slot_and_credits_the_missing_one",
   "crates/ripr/tests/typescript_added_fallback.rs::a_removed_fallback_is_the_same_input_class",
   "crates/ripr/tests/typescript_added_fallback.rs::an_or_fallback_on_a_parameter_needs_a_falsy_or_null_argument",
   "crates/ripr/tests/typescript_added_fallback.rs::a_nullish_fallback_on_a_parameter_needs_a_null_argument",

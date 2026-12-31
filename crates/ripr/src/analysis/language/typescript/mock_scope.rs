@@ -110,6 +110,7 @@ fn with_candidates<'a>(
         owner_brace_structure_changed: context.owner_brace_structure_changed,
         old_owner: context.old_owner.clone(),
         math_patched_elsewhere: context.math_patched_elsewhere,
+        builtins_patched_elsewhere: context.builtins_patched_elsewhere,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         changes: context.changes.clone(),
         removed_lines_keep_names: context.removed_lines_keep_names,

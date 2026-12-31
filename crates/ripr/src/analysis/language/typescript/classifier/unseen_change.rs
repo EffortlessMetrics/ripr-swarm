@@ -22,11 +22,12 @@ use super::{
     projected_read::source_only_reads_global,
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
+use crate::analysis::language::typescript::replaced_builtins::may_replace_a_builtin;
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     BeforeEdit, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions, ResultsAlike,
-    ReturnsExpected, change_is_unseen, names_from_around, results_alike, results_differ,
-    versions_that_return,
+    ReturnsExpected, assertion_that_notices, change_is_unseen, names_from_around, results_alike,
+    results_differ, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -423,6 +424,137 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     Some(format!(
         "Every related assertion calls `{run_name}` with inputs on which {same}{example}",
     ))
+}
+
+/// The matchers that compare two whole values, and whether they compare
+/// arrays and objects by content.
+const EQUALITIES: [(&str, bool); 5] = [
+    ("toBe", false),
+    ("strictEqual", false),
+    ("toEqual", true),
+    ("toStrictEqual", true),
+    ("deepStrictEqual", true),
+];
+
+/// Words of a test file that may put other code in place of what it names.
+const REPLACES_CODE: [&str; 6] = [
+    "spyOn",
+    "stubGlobal",
+    "useFakeTimers",
+    "defineProperty",
+    "extend",
+    "addEqualityTesters",
+];
+
+/// The first candidate with a strong equality that passes on the changed owner
+/// and fails on the old one, for the inputs its test writes (#22921).
+pub(super) fn ts_test_that_notices(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    changed_paths: &[PathBuf],
+) -> Option<usize> {
+    let root = workspace_root?;
+    let mut files: Vec<ObservingFile> = Vec::new();
+    // The candidate behind each assertion of each file.
+    let mut origin: Vec<Vec<usize>> = Vec::new();
+    let mut skipped: Vec<&Path> = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let test = candidate.test;
+        let equalities: Vec<Observed> = test.assertions.iter().filter_map(equality).collect();
+        if !candidate.relation.uses_oracle()
+            || equalities.is_empty()
+            || skipped.contains(&test.file.as_path())
+        {
+            continue;
+        }
+        let at = match files.iter().position(|file| file.path == test.file) {
+            Some(at) => at,
+            None => {
+                let source = analyzed_test_source(root, &test.file)?;
+                let code = ts_mask_literals_and_comments(&source);
+                if REPLACES_CODE
+                    .iter()
+                    .any(|word| !identifier_offsets(&code, word).is_empty())
+                    || may_replace_a_builtin(&source)
+                {
+                    skipped.push(&test.file);
+                    continue;
+                }
+                files.push(ObservingFile {
+                    path: test.file.clone(),
+                    source,
+                    receivers: unshadowed_owner_namespace_receivers(
+                        test,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    ),
+                    observed: Vec::new(),
+                });
+                origin.push(Vec::new());
+                files.len() - 1
+            }
+        };
+        let file = files.get_mut(at)?;
+        for observed in equalities {
+            if !is_negated(&file.source, &observed) {
+                file.observed.push(observed);
+                origin.get_mut(at)?.push(index);
+            }
+        }
+    }
+    let sources: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
+    let versions = owner_versions(
+        line.number,
+        line.text,
+        line.old_text?,
+        owner,
+        root,
+        changed_paths,
+    )?;
+    let (at, place, globals) = assertion_that_notices(versions, files)?;
+    let source = sources.get(at)?;
+    globals
+        .iter()
+        .all(|global| source_only_reads_global(source, global))
+        .then(|| origin.get(at)?.get(place).copied())
+        .flatten()
+}
+
+/// A strong equality with its expected side as the test writes it.
+fn equality(assertion: &TypeScriptAssertion) -> Option<Observed> {
+    let (_, by_content) = EQUALITIES
+        .iter()
+        .find(|(matcher, _)| *matcher == assertion.matcher)?;
+    let expected = assertion
+        .expected_value_or_variant
+        .as_ref()
+        .or(assertion.dynamic_expected_text.as_ref())?;
+    if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() || assertion.settles_subject
+    {
+        return None;
+    }
+    Some(Observed {
+        text: assertion.observed_expression.clone()?,
+        start: Some(assertion.observed_start?),
+        by_content: *by_content,
+        expected: None,
+        computed: Some(expected.clone()),
+        throws: false,
+    })
+}
+
+/// Whether `not` stands between the observed expression and its matcher, or
+/// the expression does not stand where it was read.
+fn is_negated(source: &str, observed: &Observed) -> bool {
+    let after = observed
+        .start
+        .and_then(|start| source.get(start as usize..)?.strip_prefix(&observed.text))
+        .and_then(|after| after.split_once('('));
+    after.is_none_or(|(chain, _)| chain.split('.').any(|word| word.trim() == "not"))
 }
 
 /// Whether a call of `owner` with these written arguments returns another

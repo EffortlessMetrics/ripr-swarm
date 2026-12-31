@@ -337,6 +337,7 @@ mod render_hook_result;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
+mod replaced_builtins;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
@@ -623,6 +624,7 @@ struct OwnerReachLimits<'r> {
     caller_reach: &'r caller_reach::CallerReachIndex<'r>,
     untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
+    builtins_patched_elsewhere: bool,
     /// The workspace's test files that may skip a test, read to name a call
     /// that sits only in a skipped one (#20706).
     skipping_tests: &'r skipped_calls::SkippingTests<'r>,
@@ -646,6 +648,7 @@ fn changed_owner_line_context<'a>(
         caller_reach,
         untied_build_loads,
         math_patched_elsewhere,
+        builtins_patched_elsewhere,
         skipping_tests,
     } = reach_limits;
     let mut context = owner_line_context(
@@ -657,6 +660,7 @@ fn changed_owner_line_context<'a>(
         module_graph.alias_map,
     );
     context.math_patched_elsewhere = math_patched_elsewhere;
+    context.builtins_patched_elsewhere = builtins_patched_elsewhere;
     context.cross_module_fan_in_limited =
         fan_in_limited.contains(&(owner.file.clone(), owner.name.clone(), owner.start_line));
     // The classifier reads it only when no test relates the owner: the
@@ -1871,6 +1875,19 @@ impl TypeScriptAdapter {
             })
         };
         let math_patched_elsewhere = any_replaces_math(&math_in_other_files);
+        // #22921: the same holds for every other built-in.
+        let builtins_patched_elsewhere = {
+            let with_tests: std::collections::HashSet<&Path> =
+                all_tests.iter().map(|test| test.file.as_path()).collect();
+            let others: Vec<&String> = source_cache
+                .iter()
+                .filter(|(file, _)| !with_tests.contains(file.as_path()))
+                .map(|(_, source)| source)
+                .collect();
+            fact_prefetch::any_in_parallel(&others, prefetch_workers, |source| {
+                replaced_builtins::may_replace_a_builtin(source)
+            })
+        };
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
             if owner.class_name.is_none()
@@ -2592,6 +2609,7 @@ impl TypeScriptAdapter {
                                     caller_reach: &caller_reach,
                                     untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
+                                    builtins_patched_elsewhere,
                                     skipping_tests: &skipping_tests,
                                 },
                                 &module_graph,
@@ -3030,6 +3048,7 @@ impl TypeScriptAdapter {
                                 caller_reach: &caller_reach,
                                 untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
+                                builtins_patched_elsewhere,
                                 skipping_tests: &skipping_tests,
                             },
                             &module_graph,

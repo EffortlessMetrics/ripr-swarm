@@ -267,10 +267,11 @@ fn a_destructured_check_beside_an_equal_projection_keeps_exposed() -> Result<(),
             format!("{length}\n  const {{ n }} = make();\n  expect(n).toBe(1);"),
             ExposureClass::WeaklyExposed,
         ),
+        // `make()` holds a label on both versions, so the default is not used.
         (
             "default",
             format!("{length}\n  const {{ label = 'yep' }} = make();\n  {exact}"),
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
         ),
         (
             "rewritten",

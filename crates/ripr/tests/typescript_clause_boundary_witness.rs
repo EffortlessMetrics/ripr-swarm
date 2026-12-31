@@ -215,7 +215,7 @@ fn a_default_parameter_reads_the_passed_argument() -> Result<(), String> {
             params,
             AND_EDIT,
             "  expect(pick(5)).toBe(\"a\");",
-            "weakly_exposed",
+            "exposed",
         ),
     ])
 }
@@ -250,14 +250,14 @@ fn an_unknown_other_clause_withholds_credit() -> Result<(), String> {
             AND_PARAMS,
             AND_EDIT,
             "  const flag = true;\n  expect(pick(5, flag)).toBe(\"a\");",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "mixed-and-or",
             "x: number, a: boolean, force: boolean",
             ("x > 5 && a || force", "x >= 5 && a || force"),
             "  expect(pick(5, true, false)).toBe(\"a\");",
-            "weakly_exposed",
+            "exposed",
         ),
     ])
 }

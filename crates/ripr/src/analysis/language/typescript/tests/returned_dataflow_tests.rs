@@ -334,7 +334,8 @@ fn an_edited_arm_keeps_its_fallbacks() -> Result<(), String> {
         &weak,
     )?;
     assert_not_credited(&finding, "a smoke assertion does not observe the arm");
-    // A changed condition is a boundary change, not an arm change.
+    // A changed condition is not an arm change, but running both versions
+    // shows that price(150) moves with the arm (#22921).
     let moved = "export function price(amount: number): number {\n  return amount > 100 ? 130 : amount;\n}\n";
     let old_moved = "  return amount >= 100 ? 120 : amount;";
     let test = vitest(
@@ -342,9 +343,9 @@ fn an_edited_arm_keeps_its_fallbacks() -> Result<(), String> {
         "it(\"discounts\", () => {\n  expect(price(150)).toBe(130);\n});",
     );
     let finding = finding_for_edit("arm-condition-moved", "price", moved, 2, old_moved, &test)?;
-    assert_not_credited(
+    assert_credited(
         &finding,
-        "a moved condition is a boundary change, not an arm change",
+        "price(150) is 120 before the edit and 130 after it",
     );
     // Different member paths may share a value, so they decide nothing.
     let finding = finding_for_edit(
@@ -459,7 +460,8 @@ fn a_generator_loop_bound_keeps_its_fallbacks() -> Result<(), String> {
         &range_test("[...range(3)]", "[...range(3)]"),
     )?;
     assert_not_credited(&finding, "a drained tautology passes on both versions");
-    // Not a generator: the extra iteration need not change the result.
+    // Not a generator: running both versions shows that the extra iteration
+    // changes the result (#22921).
     let sum = "export function sum(n: number): number {\n  let t = 0;\n  for (let i = 0; i <= n; i++) {\n    t += 1;\n  }\n  return t;\n}\n";
     let test = vitest(
         "import { sum } from \"../src/sum\";",
@@ -473,10 +475,7 @@ fn a_generator_loop_bound_keeps_its_fallbacks() -> Result<(), String> {
         "  for (let i = 0; i < n; i++) {",
         &test,
     )?;
-    assert_not_credited(
-        &finding,
-        "only a generator's yield proves the extra element",
-    );
+    assert_credited(&finding, "sum(3) is 3 before the edit and 4 after it");
     // A conditional yield may skip the extra element.
     let conditional = "export function* evens(n: number): Generator<number> {\n  for (let i = 0; i <= n; i++) {\n    if (i % 2 === 0) {\n      yield i;\n    }\n  }\n}\n";
     let test = vitest(

@@ -28,6 +28,8 @@ pub(super) enum Binding<'a> {
     Value(Value<'a>),
     /// A `const` whose initializer has not been needed yet.
     Pending(&'a Expression<'a>),
+    /// One name of `const { size, at: { x } } = initializer`.
+    Part(&'a BindingPattern<'a>, &'a Expression<'a>),
     /// A function declaration.
     Function(&'a Function<'a>),
     /// A class the reader can make objects of.
@@ -94,6 +96,8 @@ pub(super) struct Run<'a> {
     pub(super) changed_ran: bool,
     /// Whether a loop statement ran. The credit reading leaves loops out.
     pub(super) looped: bool,
+    /// The reading went on where the test may not.
+    pub(super) unsure: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
@@ -127,6 +131,7 @@ impl<'a> Run<'a> {
             outer_calls: 0,
             symbols: 0,
             looped: false,
+            unsure: false,
             owner_calls: Vec::new(),
             owner_receivers: Vec::new(),
             thrown: None,
@@ -293,6 +298,15 @@ impl<'a> Run<'a> {
         frame
     }
 
+    /// Gives the name `declared` of `frame` another binding.
+    fn set_name(&mut self, frame: usize, declared: &str, binding: Binding<'a>) {
+        let names = self.frames.get_mut(frame).map(|scope| &mut scope.names);
+        let slot = names.and_then(|names| names.iter_mut().rfind(|(name, _)| *name == declared));
+        if let Some((_, held)) = slot {
+            *held = binding;
+        }
+    }
+
     /// The frame the next scope gets.
     pub(super) fn next_frame(&self) -> usize {
         self.frames.len()
@@ -340,6 +354,33 @@ impl<'a> Run<'a> {
                 self.initializers.insert(place);
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Value(value.clone());
                 value
+            }
+            Binding::Part(pattern, initializer) => {
+                // Each name runs the initializer anew, so it must leave
+                // nothing behind.
+                if self.order.stateful {
+                    return None;
+                }
+                for declared in pattern.get_binding_identifiers() {
+                    self.set_name(at, declared.name.as_str(), Binding::Unread);
+                }
+                let outer = self.outer_call.take();
+                let parts = self.frame(Some(at), false, Vec::new());
+                let bound = self
+                    .value(initializer, at)
+                    .and_then(|value| self.bind(pattern, value, parts));
+                self.outer_call = outer;
+                bound?;
+                let written = initializer.span();
+                let place = (self.file_frame(at), written.start, written.end);
+                self.initializers.insert(place);
+                for (declared, part) in self.frames.get(parts)?.names.clone() {
+                    self.set_name(at, declared, part);
+                }
+                match self.frames.get(at)?.names.get(slot)?.1.clone() {
+                    Binding::Value(value) => value,
+                    _ => return None,
+                }
             }
         };
         if lasting
@@ -1763,9 +1804,11 @@ pub(super) fn declaration_names<'a>(
         Declaration::VariableDeclaration(variables) => {
             for declarator in &variables.declarations {
                 let whole = matches!(declarator.id, BindingPattern::BindingIdentifier(_));
+                let follows = !variables.kind.is_var();
                 for name in declarator.id.get_binding_identifiers() {
                     let binding = match &declarator.init {
-                        Some(init) if whole && !variables.kind.is_var() => Binding::Pending(init),
+                        Some(init) if whole && follows => Binding::Pending(init),
+                        Some(init) if follows => Binding::Part(&declarator.id, init),
                         _ => Binding::Unread,
                     };
                     names.push((name.name.as_str(), binding));

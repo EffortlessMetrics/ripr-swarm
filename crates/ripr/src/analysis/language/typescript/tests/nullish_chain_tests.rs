@@ -617,11 +617,6 @@ fn omitted_option_without_a_whole_exact_oracle_stays_weak() -> Result<(), String
             "weak-spread",
             "const o = { lowercase: true };\n  expect(slugify(\"Hello World\", { ...o })).toBe(\"hello world\");",
         ),
-        // A spread of the argument list.
-        (
-            "weak-arg-spread",
-            "const a = [\"Hello World\"];\n  expect(slugify(...a)).toBe(\"hello world\");",
-        ),
         // A truthiness check observes no value.
         (
             "weak-truthy",
@@ -641,6 +636,14 @@ fn omitted_option_without_a_whole_exact_oracle_stays_weak() -> Result<(), String
         let finding = slug_finding(label, SLUG_OWNER, SLUG_LINE, body)?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
     }
+    // A spread of the argument list, which running the call reads (#22921).
+    let spread = slug_finding(
+        "exact-arg-spread",
+        SLUG_OWNER,
+        SLUG_LINE,
+        "const a = [\"Hello World\"];\n  expect(slugify(...a)).toBe(\"hello world\");",
+    )?;
+    assert_eq!(spread.class, ExposureClass::Exposed);
     // A declared local the owner never reads feeds nothing the result shows.
     let dead = slug_finding(
         "omit-dead-local",

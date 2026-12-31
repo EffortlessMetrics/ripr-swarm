@@ -344,12 +344,12 @@ const PARSE: &str = "export function parse(qs: string): Record<string, string> {
 const PARSE_OLD: (usize, &str) = (5, "    out[kv[0]] = kv[1];");
 
 #[test]
-fn the_issue_shape_reads_weak_for_both_the_populated_and_the_missing_slot_test()
+fn the_issue_shape_reads_weak_for_the_populated_slot_and_credits_the_missing_one()
 -> Result<(), String> {
     // `kv` is a local derived from the argument, so no call is read as
-    // leaving `kv[1]` empty: the populated-pair test (passes on both
-    // versions) and the missing-slot test (a real discriminator the analyzer
-    // cannot trace) both stay below `exposed`.
+    // leaving `kv[1]` empty. The populated-pair test passes on both versions
+    // and stays below `exposed`; the missing-slot test holds on the changed
+    // version alone, which running both shows (#22921).
     assert_rows(
         "parse",
         PARSE,
@@ -364,7 +364,7 @@ fn the_issue_shape_reads_weak_for_both_the_populated_and_the_missing_slot_test()
             (
                 "missing-slot",
                 "expect(parse('a')).toEqual({ a: '' });",
-                "weakly_exposed",
+                "exposed",
             ),
         ],
     )

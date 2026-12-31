@@ -1,0 +1,20 @@
+# Registers credit for an equality that holds on the changed version alone (#22921).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::an_equality_that_holds_on_the_new_version_alone_notices_the_edit",
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::an_equality_that_holds_on_both_versions_or_on_neither_notices_nothing",
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::an_equality_that_may_not_run_or_not_fail_the_test_grants_nothing",
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::values_that_equalities_compare_in_ways_of_their_own_grant_nothing",
+]
+fixtures = [
+  "fixtures/typescript_moved_limit_loop_notices",
+  "fixtures/typescript_moved_limit_loop_far_inputs_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_moved_limit_loop_notices",
+  "fixtures/typescript_moved_limit_loop_far_inputs_control",
+]
