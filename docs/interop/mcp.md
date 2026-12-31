@@ -1163,9 +1163,12 @@ evaluated at read admission. Offloading preserves the async executor for
 timers and teardown; it does not establish concurrent reads or cancellation
 of an already running Git read before its existing deadline.
 
+Pass the selected `attempt_id` as the `receipt_id` argument to
+`ripr_get_receipt_status`, or read the attempt's `links.receipt` URI.
+The attempt document does not have a separate `receipt_id` field.
+
 `ripr_get_receipt_status` (and `ripr://receipt/{receipt_id}`) projects the
-current receipt state for one attempt identity (receipt ids are
-attempt-bound) onto the vocabulary `awaiting_edit`, `after_pending`,
+current receipt state for one attempt onto the vocabulary `awaiting_edit`, `after_pending`,
 `verification_pending`, `improved`, `closed`, `unchanged`, `regressed`,
 `limited`, `stale`, `invalid`. Session transactions report `awaiting_edit`
 with an explicit `null` receipt; a finished durable attempt with a
