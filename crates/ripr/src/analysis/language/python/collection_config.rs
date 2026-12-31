@@ -153,6 +153,10 @@ pub(super) fn apply_collection_config(
         {
             cases.may_have_more = true;
         }
+        // Another prefix than `test` runs a function that nothing names (#23177).
+        if nearest_config.is_some_and(|(_, rules)| rules.runs_other_functions()) {
+            test.constant_rebinding.names_outside_read_helpers = None;
+        }
         test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain.iter().find_map(|(dir, rules)| {
@@ -693,6 +697,18 @@ impl DirRules {
                     None
                 }
             })
+    }
+
+    /// Whether a configuration makes pytest run functions whose names do not
+    /// start with `test`.
+    fn runs_other_functions(&self) -> bool {
+        self.configs.iter().any(|rules| {
+            rules
+                .python_functions
+                .iter()
+                .flatten()
+                .any(|name| !name.starts_with("test"))
+        })
     }
 
     fn test_exclusion(&self, test: &PythonTest) -> Option<&'static str> {

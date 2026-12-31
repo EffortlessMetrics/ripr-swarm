@@ -3875,7 +3875,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     method whose name the file spells only in its `def`, and that is no name
     pytest, unittest or Python calls. The class must have no base but
     `TestCase`, the file must not look names up at run time (`getattr`,
-    `globals()`), and no other test file may import from it.
+    `globals()`), no other test file may import from it, and the project's
+    `python_functions` may name no other prefix than `test`.
     A function written inside a test that nothing in the test names is dead code
     in the same way.
 
