@@ -2378,6 +2378,7 @@ fn vitest_with_node_test_script_discovery(script: &str) -> PackageDiscovery {
         workspace_root: Some(PathBuf::from(".")),
         framework_hint: Some(TsFramework::Vitest),
         node_test_from_typings_only: false,
+        framework_from_named_script: false,
         runner_hint: Some(TsRunner::Npm),
         test_script_rejects_file_arg: false,
         own_manifest_framework: Some(TsFramework::Vitest),
