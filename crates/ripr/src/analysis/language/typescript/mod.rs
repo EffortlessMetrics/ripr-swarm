@@ -66,7 +66,6 @@ mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
 mod argument_boundary;
-mod argument_field_write;
 mod assert_strict_equality;
 #[cfg(test)]
 mod assert_strict_equality_tests;
@@ -144,6 +143,7 @@ mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
 mod dropped_term_reach;
+mod effect_on_argument;
 mod effect_owner_result;
 mod effect_target;
 mod enclosing_member;

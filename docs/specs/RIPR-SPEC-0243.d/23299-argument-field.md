@@ -21,6 +21,6 @@ untyped one, here and where a check beside a changed `push` or `set` is judged
 
 ## Implementation Mapping
 
-- `crates/ripr/src/analysis/language/typescript/argument_field_write.rs` reads
+- `crates/ripr/src/analysis/language/typescript/effect_on_argument.rs` reads
   the write and the assertion; `version_run.rs` runs the two versions;
   `classifier/unseen_change.rs` records the pins.

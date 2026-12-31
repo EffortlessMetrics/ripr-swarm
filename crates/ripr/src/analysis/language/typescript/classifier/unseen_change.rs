@@ -15,7 +15,7 @@ use super::{
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
-use crate::analysis::language::typescript::argument_field_write::FieldWrite;
+use crate::analysis::language::typescript::effect_on_argument::FieldWrite;
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
