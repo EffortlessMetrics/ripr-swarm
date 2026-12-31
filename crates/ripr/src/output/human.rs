@@ -2466,7 +2466,7 @@ pub(crate) fn render_finding_agent(
 
 pub(crate) use evidence_lines::{
     JsonPointerWording, plain_observation_wording, plain_repair_card_user_wording,
-    plain_stop_condition,
+    plain_static_limit, plain_stop_condition,
 };
 pub(crate) use sections::HUMAN_EVIDENCE_LEGEND;
 pub(crate) use sections::render_finding_with_config;

@@ -1,7 +1,7 @@
 use crate::app::CheckOutput;
 use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, LanguageId, LanguageStatus};
-use crate::output::next_step::self_contained_next_step;
+use crate::output::next_step::self_contained_structured_step;
 use crate::output::path::CheckoutAnchor;
 use crate::output::perl_gap_record_projection::perl_preview_projection_for;
 use crate::output::preview_actionability::preview_actionability_for;
@@ -98,7 +98,7 @@ pub(crate) fn render_with_config_anchored(
             None => (0, &[][..]),
         };
         let title = finding_annotation_title(&finding.class);
-        let reconciled = self_contained_next_step(finding);
+        let reconciled = self_contained_structured_step(finding);
         let mut message = if reconciled.is_empty() {
             "Static RIPR exposure finding".to_string()
         } else {

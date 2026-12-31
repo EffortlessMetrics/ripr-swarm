@@ -26123,6 +26123,18 @@ fn python_preview_static_limit_agent_stop_names_the_limit() -> Result<(), String
             return Err(format!("stop= line still says {forbidden:?}: {stop}"));
         }
     }
+    // #22810: JSON carries the same step, where it printed an empty one.
+    let check = run_ripr(&["check", "--root", &root_arg, "--diff", &diff_arg, "--json"]);
+    assert_success(&check);
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout)
+        .map_err(|error| format!("parse check JSON: {error}"))?;
+    let step = report["findings"][0]["recommended_next_step"]
+        .as_str()
+        .ok_or("the finding has no recommended_next_step")?;
+    let said = stop
+        .trim_start_matches("stop=")
+        .trim_end_matches("; static advisory, not runtime proof");
+    assert_eq!(step, format!("Python preview: {said}."));
     Ok(())
 }
 

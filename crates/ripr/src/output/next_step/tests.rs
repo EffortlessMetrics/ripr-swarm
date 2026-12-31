@@ -215,6 +215,51 @@ fn limited_journey_absent_next_step_stays_absent_with_a_typed_edge() {
     assert!(json.contains("\"recommended_next_step\": \"\""), "{json}");
 }
 
+/// #22810: a Python finding stopped by a named analysis limit has no producer
+/// step. JSON, SARIF and GitHub annotations name the same by-hand step as the
+/// agent `stop=` line; the human view words it once, in `Safe next action`.
+#[test]
+fn a_python_limit_finding_names_the_by_hand_step_on_every_structured_surface() {
+    let mut finding = complete_ts_finding();
+    finding.language = Some(LanguageId::Python);
+    finding.class = ExposureClass::StaticUnknown;
+    finding.static_limit_kind = Some(crate::domain::StaticLimitKind::DecoratorIndirection);
+    finding.recommended_next_step = None;
+    let step = "an analysis limit (a decorator or framework wrapper in between) keeps ripr from judging whether a test notices this preview-language change, so no guided repair is offered; check by hand whether a test observes it";
+    assert_eq!(python_limit_step(&finding).as_deref(), Some(step));
+    assert_eq!(
+        structured_next_step(&finding),
+        format!("Python preview: {step}.")
+    );
+    assert_eq!(reconcile_next_step(&finding), "");
+    let config = RiprConfig::default();
+    let output = check_output_for(finding.clone());
+    let json = json_render_with_config(&output, &config, None);
+    assert_eq!(json.matches(step).count(), 2, "{json}");
+    assert!(github_render_with_config(&output, &config).contains("an analysis limit (a decorator"));
+    assert!(!human_render_with_config(&output, &config).contains(step));
+
+    // A producer step, an exposed finding, another language, a line that is
+    // gone and a finding without a named limit keep what they had.
+    let mut own = finding.clone();
+    own.recommended_next_step = Some("Inspect the related test inputs.".to_string());
+    assert_eq!(
+        structured_next_step(&own),
+        "Inspect the related test inputs."
+    );
+    let mut exposed = finding.clone();
+    exposed.class = ExposureClass::Exposed;
+    let mut rust = finding.clone();
+    rust.language = Some(LanguageId::Rust);
+    let mut gone = finding.clone();
+    gone.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+    let mut unnamed = finding;
+    unnamed.static_limit_kind = None;
+    for other in [exposed, rust, gone, unnamed] {
+        assert_eq!(structured_next_step(&other), "", "{:?}", other.class);
+    }
+}
+
 // ── shared test fixture ────────────────────────────────────────────────────
 
 fn complete_ts_finding() -> Finding {

@@ -3306,7 +3306,10 @@ The evidence-first fields are additive in schema `0.2`:
 - `suggested_next_action` mirrors `recommended_next_step` for action-oriented
   integrations.
 - Both are always present and may be the empty string, which is the producer's
-  "no action to recommend" for this finding. Consumers should treat `""` as an
+  "no action to recommend" for this finding. A Python
+  finding that a named analysis limit stops reads `Python preview: an analysis
+  limit (..) keeps ripr from judging ..; check by hand whether a test observes
+  it.` (#22810). Consumers should treat `""` as an
   absent recommendation rather than as guidance. Whether an omitted field would
   say this better than an empty string is a producer-shape question that is not
   settled here; the published schema describes what the tool emits today.
