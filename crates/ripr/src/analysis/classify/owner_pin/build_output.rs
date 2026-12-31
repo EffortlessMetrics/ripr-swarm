@@ -77,8 +77,8 @@ pub(super) fn call_text<'a>(source: &'a str, masked: &str, start: usize) -> Opti
     None
 }
 
-/// Whether `source` holds a string that may spell a `#[path]`, a `cfg_attr` or
-/// an `include!`, or spells a `#[path]` through macro tokens (`quote!`), so
+/// Whether `source` holds a string that may spell a `#[path]`, a `cfg_attr`
+/// that names one or an `include!`, or spells a `#[path]` through macro tokens (`quote!`), so
 /// it may write a file that mounts another. `include_str!` and
 /// `include_bytes!` mount nothing.
 pub(super) fn may_write_mounts(source: &str) -> bool {
@@ -93,7 +93,7 @@ pub(super) fn may_write_mounts(source: &str) -> bool {
         .any(|(open, close, _)| {
             source.get(open + 1..close).is_some_and(|text| {
                 let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-                compact.contains("cfg_attr")
+                string_may_choose_path(&compact)
                     || compact.contains("include!")
                     || compact.split("[path").skip(1).any(may_go_on_as_path)
             })
@@ -104,12 +104,13 @@ pub(super) fn may_write_mounts(source: &str) -> bool {
             .into_iter()
             .chain(whole_word_offsets(&masked, "quote_spanned"))
             .chain(whole_word_offsets(&masked, "parse_quote"))
+            .filter(|start| is_macro_call(&masked, *start))
             .filter_map(|start| call_text(&masked, &masked, start))
             .any(|tokens| {
                 let compact: String = tokens.chars().filter(|ch| !ch.is_whitespace()).collect();
-                ["[path=", "cfg_attr", "include!"]
-                    .iter()
-                    .any(|word| compact.contains(word))
+                compact.contains("[path=")
+                    || compact.contains("include!")
+                    || tokens_may_choose_path(&compact, tokens)
             })
     }
 }
@@ -119,6 +120,46 @@ pub(super) fn may_write_mounts(source: &str) -> bool {
 /// placeholder follows. A name or `:` (`def f [path: string]`) ends that.
 fn may_go_on_as_path(rest: &str) -> bool {
     !rest.starts_with(|ch: char| ch.is_alphanumeric() || "_:,.;-])".contains(ch))
+}
+
+/// Whether the word at byte `start` of `masked` is followed by `!`, so
+/// `use quote::quote;` calls nothing (#23285).
+fn is_macro_call(masked: &str, start: usize) -> bool {
+    masked.get(start..).is_some_and(|rest| {
+        rest.trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .trim_start()
+            .starts_with('!')
+    })
+}
+
+/// Whether the string `text`, without its whitespace, may spell a `cfg_attr`
+/// that names a `path` (#23285): its arguments say so, hold an escape or a format
+/// placeholder, or go on past the string.
+fn string_may_choose_path(text: &str) -> bool {
+    text.match_indices("cfg_attr").any(|(at, word)| {
+        let rest = &text[at + word.len()..];
+        match rest.chars().next() {
+            None => text[..at].ends_with('['),
+            Some('(') => call_text(rest, rest, 0).is_none_or(|arguments| {
+                ["path", "{", "\\"]
+                    .iter()
+                    .any(|part| arguments.contains(part))
+            }),
+            Some(next) => "/\\{".contains(next),
+        }
+    })
+}
+
+/// Whether a `cfg_attr` among the quoted `tokens` (`compact` without their
+/// whitespace) may name a `path` (#23285). It does so in place, or through an
+/// interpolated `#attribute` where the tokens also hold the `mod` it is for.
+fn tokens_may_choose_path(compact: &str, tokens: &str) -> bool {
+    compact.match_indices("cfg_attr(").any(|(at, _)| {
+        call_text(compact, compact, at).is_none_or(|call| {
+            call.contains("path=")
+                || (call.contains('#') && !whole_word_offsets(tokens, "mod").is_empty())
+        })
+    })
 }
 
 /// #14116: every crate root of the package whose file `parent` includes its

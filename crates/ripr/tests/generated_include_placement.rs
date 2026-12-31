@@ -203,6 +203,34 @@ fn build_output_leaves_its_own_tests_credited() -> Result<(), String> {
     Ok(())
 }
 
+/// PyO3's macro crate quotes a `#cfg_attrs` list and a `cfg_attr` that names no
+/// path, and Embassy's build scripts have a `#[path]` of their own (#23285).
+#[test]
+fn a_quoted_attribute_without_a_path_writes_no_mount() -> Result<(), String> {
+    for (body, class) in [
+        ("#(#cfg_attrs)* fn g() {}", "exposed"),
+        ("#[cfg_attr(x, derive(Debug))] struct S;", "exposed"),
+        ("#[cfg_attr(x, path = \"b.rs\")] mod b;", "static_unknown"),
+    ] {
+        check_both(
+            &[
+                ("a/src/lib.rs", format!("{FOREIGN_MACROS}mod h;\n")),
+                ("a/src/h.rs", OUTPUT.to_string()),
+                ("a/build.rs", PLAIN_BUILD.to_string()),
+                (
+                    "c/src/lib.rs",
+                    format!(
+                        "use quote::quote;\n#[path = \"own.rs\"]\nmod own;\npub fn t() {{ quote! {{ {body} }}; }}\n"
+                    ),
+                ),
+                ("c/src/own.rs", "pub fn o() {}\n".to_string()),
+            ],
+            class,
+        )?;
+    }
+    Ok(())
+}
+
 /// Nushell's examples hold parameter lists such as `[path: string]` (#23230).
 #[test]
 fn a_parameter_list_in_a_string_writes_no_mount() -> Result<(), String> {

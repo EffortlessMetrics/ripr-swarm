@@ -5192,8 +5192,10 @@ file has the same limit. This is a recorded limit. The rows are in
   a literal, is what the package's own build script wrote. It turns placement
   off for every crate of that package and for no other package, as long as no
   Rust source ripr reads holds a string or `quote!` tokens that spell a
-  `#[path]`, a `cfg_attr` or an `include!`, which could mount a repository
-  file through the output. A string's `[path` spells one only where an attribute can
+  `#[path]`, a `cfg_attr` that may name one or an `include!`, which could
+  mount a repository file through the output. A `cfg_attr` whose arguments say
+  no `path` and leave no place for one names none (#23285,
+  `a_quoted_attribute_without_a_path_writes_no_mount`). A string's `[path` spells one only where an attribute can
   go on: `[path: string]` cannot (#23230,
   `a_parameter_list_in_a_string_writes_no_mount`). Inside that package a test still keeps the
   credit it has under the expansion rule (#16197): generated code cannot

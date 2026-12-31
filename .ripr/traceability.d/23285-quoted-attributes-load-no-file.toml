@@ -1,0 +1,7 @@
+# A quoted `cfg_attr` without a path writes no `#[path]` (#23285), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/generated_include_placement.rs::a_quoted_attribute_without_a_path_writes_no_mount",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin/build_output.rs"]
