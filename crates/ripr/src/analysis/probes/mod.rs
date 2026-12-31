@@ -5,6 +5,7 @@ mod declaration_only;
 mod diff;
 mod expectations;
 mod family;
+mod folded_binding;
 mod function_header;
 mod function_tail;
 mod identifier_rename;
