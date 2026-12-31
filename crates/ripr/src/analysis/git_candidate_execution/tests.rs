@@ -297,6 +297,7 @@ fn worktree_and_repo_modes_reject_a_bound_subject() -> Result<(), String> {
         crate::analysis::DiffIntake {
             perl_cache_dir: None,
             scope: &crate::analysis::DiffScopeFilter::default(),
+            on_rust_workspace_index_ready: None,
         },
         crate::analysis::DisclosureProbes::Run,
     )

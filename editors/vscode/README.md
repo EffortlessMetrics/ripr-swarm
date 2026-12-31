@@ -180,6 +180,7 @@ a key in Keyboard Shortcuts to run one of the other hidden commands.
 - `ripr: Start Repair - Copy Repair Command`
 - `ripr: Agent Handoff - Copy Packet Command`
 - `ripr: Agent Handoff - Copy Brief Command`
+- `ripr: Verify After Test - Copy Before Snapshot Command`
 - `ripr: Verify After Test - Copy After Snapshot Command`
 - `ripr: Verify After Test - Copy Verify Command`
 - `ripr: Review Result - Copy Result Record Command`

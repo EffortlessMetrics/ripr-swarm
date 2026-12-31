@@ -293,6 +293,23 @@ impl HumanTriageState {
     }
 }
 
+/// The plain `State:` words for a preview finding that ripr could not decide:
+/// the answer a Rust finding of these classes gets, then the preview note
+/// (#21212). "Advisory" alone did not say that there is no verdict.
+const UNDECIDED_PREVIEW_LABEL: &str = "ripr cannot tell from reading the code whether tests would notice this (preview language, advisory only)";
+
+fn leads_with_undecided_preview(triage: &HumanTriage<'_>) -> bool {
+    triage.state == HumanTriageState::PreviewLimited
+        && triage.selected.is_some_and(|finding| {
+            matches!(
+                finding.class,
+                ExposureClass::StaticUnknown
+                    | ExposureClass::InfectionUnknown
+                    | ExposureClass::PropagationUnknown
+            )
+        })
+}
+
 /// The plain `State:` words for a top gap whose reach the evidence does not
 /// establish (#15336).
 const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
@@ -657,6 +674,8 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if leads_with_undecided_preview(triage) {
+            UNDECIDED_PREVIEW_LABEL
         } else if selected_no_path_gap(triage) {
             // #21212: such a line leads because it is the likeliest real gap,
             // so the words must not call it undecided, unless the run could
@@ -954,6 +973,16 @@ pub(crate) fn render_human_triage(
                     "  Safe next action: against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand, or change a remaining file and re-run\n",
                     super::escape_terminal_display(&deleted)
                 ));
+            } else if output.analysis_outcome.as_ref().is_some_and(|outcome| {
+                outcome.limitations.iter().any(|limitation| {
+                    limitation.kind
+                        == crate::analysis_outcome::AnalysisLimitationKind::RequestedScopeExcluded
+                })
+            }) {
+                // #20768: files did change, and the scope note above names them.
+                out.push_str(
+                    "  Safe next action: the changed files named in the scope note above were left out of this check; if one is hand-written, take its mark or pattern away and re-run\n",
+                );
             } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)
             {
@@ -1187,8 +1216,13 @@ pub(crate) fn render_human_triage(
                             ) {
                             "no repair start offered: several spots share this line. The test below targets the changed comparison.".to_string()
                         } else {
-                            let advisory =
-                                refusal.advisory(&navigation.repair_command(&finding.id));
+                            // #17731: the reason quotes the shared adapter
+                            // ("TypeScript preview has ..."); a JavaScript
+                            // finding names JavaScript here as in its block.
+                            let advisory = super::sections::name_finding_language(
+                                finding,
+                                refusal.advisory(&navigation.repair_command(&finding.id)),
+                            );
                             repeats::refusal_line(out, advisory)
                         };
                         out.push_str(&format!("  {line}\n"));
@@ -1948,6 +1982,10 @@ fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
             );
             &formatter_step
         }
+        // #22540: nothing but the printed help shows the changed words.
+        _ if stub_refusal == TestStubRefusal::HelpText.reason() => {
+            "if these words matter to a user or a script, print the command's help in the test and assert the changed text in it; otherwise no test is needed"
+        }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
         ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
@@ -2584,8 +2622,8 @@ pub(super) fn finding_line_text(finding: &Finding) -> String {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding_line_text(finding)),
     }
 }

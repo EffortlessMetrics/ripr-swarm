@@ -94,8 +94,8 @@ fn field_initializer(expression: &str) -> Option<(&str, &str)> {
     let field = expression[..colon].trim();
     let plain = !field.is_empty()
         && field
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && !field.starts_with(|first: char| first.is_ascii_digit());
     plain.then_some((field, rest.trim()))
 }

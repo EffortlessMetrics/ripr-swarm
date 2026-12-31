@@ -308,6 +308,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         let expected: Vec<&str> = named.expected.iter().map(String::as_str).collect();
         if owner_call_left_unread(
             &file.source,
+            &owner.name,
             &named.names,
             &reads(&file.observed, &named.lines),
         ) || expected_moves_with_owner(&file.source, &named.names, &expected)
@@ -545,10 +546,10 @@ pub(super) fn ts_another_use_may_notice(
         if let Some(source) = sources.get(&test.file)
             && (checks_nothing(test, &owner.name) || skips_itself(test, source))
             && let Some((_, all)) = judged.iter_mut().find(|(path, _)| *path == test.file)
-            && let Some(start) = offset_from_line(source, &test.body_text, test.line)
+            && let Some(start) = offset_from_line(source, test.file_body(), test.line)
         {
             all.push(Read {
-                text: &test.body_text,
+                text: test.file_body(),
                 start: Some(start),
                 line: test.line,
             });

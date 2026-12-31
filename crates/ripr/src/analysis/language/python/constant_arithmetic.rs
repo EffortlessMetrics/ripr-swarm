@@ -46,6 +46,7 @@ use super::related_tests::{
     helper_caller_walk_incomplete, helper_owner_call_candidates,
     import_source_module_matches_owner, owner_import_modules_for, owner_module_callees,
 };
+use super::source_utils::SourceText;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
@@ -167,6 +168,15 @@ pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize)
     straight_prefix(source, owner, line).is_some()
 }
 
+/// The body of `statement` when it defines the function `name`.
+fn body_of<'a>(statement: &'a Stmt, name: &str) -> Option<&'a [Stmt]> {
+    match statement {
+        Stmt::FunctionDef(function) if function.name.as_str() == name => Some(&function.body),
+        Stmt::AsyncFunctionDef(function) if function.name.as_str() == name => Some(&function.body),
+        _ => None,
+    }
+}
+
 /// The constants bound to plain names before `line`, in order, when `line`
 /// starts a statement of the owner's own body that every call reaches: each
 /// statement before it is `pass`, a bare constant (a docstring) or a
@@ -174,28 +184,23 @@ pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize)
 /// `raise` or raising expression (`1 / (x - 1)`, a call, an attribute store)
 /// can leave first, and the line is not nested in a block. None otherwise.
 fn straight_prefix(source: &str, owner: &PythonOwner, line: usize) -> Option<Vec<(String, Expr)>> {
-    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+    let module = super::module_parse::parse_module_shared(Path::new("<owner>"), source).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
         return None;
     };
-    let line_of = |statement: &Stmt| {
-        let at = usize::from(ast::Ranged::range(statement).start());
-        source.get(..at).map(|head| head.matches('\n').count() + 1)
-    };
-    let owner_def = |statement: &Stmt| match statement {
-        Stmt::FunctionDef(function) if function.name.as_str() == owner.name => {
-            Some(function.body.clone())
-        }
-        Stmt::AsyncFunctionDef(function) if function.name.as_str() == owner.name => {
-            Some(function.body.clone())
-        }
-        _ => None,
-    };
-    let bodies: Vec<Vec<Stmt>> = module
+    let text = SourceText::new(source);
+    let bodies: Vec<&[Stmt]> = module
         .body
         .iter()
         .flat_map(|statement| match statement {
-            Stmt::ClassDef(class) => class.body.iter().filter_map(owner_def).collect(),
-            _ => owner_def(statement).into_iter().collect::<Vec<_>>(),
+            Stmt::ClassDef(class) => class
+                .body
+                .iter()
+                .filter_map(|item| body_of(item, &owner.name))
+                .collect(),
+            _ => body_of(statement, &owner.name)
+                .into_iter()
+                .collect::<Vec<_>>(),
         })
         .collect();
     let constant = |value: &Expr| matches!(value, Expr::Constant(_));
@@ -205,8 +210,8 @@ fn straight_prefix(source: &str, owner: &PythonOwner, line: usize) -> Option<Vec
     };
     bodies.iter().find_map(|body| {
         let mut bound = Vec::new();
-        for statement in body {
-            if line_of(statement) == Some(line) {
+        for statement in *body {
+            if text.line_for_offset(usize::from(ast::Ranged::range(statement).start())) == line {
                 return Some(bound);
             }
             match statement {

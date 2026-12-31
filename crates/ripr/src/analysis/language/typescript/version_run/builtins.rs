@@ -377,7 +377,7 @@ pub(super) fn array_method<'a>(
             let mut mapped = Vec::new();
             for (at, item) in items.iter().enumerate() {
                 match test(item, at)? {
-                    Value::Arr(inner) if name == "flatMap" => mapped.extend(inner.iter().cloned()),
+                    Value::Arr(inner) if name == "flatMap" => flatten(&inner, 0.0, &mut mapped)?,
                     value => mapped.push(value),
                 }
                 if mapped.len() > ITEM_LIMIT {
@@ -498,6 +498,7 @@ fn flatten<'a>(items: &[Value<'a>], depth: f64, out: &mut Vec<Value<'a>>) -> Opt
     for item in items {
         match item {
             Value::Arr(inner) if depth >= 1.0 => flatten(inner, depth - 1.0, out)?,
+            Value::Hole => {}
             other => out.push(other.clone()),
         }
     }
@@ -631,7 +632,7 @@ pub(super) fn own_class(value: &Value<'_>) -> Option<&'static str> {
         Value::Arr(_) => "Array",
         Value::Obj(_) | Value::Args(_) => "Object",
         Value::Regex(_) => "RegExp",
-        Value::Func(function) if !function.is_async => "Function",
+        Value::Func(function) if !function.is_async && !function.generator => "Function",
         Value::Promise(_) => "Promise",
         Value::Keyed(collection) => collection.class(),
         Value::Date(_) => "Date",
@@ -746,7 +747,11 @@ pub(super) fn constructed<'a>(
         // followed, so what stands here never settles.
         "Promise" => {
             let settle = || Value::Builtin("a promise settles");
-            run.call(args.first()?, vec![settle(), settle()])?;
+            if run.call(args.first()?, vec![settle(), settle()]).is_none() {
+                // A throw in there rejects the promise and goes no further.
+                run.thrown = None;
+                return None;
+            }
             ("Promise", Value::Host("Promise"))
         }
         "WeakMap" if args.is_empty() => ("WeakMap", Value::Host("WeakMap")),
@@ -786,7 +791,7 @@ fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
                 .collect()
         }
         // `args` and the caller's copy of its first value hold it, no name.
-        Value::Iterated(items) if Rc::strong_count(items) <= 2 => items.to_vec(),
+        Value::Iterated(items, _) if Rc::strong_count(items) <= 2 => items.to_vec(),
         from => from.iterated()?,
     };
     let by = match args.get(1) {
@@ -879,7 +884,7 @@ pub(super) fn instance_of(value: &Value<'_>, class: &Value<'_>) -> Option<bool> 
     if class.contains('.') || !class.starts_with(|first: char| first.is_ascii_uppercase()) {
         return None;
     }
-    if !value.has_identity() {
+    if !value.has_identity() || matches!(value, Value::Obj(members) if is_bare(members)) {
         return Some(false);
     }
     let mut own = Some(own_class(value)?);
@@ -922,7 +927,7 @@ fn class_name(value: &Value<'_>) -> Option<String> {
             }
         }
         Value::Regex(_) => "RegExp",
-        Value::Func(function) if !function.is_async => "Function",
+        Value::Func(function) if !function.is_async && !function.generator => "Function",
         Value::Keyed(collection) => collection.class(),
         Value::Args(_) => "Arguments",
         Value::Date(_) => "Date",
@@ -1008,8 +1013,14 @@ pub(super) fn call_builtin<'a>(
         "Number" => Some(Value::Num(if args.is_empty() {
             0.0
         } else {
-            first.to_number()?
+            first.converted_number()?
         })),
+        // A clock gives a whole number.
+        "Number.isInteger" | "Number.isSafeInteger" | "Number.isFinite" | "isFinite"
+            if matches!(first, Value::Host(SOME_TIME)) =>
+        {
+            Some(Value::Bool(true))
+        }
         "Number.isInteger" => Some(Value::Bool(
             matches!(first, Value::Num(value) if value.is_finite() && value.fract() == 0.0),
         )),
@@ -1196,11 +1207,14 @@ pub(super) fn call_builtin<'a>(
                 _ => first.strictly_equals(&second)?,
             }))
         }
-        // Only onto an object just made; the caller checks that.
+        // Only onto an object just made: `args` and `first` hold it, no name.
         "Object.assign" => {
             let Value::Obj(members) = &first else {
                 return None;
             };
+            if Rc::strong_count(members) > 2 {
+                return None;
+            }
             let mut members = members.to_vec();
             for source in args.get(1..)? {
                 match source {

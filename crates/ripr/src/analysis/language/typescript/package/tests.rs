@@ -422,11 +422,13 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         workspace_root: Some(PathBuf::from(".")),
         framework_hint: Some(TsFramework::Ava),
         node_test_from_typings_only: false,
+        framework_from_named_script: false,
         runner_hint: None,
         test_script_rejects_file_arg: false,
         own_manifest_framework: Some(TsFramework::Ava),
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     };
@@ -445,11 +447,13 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         workspace_root: None,
         framework_hint: None,
         node_test_from_typings_only: false,
+        framework_from_named_script: false,
         runner_hint: None,
         test_script_rejects_file_arg: false,
         own_manifest_framework: None,
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::None,
         limitations: vec![TsPackageLimitation::PackageRootNotFound],
     };
@@ -844,11 +848,13 @@ fn make_discovery(
         workspace_root: package_root.map(PathBuf::from),
         framework_hint,
         node_test_from_typings_only: false,
+        framework_from_named_script: false,
         runner_hint,
         test_script_rejects_file_arg: false,
         own_manifest_framework: None,
         own_config_framework: None,
         own_test_script_runs_file: false,
+        script_framework_config: None,
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -1233,6 +1239,57 @@ fn verify_command_is_withheld_on_windows_for_a_path_double_quotes_would_expand()
             Some(format!("npx --no-install vitest run '{file}'"))
         );
     }
+}
+
+#[test]
+fn verify_command_carries_only_a_package_local_script_config() {
+    let command = |framework, config: &str, windows| {
+        let mut discovery = make_discovery(Some("."), Some(framework), None);
+        discovery.script_framework_config = Some((TsFramework::Jest, config.to_string()));
+        verify_command_for_discovery_on(&discovery, Path::new("tests/a.test.ts"), windows)
+    };
+    for (windows, quoted) in [
+        (false, "'conf/unit jest.js'"),
+        (true, "\"conf/unit jest.js\""),
+    ] {
+        assert_eq!(
+            command(TsFramework::Jest, "conf/unit jest.js", windows),
+            Some(format!(
+                "npx --no-install jest --config {quoted} --coverage=false tests/a.test.ts"
+            ))
+        );
+        // The command without the flag would load another config, so a config
+        // it cannot carry leaves no command at all.
+        for config in [
+            "../../jest.config.js",
+            "conf/../../jest.config.js",
+            "..",
+            "/etc/jest.config.js",
+            "~/jest.config.js",
+            "$CONFIG_DIR/jest.js",
+            "a`b.js",
+            "%CONF%.js",
+            "a;b.js",
+            "a\\b.js",
+        ] {
+            assert_eq!(
+                command(TsFramework::Jest, config, windows),
+                None,
+                "{config}"
+            );
+        }
+    }
+    let mut vitest = make_discovery(Some("."), Some(TsFramework::Vitest), Some(TsRunner::Yarn));
+    vitest.script_framework_config = Some((TsFramework::Vitest, "conf/vite.ts".to_string()));
+    assert_eq!(
+        verify_command_for_discovery_on(&vitest, Path::new("tests/a.test.ts"), false),
+        Some("yarn vitest run --config conf/vite.ts tests/a.test.ts".to_string())
+    );
+    // Another framework's command does not read the Jest config.
+    assert_eq!(
+        command(TsFramework::Vitest, "../jest.config.js", false),
+        Some("npx --no-install vitest run tests/a.test.ts".to_string())
+    );
 }
 
 #[test]
@@ -1785,11 +1842,13 @@ fn route_discovery(
         workspace_root: package_root.map(PathBuf::from),
         framework_hint: own_manifest_framework,
         node_test_from_typings_only: false,
+        framework_from_named_script: false,
         runner_hint: Some(TsRunner::Npm),
         test_script_rejects_file_arg: !own_test_script_runs_file,
         own_manifest_framework,
         own_config_framework,
         own_test_script_runs_file,
+        script_framework_config: None,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     }

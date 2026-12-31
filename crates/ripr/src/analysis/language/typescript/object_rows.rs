@@ -518,7 +518,15 @@ fn reparse_row_callback(
         substituted,
         text.get(body_span.end..callback_span.end)?
     );
-    reparse_row_assertions(text, callback_span.start, &callback_text, bindings, true)
+    let original_callback = text.get(callback_span.start..callback_span.end)?;
+    reparse_row_assertions(
+        text,
+        callback_span.start,
+        &callback_text,
+        original_callback,
+        bindings,
+        true,
+    )
 }
 
 /// The body with every `param.key` read replaced by that row's literal for

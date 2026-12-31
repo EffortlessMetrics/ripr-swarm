@@ -285,3 +285,112 @@ fn test_data_ts_stays_production_and_emits_a_finding() -> Result<(), String> {
     }
     Ok(())
 }
+
+const QUERY_DIFF: &str = "\
+diff --git a/src/query.ts b/src/query.ts
+--- a/src/query.ts
++++ b/src/query.ts
+@@ -1,3 +1,3 @@
+ export function isLong(value: string): boolean {
+-  return value.length > 10;
++  return value.length >= 10;
+ }
+";
+
+const QUERY_NEW: &str = "\
+export function isLong(value: string): boolean {
+  return value.length >= 10;
+}
+";
+
+const QUERY_TYPE_TEST: &str = "\
+import { expectTypeOf, test } from \"vitest\";
+import { isLong } from \"../src/query\";
+
+test(\"isLong returns a boolean\", () => {
+  const result = isLong(\"abc\");
+  expectTypeOf(result).toEqualTypeOf<boolean>();
+});
+";
+
+const QUERY_RUNTIME_TEST: &str = "\
+import { expect, test } from \"vitest\";
+import { isLong } from \"../src/query\";
+
+test(\"a short value is not long\", () => {
+  expect(isLong(\"abc\")).toBe(false);
+});
+";
+
+/// Check one edit to `src/query.ts` with the given test files beside it, and
+/// return the single finding's classification and related test files.
+fn check_query_edit(
+    label: &str,
+    tests: &[(&str, &str)],
+) -> Result<(String, Vec<String>, String), String> {
+    let root = unique_root(label)?;
+    let _guard = FixtureGuard { root: root.clone() };
+    write_file(
+        &root,
+        "ripr.toml",
+        "[languages]\nenabled = [\"typescript\"]\n",
+    )?;
+    write_file(
+        &root,
+        "package.json",
+        "{\"name\":\"query\",\"type\":\"module\",\"devDependencies\":{\"vitest\":\"3.0.0\"}}\n",
+    )?;
+    write_file(&root, "src/query.ts", QUERY_NEW)?;
+    for (path, body) in tests {
+        write_file(&root, path, body)?;
+    }
+    write_file(&root, "change.diff", QUERY_DIFF)?;
+    let document = parse_check_json(&run_check(&root)?)?;
+    let [finding] = findings(&document)?.as_slice() else {
+        return Err(format!("setup: expected one finding: {document}"));
+    };
+    let related = finding
+        .get("related_tests")
+        .and_then(|value| value.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("file").and_then(|value| value.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let classification = finding
+        .get("classification")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok((classification, related, finding.to_string()))
+}
+
+/// A type test is compiled, never run, so it cannot reach a runtime change
+/// and is not the test to strengthen (#21818).
+#[test]
+fn a_type_test_is_not_a_related_test_of_a_runtime_change() -> Result<(), String> {
+    for path in ["test/query.test-d.ts", "test/query.spec-d.ts"] {
+        let (classification, related, finding) =
+            check_query_edit("type-only", &[(path, QUERY_TYPE_TEST)])?;
+        if classification != "no_static_path" || !related.is_empty() || finding.contains(path) {
+            return Err(format!("{path} was read as a running test: {finding}"));
+        }
+    }
+
+    // The same calls in a file the runner does execute keep their relation.
+    let (classification, related, finding) = check_query_edit(
+        "runtime-and-type",
+        &[
+            ("test/query.test-d.ts", QUERY_TYPE_TEST),
+            ("test/query.test.ts", QUERY_RUNTIME_TEST),
+        ],
+    )?;
+    if classification != "weakly_exposed" || related != ["test/query.test.ts"] {
+        return Err(format!(
+            "expected only the runtime test, got {classification} {related:?}: {finding}"
+        ));
+    }
+    Ok(())
+}

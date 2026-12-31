@@ -3,7 +3,6 @@
 
 use super::pattern::Pattern;
 use super::*;
-use std::rc::Rc;
 
 /// The value of `expression` as text, `None` when it is not read.
 fn read(expression: &str) -> Option<String> {
@@ -24,95 +23,72 @@ fn read(expression: &str) -> Option<String> {
 
 #[test]
 fn built_in_calls_and_written_places_have_the_value_javascript_gives_them() {
-    let cases = [
-        (r#""abcabc".includes("a", 4)"#, r#"false"#),
-        (r#""abc".startsWith("b", 1)"#, r#"true"#),
-        (r#""abc".endsWith("b", 2)"#, r#"true"#),
-        (r#""abc".startsWith("a", undefined)"#, r#"true"#),
-        (r#"[1, , 3].length"#, r#"3"#),
-        (r#"[1, , 3][1]"#, r#"undefined"#),
-        (r#"[...[1, , 3]]"#, r#"[1, undefined, 3]"#),
-        (r#"[...Array(2)]"#, r#"[undefined, undefined]"#),
-        (r#"Array(3).fill(0)"#, r#"[0, 0, 0]"#),
-        (r#"new Array(2).fill("a").join("-")"#, r#""a-a""#),
-        (r#"new Array(1, 2)"#, r#"[1, 2]"#),
-        (r#"Array.of(7)"#, r#"[7]"#),
-        (r#"Array.from("ab")"#, r#"["a", "b"]"#),
-        (
-            r#"Array.from({ length: 3 }, (_, i) => i * 2)"#,
-            r#"[0, 2, 4]"#,
-        ),
-        (r#"Array.from([1, 2], (x) => x + 1)"#, r#"[2, 3]"#),
-        (r#"Number.isSafeInteger(9007199254740992)"#, r#"false"#),
-        (r#"Number.isSafeInteger(-5)"#, r#"true"#),
-        (r#"Number.isSafeInteger("5")"#, r#"false"#),
-        (r#"Number.MAX_VALUE > 1e300"#, r#"true"#),
-        (r#"Number.isNaN(Number.NaN)"#, r#"true"#),
-        (r#"Math.pow(2, 10)"#, r#"1024"#),
-        (r#"Math.sqrt(2)"#, r#"1.4142135623730951"#),
-        (r#"Object.is(NaN, NaN)"#, r#"true"#),
-        (r#"Object.is(0, -0)"#, r#"false"#),
-        (r#"Object.is("a", "a")"#, r#"true"#),
-        (
-            r#"Object.assign({ a: 1 }, { b: 2 }, null, { a: 3 })"#,
-            r#"{ a: 3, b: 2 }"#,
-        ),
-        (r#""a" instanceof String"#, r#"false"#),
-        (r#"[1] instanceof Array"#, r#"true"#),
-        (r#"[1] instanceof Object"#, r#"true"#),
-        (r#"({}) instanceof Array"#, r#"false"#),
-        (r#"/a/ instanceof RegExp"#, r#"true"#),
-        (r#"((a) => a === a)([1])"#, r#"true"#),
-        (r#"((a) => [a].includes(a))({ x: 1 })"#, r#"true"#),
-        (r#"[1] === [1]"#, r#"false"#),
-        (r#"({}) == ({})"#, r#"false"#),
-        (
-            r#"((a) => { const b = [1, 2]; b[0] = a; b[2] = 5; return b; })(9)"#,
-            r#"[9, 2, 5]"#,
-        ),
-        (
-            r#"((a) => { const b = { n: 1 }; b.n++; ++b.n; return b.n-- + b.n; })()"#,
-            r#"5"#,
-        ),
-        (
-            r#"((a) => { const b = [3]; b[0]--; return b; })()"#,
-            r#"[2]"#,
-        ),
-        (r#"[].constructor === Array"#, r#"true"#),
-        (r#"Object([1, 2])"#, r#"[1, 2]"#),
-        (
-            r#"("a=1".match(/(.)=(.)/) || []).splice(1)"#,
-            r#"["a", "1"]"#,
-        ),
-        (r#"[1, 2].toString()"#, r#""1,2""#),
-        (r#"({ a: 1 }).toString()"#, r#""[object Object]""#),
-        (r#"true.toString()"#, r#""true""#),
-        (
-            r#"JSON.stringify({ a: "x\"\n", b: [1, undefined, NaN], c: undefined, d: { e: null } }) === '{"a":"x\\"\\n","b":[1,null,null],"d":{"e":null}}'"#,
-            "true",
-        ),
-        (r#"((k) => ({ [k]: 1, a: 2 })[k])(Symbol.for("k"))"#, "1"),
-        (r#"Symbol.for("a") === Symbol.for("a")"#, "true"),
-        (r#"typeof Symbol.for("a")"#, r#""symbol""#),
-        (r#"decodeURIComponent("a%20b%3D")"#, r#""a b=""#),
-        (
-            r#"((s) => { try { return decodeURIComponent(s); } catch { return s; } })("%41")"#,
-            r#""A""#,
-        ),
-        (
-            r#"`${[1, [2, null]]} ${{ a: 1 }}`"#,
-            r#""1,2, [object Object]""#,
-        ),
-        (r#"[1] + 2"#, r#""12""#),
-        (
-            r#"((n) => { try { if (n > 1) { throw new Error("x"); } return n; } catch (e) { return -1; } })(2)"#,
-            "-1",
-        ),
-        (r#"String.raw`a/\d`.length"#, "4"),
-    ];
-    for (expression, expected) in cases {
-        assert_eq!(read(expression).as_deref(), Some(expected), "{expression}");
-    }
+    assert_values(
+        r##"
+        "abcabc".includes("a", 4) ~> false
+        "abc".startsWith("b", 1) ~> true
+        "abc".endsWith("b", 2) ~> true
+        "abc".startsWith("a", undefined) ~> true
+        [1, , 3].length ~> 3
+        [1, , 3][1] ~> undefined
+        [...[1, , 3]] ~> [1, undefined, 3]
+        [...Array(2)] ~> [undefined, undefined]
+        Array(3).fill(0) ~> [0, 0, 0]
+        new Array(2).fill("a").join("-") ~> "a-a"
+        new Array(1, 2) ~> [1, 2]
+        Array.of(7) ~> [7]
+        Array.from("ab") ~> ["a", "b"]
+        Array.from({ length: 3 }, (_, i) => i * 2) ~> [0, 2, 4]
+        Array.from([1, 2], (x) => x + 1) ~> [2, 3]
+        Number.isSafeInteger(9007199254740992) ~> false
+        Number.isSafeInteger(-5) ~> true
+        Number.isSafeInteger("5") ~> false
+        Number.MAX_VALUE > 1e300 ~> true
+        Number.isNaN(Number.NaN) ~> true
+        Math.pow(2, 10) ~> 1024
+        Math.sqrt(2) ~> 1.4142135623730951
+        Object.is(NaN, NaN) ~> true
+        Object.is(0, -0) ~> false
+        Object.is("a", "a") ~> true
+        Object.assign({ a: 1 }, { b: 2 }, null, { a: 3 }) ~> { a: 3, b: 2 }
+        "a" instanceof String ~> false
+        [1] instanceof Array ~> true
+        [1] instanceof Object ~> true
+        ({}) instanceof Array ~> false
+        /a/ instanceof RegExp ~> true
+        ((a) => a === a)([1]) ~> true
+        ((a) => [a].includes(a))({ x: 1 }) ~> true
+        [1] === [1] ~> false
+        ({}) == ({}) ~> false
+        ((a) => { const b = [1, 2]; b[0] = a; b[2] = 5; return b; })(9) ~> [9, 2, 5]
+        ((a) => { const b = { n: 1 }; b.n++; ++b.n; return b.n-- + b.n; })() ~> 5
+        ((a) => { const b = [3]; b[0]--; return b; })() ~> [2]
+        [].constructor === Array ~> true
+        Object([1, 2]) ~> [1, 2]
+        ("a=1".match(/(.)=(.)/) || []).splice(1) ~> ["a", "1"]
+        [1, 2].toString() ~> "1,2"
+        ({ a: 1 }).toString() ~> "[object Object]"
+        true.toString() ~> "true"
+        JSON.stringify({ a: "x\"\n", b: [1, undefined, NaN], c: undefined, d: { e: null } }) === '{"a":"x\\"\\n","b":[1,null,null],"d":{"e":null}}' ~> true
+        ((k) => ({ [k]: 1, a: 2 })[k])(Symbol.for("k")) ~> 1
+        Symbol.for("a") === Symbol.for("a") ~> true
+        typeof Symbol.for("a") ~> "symbol"
+        decodeURIComponent("a%20b%3D") ~> "a b="
+        ((s) => { try { return decodeURIComponent(s); } catch { return s; } })("%41") ~> "A"
+        `${[1, [2, null]]} ${{ a: 1 }}` ~> "1,2, [object Object]"
+        [1] + 2 ~> "12"
+        ((n) => { try { if (n > 1) { throw new Error("x"); } return n; } catch (e) { return -1; } })(2) ~> -1
+        String.raw`a/\d`.length ~> 4
+        [[1, , 2]].flat().length ~> 2
+        [1].flatMap(() => new Array(3)).length ~> 0
+        Object.create(null) instanceof Object ~> false
+        Number.isFinite(new Date().getTime()) ~> true
+        ((x = 4) => x).apply(null, Array(1)) ~> 4
+        "a".match(/(?:(?=(a))b|a)/)[1] === undefined ~> true
+        Number(1n) + (2n > 1 ? 1 : 0) ~> 2
+        (async (f) => { try { return await f(); } catch { return 1; } })(async () => { throw 1; }) instanceof Promise ~> true
+        "##,
+    );
 }
 
 #[test]
@@ -130,229 +106,140 @@ fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
         "Object(1)",
         "\"isPrototypeOf\" in {}",
         "((a) => a)([]) instanceof Array.from",
+        "Object.prototype.toString.call(function* () {})",
+        "((p) => { try { p(); } catch { return 1; } return 2; })(() => new Promise(() => { throw 1; }))",
+        "((f) => { try { return f(); } catch { return 1; } })(async () => { throw 1; })",
+        "((o, copy) => { copy(o, { x: 1 }); return o.x; })({ x: 0 }, Object.assign)",
+        "((m) => { m.forEach((v, k) => m.set(2, v)); return m.size; })(new Map([[1, 5], [2, 6]]))",
+        "((m) => { for (const k of m.keys()) { m.set(k + 1, 0); } return 1; })(new Map([[1, 5]]))",
+        "Object.create(null).toString()",
+        "1n + 1",
+        "+1n",
+        "Math.floor(1n)",
     ] {
         assert_eq!(read(expression), None, "{expression}");
     }
 }
 
-/// Every expression reads as written beside it.
-fn assert_values(cases: &[(&str, &str)]) {
-    let misses: Vec<String> = cases
-        .iter()
-        .filter_map(|(expression, expected)| {
-            let found = read(expression);
-            (found.as_deref() != Some(*expected))
-                .then(|| format!("{expression}: expected {expected}, read {found:?}"))
-        })
-        .collect();
+/// Every line is an expression and what it reads as.
+fn assert_values(cases: &str) {
+    let mut misses = Vec::new();
+    for case in cases.lines().filter(|case| !case.trim().is_empty()) {
+        let found = case
+            .rsplit_once(" ~> ")
+            .map(|(expression, expected)| (read(expression), expected));
+        if !matches!(&found, Some((Some(read), expected)) if read == expected) {
+            misses.push(format!("{case}: {found:?}"));
+        }
+    }
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
 #[test]
 fn collections_and_built_in_classes_have_the_value_javascript_gives_them() {
-    assert_values(&[
-        ("[...new Set([3, 1, 3, 2])]", "[3, 1, 2]"),
-        ("new Set([NaN, NaN, 0, -0]).size", "2"),
-        (
-            "(() => { const s = new Set(); s.add(1).add(2); s.delete(1); return [...s, s.has(1), s.has(2)]; })()",
-            "[2, false, true]",
-        ),
-        (
-            r#"(() => { const m = new Map(); m.set("a", 1).set("b", 2).set("a", 3); return [...m]; })()"#,
-            r#"[["a", 3], ["b", 2]]"#,
-        ),
-        (
-            r#"(() => { const m = new Map([["a", 1]]); m.set("b", 2); m.delete("a"); return [m.size, m.get("a"), m.get("b")]; })()"#,
-            "[1, undefined, 2]",
-        ),
-        (
-            r#"(() => { const m = new Map([["a", 1], ["b", 2]]); const out = []; m.forEach((v, k) => { out.push(k + v); }); return out; })()"#,
-            r#"["a1", "b2"]"#,
-        ),
-        (
-            r#"(() => { const out = []; for (const [k, v] of new Map([["a", 1], ["b", 2]])) { out.push(v + k); } return out; })()"#,
-            r#"["1a", "2b"]"#,
-        ),
-        (
-            "(() => { const s = new Set([1]); const add = (t) => { t.add(2); }; add(s); return s.size; })()",
-            "2",
-        ),
-        (r#"Array.from(new Map([["a", 1]]).keys())"#, r#"["a"]"#),
-        (
-            "Array.from(new Set([1, 2]).values(), (x) => x * 2)",
-            "[2, 4]",
-        ),
-        (r#"[...new Map([["a", 1]]).entries()]"#, r#"[["a", 1]]"#),
-        (
-            "(() => { const s = new Set([1, 2]); s.clear(); return s.size; })()",
-            "0",
-        ),
-        (
-            "(() => { const k = { a: 1 }; const m = new Map([[k, 1]]); return [m.has(k), m.has({ a: 1 })]; })()",
-            "[true, false]",
-        ),
-        (r#"new Set("aab").size"#, "2"),
-        (
-            r#"Array.from({ length: 2, 0: "a", 1: "b" })"#,
-            r#"["a", "b"]"#,
-        ),
-        (
-            r#"Array.from({ length: 3, 1: "b" })"#,
-            r#"[undefined, "b", undefined]"#,
-        ),
-        ("(function () { return arguments.length; })(1, 2)", "2"),
-        (
-            "(function () { return Array.from(arguments); })(1, 2)",
-            "[1, 2]",
-        ),
-        (
-            "(function () { return [...arguments].concat(3); })(1, 2)",
-            "[1, 2, 3]",
-        ),
-        (
-            "(function () { return ((x) => arguments[0] + x)(5); })(1, 2)",
-            "6",
-        ),
-        (
-            "(function () { return Object.prototype.toString.call(arguments); })()",
-            r#""[object Arguments]""#,
-        ),
-        (
-            "(function () { return Array.isArray(arguments); })()",
-            "false",
-        ),
-        (
-            "(function () { return Array.prototype.slice.call(arguments, 1); })(1, 2, 3)",
-            "[2, 3]",
-        ),
-        ("(function (a, b) { return a - b; }).call(null, 5, 3)", "2"),
-        (
-            "(function (a, b) { return a - b; }).apply(null, [5, 3])",
-            "2",
-        ),
-        (
-            "(() => { let n = 0; try { n = 1; } finally { n = n + 1; } return n; })()",
-            "2",
-        ),
-        ("(() => { try { return 1; } finally { 2; } })()", "1"),
-        (
-            r#"(() => { try { throw new Error("x"); } catch { return "caught"; } finally { 2; } })()"#,
-            r#""caught""#,
-        ),
-        (
-            "Object.prototype.toString.call(new Map())",
-            r#""[object Map]""#,
-        ),
-        (
-            "Object.prototype.toString.call(new Set())",
-            r#""[object Set]""#,
-        ),
-        (
-            "Object.prototype.toString.call(new Date())",
-            r#""[object Date]""#,
-        ),
-        (
-            r#"Object.prototype.toString.call(new TypeError("x"))"#,
-            r#""[object Error]""#,
-        ),
-        (
-            r#"Object.prototype.toString.call({ [Symbol.toStringTag]: "Error" })"#,
-            r#""[object Error]""#,
-        ),
-        ("Object.prototype.toString.call(null)", r#""[object Null]""#),
-        ("Object.prototype.toString.call(3n)", r#""[object BigInt]""#),
-        (
-            "Object.prototype.toString.call(Object.getPrototypeOf(new Date()))",
-            r#""[object Object]""#,
-        ),
-        (
-            "Object.prototype.toString.call(Object.getPrototypeOf([1]))",
-            r#""[object Array]""#,
-        ),
-        ("Object.getPrototypeOf({}) === Object.prototype", "true"),
-        ("Object.getPrototypeOf([]) === Object.prototype", "false"),
-        (
-            "Object.getPrototypeOf(Object.getPrototypeOf([])) === Object.prototype",
-            "true",
-        ),
-        ("Object.getPrototypeOf(Object.prototype)", "null"),
-        ("Object.getPrototypeOf(Object.create(null))", "null"),
-        ("({}).constructor === Object", "true"),
-        ("[].constructor === Array", "true"),
-        ("new Date().constructor === Date", "true"),
-        ("Object.create(null).constructor", "undefined"),
-        ("Object.create(null).a", "undefined"),
-        ("Object.keys(Object.create(null))", "[]"),
-        (r#""toString" in Object.create(null)"#, "false"),
-        ("Object.keys({ ...Object.create(null), a: 1 })", r#"["a"]"#),
-        (
-            "Object.keys({ b: 1, 2: 1, a: 1, 1: 1 })",
-            r#"["1", "2", "b", "a"]"#,
-        ),
-        (r#"Object.keys({ [Symbol.for("k")]: 1 })"#, "[]"),
-        ("Object.entries([5, 6])", r#"[["0", 5], ["1", 6]]"#),
-        ("Object.keys(3)", "[]"),
-        (
-            "JSON.stringify({ b: 1, 2: 1, 1: 3 })",
-            r#""{\"1\":3,\"2\":1,\"b\":1}""#,
-        ),
-        (r#"Object.hasOwn({ a: 1 }, "a")"#, "true"),
-        (r#"Object.hasOwn({ a: 1 }, "toString")"#, "false"),
-        (
-            r#"Object.prototype.hasOwnProperty.call({ a: 1 }, "b")"#,
-            "false",
-        ),
-        (r#"({ a: 1 }).hasOwnProperty("a")"#, "true"),
-        (r#"Object.hasOwn(Date, "prototype")"#, "true"),
-        (r#"new TypeError("x") instanceof Error"#, "true"),
-        ("new Date() instanceof Error", "false"),
-        ("new Map() instanceof Object", "true"),
-        (r#"new File(["a"], "a") instanceof Blob"#, "true"),
-        ("Number.isNaN(new Date().valueOf())", "false"),
-        (r#"Number.isNaN(new Date("").getTime())"#, "true"),
-        (r#"Number.isNaN(new Date("_").getTime())"#, "true"),
-        ("new Date(5.7).getTime()", "5"),
-        (r#"new Date("2020-02-28").getTime()"#, "1582848000000"),
-        (
-            r#"new Date("2024-03-01T01:02:03Z").getTime()"#,
-            "1709254923000",
-        ),
-        (
-            r#"new Date("1999-12-28T23:59:59.250Z").getTime()"#,
-            "946425599250",
-        ),
-        ("typeof new Date().valueOf()", r#""number""#),
-        ("typeof 3n", r#""bigint""#),
-        ("2n + 3n", "5n"),
-        ("-7n / 2n", "-3n"),
-        ("-7n % 3n", "-1n"),
-        ("3n > 2n", "true"),
-        ("3n === 3n", "true"),
-        ("0n ? 1 : 2", "2"),
-        ("Number(12n)", "12"),
-        ("typeof Symbol.iterator", r#""symbol""#),
-        ("typeof [][Symbol.iterator]", r#""function""#),
-        (r#"typeof "a"[Symbol.iterator]"#, r#""function""#),
-        ("typeof (3)[Symbol.iterator]", r#""undefined""#),
-        ("typeof ({})[Symbol.iterator]", r#""undefined""#),
-        ("typeof new Set()[Symbol.iterator]", r#""function""#),
-        (
-            "typeof (function* () {})()[Symbol.iterator]",
-            r#""function""#,
-        ),
-        (r#"Symbol("a") === Symbol("a")"#, "false"),
-        (r#"typeof Symbol("a")"#, r#""symbol""#),
-        ("Math.max(0, 0)", "0"),
-        ("Math.max(1, NaN)", "NaN"),
-        ("(5).valueOf()", "5"),
-        ("(5).length", "undefined"),
-        ("true.valueOf()", "true"),
-        (r#"/^[a-f]+$/u.test("abc")"#, "true"),
-        ("new Set([1]) === new Set([1])", "false"),
-        ("[] === Object.prototype", "false"),
-        ("Number.parseInt === Number", "false"),
-        ("Date.name", r#""Date""#),
-    ]);
+    assert_values(
+        r##"
+        [...new Set([3, 1, 3, 2])] ~> [3, 1, 2]
+        new Set([NaN, NaN, 0, -0]).size ~> 2
+        (() => { const s = new Set(); s.add(1).add(2); s.delete(1); return [...s, s.has(1), s.has(2)]; })() ~> [2, false, true]
+        (() => { const m = new Map(); m.set("a", 1).set("b", 2).set("a", 3); return [...m]; })() ~> [["a", 3], ["b", 2]]
+        (() => { const m = new Map([["a", 1]]); m.set("b", 2); m.delete("a"); return [m.size, m.get("a"), m.get("b")]; })() ~> [1, undefined, 2]
+        (() => { const m = new Map([["a", 1], ["b", 2]]); const out = []; m.forEach((v, k) => { out.push(k + v); }); return out; })() ~> ["a1", "b2"]
+        (() => { const out = []; for (const [k, v] of new Map([["a", 1], ["b", 2]])) { out.push(v + k); } return out; })() ~> ["1a", "2b"]
+        (() => { const s = new Set([1]); const add = (t) => { t.add(2); }; add(s); return s.size; })() ~> 2
+        Array.from(new Map([["a", 1]]).keys()) ~> ["a"]
+        Array.from(new Set([1, 2]).values(), (x) => x * 2) ~> [2, 4]
+        [...new Map([["a", 1]]).entries()] ~> [["a", 1]]
+        (() => { const s = new Set([1, 2]); s.clear(); return s.size; })() ~> 0
+        (() => { const k = { a: 1 }; const m = new Map([[k, 1]]); return [m.has(k), m.has({ a: 1 })]; })() ~> [true, false]
+        new Set("aab").size ~> 2
+        Array.from({ length: 2, 0: "a", 1: "b" }) ~> ["a", "b"]
+        Array.from({ length: 3, 1: "b" }) ~> [undefined, "b", undefined]
+        (function () { return arguments.length; })(1, 2) ~> 2
+        (function () { return Array.from(arguments); })(1, 2) ~> [1, 2]
+        (function () { return [...arguments].concat(3); })(1, 2) ~> [1, 2, 3]
+        (function () { return ((x) => arguments[0] + x)(5); })(1, 2) ~> 6
+        (function () { return Object.prototype.toString.call(arguments); })() ~> "[object Arguments]"
+        (function () { return Array.isArray(arguments); })() ~> false
+        (function () { return Array.prototype.slice.call(arguments, 1); })(1, 2, 3) ~> [2, 3]
+        (function (a, b) { return a - b; }).call(null, 5, 3) ~> 2
+        (function (a, b) { return a - b; }).apply(null, [5, 3]) ~> 2
+        (() => { let n = 0; try { n = 1; } finally { n = n + 1; } return n; })() ~> 2
+        (() => { try { return 1; } finally { 2; } })() ~> 1
+        (() => { try { throw new Error("x"); } catch { return "caught"; } finally { 2; } })() ~> "caught"
+        Object.prototype.toString.call(new Map()) ~> "[object Map]"
+        Object.prototype.toString.call(new Set()) ~> "[object Set]"
+        Object.prototype.toString.call(new Date()) ~> "[object Date]"
+        Object.prototype.toString.call(new TypeError("x")) ~> "[object Error]"
+        Object.prototype.toString.call({ [Symbol.toStringTag]: "Error" }) ~> "[object Error]"
+        Object.prototype.toString.call(null) ~> "[object Null]"
+        Object.prototype.toString.call(3n) ~> "[object BigInt]"
+        Object.prototype.toString.call(Object.getPrototypeOf(new Date())) ~> "[object Object]"
+        Object.prototype.toString.call(Object.getPrototypeOf([1])) ~> "[object Array]"
+        Object.getPrototypeOf({}) === Object.prototype ~> true
+        Object.getPrototypeOf([]) === Object.prototype ~> false
+        Object.getPrototypeOf(Object.getPrototypeOf([])) === Object.prototype ~> true
+        Object.getPrototypeOf(Object.prototype) ~> null
+        Object.getPrototypeOf(Object.create(null)) ~> null
+        ({}).constructor === Object ~> true
+        [].constructor === Array ~> true
+        new Date().constructor === Date ~> true
+        Object.create(null).constructor ~> undefined
+        Object.create(null).a ~> undefined
+        Object.keys(Object.create(null)) ~> []
+        "toString" in Object.create(null) ~> false
+        Object.keys({ ...Object.create(null), a: 1 }) ~> ["a"]
+        Object.keys({ b: 1, 2: 1, a: 1, 1: 1 }) ~> ["1", "2", "b", "a"]
+        Object.keys({ [Symbol.for("k")]: 1 }) ~> []
+        Object.entries([5, 6]) ~> [["0", 5], ["1", 6]]
+        Object.keys(3) ~> []
+        JSON.stringify({ b: 1, 2: 1, 1: 3 }) ~> "{\"1\":3,\"2\":1,\"b\":1}"
+        Object.hasOwn({ a: 1 }, "a") ~> true
+        Object.hasOwn({ a: 1 }, "toString") ~> false
+        Object.prototype.hasOwnProperty.call({ a: 1 }, "b") ~> false
+        ({ a: 1 }).hasOwnProperty("a") ~> true
+        Object.hasOwn(Date, "prototype") ~> true
+        new TypeError("x") instanceof Error ~> true
+        new Date() instanceof Error ~> false
+        new Map() instanceof Object ~> true
+        new File(["a"], "a") instanceof Blob ~> true
+        Number.isNaN(new Date().valueOf()) ~> false
+        Number.isNaN(new Date("").getTime()) ~> true
+        Number.isNaN(new Date("_").getTime()) ~> true
+        new Date(5.7).getTime() ~> 5
+        new Date("2020-02-28").getTime() ~> 1582848000000
+        new Date("2024-03-01T01:02:03Z").getTime() ~> 1709254923000
+        new Date("1999-12-28T23:59:59.250Z").getTime() ~> 946425599250
+        typeof new Date().valueOf() ~> "number"
+        typeof 3n ~> "bigint"
+        2n + 3n ~> 5n
+        -7n / 2n ~> -3n
+        -7n % 3n ~> -1n
+        3n > 2n ~> true
+        3n === 3n ~> true
+        0n ? 1 : 2 ~> 2
+        Number(12n) ~> 12
+        typeof Symbol.iterator ~> "symbol"
+        typeof [][Symbol.iterator] ~> "function"
+        typeof "a"[Symbol.iterator] ~> "function"
+        typeof (3)[Symbol.iterator] ~> "undefined"
+        typeof ({})[Symbol.iterator] ~> "undefined"
+        typeof new Set()[Symbol.iterator] ~> "function"
+        typeof (function* () {})()[Symbol.iterator] ~> "function"
+        Symbol("a") === Symbol("a") ~> false
+        typeof Symbol("a") ~> "symbol"
+        Math.max(0, 0) ~> 0
+        Math.max(1, NaN) ~> NaN
+        (5).valueOf() ~> 5
+        (5).length ~> undefined
+        true.valueOf() ~> true
+        /^[a-f]+$/u.test("abc") ~> true
+        new Set([1]) === new Set([1]) ~> false
+        [] === Object.prototype ~> false
+        Number.parseInt === Number ~> false
+        Date.name ~> "Date"
+        "##,
+    );
     // The clock, a collection another call made or a loop changes, an
     // iterator with a name, and a promise that settles.
     for expression in [
@@ -1274,6 +1161,8 @@ fn two_returned_functions_are_not_read_as_a_difference() {
     assert_eq!(arms("{ a: 1, b: undefined }", "{ a: 1 }"), Some(false));
     assert_eq!(arms("{ a: 1, b: null }", "{ a: 1 }"), Some(true));
     assert_eq!(arms("[1, { a: 1 }]", "[1, { a: 2 }]"), Some(true));
+    budget::start();
+    assert!(!Value::Hole.always_differs(&Value::Undefined));
     // Another function of the file can hand out the inner object.
     let limits = |held: &str, read: &str| {
         let source = |operator: &str| {
@@ -1471,5 +1360,22 @@ fn a_value_of_the_test_inside_a_list_is_read_while_nothing_writes_to_it() {
     assert!(!reads(
         "  const held = { first };\n  held.first.n = 2;\n",
         "f([first])"
+    ));
+}
+
+#[test]
+fn a_returned_function_differs_when_it_is_written_otherwise() {
+    let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(1)[0]).toBe(1); });\n";
+    let read = |source: &str, old: &str, new: &str| {
+        let source = format!("export function f(n: number) {{\n  {source}\n}}\n");
+        unseen(&source, old, new, test, &["f(1)[0]"]).is_some()
+    };
+    assert!(read("return [n, () => @@];", "n * 2", "n * 3"));
+    assert!(read("return [n, /@@/];", "a", "b"));
+    // Written the same, nobody knows what the two give.
+    assert!(!read(
+        "const k = @@; return [n, () => k];",
+        "n * 2",
+        "n * 3"
     ));
 }

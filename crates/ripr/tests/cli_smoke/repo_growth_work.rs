@@ -352,6 +352,17 @@ fn commit_step_git(changed: usize) -> TestResult<Vec<String>> {
             .any(|command| command.starts_with("hash-object") && command.contains(&every_file)),
         "no commit step was checked: {git:?}"
     );
+    // #21209: just before the commit check reads HEAD, the route checks for
+    // a nested root once and the edit cage verifies the root independently.
+    // The earlier inline-target check has its own root read.
+    let root_reads = git
+        .iter()
+        .rev()
+        .skip_while(|command| command.as_str() != "rev-parse --verify --quiet HEAD")
+        .skip(1)
+        .take_while(|command| command.as_str() == "rev-parse --show-toplevel")
+        .count();
+    assert_eq!(root_reads, 2, "root reads before the commit check: {git:?}");
     Ok(git)
 }
 
