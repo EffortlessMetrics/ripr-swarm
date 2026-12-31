@@ -823,7 +823,10 @@ impl WorkspaceMountScan {
     /// spells a `path`/`include!` operand with escapes.
     fn read(workspace_root: &Path, package_dirs: &BTreeSet<PathBuf>) -> Option<Self> {
         let absolute_root = std::path::absolute(workspace_root).ok()?;
-        let canonical_root = std::fs::canonicalize(workspace_root).ok();
+        // Cargo's spelling: the package directories below come from it.
+        let canonical_root = std::fs::canonicalize(workspace_root)
+            .ok()
+            .map(|root| crate::analysis::plain_drive_verbatim_path(&root, cfg!(windows)));
         let relative = |path: &Path| -> Option<PathBuf> {
             path.strip_prefix(&absolute_root)
                 .ok()

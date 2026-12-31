@@ -9,6 +9,29 @@ use crate::testing::fixture_git::fixture_git_ok;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
 
+/// Cargo names a package folder without the verbatim prefix `\\?\` that
+/// `canonicalize` gives. When the run was given yet another name for that
+/// folder, the files under Cargo's name were read from the disk.
+#[cfg(windows)]
+#[test]
+fn the_name_cargo_gives_the_root_reads_the_commit() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("ripr-plain-root-{}", std::process::id()));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let canonical = root.canonicalize().map_err(|error| error.to_string());
+    let removed = std::fs::remove_dir_all(&root).map_err(|error| error.to_string());
+    let (canonical, ()) = (canonical?, removed?);
+    let plain = crate::analysis::plain_drive_verbatim_path(&canonical, true);
+    assert_ne!(plain, canonical);
+    let mut overlay = CommittedSourceOverlay::from_entries(&canonical, [("src/draft.rs", None)]);
+    overlay.canonical_root = Some(canonical);
+    assert!(overlay.serves(&plain));
+    with_overlay(Some(Arc::new(overlay)), || {
+        assert!(absent_at_head(&plain.join("src/draft.rs")));
+        assert!(!absent_at_head(&plain.join("src/lib.rs")));
+    });
+    Ok(())
+}
+
 #[test]
 fn vendored_dependency_paths_are_not_user_sources() {
     for vendored in [
