@@ -193,7 +193,7 @@ fn names_of(
             if !library.holds(&leaf.module, &leaf.path) {
                 return None;
             }
-        } else if audited.contains(leaf.binds.as_str()) && !library.is_standard(leaf) {
+        } else if audited.contains(&leaf.binds.as_str()) && !library.is_standard(leaf) {
             exported.insert(leaf.binds.clone());
         }
     }
@@ -527,7 +527,7 @@ fn starts_with_name(text: &str) -> bool {
 fn token_imports(
     tokens: &str,
     library: &Library,
-    audited: &BTreeSet<&str>,
+    audited: &[&str],
 ) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     for at in whole_word_offsets(tokens, "use") {
