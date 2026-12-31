@@ -3,8 +3,7 @@
 //!
 //! The related tests are the ones that name the owner. A test of another
 //! function that calls it (`total(3)`, where `total` returns `padded(n) + 1`)
-//! runs both versions too and may fail on one of them, wherever the two stand.
-//! Such a test is not read, so the change keeps its credit.
+//! may fail on one version, and is not read, so the change keeps its credit.
 
 use super::super::facts::{FunctionSummary, RustIndex, TestFact};
 use super::super::syntax::parse_clean_source_file_memoized;
