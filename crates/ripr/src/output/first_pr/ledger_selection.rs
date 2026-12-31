@@ -7,7 +7,7 @@ use super::ledger_commands::{
     regenerate_repo_exposure_command, relative_root_recovery,
     rerun_check_output_gap_ledger_command, uses_check_output_gap_ledger,
 };
-use super::options::FirstPrOptions;
+use super::options::{FirstPrOptions, PreviewChange};
 use super::review_cards::selected_head_is_live;
 use super::{
     CardFallback, CommandOutput, DEFAULT_REPO_EXPOSURE, DEFAULT_REPO_EXPOSURE_LATENCY_JSON,
@@ -178,7 +178,7 @@ pub(super) fn select_from_gap_ledger(
             // repo-exposure report cannot be rebuilt from one: the command
             // would overwrite their records with other ones.
             if supplied_ledger
-                && !uses_check_output_gap_ledger(root)
+                && !uses_check_output_gap_ledger(root, options)
                 && exposure_report_of(gap_ledger).is_none()
             {
                 return Selection::blocked(
@@ -197,7 +197,7 @@ pub(super) fn select_from_gap_ledger(
                 ),
                 // The freshness check reads the ledger input's timestamp, so
                 // the recovery must rewrite it, not only the ledger.
-                Some(if uses_check_output_gap_ledger(root) {
+                Some(if uses_check_output_gap_ledger(root, options) {
                     rerun_check_output_gap_ledger_command(options)
                 } else {
                     regenerate_blocked_gap_ledger_command(root, options)
@@ -240,6 +240,21 @@ pub(super) fn select_from_gap_ledger(
                 shell_arg(&options.command_root()),
                 shell_arg(&options.base)
             ));
+            // A ledger an earlier Rust run left behind did not read a
+            // preview-only change either.
+            let unread_code = match options.preview_change {
+                PreviewChange::None => false,
+                PreviewChange::BesideRust => true,
+                PreviewChange::Only => {
+                    string_path(gap_ledger, &["inputs", "source_kind"]).as_deref()
+                        != Some("check_output")
+                }
+            };
+            if unread_code {
+                reason.push_str(
+                    " This report read only the Rust files: the changed Python, TypeScript or JavaScript code is listed by that `ripr check` command alone.",
+                );
+            }
             // #7374: the printed regeneration chain mixes a repo-scoped
             // repo-exposure/gap-ledger artifact with a diff-scoped
             // review-cards artifact. On a local checkout where the work is
@@ -501,7 +516,7 @@ fn review_comments_report_empty_diff(root: &Path, options: &FirstPrOptions) -> b
 }
 
 pub(super) fn missing_gap_ledger_selection(root: &Path, options: &FirstPrOptions) -> Selection {
-    if uses_check_output_gap_ledger(root) {
+    if uses_check_output_gap_ledger(root, options) {
         return missing_gap_ledger_artifact(
             "gap_ledger",
             "Gap decision ledger",
@@ -681,7 +696,7 @@ fn evidence_predates_edit(
     options: &FirstPrOptions,
     top_gap: &TopGapSelection,
 ) -> Option<String> {
-    if uses_check_output_gap_ledger(root) {
+    if uses_check_output_gap_ledger(root, options) {
         let evidence = options
             .check_output
             .as_deref()

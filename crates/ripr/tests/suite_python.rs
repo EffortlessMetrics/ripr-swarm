@@ -16,6 +16,8 @@ mod python_20393_python_early_raise_call_branch;
 mod python_argument_raise_first;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
+#[path = "python_caller_reach.rs"]
+mod python_caller_reach;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
 #[path = "python_cast_only_edit.rs"]
