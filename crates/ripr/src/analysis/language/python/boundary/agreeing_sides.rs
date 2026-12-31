@@ -18,9 +18,10 @@
 
 use super::guarded_rebinding::owner_function;
 use crate::analysis::language::python::PythonOwner;
+use crate::analysis::language::python::call_variant::spellings;
 use crate::analysis::language::python::source_facts::parse_module_result;
+use rustpython_parser::Tok;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 
 /// Whether every `if` of `owner` on `condition` gives the same result on both
@@ -57,22 +58,21 @@ pub(super) fn sides_agree_at_the_limit(
 /// How often `span` of `source` spells `condition`. A longer path around it
 /// (`other.n > 20`) is another comparison. None when the text does not lex.
 fn times_spelled(source: &str, span: std::ops::Range<usize>, condition: &str) -> Option<usize> {
-    let tokens = |text: &str, mode: Mode, span: std::ops::Range<usize>| -> Option<Vec<Tok>> {
-        let mut tokens = Vec::new();
-        for token in lex(text, mode) {
-            let (token, range) = token.ok()?;
-            let layout = matches!(
+    let tokens = |text: &str| -> Option<Vec<Tok>> {
+        let mut tokens: Vec<Tok> = spellings(text)?
+            .into_iter()
+            .map(|(token, _)| token)
+            .collect();
+        tokens.retain(|token| {
+            !matches!(
                 token,
                 Tok::Newline | Tok::Indent | Tok::Dedent | Tok::EndOfFile
-            );
-            if !layout && span.contains(&usize::from(range.start())) {
-                tokens.push(token);
-            }
-        }
+            )
+        });
         Some(tokens)
     };
-    let wanted = tokens(condition, Mode::Expression, 0..condition.len())?;
-    let written = tokens(source, Mode::Module, span)?;
+    let wanted = tokens(condition)?;
+    let written = tokens(source.get(span)?)?;
     let joined = |at: Option<usize>| at.and_then(|at| written.get(at)) == Some(&Tok::Dot);
     (!wanted.is_empty()).then(|| {
         written
