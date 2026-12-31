@@ -72,7 +72,9 @@ fn module_exports_object_literal_yields_function_property_owners() {
         vec![
             ("thrice", 2, 4, false),
             ("twice", 5, 7, false),
-            ("half", 8, 8, false)
+            ("half", 8, 8, false),
+            // The object itself holds the values that are no function (#22714).
+            ("default", 1, 20, true)
         ]
     );
 }

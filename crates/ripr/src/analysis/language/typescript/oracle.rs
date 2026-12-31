@@ -3328,6 +3328,21 @@ fn assert_call_assertion(
         }
         None => (expected_value_or_variant, has_dynamic_matcher_arg),
     };
+    // RIPR-SPEC-0243 rule 9 (#8713), as for `expect(a).toBe(a)`: an equality
+    // whose dynamic expected argument is the same token sequence as the
+    // actual one (`assert.strictEqual(KEYS.A, KEYS.A)`) runs the changed code
+    // on both sides, so it passes on both versions (#22926 review).
+    if matches!(oracle_kind, OracleKind::ExactValue)
+        && has_dynamic_matcher_arg
+        && let (Some(observed), Some(expected)) = (
+            observed_expression.as_deref(),
+            expected_arg.and_then(|arg| source_text_for_argument(arg, source)),
+        )
+        && normalized_token_sequence(observed) == normalized_token_sequence(&expected)
+    {
+        oracle_kind = OracleKind::RelationalCheck;
+        oracle_strength = OracleStrength::Weak;
+    }
     // RIPR-SPEC-0243 rule 9b (#18871).
     (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),

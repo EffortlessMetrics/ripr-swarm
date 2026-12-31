@@ -1,0 +1,10 @@
+diff --git a/src/k.js b/src/k.js
+--- a/src/k.js
++++ b/src/k.js
+@@ -1,5 +1,5 @@
+ const codes = {
+-  A: 500,
++  A: 501,
+   B: 1
+ }
+ module.exports = codes

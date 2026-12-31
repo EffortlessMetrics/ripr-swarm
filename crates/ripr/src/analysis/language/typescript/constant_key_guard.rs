@@ -5,12 +5,14 @@
 //! changed key, of an object around it or of the whole constant keeps its
 //! credit, and so does every read this module cannot follow.
 
+mod own_functions;
+
 use super::related_tests::is_javascript_identifier_char;
-use super::{OwnerKind, TypeScriptOwner, source_type_for};
+use super::{OwnerKind, TypeScriptOwner, is_module_exports, source_type_for};
 use oxc_ast::ast::{
-    AssignmentExpression, Class, Declaration, Expression, Function, IdentifierReference,
-    ObjectExpression, ObjectPropertyKind, PropertyKey, Statement, ThisExpression, UpdateExpression,
-    VariableDeclaration, VariableDeclarationKind,
+    AssignmentExpression, AssignmentTarget, Class, Declaration, Expression, Function,
+    IdentifierReference, ObjectExpression, ObjectPropertyKind, PropertyKey, PropertyKind,
+    Statement, ThisExpression, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
@@ -37,6 +39,8 @@ struct Level {
     changed: String,
     /// The other keys, when their value cannot depend on the changed one.
     others: Vec<String>,
+    /// The other keys that hold a function which reads nothing from outside.
+    own_functions: Vec<String>,
 }
 
 /// The keys that lead from a constant to its changed line, outermost first.
@@ -73,7 +77,13 @@ impl ConstantKeyPath {
                 start += text.len();
             }
             let mut levels = Vec::new();
-            read_levels(object, start..start + bounds.len(), &name, &mut levels);
+            read_levels(
+                object,
+                start..start + bounds.len(),
+                &name,
+                &parsed.program.body,
+                &mut levels,
+            );
             (!levels.is_empty()).then_some(Self { levels })
         })
         .ok()
@@ -95,8 +105,7 @@ impl ConstantKeyPath {
                         .is_some_and(|object| object.chars().all(is_javascript_identifier_char));
                 receiver
                     && !rest.starts_with(is_javascript_identifier_char)
-                    && self.leaves(rest)
-                    && is_member_chain(rest)
+                    && (self.leaves(rest) && is_member_chain(rest) || self.calls_own_function(rest))
             })
         })
     }
@@ -111,6 +120,22 @@ impl ConstantKeyPath {
             if key != level.changed {
                 return level.others.iter().any(|other| other == key)
                     || PLAIN_MEMBERS.contains(&key) && after.trim_start().starts_with('(');
+            }
+            rest = after;
+        }
+        false
+    }
+
+    /// Whether `rest` only calls another key's function that reads nothing
+    /// from outside itself (`codes.add(1)`).
+    fn calls_own_function(&self, mut rest: &str) -> bool {
+        for level in &self.levels {
+            let Some((key, after)) = member(rest) else {
+                return false;
+            };
+            if key != level.changed {
+                return level.own_functions.iter().any(|other| other == key)
+                    && own_functions::is_call_with_plain_values(rest);
             }
             rest = after;
         }
@@ -154,15 +179,41 @@ fn member(rest: &str) -> Option<(&str, &str)> {
     (end > 0).then(|| name.split_at(end))
 }
 
-/// The object literal of the file's one top-level `const name`.
-fn constant_object<'b, 'a>(
+/// The object literal of the file's one top-level `const name`, or of its
+/// whole export when that has no name of its own (`export default { ... }`,
+/// `module.exports = { ... }`).
+pub(super) fn constant_object<'b, 'a>(
     body: &'b [Statement<'a>],
     name: &str,
 ) -> Option<&'b ObjectExpression<'a>> {
+    if name == "default" {
+        return whole_export_object(body);
+    }
     let mut found = body.iter().filter_map(|statement| match statement {
         Statement::VariableDeclaration(declaration) => initializer(declaration, name),
         Statement::ExportNamedDeclaration(export) => match &export.declaration {
             Some(Declaration::VariableDeclaration(declaration)) => initializer(declaration, name),
+            _ => None,
+        },
+        _ => None,
+    });
+    let value = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    object(value)
+}
+
+fn whole_export_object<'b, 'a>(body: &'b [Statement<'a>]) -> Option<&'b ObjectExpression<'a>> {
+    let mut found = body.iter().filter_map(|statement| match statement {
+        Statement::ExportDefaultDeclaration(export) => export.declaration.as_expression(),
+        Statement::ExpressionStatement(statement) => match &statement.expression {
+            Expression::AssignmentExpression(assign) => match &assign.left {
+                AssignmentTarget::StaticMemberExpression(target) if is_module_exports(target) => {
+                    Some(&assign.right)
+                }
+                _ => None,
+            },
             _ => None,
         },
         _ => None,
@@ -216,6 +267,7 @@ fn read_levels(
     literal: &ObjectExpression<'_>,
     changed: std::ops::Range<usize>,
     constant: &str,
+    body: &[Statement<'_>],
     levels: &mut Vec<Level>,
 ) {
     let mut on_line = literal.properties.iter().filter(|property| {
@@ -244,9 +296,30 @@ fn read_levels(
             _ => None,
         })
         .collect();
+    // A later spread or a second spelling of the key can replace the function.
+    let replaceable = literal.properties.iter().any(|other| match other {
+        ObjectPropertyKind::SpreadProperty(_) => true,
+        ObjectPropertyKind::ObjectProperty(other) => other.computed,
+    });
+    let mut own_functions: Vec<String> = Vec::new();
+    for other in literal.properties.iter().filter(|_| !replaceable) {
+        if let ObjectPropertyKind::ObjectProperty(other) = other
+            && let Some(name) = static_key(&other.key)
+        {
+            own_functions.retain(|known| *known != name);
+            if other.span != property.span
+                && other.kind == PropertyKind::Init
+                && name != "__proto__"
+                && own_functions::is_own_function(&other.value, body)
+            {
+                own_functions.push(name);
+            }
+        }
+    }
     levels.push(Level {
         changed: key,
         others,
+        own_functions,
     });
     // A change that starts before the inner literal's first key, such as the
     // key itself, belongs to this level.
@@ -257,7 +330,7 @@ fn read_levels(
         })
         && (property.key.span().start as usize) < changed.start
     {
-        read_levels(inner, changed, constant, levels);
+        read_levels(inner, changed, constant, body, levels);
     }
 }
 
