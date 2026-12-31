@@ -300,7 +300,8 @@ above: it relates no test, gives no credit and offers no repair. Code that
 tests never run reads the same way when the class is made by tested code and
 the method's name is called on anything there, which costs that code its
 `no_static_path`. It keeps `no_static_path` when no tested code names the
-class, when the name is called only in another test file, in a test that
+class, when the only code that does names a subclass that replaces the method
+or another method the object runs on the way to the owner, when the name is called only in another test file, in a test that
 never runs or in code no test reaches, and when more than 24 definitions
 outside the tests call the name. A dunder method follows its class as before.
 

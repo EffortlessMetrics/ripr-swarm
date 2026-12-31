@@ -116,6 +116,8 @@ struct Uses {
     reads: BTreeSet<(String, String)>,
     /// Attributes read on `self` or `cls`.
     own: BTreeSet<String>,
+    /// Of `attributes`, those read on something other than `self` or `cls`.
+    others: BTreeSet<String>,
     /// Parameters of the fixtures here, and what `usefixtures(..)` names.
     fixtures: BTreeSet<String>,
 }
@@ -170,8 +172,11 @@ pub(super) struct CallerReachIndex<'a> {
     /// Places followed for classes and method names read apart.
     followed_apart: Cell<usize>,
     /// The test files that lead to code naming a class, with what they use.
-    class_tests: RefCell<HashMap<(PathBuf, String), ClassTests>>,
+    class_tests: RefCell<HashMap<ClassKey, ClassTests>>,
 }
+
+/// A class by its file and name, and the methods its objects must not replace.
+type ClassKey = (PathBuf, String, Vec<String>);
 
 /// Test files with what each uses; `None` past a bound.
 type ClassTests = Option<Rc<BTreeMap<PathBuf, String>>>;
@@ -266,8 +271,8 @@ impl<'a> CallerReachIndex<'a> {
         if let Some(found) = self.reach_together(owner, &mut methods) {
             return Some(found);
         }
-        for method in methods.iter().take(MAX_APART_METHODS) {
-            match self.reach_apart(method) {
+        for (method, own) in methods.iter().take(MAX_APART_METHODS) {
+            match self.reach_apart(method, own) {
                 Ok(Some(found)) => return Some(found),
                 Ok(None) => {}
                 // Past a bound nothing more is read.
@@ -282,12 +287,17 @@ impl<'a> CallerReachIndex<'a> {
     /// (#21884): `def parse(): return Result()` and `parse().search("dot")`.
     /// Nothing shows the object is of the class, so this says less than
     /// [`Self::reach_together`], and only that ripr cannot tell. `Err` past a
-    /// bound.
-    fn reach_apart(&self, method: &Place) -> Result<Option<CallerReach>, ()> {
+    /// bound. `own` holds the methods the same object runs from there to the
+    /// owner: a subclass that replaces one of them does not lead to it.
+    fn reach_apart(
+        &self,
+        method: &Place,
+        own: &BTreeSet<String>,
+    ) -> Result<Option<CallerReach>, ()> {
         let (class, Some(member)) = (method.name.as_str(), method.member.as_deref()) else {
             return Ok(None);
         };
-        let class_tests = self.tests_of_class(&method.file, class).ok_or(())?;
+        let class_tests = self.tests_of_class(&method.file, class, own).ok_or(())?;
         if class_tests.is_empty() {
             return Ok(None);
         }
@@ -310,7 +320,7 @@ impl<'a> CallerReachIndex<'a> {
                 .get(test_file)
                 .is_some_and(|source| source.contains(&dotted))
                 && self.module(test_file).is_some_and(|module| {
-                    let reads = |uses: &Uses| self.reads_member(&module, uses, member);
+                    let reads = |uses: &Uses| self.calls_on_some_object(&module, uses, member);
                     reads(&module.loose)
                         || module.definitions.iter().any(|defined| {
                             (reads(&defined.uses) && !self.is_idle(test_file, defined))
@@ -335,14 +345,14 @@ impl<'a> CallerReachIndex<'a> {
         for file in files {
             let module = self.module(file).ok_or(())?;
             for defined in &module.definitions {
-                if self.reads_member(&module, &defined.uses, member) {
+                if self.calls_on_some_object(&module, &defined.uses, member) {
                     callers.push((file, defined.name.clone(), None));
                 }
                 for (key, uses) in &defined.members {
                     // The method's own body is not a call from outside.
                     let itself =
                         file == &method.file && defined.name == class && key.as_str() == member;
-                    if !itself && self.reads_member(&module, uses, member) {
+                    if !itself && self.calls_on_some_object(&module, uses, member) {
                         callers.push((file, defined.name.clone(), Some(key.clone())));
                     }
                 }
@@ -363,7 +373,9 @@ impl<'a> CallerReachIndex<'a> {
                 owner: false,
             };
             let tests = self
-                .tests_from(start, &|file| class_tests.contains_key(file))
+                .tests_from(start, &BTreeSet::new(), &|file| {
+                    class_tests.contains_key(file)
+                })
                 .ok_or(())?;
             if let Some(test_file) = tests.keys().find(|file| class_tests.contains_key(*file)) {
                 return Ok(found(test_file, called_in));
@@ -373,9 +385,13 @@ impl<'a> CallerReachIndex<'a> {
     }
 
     /// The test files whose code leads to something that names `class`, once
-    /// per class.
-    fn tests_of_class(&self, file: &Path, class: &str) -> ClassTests {
-        let key = (file.to_path_buf(), class.to_string());
+    /// per class and set of methods its objects must not replace.
+    fn tests_of_class(&self, file: &Path, class: &str, own: &BTreeSet<String>) -> ClassTests {
+        let key = (
+            file.to_path_buf(),
+            class.to_string(),
+            own.iter().cloned().collect(),
+        );
         if let Some(known) = self.class_tests.borrow().get(&key) {
             return known.clone();
         }
@@ -385,16 +401,18 @@ impl<'a> CallerReachIndex<'a> {
             member: None,
             owner: false,
         };
-        let tests = self.tests_from(start, &|_| false).map(Rc::new);
+        let tests = self.tests_from(start, own, &|_| false).map(Rc::new);
         self.class_tests.borrow_mut().insert(key, tests.clone());
         tests
     }
 
     /// Every test file that uses something whose code leads to `start`, with
-    /// what it uses, until `enough` accepts one. `None` past a bound.
+    /// what it uses, until `enough` accepts one. `None` past a bound. A class
+    /// on the way that replaces one of `carried` is not followed.
     fn tests_from(
         &self,
         start: Place,
+        carried: &BTreeSet<String>,
         enough: &dyn Fn(&Path) -> bool,
     ) -> Option<BTreeMap<PathBuf, String>> {
         let mut tests = BTreeMap::new();
@@ -408,7 +426,8 @@ impl<'a> CallerReachIndex<'a> {
                 return None;
             }
             self.followed_apart.set(self.followed_apart.get() + 1);
-            let mut own: BTreeSet<String> = place.member.iter().cloned().collect();
+            let mut own = carried.clone();
+            own.extend(place.member.iter().cloned());
             let mut at = seen.get(&place).and_then(Option::as_ref);
             while let Some((from, true)) = at {
                 own.extend(from.member.clone());
@@ -449,7 +468,11 @@ impl<'a> CallerReachIndex<'a> {
     /// [`Self::reach`] where each step names what leads on together with its
     /// class. `methods` gets the methods passed on the way when no test is
     /// found and no bound was met.
-    fn reach_together(&self, owner: &PythonOwner, methods: &mut Vec<Place>) -> Option<CallerReach> {
+    fn reach_together(
+        &self,
+        owner: &PythonOwner,
+        methods: &mut Vec<(Place, BTreeSet<String>)>,
+    ) -> Option<CallerReach> {
         if self.asserting.is_empty() || owner.is_module_owner() {
             return None;
         }
@@ -549,7 +572,15 @@ impl<'a> CallerReachIndex<'a> {
                 place.member.clone(),
             )
         });
-        methods.extend(passed.into_iter().cloned());
+        methods.extend(passed.into_iter().map(|place| {
+            let mut own: BTreeSet<String> = place.member.iter().cloned().collect();
+            let mut at = seen.get(place).and_then(Option::as_ref);
+            while let Some((from, true)) = at {
+                own.extend(from.member.clone());
+                at = seen.get(from).and_then(Option::as_ref);
+            }
+            (place.clone(), own)
+        }));
         if settled {
             let ends = seen.into_keys().filter(|place| !place.owner);
             self.dead_ends.borrow_mut().extend(ends);
@@ -781,6 +812,11 @@ impl<'a> CallerReachIndex<'a> {
     /// Whether `uses` may read the method `member` off an object: `os.remove`
     /// is not a method where `os` is an imported module.
     fn reads_member(&self, module: &ModuleNames, uses: &Uses, member: &str) -> bool {
+        uses.attributes.contains(member) || self.reads_off_a_name(module, uses, member)
+    }
+
+    /// `name.member` where `name` is not an imported module.
+    fn reads_off_a_name(&self, module: &ModuleNames, uses: &Uses, member: &str) -> bool {
         let is_object = |base: &str| {
             !module.imports.iter().any(|import| {
                 base.strip_prefix(import.local.as_str())
@@ -788,11 +824,15 @@ impl<'a> CallerReachIndex<'a> {
                     .is_some_and(|rest| self.is_module(import, rest))
             })
         };
-        uses.attributes.contains(member)
-            || uses
-                .reads
-                .iter()
-                .any(|(base, attribute)| attribute == member && is_object(base))
+        uses.reads
+            .iter()
+            .any(|(base, attribute)| attribute == member && is_object(base))
+    }
+
+    /// [`Self::reads_member`] for a read on something other than `self` or
+    /// `cls`, whose own methods the walk follows by class.
+    fn calls_on_some_object(&self, module: &ModuleNames, uses: &Uses, member: &str) -> bool {
+        uses.others.contains(member) || self.reads_off_a_name(module, uses, member)
     }
 
     /// Whether `rest` of what `import` binds is a module, or comes from outside
@@ -1669,6 +1709,7 @@ impl Uses {
                 match dotted_path_at(&attribute.value) {
                     Some((base, at)) => loads.reads.push((base, at, read)),
                     None => {
+                        self.others.insert(read.clone());
                         self.attributes.insert(read);
                     }
                 }
@@ -1695,6 +1736,9 @@ impl Uses {
         for (base, at, attribute) in loads.reads {
             let spelled = bound.spellings(&base, at);
             if spelled.is_empty() {
+                if !matches!(base.as_str(), "self" | "cls") {
+                    self.others.insert(attribute.clone());
+                }
                 self.attributes.insert(attribute);
             } else {
                 self.reads
@@ -1709,6 +1753,7 @@ impl Uses {
         self.attributes.extend(other.attributes.iter().cloned());
         self.reads.extend(other.reads.iter().cloned());
         self.own.extend(other.own.iter().cloned());
+        self.others.extend(other.others.iter().cloned());
         self.fixtures.extend(other.fixtures.iter().cloned());
     }
 }

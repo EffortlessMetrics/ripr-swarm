@@ -817,6 +817,23 @@ fn given_a_class_named_in_one_place_and_its_method_called_in_another_then_cannot
             "Pipeline.run",
         ),
         (
+            "the method the test calls runs another of its class that leads on",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace("    def search(self, name):\n        return TABLE[name](\"a\", \"b\")", "    def search(self, name):\n        return self._pick(name)(\"a\", \"b\")\n\n    def _pick(self, name):\n        return TABLE[name]"),
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "parse",
+            "tests/test_core.py",
+        ),
+        (
             "a helper of the test file calls the method",
             &[
                 ("reducers.py", REDUCERS),
@@ -915,6 +932,34 @@ fn given_a_class_or_its_method_name_that_no_tested_code_uses_then_no_test_path()
                 (
                     "tests/test_core.py",
                     "import re\n\nimport core\n\n\ndef test_parse():\n    assert core.parse() is not None\n    assert re.search(\"a\", \"a\") is not None\n",
+                ),
+            ],
+        ),
+        (
+            "tested code calls the name on `self` only",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace("def parse():\n    return Result()", "class Other:\n    def search(self, name):\n        return name\n\n    def run(self):\n        return self.search(\"dot\")\n\n\ndef parse():\n    return Result() and Other().run()"),
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_parse():\n    assert core.parse() == \"dot\"\n",
+                ),
+            ],
+        ),
+        (
+            "the class tested code makes replaces the method that leads on",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace("    def search(self, name):\n        return TABLE[name](\"a\", \"b\")", "    def search(self, name):\n        return self._pick(name)(\"a\", \"b\")\n\n    def _pick(self, name):\n        return TABLE[name]").replace("def parse():\n    return Result()", "class Fixed(Result):\n    def _pick(self, name):\n        return str.__add__\n\n\ndef parse():\n    return Fixed()"),
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"ab\"\n",
                 ),
             ],
         ),
