@@ -15,7 +15,6 @@ fn prose_about_mocks_replaces_no_member() {
         "/* a mock\n * and a spyOn */\nrun();\n",
         "test('reads through a mock', () => { run(); });\n",
         "test(`a mock and ${count}`, () => { run(); });\n",
-        "import { rows } from './mock';\nrun(rows);\n",
         "const name = \"日\"; // the mock of 日\n",
     ] {
         assert!(!replaces_every_name(source), "{source}");
@@ -29,6 +28,7 @@ fn a_mention_that_may_be_the_api_still_replaces_every_name() {
         "const fake = vi.spyOn;\nfake(cart, 'total');\n",
         "import { mock } from \"bun:test\";\n",
         "import tool from 'simple-mock';\n",
+        "import { put } from './mock';\nput(cart);\n",
         "test(`a ${mock} title`, () => {});\n",
         "// a mock\nconst swap = jest.mock;\n",
     ] {
