@@ -5,19 +5,9 @@
 use super::*;
 
 fn verdict(owner: &str, changed: usize, old: &str, call: &str) -> Result<Finding, String> {
-    verdict_of(owner, changed, old, call, "\"sm-a\"")
-}
-
-pub(super) fn verdict_of(
-    owner: &str,
-    changed: usize,
-    old: &str,
-    call: &str,
-    expected: &str,
-) -> Result<Finding, String> {
     let owner_source = format!("{owner}\n");
     let test_source = format!(
-        "import {{ f }} from \"./owner\";\ntest(\"t\", () => {{ expect(f({call})).toBe({expected}); }});\n"
+        "import {{ f }} from \"./owner\";\ntest(\"t\", () => {{ expect(f({call})).toBe(\"sm-a\"); }});\n"
     );
     let new = owner
         .lines()

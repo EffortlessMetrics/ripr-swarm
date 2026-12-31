@@ -1,11 +1,46 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! #23557: a test of the default of a destructured field on the signature line.
 
-use super::field_default_guard_tests::verdict_of;
+use super::classifier::{classify_resolved_owner, owner_line_context};
 use super::*;
 
 const LINE: &str = "export function f({ size = 12 }: Props) {";
 const OLD: &str = "export function f({ size = 10 }: Props) {";
+
+/// The finding for the edit of the first line of `source`, which is the only
+/// one, with the test `expect(f(call)).toBe(expected)`.
+fn verdict_of(source: &str, old: &str, call: &str, expected: &str) -> Result<Finding, String> {
+    let (file, test_file) = (Path::new("owner.ts"), Path::new("owner.test.ts"));
+    let owners = extract_owners(file, &format!("{source}\n"));
+    let tests = extract_tests(
+        test_file,
+        &format!(
+            "import {{ f }} from \"./owner\";\ntest(\"t\", () => {{ expect(f({call})).toBe({expected}); }});\n"
+        ),
+    );
+    let owner = owners.first().ok_or("the source holds a function")?;
+    let line = source.lines().next().ok_or("the source holds a line")?;
+    let (reexports, relations) = (ReExportIndex::empty(), RelationIndex::empty());
+    let mut context = owner_line_context(owner, &tests, None, &reexports, &relations, None);
+    context.single_line_replacement = true;
+    classify_resolved_owner(
+        file,
+        1,
+        line,
+        Some(old),
+        owner,
+        &owners,
+        &context,
+        &tests,
+        None,
+        None,
+        &reexports,
+        None,
+        None,
+        None,
+    )
+    .ok_or_else(|| format!("a finding for {source}"))
+}
 
 fn owner(signature: &str, body: &str) -> String {
     format!("{signature}\n  {body}\n}}")
@@ -44,7 +79,7 @@ fn a_test_that_leaves_the_field_out_is_credited() -> Result<(), String> {
             "24",
         ),
     ] {
-        let finding = verdict_of(&owner(line, body), 1, old, call, expected)?;
+        let finding = verdict_of(&owner(line, body), old, call, expected)?;
         assert_eq!(
             finding.class,
             ExposureClass::Exposed,
@@ -57,7 +92,7 @@ fn a_test_that_leaves_the_field_out_is_credited() -> Result<(), String> {
 
 #[test]
 fn a_test_that_passes_the_field_is_asked_to_leave_it_out() -> Result<(), String> {
-    let finding = verdict_of(&owner(LINE, "return size * 2;"), 1, OLD, "{ size: 3 }", "6")?;
+    let finding = verdict_of(&owner(LINE, "return size * 2;"), OLD, "{ size: 3 }", "6")?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(
         finding
@@ -85,7 +120,7 @@ fn a_call_the_reading_cannot_settle_gets_no_credit() -> Result<(), String> {
         ("return size * by;", "{}", "24"),
         ("log(size);\n  return size * 2;", "{}", "24"),
     ] {
-        let finding = verdict_of(&owner(LINE, body), 1, OLD, call, expected)?;
+        let finding = verdict_of(&owner(LINE, body), OLD, call, expected)?;
         assert_ne!(finding.class, ExposureClass::Exposed, "{body} {call}");
     }
     Ok(())
