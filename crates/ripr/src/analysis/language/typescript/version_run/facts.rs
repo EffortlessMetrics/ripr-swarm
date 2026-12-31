@@ -559,6 +559,10 @@ pub(super) struct LineLiterals {
     pub(super) names: Vec<String>,
     /// The line or the owner reads a missing value: `??`, `undefined` or `null`.
     pub(super) fallback: bool,
+    /// Texts that tell a built-in the code calls from a near twin.
+    pub(super) telling: BTreeSet<&'static str>,
+    /// The code calls `Object.is`, which tells `-0` from `0`.
+    pub(super) asks_identity: bool,
     line: Range<u32>,
     /// How many words and numbers may be held so far.
     limits: (usize, usize),
@@ -601,6 +605,8 @@ impl LineLiterals {
             words: merged(&self.words, &other.words),
             numbers: merged(&self.numbers, &other.numbers),
             names: merged(&self.names, &other.names),
+            telling: &self.telling | &other.telling,
+            asks_identity: self.asks_identity || other.asks_identity,
             ..Self::default()
         }
     }
@@ -615,6 +621,30 @@ impl LineLiterals {
             && !self.names.iter().any(|known| known == name.name.as_str())
         {
             self.names.push(name.name.to_string());
+        }
+    }
+
+    fn number(&mut self, number: f64) {
+        if self.numbers.len() < self.limits.1
+            && !self
+                .numbers
+                .iter()
+                .any(|known| known.total_cmp(&number).is_eq())
+        {
+            self.numbers.push(number);
+        }
+    }
+
+    fn calls(&mut self, name: &str) {
+        match name {
+            "parseInt" => self.telling.insert("0x10"),
+            "parseFloat" => self.telling.insert("1.5"),
+            "replace" | "replaceAll" => self.telling.insert("$&"),
+            _ => false,
+        };
+        // Digits after the point and digits in all agree below ten.
+        if matches!(name, "toFixed" | "toPrecision") {
+            self.number(1234.5);
         }
     }
 
@@ -647,7 +677,18 @@ impl<'a> Visit<'a> for LineLiterals {
         if matches!(member.object, Expression::Identifier(_)) {
             self.name(&member.property);
         }
+        self.calls(member.property.name.as_str());
+        self.asks_identity |=
+            member.property.name == "is" && member.object.is_specific_id("Object");
         walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_big_int_literal(&mut self, literal: &BigIntLiteral<'a>) {
+        if let Ok(value) = literal.value.parse::<u32>()
+            && self.holds(literal.span)
+        {
+            self.number(f64::from(value));
+        }
     }
 
     fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
@@ -657,6 +698,7 @@ impl<'a> Visit<'a> for LineLiterals {
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         self.fallback |= identifier.name == "undefined" && self.holds(identifier.span);
+        self.calls(identifier.name.as_str());
     }
 
     fn visit_null_literal(&mut self, literal: &NullLiteral) {
@@ -670,14 +712,8 @@ impl<'a> Visit<'a> for LineLiterals {
     }
 
     fn visit_numeric_literal(&mut self, literal: &NumericLiteral<'a>) {
-        if self.holds(literal.span)
-            && self.numbers.len() < self.limits.1
-            && !self
-                .numbers
-                .iter()
-                .any(|known| known.total_cmp(&literal.value).is_eq())
-        {
-            self.numbers.push(literal.value);
+        if self.holds(literal.span) {
+            self.number(literal.value);
         }
     }
 
