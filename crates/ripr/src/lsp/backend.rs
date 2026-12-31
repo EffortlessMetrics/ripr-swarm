@@ -21,7 +21,8 @@ use super::diagnostics::{
     WorkspaceAnalysisFailure, WorkspaceDiagnostics, analysis_pending_diagnostics,
     analysis_pending_withdrawal_diagnostics, delivered_diagnostics_for_uri,
     delivery_omission_diagnostic, empty_scope_marker_payload, is_empty_scope_marker,
-    snapshot_serves_empty_scope_marker, take_all_uris, withdrawn_quarantine_diagnostics,
+    open_untracked_path, paused_document_diagnostics, read_open_untracked_paths,
+    snapshot_serves_empty_scope_marker, take_all_uris,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -128,9 +129,11 @@ use tower_lsp_server::{Client, LanguageServer};
 
 mod command_handler;
 mod refresh_orchestrator;
+mod root_transition;
 mod stale_reads;
 use command_handler::*;
 use refresh_orchestrator::RefreshOrchestrator;
+use root_transition::WorkspaceRootTransition;
 use stale_reads::{mark_lenses_stale, mark_packet_stale};
 
 pub(super) struct Backend {
@@ -839,6 +842,12 @@ impl Backend {
             scheduler.stop();
             session_ended.mark();
         })
+    }
+
+    /// The thread that owns every refresh analysis, and with it any Git child
+    /// an analysis is waiting on.
+    pub(super) fn analysis_thread(&self) -> Arc<super::analysis_thread::AnalysisThread> {
+        self.refresh.scheduler.analysis_thread()
     }
 
     #[cfg(test)]
@@ -2054,6 +2063,34 @@ impl Backend {
         self.client.show_message(MessageType::INFO, message).await;
     }
 
+    /// A workspace-folder event that moved the root authority cleared what
+    /// every open document showed. No open or save follows such an event, so
+    /// without this a file already open kept an empty list, which reads as a
+    /// clean result, until the user happened to save. The interactive refresh
+    /// path analyzes the newly selected root, and for a root that still blocks
+    /// analysis (for example `root_changed` or `workspace_ambiguous`) it only
+    /// publishes the pending marker naming the route back. With no document
+    /// open the first open starts the analysis, as before.
+    async fn refresh_open_documents_after_root_transition(
+        &self,
+        previous: &WorkspaceRootAuthority,
+    ) {
+        let current = self.workspace_root_authority();
+        if current.state == previous.state && current.effective_root == previous.effective_root {
+            return;
+        }
+        let document_open = self
+            .quarantine
+            .documents
+            .lock()
+            .is_ok_and(|documents| !documents.documents.is_empty());
+        if !document_open {
+            return;
+        }
+        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
+            .await;
+    }
+
     /// Warn when a workspace-folder change moves the root into a blocked
     /// state the client has not been told about. Startup is covered by
     /// [`Self::disclose_blocked_startup_root`]; an unchanged blocked state is
@@ -2416,183 +2453,8 @@ impl Backend {
         *current_root = root;
     }
 
-    async fn apply_workspace_root_resolution(&self, resolution: WorkspaceRootResolution) {
-        self.apply_workspace_root_authority(WorkspaceRootAuthority::from_resolution(resolution))
-            .await;
-    }
-
     async fn apply_workspace_root_authority(&self, authority: WorkspaceRootAuthority) {
-        self.apply_workspace_root_authority_inner(authority, None)
-            .await;
-    }
-
-    /// Apply an authority derived from the stored workspace-folder set
-    /// (#2036, RIPR-SPEC-0139). The application is bound to the folder-set
-    /// epoch the authority was derived from: if a newer event advanced the
-    /// set before the transition guard is acquired, the stale application is
-    /// dropped and the newer event's handler owns the authority.
-    async fn apply_workspace_folder_set_authority(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: u64,
-    ) {
-        self.apply_workspace_root_authority_inner(authority, Some(expected_folder_set_epoch))
-            .await;
-    }
-
-    async fn apply_workspace_root_authority_inner(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: Option<u64>,
-    ) {
-        let (schedule_deferred_pull, lens_view_cleared) = self
-            .apply_workspace_root_authority_locked(authority, expected_folder_set_epoch)
-            .await;
-        // After the transition guard is released, like the requests below:
-        // the client round trip must not hold the guard. It reads the
-        // effective root afresh, so a newer transition is never undone.
-        self.sync_diagnostics_input_watch().await;
-        if lens_view_cleared {
-            // Sent after the transition guard is released, same discipline as
-            // the deferred configuration pull: a cleared analysis state means
-            // every lens is stale (#2032, RIPR-SPEC-0138).
-            self.send_code_lens_refresh().await;
-        }
-        if schedule_deferred_pull {
-            // Scheduled after the transition guard is released: a deferred
-            // configuration pull (#2031) becomes runnable once a single
-            // workspace root is selected, and its apply path can reach the
-            // refresh path, which re-locks `workspace_root_transition`
-            // (`run_refresh_request`). Scheduling inline while holding the
-            // guard would deadlock.
-            // Indirection via Box::pin: root transitions are reachable from
-            // the refresh path that a pull can schedule, so the direct call
-            // would be a recursive async fn.
-            Box::pin(self.schedule_configuration_pull()).await;
-        }
-    }
-
-    async fn apply_workspace_root_authority_locked(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: Option<u64>,
-    ) -> (bool, bool) {
-        let _transition = self.workspace_root_transition.lock().await;
-        // Folder-set epoch binding (#2036): an authority derived from the
-        // stored workspace-folder set is applied only when the set has not
-        // advanced since derivation. The set lock is always the inner lock
-        // (transition guard first), matching the handler's ordering.
-        if let Some(expected) = expected_folder_set_epoch {
-            let current = self
-                .workspace_folders
-                .lock()
-                .ok()
-                .map(|set| set.folder_set_epoch());
-            if current != Some(expected) {
-                return (false, false);
-            }
-        }
-        let previous = self.workspace_root_authority();
-        let changed = previous.state != authority.state
-            || previous.effective_root != authority.effective_root
-            || previous.candidate_roots != authority.candidate_roots
-            || previous.detail != authority.detail;
-        if !changed {
-            // A byte-identical authority is no transition (#2036): no epoch
-            // bump, no invalidation, no status publish. An equivalent
-            // workspace-folder set (any order) therefore produces no epoch
-            // bump and no transition.
-            return (false, false);
-        }
-        let authority_epoch = self.workspace_root_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        // Any change away from a selected root affects root-scoped pulled
-        // settings: bump the pull epoch so an in-flight response scoped to
-        // the old root is dropped. A re-pull is scheduled below whenever the
-        // transition lands on an analysis-capable root — including
-        // A -> unavailable -> B, where the intermediate transition has no
-        // root but the retained layer is still A-scoped; the epoch bump at
-        // the A -> unavailable step already dropped A's in-flight responses
-        // (#2211 review). Initial selection (None -> Some) does not bump:
-        // nothing was ever scoped to a prior root.
-        let root_changed = previous.effective_root != authority.effective_root;
-        if previous.effective_root.is_some()
-            && root_changed
-            && self.configuration_mode() == ConfigurationMode::Pull
-        {
-            self.config_pull.bump_epoch();
-        }
-        if changed {
-            self.refresh.scheduler.invalidate_input();
-            self.progress
-                .end_queued(AnalysisProgressEnd::Superseded)
-                .await;
-            let uris = self.clear_all_diagnostic_uris();
-            if !self.pull_diagnostics_enabled() {
-                for uri in uris {
-                    self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
-                        .await;
-                }
-            }
-            self.reset_health_for_input_change();
-        }
-
-        if self.workspace_root_epoch.load(Ordering::SeqCst) != authority_epoch {
-            return (false, false);
-        }
-
-        let final_authority = if changed
-            && matches!(authority.state, WorkspaceRootState::SelectedSingleRoot)
-            && previous.effective_root != authority.effective_root
-            && previous.effective_root.is_some()
-        {
-            WorkspaceRootAuthority::changed(
-                previous.effective_root.clone(),
-                authority.effective_root.clone(),
-            )
-        } else {
-            authority
-        };
-
-        if let Some(root) = final_authority.effective_root.clone() {
-            self.set_root(root);
-        }
-        self.set_workspace_root_authority(final_authority);
-        self.publish_analysis_status().await;
-        // A deferred configuration pull (#2031) becomes runnable once a
-        // single workspace root is selected, and a root change after the
-        // pull lifecycle has started needs one re-pull scoped to the new
-        // root. Staleness is decided by comparing the retained layer's scope
-        // root against the final effective root — NOT by transition deltas —
-        // so a direct A -> B switch (rewritten to a non-analyzable
-        // `RootChanged` state and re-selected later with no further root
-        // change) is still caught when B is re-selected. Applied/Failed or
-        // an in-flight pull makes the lifecycle restartable; a
-        // pre-`initialized` Pending state must NOT schedule here — the
-        // client rejects server->client requests before `initialized`
-        // (-32002), and `initialized` owns the first pull. The wrapper
-        // schedules after the transition guard is released.
-        let pull_scope_stale = {
-            let restartable = {
-                let in_flight = self.config_pull.in_flight();
-                in_flight
-                    || matches!(
-                        self.config_pull_state(),
-                        ConfigPullState::Applied | ConfigPullState::Failed(_)
-                    )
-            };
-            restartable
-                && self.config_pull.scope_root() != self.workspace_root_authority().effective_root
-        };
-        let schedule_deferred_pull = self.configuration_mode() == ConfigurationMode::Pull
-            && (matches!(self.config_pull_state(), ConfigPullState::Deferred) || pull_scope_stale)
-            && self.workspace_root_authority().allows_analysis();
-        // Clearing analysis state (#2032): the visible lens view just became
-        // empty. Record the cleared identity (coalesced — no-op when already
-        // cleared or unsupported); the wrapper sends the refresh after the
-        // guard is released.
-        let lens_view_cleared =
-            changed && self.note_lens_view_for_refresh(LensViewIdentity::cleared());
-        (schedule_deferred_pull, lens_view_cleared)
+        WorkspaceRootTransition::new(authority).apply(self).await;
     }
 
     fn set_workspace_root_authority(&self, authority: WorkspaceRootAuthority) {
@@ -3614,7 +3476,22 @@ impl Backend {
                 root.display()
             ));
         }
-        if let Some((_, reason)) = self.document_quarantine(uri) {
+        let quarantine = self.document_quarantine(uri);
+        // #20388: an open untracked file is not in the diff, and neither
+        // saving nor a refresh alone changes that. An unsaved edit or another
+        // pause reason is named first.
+        if quarantine
+            .as_ref()
+            .is_none_or(|(_, reason)| *reason == DocumentStalenessReason::NoAnalyzedSavedContent)
+            && let Some(snapshot) = self.latest_analysis.lock().ok().and_then(|v| v.clone())
+            && let Some(path) = open_untracked_path(&snapshot, uri)
+        {
+            return markdown_hover(format!(
+                "**ripr** {}",
+                crate::output::analyzed_revisions::open_untracked_file_message(path)
+            ));
+        }
+        if let Some((_, reason)) = quarantine {
             // Only a divergent buffer is fixed by saving; a file with no
             // analyzed saved content needs an analysis run.
             let route = match reason {
@@ -3907,7 +3784,10 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|value| value.clone())
-            .is_some_and(|snapshot| snapshot_serves_empty_scope_marker(&snapshot));
+            .is_some_and(|snapshot| {
+                snapshot_serves_empty_scope_marker(&snapshot)
+                    || open_untracked_path(&snapshot, uri).is_some()
+            });
         if !marker_snapshot {
             return;
         }
@@ -3928,6 +3808,139 @@ impl Backend {
             self.negotiated_version(version.flatten()),
         )
         .await;
+    }
+
+    pub(super) fn open_document_uris(&self) -> Vec<Uri> {
+        self.quarantine
+            .documents
+            .lock()
+            .map(|documents| documents.open_uris())
+            .unwrap_or_default()
+    }
+
+    /// The open documents Git reports as untracked (#20388), or only `uri`'s
+    /// answer when one is given. Runs off the async runtime. `None` when Git
+    /// could not answer.
+    pub(super) async fn open_untracked_paths(
+        &self,
+        root: &Path,
+        config: &LspAnalysisConfig,
+        uri: Option<&Uri>,
+    ) -> Option<BTreeSet<String>> {
+        let uris = match uri {
+            Some(uri) => vec![uri.clone()],
+            None => self.open_document_uris(),
+        };
+        if uris.is_empty() {
+            return Some(BTreeSet::new());
+        }
+        let root = root.to_path_buf();
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || read_open_untracked_paths(&root, &config, &uris))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The items a paused document is served against the committed snapshot.
+    pub(super) fn paused_diagnostics_for_uri(
+        &self,
+        uri: &Uri,
+        reason: DocumentStalenessReason,
+    ) -> Vec<Diagnostic> {
+        let snapshot = self.latest_analysis.lock().ok().and_then(|v| v.clone());
+        paused_document_diagnostics(snapshot.as_deref(), uri, reason)
+    }
+
+    /// Publish one open document's current state after its untracked marker
+    /// appeared or went away (#20388). The caller holds the root-transition
+    /// guard. A document paused for another reason keeps what it shows.
+    pub(super) async fn publish_untracked_marker_state(&self, uri: &Uri) {
+        let (reason, raw_version) = self
+            .with_document_state(uri, |state| {
+                let reason = quarantine_from_state(state).map(|(_, reason)| reason);
+                let version = if state.buffer_authority_unknown {
+                    None
+                } else {
+                    state.version
+                };
+                (reason, version)
+            })
+            .unwrap_or((None, None));
+        let items = match reason {
+            Some(reason @ DocumentStalenessReason::NoAnalyzedSavedContent) => {
+                self.paused_diagnostics_for_uri(uri, reason)
+            }
+            Some(_) => return,
+            None => self.committed_served_diagnostics_for_uri(uri),
+        };
+        let version = if items.is_empty() {
+            Self::clear_version()
+        } else {
+            self.negotiated_version(raw_version)
+        };
+        self.publish_diagnostics(uri.clone(), items, version).await;
+    }
+
+    /// Ask Git about a document opened after the committed analysis (#20388).
+    /// The analysis input is unchanged, so no analysis runs: only the
+    /// snapshot's list of open untracked documents gains the entry. Returns
+    /// whether the open needs a refresh after all: the document was marked
+    /// and Git now tracks it, or another refresh is replacing the snapshot
+    /// and may not have seen this document.
+    async fn mark_untracked_on_open(&self, uri: &Uri) -> bool {
+        let Some((snapshot, _)) = self.latest_pull_snapshot() else {
+            return false;
+        };
+        let Some(config) = self.analysis_config() else {
+            return false;
+        };
+        let Some(answer) = self
+            .open_untracked_paths(&snapshot.root, &config, Some(uri))
+            .await
+        else {
+            return false;
+        };
+        let Some(path) = answer.into_iter().next() else {
+            return open_untracked_path(&snapshot, uri).is_some();
+        };
+        {
+            let _transition = self.workspace_root_transition.lock().await;
+            if self.refresh.scheduler.has_active_or_pending() {
+                return true;
+            }
+            if !snapshot.open_untracked_paths.contains(&path) {
+                let mut marked = (*snapshot).clone();
+                marked.open_untracked_paths.insert(path);
+                let marked = Arc::new(marked);
+                let ids = Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&marked)));
+                let Ok(mut latest) = self.latest_analysis.lock() else {
+                    return false;
+                };
+                let Ok(mut result_ids) = self.diagnostic_result_ids.lock() else {
+                    return false;
+                };
+                if !latest
+                    .as_ref()
+                    .is_some_and(|latest| Arc::ptr_eq(latest, &snapshot))
+                {
+                    return true;
+                }
+                *latest = Some(marked);
+                *result_ids = Some(ids);
+            }
+            if !self.pull_diagnostics_enabled() {
+                self.publish_untracked_marker_state(uri).await;
+                return false;
+            }
+        }
+        // A pull client may have asked for this document before Git answered.
+        if self.diagnostic_refresh_support_enabled() {
+            let _ = self
+                .bounded_client_request(self.client.workspace_diagnostic_refresh())
+                .await;
+        }
+        false
     }
 
     fn last_diagnostics_has_any(&self, uri: &Uri) -> bool {
@@ -4098,7 +4111,7 @@ impl Backend {
         self.disclose_withdrawal_once(uri).await;
         let items = self
             .document_quarantine(uri)
-            .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
+            .map(|(_, reason)| self.paused_diagnostics_for_uri(uri, reason))
             .unwrap_or_default();
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
@@ -6259,7 +6272,8 @@ impl LanguageServer for Backend {
         self.set_workspace_root_authority(WorkspaceRootAuthority::unavailable(
             "initial workspace root resolution pending",
         ));
-        self.apply_workspace_root_resolution(resolution).await;
+        self.apply_workspace_root_authority(WorkspaceRootAuthority::from_resolution(resolution))
+            .await;
         if let Some(rejection) = folder_rejection {
             let previous = self.workspace_root_authority();
             self.reject_workspace_folder_update(rejection).await;
@@ -6412,6 +6426,8 @@ impl LanguageServer for Backend {
                 let previous = self.workspace_root_authority();
                 self.reject_workspace_folder_update(rejection).await;
                 self.disclose_blocked_root_transition(&previous).await;
+                self.refresh_open_documents_after_root_transition(&previous)
+                    .await;
                 return;
             }
         };
@@ -6474,6 +6490,8 @@ impl LanguageServer for Backend {
                 let previous = self.workspace_root_authority();
                 self.reject_workspace_folder_update(rejection).await;
                 self.disclose_blocked_root_transition(&previous).await;
+                self.refresh_open_documents_after_root_transition(&previous)
+                    .await;
                 return;
             }
             Some(Ok(folder_set_epoch)) => folder_set_epoch,
@@ -6534,7 +6552,8 @@ impl LanguageServer for Backend {
             Some(resolution) => WorkspaceRootAuthority::from_resolution(resolution),
         };
         let previous = self.workspace_root_authority();
-        self.apply_workspace_folder_set_authority(authority, folder_set_epoch)
+        WorkspaceRootTransition::for_folder_set(authority, folder_set_epoch)
+            .apply(self)
             .await;
         self.disclose_blocked_root_transition(&previous).await;
         // Announce only a root that actually stayed selected: a kept root
@@ -6549,6 +6568,8 @@ impl LanguageServer for Backend {
             }
         }
         self.reload_repository_config().await;
+        self.refresh_open_documents_after_root_transition(&previous)
+            .await;
     }
 
     async fn shutdown(&self) -> LspResult<()> {
@@ -6678,6 +6699,7 @@ impl LanguageServer for Backend {
             // be the first event advertising a newly persisted example.
             && !self.opened_python_doctest(&uri)
             && self.configuration_failure().is_none()
+            && !self.mark_untracked_on_open(&uri).await
         {
             return;
         }
@@ -7177,7 +7199,11 @@ impl Backend {
                     full_document_diagnostic_report:
                         tower_lsp_server::ls_types::FullDocumentDiagnosticReport {
                             result_id: Some(result_id),
-                            items: withdrawn_quarantine_diagnostics(marker.reason),
+                            items: paused_document_diagnostics(
+                                Some(&snapshot),
+                                &uri,
+                                marker.reason,
+                            ),
                         },
                 })
                 .into(),
@@ -7336,7 +7362,7 @@ impl Backend {
             let diagnostics = if let Some(marker) = quarantine {
                 self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
                     .await;
-                withdrawn_quarantine_diagnostics(marker.reason)
+                paused_document_diagnostics(Some(&snapshot), &uri, marker.reason)
             } else {
                 result_ids.delivered_diagnostics_for_uri(&snapshot, &uri)
             };
@@ -8390,9 +8416,9 @@ pub(super) fn compute_delivery_selection(
         .input_identity_id()
         .unwrap_or_else(|| complete_evidence_identity.clone());
     Arc::new(
-        crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
+        crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate_for_findings(
             &snapshot.diagnostics_by_uri,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
+            &snapshot.findings,
             &snapshot_profile_identity,
             &complete_evidence_identity,
         ),

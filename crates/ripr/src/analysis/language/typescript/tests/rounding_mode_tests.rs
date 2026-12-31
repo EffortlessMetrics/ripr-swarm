@@ -299,19 +299,26 @@ fn rounding_reads_named_callbacks_and_unicode_imports() -> Result<(), String> {
 }
 
 #[test]
-fn rounding_keeps_credit_for_additional_or_uncertain_inputs() -> Result<(), String> {
-    for extra in [
-        "it('shared', run);",
-        "it('odd', () => { expect(scale(3)).toBe(1); });",
-        "function helper() { return scale(3); }",
-        "beforeEach(() => { scale(3); });",
-        "scale(3);",
+fn additional_or_uncertain_inputs_keep_credit_only_when_a_check_may_read_them() -> Result<(), String>
+{
+    for (extra, expected) in [
+        ("it('shared', run);", ExposureClass::WeaklyExposed),
+        (
+            "it('odd', () => { expect(scale(3)).toBe(1); });",
+            ExposureClass::Exposed,
+        ),
+        (
+            "function helper() { return scale(3); }",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("beforeEach(() => { scale(3); });", ExposureClass::Exposed),
+        ("scale(3);", ExposureClass::Exposed),
     ] {
         let test = format!(
             "import {{ it, expect, beforeEach }} from 'vitest';\nimport {{ scale }} from '../src/subject';\nfunction run() {{ expect(scale(4)).toBe(2); }}\nit('half', run);\n{extra}\n"
         );
         let finding = loop_scale("round-more-inputs", &test)?;
-        assert_eq!(finding.class, ExposureClass::Exposed, "{extra}");
+        assert_eq!(finding.class, expected, "{extra}");
     }
     // Without a semicolon the first registration and callback declaration
     // happen to match the extractor's joined text exactly.
@@ -319,7 +326,7 @@ fn rounding_keeps_credit_for_additional_or_uncertain_inputs() -> Result<(), Stri
         "round-shared-callback",
         "import { it, expect } from 'vitest';\nimport { scale } from '../src/subject';\nit('first', run)\nfunction run() { expect(scale(4)).toBe(2); }\nit('second', run);\n",
     )?;
-    assert_eq!(shared.class, ExposureClass::Exposed);
+    assert_eq!(shared.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
 

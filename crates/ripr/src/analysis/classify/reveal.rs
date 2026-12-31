@@ -72,6 +72,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// #21840: a call of the changed owner may end without evaluating the
     /// changed line, and a name in the test's own input then confirms nothing.
     pub(in crate::analysis) changed_line_reach: LineReach,
+    /// #22270: each helper hop the assertion may call directly — names in what
+    /// the test passes those hops are its own input, not the changed owner
+    /// return (every hop, because related tests may enter on an inner wrapper).
+    pub(in crate::analysis) chain_entry_calless: &'a [owner_call_inputs::Callee<'a>],
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #19602: agreeing literal operands on an operator call withhold both
     /// the owner pin and constructor-name token confirmation (rule 6).
@@ -96,12 +100,20 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// the branch whose tail returns the changed expression, so the pinned
     /// value is that expression's value (`base * 2` under `if express`).
     pub(in crate::analysis) reached_tail_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #20277: the assertion's owner call is shown to leave the owner before
+    /// the probe's line runs, so its pin cannot observe a changed value on
+    /// that line.
+    pub(in crate::analysis) call_leaves_before_probe: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     pub(in crate::analysis) assertion_admitted: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// Assertion-local binding for a known typed trait dispatch. `None` means
     /// no such dispatch; `Some(false)` withholds kind-only credit even on a
     /// direct explicit-next call. Unknown calls cannot supply this authority.
     pub(in crate::analysis) assertion_has_known_implicit_observer:
         &'a dyn Fn(&TestSummary, &OracleFact) -> Option<bool>,
+    /// #21408: a lone equality graded as its `assert_eq!` twin, for a changed
+    /// condition.
+    pub(in crate::analysis) equality_twin:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> Option<OracleFact>,
     /// Whether the assertion's macros are the standard ones (no visible
     /// binding rebinds `assert_ne!`, `assert!` or `matches!`). Consulted
     /// only before a RIPR-SPEC-0231 sibling exclusion is credited.
@@ -339,15 +351,18 @@ fn reveal_evidence_closed_constant(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
+            chain_entry_calless: &[],
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
+            call_leaves_before_probe: &|_, _| false,
             assertion_admitted: &|_, _| true,
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
+            equality_twin: &|_, _| None,
             proximity_may_reach_owner: &|_| false,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
@@ -412,14 +427,17 @@ fn reveal_evidence_with_exit(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
+            chain_entry_calless: &[],
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
+            call_leaves_before_probe: &|_, _| false,
             assertion_admitted: &|_, _| true,
             sibling_exclusion_admitted: &|_, _| true,
+            equality_twin: &|_, _| None,
             proximity_may_reach_owner: &|_| false,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
@@ -503,15 +521,18 @@ fn reveal_evidence_proximity_reach_pinning(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
+            chain_entry_calless: &[],
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
+            call_leaves_before_probe: &|_, _| false,
             assertion_admitted: &|_, _| true,
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
+            equality_twin: &|_, _| None,
             proximity_may_reach_owner,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function,
@@ -741,6 +762,8 @@ pub(in crate::analysis) fn reveal_outcome(
             Confidence::Medium,
             PROXIMITY_TOKEN_CONFIRMATION_WITHHELD,
         )
+    } else if analysis.observation_unverified && analysis.earlier_exit_withheld {
+        StageEvidence::new(StageState::Weak, Confidence::Medium, EARLIER_EXIT_WITHHELD)
     } else if analysis.strongest_owner_value_masked {
         StageEvidence::new(StageState::Weak, Confidence::Medium, OWNER_VALUE_MASKED)
     } else {
@@ -766,6 +789,10 @@ pub(in crate::analysis) fn reveal_outcome(
     }
 }
 
+/// Discriminator summary when the related assertions are strong and none names
+/// the changed expression.
+pub(super) const NO_ASSERTION_NAMES_THE_CHANGE: &str = "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)";
+
 /// Discriminator summary for a struct literal (or one of its fields) whose
 /// read field the test overwrote on the owner's result before asserting on
 /// it (RIPR-SPEC-0040 builder override, #6613). Keeps the
@@ -789,6 +816,10 @@ pub(in crate::analysis) const HELPER_VALUE_REACH_ONLY_NEXT_STEP: &str = "Check w
 /// #14206: the wording when the best related assertion calls the changed
 /// function but its compared value does not carry the call's result.
 const OWNER_VALUE_MASKED: &str = "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)";
+
+/// #20277: the wording when every matched assertion's call leaves the
+/// owner before the probe's line.
+const EARLIER_EXIT_WITHHELD: &str = "Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)";
 
 /// #18943: the wording when a same-file test's assertion shares a name (a
 /// crate constant) with the changed return expression but calls nothing that
@@ -825,6 +856,9 @@ struct RevealAssertionAnalysis {
     /// its shared token could not confirm a return value, because another
     /// related test reaches the owner by a call.
     proximity_token_withheld: bool,
+    /// #20277: a matched assertion's owner call was shown to leave the owner
+    /// before the probe's line, so it could not confirm that line.
+    earlier_exit_withheld: bool,
     /// #14206: the selected oracle is an assertion that calls the owner and
     /// discards or masks the call's value before comparing.
     strongest_owner_value_masked: bool,
@@ -5076,6 +5110,13 @@ fn analyze_related_assertions(
             let name = symbol.0.rsplit("::").next()?;
             (!name.is_empty()).then_some(name)
         }),
+        owner_recurses: probe
+            .owner
+            .as_ref()
+            .and_then(|symbol| symbol.0.rsplit("::").next())
+            .is_some_and(|name| {
+                !name.is_empty() && owner_call_name::calls_owner(&probe.expression, name)
+            }),
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
             && matches!(probe.family, ProbeFamily::MatchArm),
@@ -5222,6 +5263,8 @@ fn analyze_related_assertions(
     // #14206: the selected oracle calls the owner but cannot observe the
     // call's value, so the summary can say that.
     let mut strongest_owner_value_masked = false;
+    // #20277: an assertion's call left the owner before the probe's line.
+    let mut earlier_exit_withheld = false;
     // When any related test is tied to the owner by a call, helper chain,
     // assertion affinity or seam callee, reach comes from that test.
     // Same-file and same-module relations do not count: `reach.rs` treats
@@ -5643,6 +5686,11 @@ fn analyze_related_assertions(
             } else {
                 assertion
             };
+            // RIPR-SPEC-0197, lone-equality pins (#21408): for a changed
+            // condition `assert!(owner(..) == v)` is graded as the
+            // `assert_eq!(owner(..), v)` that it equals.
+            let twin_graded = (return_admission.equality_twin)(test, assertion);
+            let assertion = twin_graded.as_ref().unwrap_or(assertion);
             let implicit_observer =
                 (return_admission.assertion_has_known_implicit_observer)(test, assertion);
             let effect_kind_confirms = !(is_effect_family(&probe.family)
@@ -5669,15 +5717,25 @@ fn analyze_related_assertions(
             // (`expect![["5"]].assert_eq(&owner(..))`), whose kind stays
             // `snapshot` (RIPR-SPEC-0231 step 6); the pin admits no other
             // snapshot spelling.
+            // #21084: `assert!(owner(..).is_some())` is graded a smoke check,
+            // and the pin admits it only when the constant the owner now
+            // returns makes it fail.
+            let side_check = matches!(
+                assertion.kind,
+                OracleKind::SmokeOnly | OracleKind::BroadError | OracleKind::RelationalCheck
+            ) && super::owner_pin::constant_body::SideCheck::read(&assertion.text)
+                .is_some();
             let owner_pinned = match probe.family {
-                ProbeFamily::ReturnValue => matches!(
-                    assertion.kind,
-                    OracleKind::ExactValue
-                        | OracleKind::ExactErrorVariant
-                        | OracleKind::WholeObjectEquality
-                        | OracleKind::RelationalCheck
-                        | OracleKind::Snapshot
-                ),
+                ProbeFamily::ReturnValue => {
+                    matches!(
+                        assertion.kind,
+                        OracleKind::ExactValue
+                            | OracleKind::ExactErrorVariant
+                            | OracleKind::WholeObjectEquality
+                            | OracleKind::RelationalCheck
+                            | OracleKind::Snapshot
+                    ) || side_check
+                }
                 // A changed `return Err(..);` is an `error_path` probe; its
                 // pin compares the owner's whole `Err(..)` result.
                 ProbeFamily::ErrorPath => matches!(assertion.kind, OracleKind::ExactErrorVariant),
@@ -5693,10 +5751,11 @@ fn analyze_related_assertions(
                         | OracleKind::ExactErrorVariant
                 ),
                 _ => false,
-            } && pin_strength_admits(assertion)
+            } && (side_check || pin_strength_admits(assertion))
                 && (return_admission.owner_return_pin)(test, assertion);
             let strength_raising_pin = owner_pinned
                 && (matches!(assertion.kind, OracleKind::RelationalCheck)
+                    || side_check
                     || is_inline_expect_snapshot(assertion));
             let wrapper_pinned = matches!(probe.family, ProbeFamily::ReturnValue)
                 && (return_admission.wrapper_return_pin)(test, assertion);
@@ -6496,6 +6555,18 @@ fn analyze_related_assertions(
                     && (!range_operands_vary
                         || owner_pinned
                         || matches!(probe.family, ProbeFamily::CallDeletion));
+                // #20277: a pin of a call whose literal arguments take an
+                // earlier return, or skip the branch holding the probe's
+                // line, pins a value that line never produced. Read only
+                // for an assertion that would otherwise confirm.
+                let leaves_before_probe = observation_confirmed
+                    && matches!(
+                        probe.family,
+                        ProbeFamily::ReturnValue | ProbeFamily::ErrorPath
+                    )
+                    && (return_admission.call_leaves_before_probe)(test, assertion);
+                earlier_exit_withheld |= leaves_before_probe;
+                let observation_confirmed = observation_confirmed && !leaves_before_probe;
                 proximity_confirmation_withheld |= !confirms_observation;
                 if confirm_required {
                     // Observation is confirmed when the assertion specifically
@@ -6660,6 +6731,7 @@ fn analyze_related_assertions(
         observation_unverified,
         proximity_confirmation_withheld,
         proximity_token_withheld: proximity_token_named_expression,
+        earlier_exit_withheld,
         strongest_owner_value_masked,
         strongest_reach_only,
         override_defeated,
@@ -7270,6 +7342,9 @@ struct RevealMatchContext<'a> {
     /// callee observes the owner's returned `Result` — the exact sink for
     /// the value/error families — without any changed-line token overlap.
     owner_callee: Option<&'a str>,
+    /// #20336: the changed expression calls its own owner (`n + cut(n - 1)`),
+    /// so the owner's name in an asserted owner call is also its token.
+    owner_recurses: bool,
     /// RIPR-SPEC-0229: the changed arm's pattern and the owner-call input
     /// position its `match` reads, when established. An assertion whose
     /// compared operand is a direct owner call passing an input that
@@ -7532,7 +7607,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 }
 
 mod owner_call_inputs;
-pub(in crate::analysis) use owner_call_inputs::{LineReach, line_reach};
+pub(in crate::analysis) use owner_call_inputs::{LineReach, callee_for_function, line_reach};
 
 #[cfg(any(test, kani))]
 mod cap_contract;
@@ -7549,8 +7624,11 @@ use opaque_ranges::OpaqueRanges;
 
 mod moved_expectation;
 pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
+pub(in crate::analysis) use self::moved_expectation::OwnerGuardChange;
 
 mod owner_selected_expected;
+
+mod owner_call_name;
 
 #[cfg(kani)]
 mod kani_proofs;
@@ -8503,7 +8581,12 @@ fn tokens_outside_owner_inputs(
     {
         return None;
     }
-    let outside = owner_call_inputs::without_owner_call_inputs(assertion_text, owner);
+    let mut outside = owner_call_inputs::without_owner_call_inputs(assertion_text, owner);
+    for entry in admission.chain_entry_calless {
+        if entry.name != owner.name {
+            outside = owner_call_inputs::without_owner_call_inputs(&outside, *entry);
+        }
+    }
     if outside == assertion_text {
         return None;
     }
@@ -8621,6 +8704,7 @@ fn assertion_matches_probe_detail_with_literals(
         family,
         wrapper_seam,
         owner_callee,
+        owner_recurses,
         arm_selector,
         arm_inputs_readable,
         arm_pattern_pinned,
@@ -8665,9 +8749,18 @@ fn assertion_matches_probe_detail_with_literals(
     });
     let assertion = compared_assertion.as_ref().unwrap_or(assertion);
     let assertion_floats = std::cell::OnceCell::new();
+    // #20336: the owner's own name as the head of the asserted owner call
+    // names the function under test, not the changed expression's same-named
+    // method (`max` calling `.max()`).
+    let names_probe_token = |text: &str, token: &str, floats| {
+        names_token(text, token, floats, changed_floats)
+            && (owner_callee != Some(token)
+                || owner_recurses
+                || owner_call_name::names_owner_outside_its_calls(text, token))
+    };
     let token_match = probe_tokens
         .iter()
-        .any(|token| names_token(&assertion.text, token, &assertion_floats, changed_floats));
+        .any(|token| names_probe_token(&assertion.text, token, &assertion_floats));
     // #5830: the subset of `token_match` that can confirm observation. An
     // owner-scoped token counts only when the assertion is bound to the
     // owner's result: it calls the owner, or names a test `let` bound from
@@ -8681,12 +8774,7 @@ fn assertion_matches_probe_detail_with_literals(
     let confirmation_floats = std::cell::OnceCell::new();
     let confirming_token_match = probe_tokens.iter().any(|token| {
         !(proximity_token_withheld && super::argument_fold::is_const_like(token))
-            && names_token(
-                confirmation_text,
-                token,
-                &confirmation_floats,
-                changed_floats,
-            )
+            && names_probe_token(confirmation_text, token, &confirmation_floats)
             && (owner_bound || !owner_scoped_tokens.contains(token))
             && (!operand_literal_tokens.contains(token)
                 || owner_callee.is_some_and(|owner| {
@@ -9004,6 +9092,7 @@ fn assertion_matches_probe_detail(
             family,
             wrapper_seam: false,
             owner_callee,
+            owner_recurses: false,
             arm_selector: None,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
@@ -10761,7 +10850,7 @@ fn build_discriminate_evidence(
         return StageEvidence::new(
             StageState::Weak,
             Confidence::Medium,
-            "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)",
+            NO_ASSERTION_NAMES_THE_CHANGE,
         );
     }
     // #9122: an error-variant kind names the error the changed behavior

@@ -349,7 +349,7 @@ jobs:
           fi
 
       - name: Install CI tools
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: ${{ inputs.use-scratch && 'sccache,nextest' || 'nextest' }}
 
@@ -357,7 +357,7 @@ jobs:
       # evaluated. Scratch execution retains its selected resource environment.
       - name: Align hosted dev and test debug settings
         if: ${{ !inputs.use-scratch }}
-        run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
+        run: printf '%s\n' CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols >> "$GITHUB_ENV"
 
       - name: Restore hosted Rust cache
         # Best-effort existing default-branch entries; misses always recompute.
@@ -1145,7 +1145,7 @@ jobs:
 
       - name: Align hosted dev and test debug settings
         if: ${{ !inputs.use-scratch }}
-        run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
+        run: printf '%s\n' CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols >> "$GITHUB_ENV"
 
       - name: Restore hosted Rust cache
         # Reads the gates job's domain. It never saves: this smaller build would

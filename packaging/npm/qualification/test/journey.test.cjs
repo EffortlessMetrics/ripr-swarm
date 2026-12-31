@@ -64,14 +64,25 @@ function currentPlatform() {
     entry.nodePlatform === process.platform && entry.nodeArch === process.arch && entry.libc === libc);
 }
 
+// Every family in this suite uses the same launcher. Keep its bytes so each
+// registry can stage a private file even after the first directory is gone.
+let packedLauncher;
 function packLauncher(destination) {
+  if (packedLauncher) {
+    const file = path.join(destination, packedLauncher.filename);
+    fs.writeFileSync(file, packedLauncher.bytes, { flag: "wx" });
+    return file;
+  }
   const result = spawnSync(process.execPath, [npmCliPath(), "pack", "--ignore-scripts", "--json", "--pack-destination", destination, LAUNCHER_ROOT], {
     encoding: "utf8",
     env: { ...process.env, npm_config_cache: path.join(destination, ".pack-cache"), npm_config_update_notifier: "false" },
   });
   if (result.status !== 0) throw new Error(`npm pack failed: ${result.stderr}`);
   fs.rmSync(path.join(destination, ".pack-cache"), { recursive: true, force: true });
-  return path.join(destination, JSON.parse(result.stdout)[0].filename);
+  const filename = JSON.parse(result.stdout)[0].filename;
+  const file = path.join(destination, filename);
+  packedLauncher = { filename, bytes: fs.readFileSync(file) };
+  return file;
 }
 
 // Wraps `executableBytes` as the native package for `platform`.

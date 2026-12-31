@@ -167,7 +167,7 @@ impl Workspace {
                 limitations
                     .iter()
                     .filter_map(|limitation| limitation["bounded_detail"].as_str())
-                    .filter(|detail| detail.starts_with("typescript_conditional_assertion_"))
+                    .filter(|detail| detail.starts_with("typescript_conditional_"))
                     .map(str::to_string)
                     .collect()
             })
@@ -363,6 +363,45 @@ fn nested_shapes_that_always_assert_keep_credit() -> Result<(), String> {
         "  if (process.env.CI) { for (const [a, b] of [[2, 10]]) { expect(price(a)).toBe(b); } } else { expect(price(2)).toBe(10); }",
     ] {
         assert_exposed(Flavor::Vitest, body)?;
+    }
+    Ok(())
+}
+
+/// #22854: six nested conditions around one test made a limitation detail
+/// longer than its bound, and every TypeScript finding of the run was lost.
+#[test]
+fn many_nested_conditions_around_a_test_keep_the_finding() -> Result<(), String> {
+    const REGISTRATION: &str = "typescript_conditional_registration";
+    let read = |depth: usize| {
+        let workspace = Workspace::new(Flavor::Vitest, "")?;
+        let open: String = (0..depth)
+            .map(|level| {
+                format!("if (process.env.RUN_DATABASE_TESTS_{level} === 'true' && process.env.DATABASE_URL_FOR_REPLICA_{level} !== undefined) {{\n")
+            })
+            .collect();
+        write_file(
+            &workspace.0,
+            "test/m.test.ts",
+            &format!(
+                "import {{ expect, it }} from 'vitest';\nimport {{ price }} from '../src/m';\n{open}it('p', () => {{ expect(price(2)).toBe(12); }});\n{}",
+                "}\n".repeat(depth)
+            ),
+        )?;
+        workspace.reading()
+    };
+    let few = read(3)?;
+    assert!(few.names(REGISTRATION), "{:?}", few.details);
+    for depth in [6, 60] {
+        let many = read(depth)?;
+        assert_eq!(many.class, few.class, "{depth}: {:?}", many.details);
+        // The place of the test is kept when the conditions are cut.
+        assert!(
+            many.details.iter().any(|detail| {
+                detail.starts_with(REGISTRATION) && detail.contains("...` at test/m.test.ts:")
+            }),
+            "{depth}: {:?}",
+            many.details
+        );
     }
     Ok(())
 }

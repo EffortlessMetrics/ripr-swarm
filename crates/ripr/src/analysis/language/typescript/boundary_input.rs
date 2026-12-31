@@ -1033,6 +1033,14 @@ fn parameter_is_read_only(
         if !occurrence_is_plain_read(source, tokens, at) {
             return false;
         }
+        let start = tokens[at].start;
+        let end = tokens[at].end;
+        if super::wrapped_identifier_write::wrapped_identifier_write(
+            source[..start].trim_end(),
+            source[end..].trim_start(),
+        ) {
+            return false;
+        }
     }
     in_signature == 1
 }
