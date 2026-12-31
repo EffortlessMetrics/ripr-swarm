@@ -25,8 +25,8 @@ Start here:
   File: ./src/lib.rs:3
   Static exposure: weak (severity: warning, confidence 0.92)
   Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:rust:src/lib.rs:label:return_value:return_value:lit30736563
-  Changed behavior: return "0sec"
+  Gap ID (for scripts): gap:rust:src/lib.rs:label:return_value:return_value:some_lit30736563
+  Changed behavior: return Some("0sec")
   Missing check: No strong assertion was detected
   Related test: tests/label.rs:4 another_input (ripr could not confirm that this assertion observes the changed behavior)
   To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
@@ -37,9 +37,9 @@ Start here:
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/text_exit_shared_by_another_input/input --diff <cwd>/fixtures/text_exit_shared_by_another_input/diff.patch --mode fast probe:src_lib.rs:return_value:569e7623
-  ripr context --root <cwd>/fixtures/text_exit_shared_by_another_input/input --diff <cwd>/fixtures/text_exit_shared_by_another_input/diff.patch --mode fast --at probe:src_lib.rs:return_value:569e7623
-  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
+  ripr explain --root <cwd>/fixtures/text_exit_shared_by_another_input/input --diff <cwd>/fixtures/text_exit_shared_by_another_input/diff.patch --mode fast probe:src_lib.rs:return_value:73c18701
+  ripr context --root <cwd>/fixtures/text_exit_shared_by_another_input/input --diff <cwd>/fixtures/text_exit_shared_by_another_input/diff.patch --mode fast --at probe:src_lib.rs:return_value:73c18701
+  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from; follow the Next step above
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/text_exit_shared_by_another_input/input --at src/lib.rs:3 --kind return_value
 
