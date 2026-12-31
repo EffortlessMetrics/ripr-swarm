@@ -557,11 +557,13 @@ impl ClassifiedProbeEvidence {
             context.owner_fn,
             context.whole_function_arm.is_some(),
         );
-        if crate::analysis::classify::returned_variant_compares_leniently(
-            context.probe,
-            context.owner_fn,
-            context.index,
-        ) {
+        let variant_compares_leniently =
+            crate::analysis::classify::returned_variant_compares_leniently(
+                context.probe,
+                context.owner_fn,
+                context.index,
+            );
+        if variant_compares_leniently {
             flow_sinks = vec![FlowSinkFact {
                 kind: FlowSinkKind::Unknown,
                 text:
@@ -2663,8 +2665,12 @@ impl ClassifiedProbeEvidence {
         // owner gets there. Only a call that came from the changed line, by
         // the fold above or because no other exit gives the expected variant,
         // reads it.
-        let changed_variant =
-            crate::analysis::classify::changed_returned_variant(context.probe, context.owner_fn);
+        // A sink that a hand-written `==` leaves unknown stays as it is.
+        let changed_variant = (!variant_compares_leniently)
+            .then(|| {
+                crate::analysis::classify::changed_returned_variant(context.probe, context.owner_fn)
+            })
+            .flatten();
         let sole_variant_exit = changed_variant.as_ref().zip(context.owner_fn).and_then(
             |((after, self_type), owner)| {
                 crate::analysis::test_grip_evidence::SoleVariantExit::read(
@@ -2679,6 +2685,7 @@ impl ClassifiedProbeEvidence {
         );
         let returned_variant_unplaced = |test: &TestSummary, assertion: &OracleFact| {
             changed_variant.is_some()
+                && matches!(assertion.strength, OracleStrength::Strong)
                 && !returned_value_pinned(test, assertion)
                 && !context
                     .owner_fn
