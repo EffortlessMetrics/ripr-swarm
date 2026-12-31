@@ -80,6 +80,7 @@ pub(crate) use pipeline::{
 };
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 pub(crate) use syntax::enable_process_assertion_readings;
+pub(crate) use syntax::rust_source_has_syntax_error;
 mod diff_intake_disclosure;
 pub(crate) mod evidence_only;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
