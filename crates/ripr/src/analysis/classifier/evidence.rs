@@ -2141,7 +2141,17 @@ impl ClassifiedProbeEvidence {
                     .moved_expectations
                     .zip(context.owner_fn)
                     .is_some_and(|(moved, owner)| {
-                        moved.expected_side_moves(context.index, test, assertion, owner)
+                        moved.expected_side_moves(
+                            context.index,
+                            test,
+                            assertion,
+                            owner,
+                            crate::analysis::classify::OwnerGuardChange {
+                                sole_line: context.owner_sole_change.as_deref(),
+                                line: context.probe.location.line,
+                                old_body: context.owner_old_body.as_deref(),
+                            },
+                        )
                     })
         };
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {

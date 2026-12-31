@@ -9,7 +9,7 @@
 //! (the file the shape is pasted into), then from the detected runner; an
 //! unknown style keeps the matcher spelling unchanged.
 
-use crate::domain::Finding;
+use crate::domain::{Finding, ProbeFamily};
 
 /// How the related test spells an assertion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +251,12 @@ fn structural_equality(
             .copied()
             .find(|name| check.text.contains(&format!(".{name}(")))
     };
+    let type_checks: &[&str] = match style {
+        AssertionStyle::Matcher => &["toBeInstanceOf"],
+        // `expect(x).to.be.instanceof(Foo)` and older `.instanceof(` spellings.
+        AssertionStyle::Chai => &["instanceof"],
+        AssertionStyle::NodeAssert | AssertionStyle::NodeTestContext | AssertionStyle::Ava => &[],
+    };
     // The structural checks the library has, which the suggestion keeps; the
     // partial ones; and the one that stands in for those.
     let (whole, partial, usual): (&[&'static str], &[&'static str], _) = match style {
@@ -283,8 +289,11 @@ fn structural_equality(
         ),
     };
     let equality = named(whole).or_else(|| {
-        (check.reads_a_structure || named(partial).is_some() || check.text.contains(".deep."))
-            .then_some(usual)
+        (check.reads_a_structure
+            || named(partial).is_some()
+            || named(type_checks).is_some()
+            || check.text.contains(".deep."))
+        .then_some(usual)
     })?;
     Some(match style {
         AssertionStyle::Matcher => format!("expect({value}).{equality}({argument})"),
@@ -293,6 +302,126 @@ fn structural_equality(
         AssertionStyle::Ava => format!("t.{equality}({value}, {argument})"),
         AssertionStyle::Chai => format!("expect({value}).to.{equality}({argument})"),
     })
+}
+
+/// Whether the changed owner line returns or builds a non-primitive value, so
+/// the suggestion beside a structural, partial or type check uses structural
+/// equality (#20864, #22301).
+pub(super) fn changed_return_reads_structure(expression: &str, family: &ProbeFamily) -> bool {
+    let trimmed = expression.trim_start();
+    if matches!(family, ProbeFamily::FieldConstruction) {
+        return changed_object_field_line(trimmed) || multiline_return_continuation_line(trimmed);
+    }
+    if let Some(expr) = one_line_return_expression(trimmed) {
+        return return_expression_builds_structure(expr);
+    }
+    if changed_object_field_line(trimmed) {
+        return true;
+    }
+    multiline_return_continuation_line(trimmed)
+}
+
+/// The expression of a one-line `return <expression>` (semicolon optional).
+fn one_line_return_expression(line_text: &str) -> Option<&str> {
+    let expression = line_text.trim().strip_prefix("return ")?.trim_end();
+    let expression = expression.strip_suffix(';').unwrap_or(expression).trim();
+    (!expression.is_empty()).then_some(expression)
+}
+
+fn unwrap_outer_parens(mut expr: &str) -> &str {
+    loop {
+        expr = expr.trim();
+        let Some(inner) = expr
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .filter(|inner| balanced(inner))
+        else {
+            break expr;
+        };
+        expr = inner;
+    }
+}
+
+fn return_expression_builds_structure(expr: &str) -> bool {
+    let expr = unwrap_outer_parens(expr);
+    if expr.starts_with('{') || expr.starts_with('[') {
+        return true;
+    }
+    if expr.starts_with("new ") {
+        return true;
+    }
+    if expr.starts_with("Array.")
+        || expr.starts_with("Object.")
+        || expr.starts_with("Map.")
+        || expr.starts_with("Set.")
+    {
+        return true;
+    }
+    if matches!(expr, "true" | "false" | "null" | "undefined") {
+        return false;
+    }
+    if is_string_literal(expr) || is_number_literal(expr) {
+        return false;
+    }
+    if is_simple_numeric_expression(expr) {
+        return false;
+    }
+    false
+}
+
+/// A `key: value` line inside a multi-line returned object literal.
+fn changed_object_field_line(line: &str) -> bool {
+    let line = line.trim().trim_end_matches(',');
+    let Some((key, value)) = line.split_once(':') else {
+        return false;
+    };
+    let (key, value) = (key.trim(), value.trim());
+    if key.is_empty() || value.is_empty() {
+        return false;
+    }
+    is_plain_identifier(key) || is_string_literal(key)
+}
+
+/// A continuation line of a multi-line `return` argument (array or similar).
+fn multiline_return_continuation_line(line: &str) -> bool {
+    let line = line.trim();
+    if !line.ends_with(',') {
+        return false;
+    }
+    if line.starts_with("return ") {
+        return false;
+    }
+    let first = line
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    if matches!(
+        first,
+        "if" | "for" | "while" | "switch" | "const" | "let" | "var" | "throw" | "return"
+    ) {
+        return false;
+    }
+    if line.contains(':') {
+        return changed_object_field_line(line);
+    }
+    true
+}
+
+fn is_plain_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
+    first_ok && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+/// Arithmetic without calls or member access: `n + 2`, `-a * 3`.
+fn is_simple_numeric_expression(expr: &str) -> bool {
+    !expr.is_empty()
+        && expr.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '$' | '+' | '-' | '*' | '/' | '%' | '(' | ')' | ' ')
+        })
 }
 
 /// The related test's own assertion.
