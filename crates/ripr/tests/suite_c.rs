@@ -32,6 +32,8 @@ mod caller_loop_selector_limit;
 mod capabilities_command;
 #[path = "capped_findings_review_scope.rs"]
 mod capped_findings_review_scope;
+#[path = "cargo_config_fifos.rs"]
+mod cargo_config_fifos;
 #[path = "causal_delta_fixture.rs"]
 mod causal_delta_fixture;
 #[path = "causal_delta_unknown.rs"]
@@ -146,6 +148,8 @@ mod condition_granularity;
 mod config_inert_language_sections;
 #[path = "config_link_escape_refusal.rs"]
 mod config_link_escape_refusal;
+#[path = "config_perl_producer_language_list.rs"]
+mod config_perl_producer_language_list;
 #[path = "config_refusal_next_step.rs"]
 mod config_refusal_next_step;
 #[path = "config_show_result_settings.rs"]
@@ -154,10 +158,14 @@ mod config_show_result_settings;
 mod config_unquoted_value_hint;
 #[path = "config_validate_all_errors.rs"]
 mod config_validate_all_errors;
+#[path = "config_validate_workspace_root.rs"]
+mod config_validate_workspace_root;
 #[path = "configured_base_ref.rs"]
 mod configured_base_ref;
 #[path = "const_expectation_self_credit.rs"]
 mod const_expectation_self_credit;
+#[path = "const_initializer_depth.rs"]
+mod const_initializer_depth;
 #[path = "const_reader_repair_start.rs"]
 mod const_reader_repair_start;
 #[path = "constant_body_pin.rs"]
@@ -172,6 +180,8 @@ mod constant_tail_propagation;
 mod context_json_schema;
 #[path = "context_packet_totals.rs"]
 mod context_packet_totals;
+#[path = "converted_exit_receiver.rs"]
+mod converted_exit_receiver;
 #[path = "crate_alias_inline_owner.rs"]
 mod crate_alias_inline_owner;
 #[path = "crate_macro_reach.rs"]
