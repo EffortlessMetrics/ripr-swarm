@@ -2763,7 +2763,8 @@ fn apply_rust_no_static_path_limit(
         replace_witnessed_no_path_infection_summary(finding);
         // #11544: unresolved macro reach is not a ruled-out path.
         classifier::withhold_property_macro_no_path_as_unknown(finding);
-    } else if let Some(limit) = find_subprocess_binary_test(
+    } else if is_binary_source_path(&probe.location.file)
+        && let Some(limit) = find_subprocess_binary_test(
         index,
         &probe.location.file,
         property_macro_mentions.subprocess_package_filter(&probe.location.file),

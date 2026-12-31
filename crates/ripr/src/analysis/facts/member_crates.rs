@@ -985,18 +985,23 @@ impl MemberCrates {
     /// tests may invoke through `CARGO_BIN_EXE_*` (#21526 extends
     /// RIPR-SPEC-0166 beyond `src/main.rs` / `src/bin/**` source roots alone).
     pub(crate) fn package_has_invocable_binary(&self, file: &Path) -> bool {
-        let Some(package_dir) = self.package_directory(file) else {
-            return false;
-        };
         let Some(read_root) = &self.root else {
             return false;
         };
-        let main_rs = read_root.join(&package_dir).join("src/main.rs");
+        let root_lex = lexical(read_root);
+        let Some(package_dir) = self.package_directory(file) else {
+            return false;
+        };
+        let package_dir = lexical(
+            package_dir
+                .strip_prefix(&root_lex)
+                .unwrap_or(package_dir.as_path()),
+        );
+        let main_rs = root_lex.join(&package_dir).join("src/main.rs");
         if main_rs.is_file() && self.is_binary_target_root(&package_dir.join("src/main.rs")) {
             return true;
         }
-        let root_lex = lexical(read_root);
-        let package_lex = lexical(&read_root.join(&package_dir));
+        let package_lex = root_lex.join(&package_dir);
         if let Some((package, _)) = nearest_package(&root_lex, &package_lex)
             && let Some(bins) = package.manifest.get("bin").and_then(toml::Value::as_array)
         {
@@ -1010,7 +1015,7 @@ impl MemberCrates {
                 }
             }
         }
-        let bin_dir = read_root.join(&package_dir).join("src/bin");
+        let bin_dir = root_lex.join(&package_dir).join("src/bin");
         let Ok(entries) = std::fs::read_dir(bin_dir) else {
             return false;
         };
