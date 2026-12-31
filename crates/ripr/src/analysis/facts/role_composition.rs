@@ -409,6 +409,25 @@ enum MountOperandDoubt {
     Unbound,
 }
 
+/// Standard macros whose arguments are values or patterns, never the name of a
+/// macro to call (#23313).
+const ARGUMENTS_ARE_VALUES: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprintln",
+    "format",
+    "matches",
+    "panic",
+    "println",
+    "vec",
+    "write",
+    "writeln",
+];
+
 /// Whether `source` may mount a module through a file the scan cannot
 /// name or read, judged on Rust tokens so comments, whitespace and string
 /// contents cannot hide or fake a mount (#14962 review):
@@ -417,8 +436,8 @@ enum MountOperandDoubt {
 ///   attribute-position `path` token, since its expansion can mount any
 ///   file (`mod /* c */ $n;`); a macro without them, such as `($e:expr) =>
 ///   { $e * 2 }`, is no doubt;
-/// - any `include` token other than a plain metavariable or an `include!`
-///   (any delimiter) whose
+/// - an `include` that is imported, handed to a macro as an argument of its own,
+///   or called, other than an `include!` (any delimiter) whose
 ///   operand is a string literal naming a `.rs` file: a generated
 ///   `include!(concat!(env!("OUT_DIR"), ..))`, an `include!("gen.inc")` the
 ///   scan does not read (it reads only `.rs` sources), and an alias such as
@@ -427,6 +446,9 @@ enum MountOperandDoubt {
 ///   that does not name a `.rs` file (`#[path = "m.txt"]`);
 /// - `mod $name` anywhere or a literal `mod` inside a macro invocation's
 ///   token tree, where the macro may forward it into a declaration.
+///
+/// A standard macro that evaluates its arguments ([`ARGUMENTS_ARE_VALUES`])
+/// calls none of them.
 fn mount_operand_doubt(source: &str) -> MountOperandDoubt {
     let tokens = mount_tokens(source);
     let ident = |at: usize, name: &str| matches!(tokens.get(at), Some(MountToken::Ident(word)) if word == name);
@@ -439,21 +461,31 @@ fn mount_operand_doubt(source: &str) -> MountOperandDoubt {
         matches!(tokens.get(at), Some(MountToken::Str(text))
             if text.ends_with(".rs") && !text.contains('\\'))
     };
-    let mut invocation_depth = 0usize;
+    // For each open delimiter inside a macro call, whether the innermost call
+    // only evaluates its arguments ([`ARGUMENTS_ARE_VALUES`]).
+    let mut invocations: Vec<bool> = Vec::new();
+    let mut in_use = false;
     let mut doubt = MountOperandDoubt::None;
     for at in 0..tokens.len() {
         match tokens[at] {
-            MountToken::Punct('(' | '[' | '{')
-                if invocation_depth > 0
-                    || (at >= 2
-                        && punct(at - 1, '!')
-                        && matches!(tokens[at - 2], MountToken::Ident(_))) =>
-            {
-                invocation_depth += 1;
+            MountToken::Punct('(' | '[' | '{') => {
+                let called = at
+                    .checked_sub(2)
+                    .filter(|_| punct(at - 1, '!'))
+                    .and_then(|name| match &tokens[name] {
+                        MountToken::Ident(name) => Some(name.as_str()),
+                        _ => None,
+                    });
+                let values = called.map(|name| ARGUMENTS_ARE_VALUES.contains(&name));
+                if let Some(values) = values.or_else(|| invocations.last().copied()) {
+                    invocations.push(values);
+                }
             }
             MountToken::Punct(')' | ']' | '}') => {
-                invocation_depth = invocation_depth.saturating_sub(1);
+                invocations.pop();
             }
+            MountToken::Punct(';') => in_use = false,
+            _ if ident(at, "use") => in_use = true,
             _ => {}
         }
         if ident(at, "macro_rules") && punct(at + 1, '!') {
@@ -466,7 +498,17 @@ fn mount_operand_doubt(source: &str) -> MountOperandDoubt {
         {
             return MountOperandDoubt::Unbound;
         }
+        // A field, a variable or a method of that name (`manifest.include`) is
+        // no macro. An import may rename it, and a call may hand it on alone.
+        let alone =
+            (punct(at + 1, ',') || punct(at + 1, ')') || punct(at + 1, ']') || punct(at + 1, '}'))
+                && at > 0
+                && (punct(at - 1, ',')
+                    || punct(at - 1, '(')
+                    || punct(at - 1, '[')
+                    || punct(at - 1, '{'));
         if ident(at, "include")
+            && (punct(at + 1, '!') || in_use || alone && invocations.last() == Some(&false))
             && (!is_metavariable(at) || punct(at + 1, '!'))
             && !(punct(at + 1, '!')
                 && (punct(at + 2, '(') || punct(at + 2, '{') || punct(at + 2, '['))
@@ -488,7 +530,7 @@ fn mount_operand_doubt(source: &str) -> MountOperandDoubt {
             if punct(at + 1, '$') {
                 return MountOperandDoubt::Unbound;
             }
-            if invocation_depth > 0 && !is_metavariable(at) {
+            if !invocations.is_empty() && !is_metavariable(at) {
                 doubt = MountOperandDoubt::ForwardedModule;
             }
         }
