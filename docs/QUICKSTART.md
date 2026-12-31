@@ -123,8 +123,9 @@ Python and JavaScript developers can install ripr without Rust or a manual
 download. These registries carry 0.11 alpha prereleases for Linux x86-64 only;
 on macOS, Windows or ARM64, use an archive above.
 
-Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
-project):
+The Python wheel requires Python 3.10 or newer and glibc 2.34 or newer.
+Use the PyPI name `ripr-rs`. The package named `ripr` installs a different
+tool. From the repository you want to check, run these commands in Bash.
 
 ```bash
 uv tool install ripr-rs
@@ -542,12 +543,13 @@ then a `ripr receipt write` command. Either route can move the same gap to
 `exposed`.
 
 If the preview is not enabled (no marker and no regular, non-generated Python
-source file at the root or under `src/`, `tests/` or `test/`; a symlink does not count), `check` skips Python files and prints:
+source file at the root or under `src/`, `tests/` or `test/`, and no Python
+package in a folder below; a symlink does not count), `check` skips Python files and prints:
 
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 
-ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.
+ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, Python source at the root or under `src/`, `tests/` or `test/`, or a Python package (`pyproject.toml`, `setup.py`, `setup.cfg` or `pytest.ini`) up to three folders down, outside test, example and docs folders. It found none of these.
 
 To enable, add to ripr.toml:
 

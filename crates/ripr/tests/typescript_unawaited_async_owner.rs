@@ -590,6 +590,54 @@ fn a_synchronous_structure_is_compared_as_one() -> Result<(), String> {
     Ok(())
 }
 
+/// One changed field line inside a multi-line `return {` is structural beside
+/// `toBeInstanceOf` (#22301).
+#[test]
+fn multiline_returned_object_field_beside_instance_check() -> Result<(), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let workspace = Workspace(std::env::temp_dir().join(format!(
+        "ripr-multiline-return-field-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )));
+    let root = &workspace.0;
+    let open = "export function mk(n: number) {";
+    let old = "  return {\n    a: n,\n    b: n + 1,\n  };";
+    let new = "  return {\n    a: n,\n    b: n + 2,\n  };";
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        "{\"name\":\"demo\",\"scripts\":{\"test\":\"vitest\"},\"devDependencies\":{\"vitest\":\"*\"}}\n",
+    )?;
+    write_file(root, "src/lib.ts", &format!("{open}\n{new}\n}}\n"))?;
+    write_file(
+        root,
+        "tests/lib.test.ts",
+        "import { expect, test } from 'vitest';\nimport { mk } from '../src/lib';\ntest('case', () => {\n  expect(mk(1)).toBeInstanceOf(Object);\n});\n",
+    )?;
+    let owner_old = format!("{open}\n{old}\n}}\n");
+    let owner_new = format!("{open}\n{new}\n}}\n");
+    let old_lines: Vec<&str> = owner_old.lines().collect();
+    let new_lines: Vec<&str> = owner_new.lines().collect();
+    let count = old_lines.len();
+    let mut diff = format!(
+        "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,{count} +1,{count} @@\n"
+    );
+    for (old_line, new_line) in old_lines.iter().zip(&new_lines) {
+        if old_line == new_line {
+            diff.push_str(&format!(" {old_line}\n"));
+        } else {
+            diff.push_str(&format!("-{old_line}\n+{new_line}\n"));
+        }
+    }
+    write_file(root, "change.diff", &diff)?;
+    let (class, ready, shape) = first_finding(&run_check(root, "json")?)?;
+    assert_eq!((class.as_str(), ready), ("weakly_exposed", true));
+    assert_eq!(shape.as_deref(), Some("expect(mk(1)).toEqual(expected)"));
+    Ok(())
+}
+
 /// A changed `return` that builds an array or object gets a structural check
 /// whatever the test compares; one that builds a number keeps `toBe` (#20864).
 #[test]
@@ -624,6 +672,30 @@ fn a_changed_return_that_builds_a_structure_is_compared_as_one() -> Result<(), S
             "n + 2",
             "expect(load(1)).toBeGreaterThan(0);",
             "expect(load(1)).toBe(expected)",
+        ),
+        (
+            "{ a: n, b: n + 1 }",
+            "{ a: n, b: n + 2 }",
+            "expect(load(1)).toBeInstanceOf(Object);",
+            "expect(load(1)).toEqual(expected)",
+        ),
+        (
+            "new Map([[n, n + 1]])",
+            "new Map([[n, n + 2]])",
+            "expect(load(1)).toBeInstanceOf(Map);",
+            "expect(load(1)).toEqual(expected)",
+        ),
+        (
+            "Array.of(n, n + 1)",
+            "Array.of(n, n + 2)",
+            "expect(load(1)).toBeInstanceOf(Array);",
+            "expect(load(1)).toEqual(expected)",
+        ),
+        (
+            "Object.assign({}, { a: n + 1 })",
+            "Object.assign({}, { a: n + 2 })",
+            "expect(load(1)).toBeInstanceOf(Object);",
+            "expect(load(1)).toEqual(expected)",
         ),
     ] {
         let workspace = Workspace(std::env::temp_dir().join(format!(

@@ -31,7 +31,7 @@ schema_version = "ripr_verdict_corpus_spec_coverage.v1"
 # fixed; the opposite edit is a reviewed change with a reason.
 [grid]
 cell_floor = 21
-trap_floor = 29
+trap_floor = 31
 false_credit_ceiling = 0
 
 # LSP Repair Packet Command
@@ -932,3 +932,9 @@ reason = "VS Code managed-server download proxy routing and failure hint; not an
 id = "RIPR-SPEC-0455"
 scope = "out"
 reason = "DX scoreboard generated recall rows (xtask automation over the mutation spot-check receipt); not an exposure-verdict example a corpus case labels"
+
+# TypeScript bounded render run
+[[spec]]
+id = "RIPR-SPEC-0471"
+scope = "out"
+reason = "TypeScript React component rule; a Python case cannot label it"

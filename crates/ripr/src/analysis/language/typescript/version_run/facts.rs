@@ -1,7 +1,9 @@
 //! What a whole file does to the names the version reader follows.
 
 use super::*;
+use interpreter::Binding;
 use oxc_ast_visit::{Visit, walk};
+use values::builtin;
 
 /// Methods that change their receiver.
 const WRITING_METHODS: [&str; 14] = [
@@ -19,6 +21,20 @@ const WRITING_METHODS: [&str; 14] = [
     "delete",
     "clear",
     "compile",
+];
+
+/// Built-in objects whose functions the reader runs as the language has them.
+const BUILTINS: [&str; 10] = [
+    "Array",
+    "Boolean",
+    "JSON",
+    "Math",
+    "Number",
+    "Object",
+    "Reflect",
+    "RegExp",
+    "String",
+    "globalThis",
 ];
 
 #[derive(Default)]
@@ -39,6 +55,8 @@ pub(super) struct FileFacts {
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
     in_target: usize,
+    /// See [`FileFacts::keeps_builtins`].
+    hands_on_a_builtin: bool,
 }
 
 impl FileFacts {
@@ -68,12 +86,26 @@ impl FileFacts {
         self.declared.contains_key("Boolean") || self.written.contains("Boolean")
     }
 
-    /// Keeps `Boolean` from reading as the built-in in a file that gives the
-    /// name another meaning somewhere. `names` are the file's own.
-    pub(super) fn hide_replaced_boolean<'a>(&self, names: &mut Vec<(&'a str, Binding<'a>)>) {
-        if self.replaces_boolean() && !names.iter().any(|(name, _)| *name == "Boolean") {
-            names.push(("Boolean", Binding::Unread));
-        }
+    /// Whether the built-in functions are the language's own as far as the file
+    /// shows: it writes to none, keeps none under another name, reaches no
+    /// prototype, and imports no local module for its effect alone
+    /// (`import "./setup"`). See also [`FileFacts::own_builtins`].
+    pub(super) fn keeps_builtins(&self, source: &str) -> bool {
+        !self.hands_on_a_builtin
+            && !BUILTINS.iter().any(|name| self.written.contains(*name))
+            && !["prototype", "getPrototypeOf", "__proto__"]
+                .iter()
+                .any(|name| source.contains(name))
+    }
+
+    /// The names of built-ins that the file declares again somewhere. Where a
+    /// run finds no nearer meaning for one, it reads neither.
+    pub(super) fn own_builtins<'a>(&self) -> impl Iterator<Item = (&'a str, Binding<'a>)> {
+        ["undefined", "NaN", "Infinity"]
+            .into_iter()
+            .chain(self.declared.keys().filter_map(|name| builtin(name)))
+            .filter(|name| self.declared.contains_key(*name))
+            .map(|name| (name, Binding::Unread))
     }
 
     /// The names the file refers to.
@@ -139,6 +171,21 @@ impl<'a> Visit<'a> for FileFacts {
         *self.declared.entry(name.name.to_string()).or_default() += 1;
     }
 
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        self.hands_on_a_builtin |=
+            import.specifiers.is_none() && import.source.value.starts_with('.');
+        walk::walk_import_declaration(self, import);
+    }
+
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        if let Some(value) = &declared.init
+            && let Expression::Identifier(name) = unwrapped_any(value)
+        {
+            self.hands_on_a_builtin |= BUILTINS.contains(&name.name.as_str());
+        }
+        walk::walk_variable_declarator(self, declared);
+    }
+
     fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
         self.in_target += 1;
         walk::walk_assignment_target(self, target);
@@ -161,6 +208,23 @@ impl<'a> Visit<'a> for FileFacts {
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
         self.reads(member.object());
         walk::walk_member_expression(self, member);
+    }
+
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        self.reads(&spread.argument);
+        walk::walk_spread_element(self, spread);
+    }
+
+    fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
+        self.reads(&each.right);
+        walk::walk_for_of_statement(self, each);
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        if binary.operator == BinaryOperator::In {
+            self.reads(&binary.right);
+        }
+        walk::walk_binary_expression(self, binary);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -234,7 +298,8 @@ impl<'a> Visit<'a> for FileFacts {
     }
 }
 
-/// The literals written on one line.
+/// The literals written on one line, and after them the ones on the owner's
+/// other lines: a changed default may decide only above a limit written there.
 #[derive(Default)]
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
@@ -245,12 +310,19 @@ pub(super) struct LineLiterals {
 }
 
 impl LineLiterals {
-    pub(super) fn read(program: &Program<'_>, line: &Range<u32>) -> Self {
-        let mut literals = Self {
-            line: line.clone(),
-            ..Self::default()
+    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: Range<u32>) -> Self {
+        let on = |line: Range<u32>| {
+            let mut literals = Self {
+                line,
+                ..Self::default()
+            };
+            literals.visit_program(program);
+            literals
         };
-        literals.visit_program(program);
+        let mut literals = on(line.clone());
+        let others = on(owner);
+        literals.words.extend(others.words);
+        literals.numbers.extend(others.numbers);
         literals
     }
 
@@ -287,8 +359,38 @@ impl<'a> Visit<'a> for LineLiterals {
     }
 
     fn visit_numeric_literal(&mut self, literal: &NumericLiteral<'a>) {
-        if self.holds(literal.span) && self.numbers.len() < 4 {
+        let known = self
+            .numbers
+            .iter()
+            .any(|known| known.total_cmp(&literal.value).is_eq());
+        if self.holds(literal.span) && !known && self.numbers.len() < 6 {
             self.numbers.push(literal.value);
         }
+    }
+
+    fn visit_reg_exp_literal(&mut self, literal: &RegExpLiteral<'a>) {
+        if !self.holds(literal.span) {
+            return;
+        }
+        // The plain text runs of the pattern, and a space for `\s`.
+        let pattern = literal.regex.pattern.text.as_str();
+        if pattern.contains("\\s") {
+            self.word(" ");
+        }
+        let mut run = String::new();
+        let mut letters = pattern.chars();
+        while let Some(letter) = letters.next() {
+            match letter {
+                '\\' => match letters.next() {
+                    Some(escaped) if !escaped.is_ascii_alphanumeric() => run.push(escaped),
+                    _ => self.word(&std::mem::take(&mut run)),
+                },
+                '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
+                    self.word(&std::mem::take(&mut run));
+                }
+                plain => run.push(plain),
+            }
+        }
+        self.word(&run);
     }
 }

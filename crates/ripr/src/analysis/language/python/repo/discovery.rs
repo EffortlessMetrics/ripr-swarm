@@ -302,7 +302,7 @@ impl BoundedWalkState {
 }
 
 fn visit_repo_workspace(root: &Path, dir: &Path, state: &mut BoundedWalkState) {
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match crate::analysis::committed_source::read_dir_at(dir) {
         Ok(entries) => entries,
         Err(_) => {
             state.unreadable_subtrees += 1;

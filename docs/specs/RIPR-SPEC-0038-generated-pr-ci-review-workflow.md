@@ -109,7 +109,12 @@ the one remote ref that holds it, then the `Run ripr check` step runs with it:
   (default), and after a completed check saves it with `actions/cache/save`
   only when the check wrote a cache file and the restore was not an exact hit;
 - writes the report to a fresh per-invocation file (output `report`) and the job
-  log, a text report also to the job summary, and the exit status to output
+  log, a text report also to the job summary (a `json` or `sarif` report
+  instead gets one summary line stating its analysis outcome and the number
+  of findings the analysis recorded; an incomplete analysis or a run that
+  checked no changed behavior is marked as not a clean result, with a warning
+  annotation for an incomplete analysis and for `no_scope`), and the exit
+  status to output
   `exit-code`; `ripr check` exit codes are unchanged, so findings stay advisory;
 - on a nonzero exit, fails the step with one escaped `::error` annotation that
   names the exit meaning and up to eight of ripr's reason lines, with

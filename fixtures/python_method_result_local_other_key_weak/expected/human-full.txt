@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_view.py:4 test_headers_for uses strong exact value oracle: assert response["Content-Type"] == "text/plain"
 
 Weakness
-  - A strong Python oracle reaches `headers_for`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `headers_for`, but its assertion does not read `["Cache-Control"]`, the part of the result the changed line stores. Add an assertion on `["Cache-Control"]` of the result
 
 Repair placement
   suggested file: tests/test_view.py

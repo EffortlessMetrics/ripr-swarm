@@ -1,12 +1,12 @@
 //! #21514: places a test's `use` can reach something other than the
 //! library that the scope table does not show.
 //!
-//! Each reading here only withholds, and only on what this workspace's
+//! Each #21514 reading only withholds, and only on what this workspace's
 //! source spells: the library's name bound to a module of this workspace
 //! that holds another item of the owner's name, the name bound to another
 //! crate by `extern crate`, `self` or a raw alias, and a first line the
 //! compiler reads as an inner `cfg` while the parser reads a shebang.
-//! Whatever the reading cannot follow is left as it was read before.
+//! A verified absolute import can bypass a local head binding (#22022).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,7 +118,7 @@ pub(super) fn first_line_hides_file(
 }
 
 /// The (parent, child) pairs of every `mod` declaration above `file`.
-fn ancestry(index: &RustIndex, syntax: &OwnerPinSyntax, file: &Path) -> Ancestry {
+pub(super) fn ancestry(index: &RustIndex, syntax: &OwnerPinSyntax, file: &Path) -> Ancestry {
     if let Some(known) = syntax.ancestry.borrow().get(file) {
         return std::sync::Arc::clone(known);
     }
@@ -236,6 +236,168 @@ fn pattern_white_space(character: char) -> bool {
     )
 }
 
+impl super::OwnerReturnPin {
+    /// #22022: the absolute import can settle this comparison only. A
+    /// different assertion (possibly in a dead branch) or a production
+    /// caller cannot supply a distinguishing input for the asserted call.
+    pub(super) fn absolute_library_comparison(
+        &self,
+        test: &super::TestSummary,
+        assertion: &super::OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        if !self.returns_integer
+            || !matches!(self.path, super::ReturnPathGate::Any)
+            || !super::is_plain_macro(&assertion.text, "assert_eq")
+        {
+            return false;
+        }
+        let Some(change) = &self.pointer_return_change else {
+            return false;
+        };
+        let Some([left, right]) = super::assertion_comparison_operands(&assertion.text) else {
+            return false;
+        };
+        [(left, right), (right, left)]
+            .into_iter()
+            .any(|(call, expected)| {
+                super::direct_call_name(call) == Some(self.name.as_str())
+                    && change.literal_pin_separates(call.trim(), expected.trim())
+            })
+            && self
+                .binding(false)
+                .absolute_library_import(test, index, syntax)
+    }
+}
+
+impl FreeOwnerBinding<'_> {
+    /// A modern absolute import starts at the extern prelude. Only
+    /// admit the integration target's own direct, public library function.
+    fn absolute_library_import(
+        &self,
+        test: &super::TestSummary,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        use crate::analysis::classify::call_identity::{package_key_in, under_tests_dir};
+
+        if !under_tests_dir(&test.file)
+            || syntax
+                .edited_files
+                .as_ref()
+                .is_none_or(|edits| edits.manifest_edits_beyond_version)
+        {
+            return false;
+        }
+        let Some(source) = index.source_syntax.get(index, &test.file) else {
+            return false;
+        };
+        let (Some(tree), Some(scopes)) = (source.tree(), source.name_scopes(test)) else {
+            return false;
+        };
+        let [body, module, ..] = scopes.scopes.as_slice() else {
+            return false;
+        };
+        // Prefer a binding in the test body. An import inside a nested
+        // block or a macro cannot settle a call for the whole test.
+        let name = self.name.as_str();
+        let in_body = body.imports_of(name).next().is_some();
+        if !body.fn_body
+            || module.fn_body
+            || body.block_binds(name)
+            || body.defines.contains(name)
+            || body.macro_may_bind(name)
+            || body.local_bindings.contains_key(name)
+            || (!in_body && (!body.globs.is_empty() || module.defines.contains(name)))
+        {
+            return false;
+        }
+        let scope = if in_body { body } else { module };
+        let mut imports = scope.imports.iter().filter(|item| item.bound == name);
+        let (Some(actual), None) = (imports.next(), imports.next()) else {
+            return false;
+        };
+        let Some([head, leaf]) = actual.absolute_path.as_deref() else {
+            return false;
+        };
+        if actual.conditional
+            || leaf != name
+            || package_key_in(index, &test.file) != package_key_in(index, self.owner_file)
+            || !index
+                .member_crates
+                .foreign_dependency_names(&test.file)
+                .extern_prelude_paths
+            || !index
+                .member_crates
+                .test_import_names(&test.file, self.owner_file, false)
+                .contains(head)
+        {
+            return false;
+        }
+        // A local module or `use` cannot redirect the import. A root
+        // `extern crate` alias can, even for a nested test. A macro or
+        // a first line skipped by the parser can hide such an alias.
+        let Some(context) = index.execution_context(&test.file) else {
+            return false;
+        };
+        if context.roots.len() != 1
+            || !context.roots.contains(&test.file)
+            || tree.shebang_token().is_some()
+            || tree.items().any(|item| match item {
+                ast::Item::ExternCrate(item) => item
+                    .rename()
+                    .and_then(|rename| rename.name())
+                    .is_some_and(|name| strip_raw(name.text()) == head),
+                ast::Item::MacroCall(_) => true,
+                _ => false,
+            })
+        {
+            return false;
+        }
+        // The library must hand out this name on both sides of the diff.
+        let following = self.following();
+        following.note_name(head);
+        syntax.target_roots(index).root(&test.file, index).as_ref() == Some(&test.file)
+            && !syntax.file_cfg_gated(index, &test.file)
+            && !syntax.file_cfg_gated(index, self.owner_file)
+            && self.direct_public_function(index)
+            && following.resolved_module_delivers_owner(
+                self.owner_file.clone(),
+                Vec::new(),
+                &[],
+                index,
+                syntax,
+            )
+            && following.route_is_unedited(test, index, syntax)
+    }
+
+    /// Only a direct public function in this library root. Keep the
+    /// ordinary reading for re-exports and conditional declarations.
+    fn direct_public_function(&self, index: &RustIndex) -> bool {
+        let Some(source) = index.source_syntax.get(index, self.owner_file) else {
+            return false;
+        };
+        let Some(tree) = source.tree() else {
+            return false;
+        };
+        tree.items().any(|item| {
+            let ast::Item::Fn(function) = item else {
+                return false;
+            };
+            function.fn_token().is_some_and(|token| {
+                source.line(token.text_range().start()) == self.owner_start_line
+            }) && function
+                .name()
+                .is_some_and(|name| strip_raw(name.text()) == self.name)
+                && function
+                    .visibility()
+                    .is_some_and(|visibility| visibility.syntax().text() == "pub")
+                && !super::has_cfg_attr(&function)
+        })
+    }
+}
+
 /// Whether `first`, the owner library's name at the head of a `use` in
 /// `scope`, is spelled there as something that is not the library and
 /// can hand out another `owner`: `extern crate other as first`, which in
@@ -325,6 +487,83 @@ fn scope_rebinding(
             .map_or(Rebound::No, |(file, stack)| Rebound::Module(file, stack)),
         rebound => rebound,
     }
+}
+
+/// The direct items of every module spelled `stack` in `file`, without
+/// modules some build drops.
+pub(super) fn module_items(index: &RustIndex, file: &Path, stack: &[String]) -> Vec<ast::Item> {
+    let Some(tree) = index
+        .source_syntax
+        .get(index, file)
+        .and_then(|syntax| syntax.tree())
+    else {
+        return Vec::new();
+    };
+    let mut level: Vec<ast::Item> = tree.items().collect();
+    for segment in stack {
+        level = level
+            .into_iter()
+            .filter_map(|item| match item {
+                // A module some build drops is not entered.
+                ast::Item::Module(module)
+                    if module
+                        .name()
+                        .is_some_and(|name| strip_raw(name.text()) == segment.as_str())
+                        && !gated(&module, true) =>
+                {
+                    module.item_list()
+                }
+                _ => None,
+            })
+            .flat_map(|list| list.items())
+            .collect();
+    }
+    level
+}
+
+/// The offset of the top-level `#[macro_use] mod`, under no `cfg`, by
+/// which `scope_file` itself mounts `definition_file`: after it, a
+/// `macro_rules!` at the top of that file is in textual scope.
+///
+/// A definition that a file above brings into scope is not looked for:
+/// another target may compile `scope_file` without it, also through a
+/// mount this index does not show.
+pub(super) fn macro_use_mount_offset(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    definition_file: &Path,
+    scope_file: &Path,
+) -> Option<u32> {
+    let names: Vec<&str> = mounts(index, syntax)
+        .range((scope_file.to_path_buf(), String::new())..)
+        .take_while(|((parent, _), _)| parent == scope_file)
+        .filter(|(_, children)| children.iter().any(|(child, _)| child == definition_file))
+        .map(|((_, name), _)| name.as_str())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let tree = index.source_syntax.get(index, scope_file)?.tree()?;
+    tree.items().find_map(|item| match item {
+        ast::Item::Module(module)
+            if module.item_list().is_none()
+                && !gated(&module, true)
+                && module
+                    .name()
+                    .is_some_and(|name| names.contains(&strip_raw(name.text())))
+                && module.attrs().any(|attr| {
+                    attr.syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect::<String>()
+                        == "#[macro_use]"
+                }) =>
+        {
+            Some(module.syntax().text_range().start().into())
+        }
+        _ => None,
+    })
 }
 
 /// What a test body's own block makes of the head of its `use`.
@@ -546,7 +785,7 @@ struct Walk<'a> {
 /// spelling, so that some build may drop the item. `cfg(all())` never
 /// does, and `cfg(test)` does not for a viewer in the same crate
 /// (`test_on`), whose tests are what is being read.
-fn gated(node: &impl HasAttrs, test_on: bool) -> bool {
+pub(super) fn gated(node: &impl HasAttrs, test_on: bool) -> bool {
     node.attrs().any(|attr| {
         let text: String = attr
             .syntax()
@@ -700,10 +939,12 @@ impl<'a> Walk<'a> {
     /// nothing mounts, or the file itself.
     fn roots(&self, file: &Path) -> Vec<PathBuf> {
         let pairs = ancestry(self.index, self.syntax, file);
+        let children: std::collections::BTreeSet<&PathBuf> =
+            pairs.iter().map(|(_, child)| child).collect();
         let roots: Vec<PathBuf> = pairs
             .iter()
             .map(|(parent, _)| parent)
-            .filter(|parent| !pairs.iter().any(|(_, child)| child == *parent))
+            .filter(|parent| !children.contains(parent))
             .cloned()
             .collect();
         if roots.is_empty() {
@@ -900,34 +1141,7 @@ impl<'a> Walk<'a> {
 
     /// The direct items of every module spelled `stack` in `file`.
     fn items(&self, file: &Path, stack: &[String]) -> Vec<ast::Item> {
-        let Some(tree) = self
-            .index
-            .source_syntax
-            .get(self.index, file)
-            .and_then(|syntax| syntax.tree())
-        else {
-            return Vec::new();
-        };
-        let mut level: Vec<ast::Item> = tree.items().collect();
-        for segment in stack {
-            level = level
-                .into_iter()
-                .filter_map(|item| match item {
-                    // A module some build drops is not entered.
-                    ast::Item::Module(module)
-                        if module
-                            .name()
-                            .is_some_and(|name| strip_raw(name.text()) == segment.as_str())
-                            && !gated(&module, true) =>
-                    {
-                        module.item_list()
-                    }
-                    _ => None,
-                })
-                .flat_map(|list| list.items())
-                .collect();
-        }
-        level
+        module_items(self.index, file, stack)
     }
 
     /// Whether module `stack` of `file` declares `mod name` that

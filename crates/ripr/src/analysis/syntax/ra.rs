@@ -5,12 +5,16 @@ use ra_ap_syntax::{
     AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange as SourceRange, TextSize,
     ast::{self, HasAttrs, HasGenericArgs, HasGenericParams, HasModuleItem, HasName},
 };
+mod awaited_helper;
 mod closure_callbacks;
 #[cfg(test)]
 mod module_scope_walk_tests;
 mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
+pub(crate) use awaited_helper::{
+    awaited_wherever_named, every_mention_awaited, helper_defers_code,
+};
 pub(crate) use closure_callbacks::{
     ForwardedCallbackParam, InvokedCallbackParam, LendableNames, ModuleStaticsByFn,
     call_making_closure_positions, closure_argument_positions, closure_argument_positions_many,
@@ -53,11 +57,12 @@ use crate::analysis::body_memo::BodyMemo;
 use crate::analysis::facts::probe_shape_position;
 use crate::analysis::rust_index::{
     FunctionFact, LazyDecls, OracleFact, ProbeShapeFact, ProbeShapeKind, SharedFactSlice,
-    SourceText, TestFact, classify_assertion_with, err_return_guard_oracles, extract_call_facts,
-    extract_identifier_tokens, extract_line_scanned_oracles, extract_literal_facts,
-    extract_return_facts, guarded_result_match_scan_with_shadow_authority,
-    is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,
-    unwrap_err_bound_variables, without_unfilled_expected, without_unfilled_expected_parts,
+    SourceText, TestFact, call_result_variables, classify_assertion_with, err_return_guard_oracles,
+    extract_call_facts, extract_identifier_tokens, extract_line_scanned_oracles,
+    extract_literal_facts, extract_return_facts, guarded_result_match_scan_with_shadow_authority,
+    is_bound_result_error_assertion, is_inline_unwrap_err_error_assertion,
+    is_unwrap_err_bound_error_assertion, unwrap_err_bound_variables, without_unfilled_expected,
+    without_unfilled_expected_parts,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,7 +409,19 @@ fn parser_oracles_for_function_uncached(
 ///
 /// A gated statement may not run, so a caller that credits the function's
 /// other statements must not count the facts on these lines.
+///
+/// Pure in the text, and asked once per test that calls the helper, so the
+/// run memo keeps it (#8629).
 pub(crate) fn cfg_gated_statement_lines(function_text: &str) -> Option<Vec<(usize, usize)>> {
+    super::run_memo::memoize(
+        super::run_memo::Product::CfgGatedStatements,
+        0,
+        function_text,
+        || cfg_gated_statement_lines_uncached(function_text),
+    )
+}
+
+fn cfg_gated_statement_lines_uncached(function_text: &str) -> Option<Vec<(usize, usize)>> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
         .tree()
@@ -1363,7 +1380,7 @@ fn declared_under_a_cfg(module: &ast::Module) -> bool {
                     return true;
                 };
                 let name = body
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '#'))
                     .next()
                     .unwrap_or_default();
                 match cfg_predicates::rust_ident_name(name) {
@@ -1483,7 +1500,9 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
     let simple = match predicate.split_once('=') {
         Some((name, value)) => {
             !name.is_empty()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
                 && value.len() >= 2
                 && value.starts_with('"')
                 && value.ends_with('"')
@@ -1493,7 +1512,7 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
             !predicate.is_empty()
                 && predicate
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
         }
     };
     simple.then(|| (predicate.to_string(), negated))
@@ -1931,6 +1950,8 @@ fn collect_body_shadow_facts(
     nested_fn_names.sort();
     nested_fn_names.dedup();
 
+    // #23064: an attribute of the function (`#[case({ let x = ..; x })]`)
+    // stands before this and binds nothing in its body.
     let body_anchor = function
         .fn_token()
         .map(|token| token.text_range().start())
@@ -1941,6 +1962,9 @@ fn collect_body_shadow_facts(
         .descendants()
         .filter_map(ast::LetStmt::cast)
     {
+        if let_stmt.syntax().text_range().start() < body_anchor {
+            continue;
+        }
         // The initializer-less `;` bound (#3728 round-5): `let flag;` has
         // no initializer, produces no binding fact, and can never shadow.
         if let_stmt.initializer().is_none() {
@@ -1977,6 +2001,7 @@ fn collect_body_shadow_facts(
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::LET_KW)
+        .filter(|token| token.text_range().start() >= body_anchor)
         .filter(|token| {
             token
                 .parent_ancestors()
@@ -2074,6 +2099,7 @@ fn collect_body_shadow_facts(
     // can impersonate a callee, so only those are recorded.
     let mut scoped = Vec::new();
     collect_scoped_pattern_bindings(function.syntax(), &|offset| offset, &mut scoped);
+    scoped.retain(|(scope, _)| scope.start() >= body_anchor);
     if !scoped.is_empty() {
         let calls = bare_calls.get_or_insert_with(|| bare_call_sites(function, &in_token_tree));
         for (scope, name) in scoped {
@@ -2263,6 +2289,17 @@ fn attribute_string_literal(attribute: &str) -> Option<String> {
     let head = body.get(..closing)?;
     let (_, value) = head.split_once('=')?;
     parse_rust_string_literal(value.trim())
+}
+
+/// Symbol id the Rust parser assigns `function` in `path`, matching `ripr check`
+/// owner minting (#20369).
+pub(crate) fn rust_symbol_id_for_function(path: &Path, function: &ast::Fn) -> Option<SymbolId> {
+    let name = function.name()?;
+    Some(parser_symbol_id(
+        path,
+        function,
+        unraw_identifier(name.text()),
+    ))
 }
 
 fn parser_symbol_id(path: &Path, function: &ast::Fn, name: &str) -> SymbolId {
@@ -3006,10 +3043,10 @@ pub(crate) fn field_assignment_path(bin_expr: &ast::BinExpr) -> Option<String> {
                 let plain = name
                     .chars()
                     .next()
-                    .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+                    .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
                     && name
                         .chars()
-                        .all(|ch| ch == '_' || ch.is_ascii_alphanumeric());
+                        .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch));
                 if !plain {
                     return None;
                 }
@@ -3613,7 +3650,9 @@ fn path_last_segment_name(path: &ast::Path) -> Option<String> {
     Some(ident_name(name_ref.text()).to_string())
 }
 
-pub(super) fn use_tree_binds_name(tree: &ast::UseTree, name: &str) -> bool {
+/// Whether `tree` binds `name` in its scope, by its own last segment or by a
+/// rename. A glob names nothing here.
+pub(in crate::analysis) fn use_tree_binds_name(tree: &ast::UseTree, name: &str) -> bool {
     if let Some(rename) = tree.rename() {
         return rename
             .name()
@@ -3906,6 +3945,7 @@ fn extract_parser_oracles(
         &original_function_text,
     );
     let bound_error_vars = unwrap_err_bound_variables(&function_text);
+    let call_results = call_result_variables(&function_text);
     let function_offset = function.syntax().text_range().start();
     let scope = crate::analysis::extract::PlaceholderScope::from_node(
         function.syntax(),
@@ -3942,7 +3982,8 @@ fn extract_parser_oracles(
             OracleKind::ExactValue | OracleKind::WholeObjectEquality
         ) && classification.strength == OracleStrength::Strong
             && (is_unwrap_err_bound_error_assertion(&assertion_text, &bound_error_vars)
-                || is_inline_unwrap_err_error_assertion(&assertion_text))
+                || is_inline_unwrap_err_error_assertion(&assertion_text)
+                || is_bound_result_error_assertion(&assertion_text, &call_results))
         {
             classification.kind = OracleKind::ExactErrorVariant;
             classification.strength = OracleStrength::Strong;
@@ -4324,6 +4365,20 @@ pub(crate) fn assertion_root_binding_is_unrebound(
         })
 }
 
+/// Explicit `std::` / `core::` spellings whose root is not shadowed by a
+/// file-local `mod std` / `mod core` or `extern crate .. as std`. Foreign
+/// crate globs are not considered here; see [`std_macro_root_is_unrebound`]
+/// for the workspace proof that pins a later `std::assert_eq!` (#7857, #21935).
+pub(crate) fn std_macro_explicit_root_unrebound(
+    path: &str,
+    node: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    let unrooted = path.strip_prefix("::").unwrap_or(path);
+    matches!(unrooted.split_once("::"), Some(("std" | "core", leaf)) if !leaf.contains("::"))
+        && !drop_in_root_may_be_rebound(path, node, DropInScope::WholeFile)
+        && assertion_root_is_available(path, node)
+}
+
 /// Whether a `std::`- or `core::`-qualified macro path (`std::assert_eq`,
 /// `::core::assert`) names the standard macro as far as its file shows
 /// (#7857). The root must pass the drop-in rebinding checks and be
@@ -4333,10 +4388,7 @@ pub(crate) fn assertion_root_binding_is_unrebound(
 /// (`pretty_assertions::`) also need a manifest check, which this file-local
 /// proof cannot make, so they stay unproved here.
 pub(crate) fn std_macro_root_is_unrebound(path: &str, node: &ra_ap_syntax::SyntaxNode) -> bool {
-    let unrooted = path.strip_prefix("::").unwrap_or(path);
-    matches!(unrooted.split_once("::"), Some(("std" | "core", leaf)) if !leaf.contains("::"))
-        && !drop_in_root_may_be_rebound(path, node, DropInScope::WholeFile)
-        && assertion_root_is_available(path, node)
+    std_macro_explicit_root_unrebound(path, node)
         && node.ancestors().last().is_some_and(|file| {
             file.descendants()
                 .filter_map(ast::UseTree::cast)

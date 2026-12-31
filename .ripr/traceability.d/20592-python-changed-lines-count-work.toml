@@ -1,0 +1,8 @@
+# Work per changed Python line is counted, not timed (#20592).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/cli_smoke/python_changed_lines_work.rs::an_extra_changed_python_line_does_not_read_the_file_again",
+  "crates/ripr/tests/cli_smoke/python_changed_lines_work.rs::one_more_whole_file_pass_per_changed_line_is_over_the_limit",
+]
+code = ["crates/ripr-contract/src/analysis/work_counts.rs"]

@@ -30,7 +30,9 @@ fn unselected_started_in(
             .scripts
             .insert(Path::new(ROOT).join(directory), Scripts::Plain);
     }
-    selection.unselected(Path::new(ROOT), Path::new(test), &sources(files), true)
+    let file_map = sources(files);
+    let loads = super::super::workspace_test_loads::WorkspaceTestLoads::build(&file_map);
+    selection.unselected(Path::new(ROOT), Path::new(test), &file_map, true, &loads)
 }
 
 /// `unselected` for a file that loads no runner module, with a plain
@@ -48,7 +50,9 @@ fn unselected_globals_file(
     selection
         .other_runners
         .insert(Path::new(ROOT).join(""), other_runner);
-    selection.unselected(Path::new(ROOT), Path::new(test), &sources(files), false)
+    let file_map = sources(files);
+    let loads = super::super::workspace_test_loads::WorkspaceTestLoads::build(&file_map);
+    selection.unselected(Path::new(ROOT), Path::new(test), &file_map, false, &loads)
 }
 
 /// `unselected` with the plain script beside the config of the file: the
@@ -82,6 +86,7 @@ fn a_literal_config_is_read_and_anything_else_is_refused() {
             ]),
             exclude: vec!["unit/slow/**".to_string()],
             globals: false,
+            setup_files: Vec::new(),
         })
     );
     assert_eq!(
@@ -90,6 +95,7 @@ fn a_literal_config_is_read_and_anything_else_is_refused() {
             include: None,
             exclude: Vec::new(),
             globals: true,
+            setup_files: Vec::new(),
         })
     );
     assert_eq!(
@@ -98,6 +104,7 @@ fn a_literal_config_is_read_and_anything_else_is_refused() {
             include: None,
             exclude: Vec::new(),
             globals: false,
+            setup_files: Vec::new(),
         })
     );
     for refused in [
@@ -137,9 +144,46 @@ fn a_literal_config_is_read_and_anything_else_is_refused() {
         "const config = { test: { exclude: [\"a.test.ts\"] } };\nexport default config;\n",
         "export default { test: { exclude: [\"a.test.ts\"] } };\nprocess.env.X = \"1\";\n",
         "export default { test: { exclude: [\"a.test.ts\"] }",
+        "import { defineConfig } from \"./vitest-shared\";\nexport default defineConfig({ test: { include: [\"unit/**/*.test.ts\"] } });\n",
+        "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ plugins: [{ config() { return {}; } }], test: { exclude: [\"a.test.ts\"] } });\n",
     ] {
         assert_eq!(selection(refused), None, "{refused}");
     }
+}
+
+#[test]
+fn setup_files_run_a_file_the_include_patterns_leave_out() {
+    let files = [
+        (
+            "vitest.config.ts",
+            "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { globals: true, include: [\"test/index.test.ts\"], setupFiles: [\"test/m.test.ts\"] } });\n",
+        ),
+        ("package.json", r#"{"scripts":{"test":"vitest run"}}"#),
+        ("test/m.test.ts", "it(\"x\", () => {});\n"),
+        ("test/index.test.ts", "it(\"y\", () => {});\n"),
+    ];
+    assert_eq!(unselected(&files, "test/m.test.ts"), None);
+}
+
+#[test]
+fn only_the_active_vitest_config_setup_files_keep_credit() {
+    let files = [
+        (
+            "vitest.config.ts",
+            "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { globals: true, include: [\"test/index.test.ts\"] } });\n",
+        ),
+        (
+            "vite.config.ts",
+            "import { defineConfig } from \"vite\";\nexport default defineConfig({ test: { setupFiles: [\"test/vite-only.setup.ts\"] } });\n",
+        ),
+        ("package.json", r#"{"scripts":{"test":"vitest run"}}"#),
+        ("test/vite-only.setup.ts", "it(\"setup\", () => {});\n"),
+        ("test/index.test.ts", "it(\"y\", () => {});\n"),
+    ];
+    assert_eq!(
+        unselected(&files, "test/vite-only.setup.ts"),
+        Some(NOT_SELECTED)
+    );
 }
 
 #[test]
@@ -148,6 +192,7 @@ fn a_file_is_selected_by_include_minus_exclude() {
         include: None,
         exclude: vec!["test/m.test.ts".to_string(), "**/slow/**".to_string()],
         globals: false,
+        setup_files: Vec::new(),
     };
     for (file, selected) in [
         ("test/m.test.ts", false),
@@ -170,6 +215,7 @@ fn a_file_is_selected_by_include_minus_exclude() {
         include: Some(vec!["unit/**/*.test.ts".to_string()]),
         exclude: Vec::new(),
         globals: false,
+        setup_files: Vec::new(),
     };
     for (file, selected) in [
         ("unit/a.test.ts", true),
@@ -426,6 +472,7 @@ fn unreadable_globals_keep_the_file_patterns() {
             include: None,
             exclude: vec!["test/m.test.js".to_string()],
             globals,
+            setup_files: Vec::new(),
         })
     };
     assert_eq!(excluded("globals: true,"), read(true));
@@ -453,7 +500,10 @@ fn a_manifest_names_another_runner_by_script_dependency_or_key() {
         r#"{"scripts":{"test":"vitest run","ci":"npm run build && npm run test"}}"#,
         r#"{"scripts":{"test":"vitest run","start":"node dist/server.js"}}"#,
     ] {
-        assert!(!manifest_names_other_runner(only_vitest), "{only_vitest}");
+        assert!(
+            !manifest_names_other_runner(only_vitest, "vitest"),
+            "{only_vitest}"
+        );
     }
     for other in [
         r#"{"scripts":{"test":"vitest run","test:legacy":"jest"}}"#,
@@ -482,7 +532,7 @@ fn a_manifest_names_another_runner_by_script_dependency_or_key() {
         "[]",
         "{",
     ] {
-        assert!(manifest_names_other_runner(other), "{other}");
+        assert!(manifest_names_other_runner(other, "vitest"), "{other}");
     }
 }
 

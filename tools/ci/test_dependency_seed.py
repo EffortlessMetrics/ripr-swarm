@@ -586,7 +586,8 @@ class WorkflowControls(unittest.TestCase):
         # The first phase compiles most registry units, so a report without it
         # would show a cold build as fully reused.
         self.assertIn("CAPTURE_LIBRARY_TESTS: ${{ steps.dependency-build.outputs.capture_library_tests }}", retain)
-        self.assertIn('--messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK"', retain)
+        # Only shard 1 has that phase; shard 2 reports the two phases it runs.
+        self.assertIn('--messages ${CAPTURE_LIBRARY_TESTS:+"$CAPTURE_LIBRARY_TESTS"} "$CAPTURE_WITHOUT_XTASK"', retain)
         self.assertIn('--messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"', freeze)
         self.assertIn("target/nextest/ci/build-metrics/", retain)
         self.assertIn("            target/nextest/ci/build-metrics/\n", workflow)
@@ -614,19 +615,21 @@ class WorkflowControls(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
         script = self.script(self.step(workflow, "Build the test binaries one memory-heavy crate at a time"))
         script = script.replace("${{ matrix.shard }}", "1").replace("time_tool=/usr/bin/time", "time_tool=/missing-timer")
-        commands = [line for line in script.splitlines() if line.startswith("build_phase ")]
+        commands = [line.strip() for line in script.splitlines() if line.strip().startswith("build_phase ")]
         expected = ["test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics",
-                    "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
-                    "test --no-run --locked --workspace --message-format=json-render-diagnostics"]
+                    'test --no-run --locked --workspace --exclude xtask "${without_xtask[@]}" --message-format=json-render-diagnostics',
+                    'test --no-run --locked --workspace "${workspace[@]}" --message-format=json-render-diagnostics']
         self.assertEqual(commands, ["build_phase library-tests cargo " + expected[0],
                                     "build_phase without-xtask cargo " + expected[1],
                                     "build_phase workspace cargo " + expected[2]])
+        expected[1] = expected[1].replace('"${without_xtask[@]}"', "--lib --bins")
+        expected[2] = expected[2].replace('"${workspace[@]}"', "--lib --bins --example shown --test kani_version_probe --test wrapped_owner_pins")
         with tempfile.TemporaryDirectory(prefix="dependency-shell-") as temporary:
             root = Path(temporary)
             binary = root / "bin"
             binary.mkdir()
             for name, body in {
-                "cargo": '#!/usr/bin/python3\nimport os,sys\nwith open(os.environ["TRACE"], "a") as trace: trace.write(" ".join(sys.argv[1:]) + "\\n")\ntry:\n os.write(1, b\'{"reason":"build-finished","success":true}\\n\' + b"native trailing output\\n" * 5000)\nexcept OSError:\n sys.exit(74)\nsys.exit(int(os.environ["LIBRARY_EXIT" if "--lib" in sys.argv else "FIRST_EXIT" if "--exclude" in sys.argv else "SECOND_EXIT"]))\n',
+                "cargo": '#!/usr/bin/python3\nimport os,sys\nwith open(os.environ["TRACE"], "a") as trace: trace.write(" ".join(sys.argv[1:]) + "\\n")\ntry:\n os.write(1, b\'{"reason":"build-finished","success":true}\\n\' + b"native trailing output\\n" * 5000)\nexcept OSError:\n sys.exit(74)\nsys.exit(int(os.environ["LIBRARY_EXIT" if "--lib" in sys.argv and "--bins" not in sys.argv else "FIRST_EXIT" if "--exclude" in sys.argv else "SECOND_EXIT"]))\n',
                 "git": '#!/bin/bash\nprintf "%s\\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n',
                 "sleep": '#!/bin/bash\nexit 1\n',
             }.items():
@@ -640,6 +643,9 @@ class WorkflowControls(unittest.TestCase):
                 case = root / f"{library}-{first}-{second}-{unavailable}"
                 case.mkdir()
                 metrics = case / "target/nextest/ci/build-metrics"
+                metrics.parent.mkdir(parents=True)
+                (metrics.parent / "test-targets-without-xtask.txt").write_text("--lib\n--bins\n")
+                (metrics.parent / "test-targets-workspace.txt").write_text("--lib\n--bins\n--example\nshown\n")
                 helpers = case / "tools/ci"
                 helpers.mkdir(parents=True)
                 for name in ("dependency-seed.py", "main-qualification.py"):
@@ -726,9 +732,10 @@ class GateWorkflowControls(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
         for name, phase, command in (
             ("Agent skill contracts", "agent-skills", "run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight"),
-            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy"),
+            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy --covered-by-in-test-shards"),
         ):
             script = self.script(self.step(workflow, name))
+            script = script.replace("${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}", "--covered-by-in-test-shards")
             for native_exit in (0, 23, 101, 143):
                 for unavailable in ("", "open", "write"):
                     with self.subTest(phase=phase, native_exit=native_exit, unavailable=unavailable), tempfile.TemporaryDirectory(prefix="gate-seed-exit-") as temporary:

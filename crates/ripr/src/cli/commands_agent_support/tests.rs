@@ -393,3 +393,41 @@ fn agent_root_identity_never_empty_for_current_dir_spellings() {
     assert_eq!(agent_root_identity_for_host("a\\b", false), "a\\b");
     assert_eq!(agent_root_identity_path(Path::new("./")), ".");
 }
+
+/// #16230: Git may match an edited function's old end with the end of the code
+/// appended after it. `ripr check` reads that end as unchanged (#21997), so
+/// pilot and the agent brief must not count its lines (7 and 8) as changed.
+/// The appended function's own end (12 and 13) takes their place.
+#[test]
+fn an_edited_functions_unchanged_end_is_no_changed_line() -> Result<(), String> {
+    let source = "pub struct S(pub Vec<u32>);\n\n\n\npub fn add(s: &mut S, n: u32) -> Result<(), String> {\n    s.0.push(n + 1);\n    Ok(())\n}\n\nfn cut(s: &mut S, n: usize) -> Result<(), String> {\n    s.0.truncate(n);\n    Ok(())\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3,6 +3,11 @@ pub struct S(pub Vec<u32>);\n \n \n pub fn add(s: &mut S, n: u32) -> Result<(), String> {\n-    s.0.push(n);\n+    s.0.push(n + 1);\n+    Ok(())\n+}\n+\n+fn cut(s: &mut S, n: usize) -> Result<(), String> {\n+    s.0.truncate(n);\n     Ok(())\n }\n";
+    let dir = ScratchDir::new("function-end");
+    let changed = |label: &str| -> Result<(Vec<usize>, Vec<usize>), String> {
+        let (lines, _) = agent_brief_checked_lines_from_diff(&dir.path, diff)
+            .map_err(|error| format!("{label}: {error}"))?;
+        let brief = lines.iter().map(|line| line.line).collect();
+        let pilot =
+            match crate::output::pilot::PilotCurrentChange::from_diff_text(&dir.path, None, diff) {
+                crate::output::pilot::PilotCurrentChange::Changed { lines, .. } => {
+                    lines.into_values().flatten().collect()
+                }
+                other => return Err(format!("{label}: expected a change, got {other:?}")),
+            };
+        Ok((brief, pilot))
+    };
+    // Without the file the diff is all there is, and it is read as Git wrote it.
+    let raw = vec![6, 7, 8, 9, 10, 11];
+    assert_eq!(changed("no file")?, (raw.clone(), raw.clone()));
+
+    std::fs::create_dir_all(dir.path.join("src")).map_err(|error| error.to_string())?;
+    let file = dir.path.join("src/lib.rs");
+    std::fs::write(&file, source).map_err(|error| error.to_string())?;
+    let read = vec![6, 9, 10, 11, 12, 13];
+    assert_eq!(changed("file")?, (read.clone(), read));
+
+    // A file that is not the diff's new side decides nothing.
+    std::fs::write(&file, source.replace("n + 1", "n + 2")).map_err(|error| error.to_string())?;
+    assert_eq!(changed("other file")?, (raw.clone(), raw));
+    Ok(())
+}

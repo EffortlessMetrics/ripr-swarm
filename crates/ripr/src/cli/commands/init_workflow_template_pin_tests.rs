@@ -38,7 +38,10 @@ use sha2::{Digest, Sha256};
 /// rendering additionally substitutes the install version, the pin
 /// first line, and artifact paths, which the `generated_workflow_*` and
 /// `install_version_*` tests pin at the rendered level.
-const TEMPLATE_SHA256: &str = "20760566a4e6e674749b3e2c219fd976d6c737b33426cc0054741dfe2ca2731a";
+/// #21851: optional `RIPR_SUPPRESSION_POLICY` repository variable for
+/// ci-packet; removed the workflow env comment block header to stay within
+/// the #5409 150-line bar and re-measured.
+const TEMPLATE_SHA256: &str = "a6143868d1191c18a9a0ef880fbb265704f1dd6f5c5b057a805191ccaa6d67bb";
 
 #[test]
 fn template_matches_the_pinned_bytes() {

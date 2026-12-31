@@ -54,6 +54,9 @@ pub(super) struct OldSideRanges<'a> {
     /// Bodies of `if TYPE_CHECKING:` in the old file: they never ran, so a
     /// line deleted from one deleted no behavior (#14156).
     pub(super) type_checking_only: &'a [RangeInclusive<usize>],
+    /// Lines of a statement that only lost, gained or retyped a `typing.cast`
+    /// (#21934).
+    pub(super) cast_only: &'a BTreeSet<usize>,
     /// Old-side lines that start inside an open bracket, where a bare string
     /// is an argument rather than a docstring (#13875). `None` when the old
     /// file could not be lexed: every line then counts as inside brackets,
@@ -412,7 +415,9 @@ fn is_module_assignment(text: &str) -> bool {
     }
     let name = before.split(':').next().unwrap_or("").trim();
     !name.is_empty()
-        && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && name
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !name.chars().next().is_some_and(|ch| ch.is_ascii_digit())
 }
 
@@ -462,10 +467,11 @@ pub(super) fn guard_names_only_parameters(condition: &str, parameters: &[String]
             index += 1;
             continue;
         }
-        if byte.is_ascii_alphanumeric() || byte == b'_' {
+        if (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' {
             let start = index;
             while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                && ((bytes[index].is_ascii_alphanumeric() || !bytes[index].is_ascii())
+                    || bytes[index] == b'_')
             {
                 index += 1;
             }
@@ -490,6 +496,7 @@ fn is_removed_behavior_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>)
     if line_is_in_ranges(removed.line, old_side.docstrings)
         || line_is_in_ranges(removed.line, old_side.imports)
         || line_is_in_ranges(removed.line, old_side.type_checking_only)
+        || old_side.cast_only.contains(&removed.line)
     {
         return false;
     }

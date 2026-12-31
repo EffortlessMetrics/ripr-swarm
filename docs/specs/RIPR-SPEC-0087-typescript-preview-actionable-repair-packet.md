@@ -239,6 +239,16 @@ that ineligibility and remains the sole packet-readiness authority.
   an exported wrapper gets no packet. Such a packet also carries a stop condition
   for a test that reaches a different `throw`.
 
+  A bare check cannot pin a class the old error already matched (#22005).
+  For example, when `Q extends P`, changing `new Q('bad')` to `new P('bad')`
+  leaves `toThrow(P)` green. For the same class or a named base in the same
+  file, prefer the new literal message only if it distinguishes the two
+  throws. This requires one replaced line, a direct call, a single throw
+  site, and a built-in error or empty local subclasses that inherit its
+  constructor. The old literal must exclude the new text as a substring.
+  The message limits above still apply. Otherwise no packet is offered.
+  The rule applies to synchronous throws and awaited rejections.
+
   A third exception adds a class to a test that already checks the message
   (#22006). `toThrow('<text>')` passes whatever class is thrown, so a change
   from `new RangeError(m)` to `new TypeError(m)` leaves it green. The target is
@@ -267,13 +277,6 @@ that ineligibility and remains the sole packet-readiness authority.
   - a second assertion fits after the check in each of those tests: its file
     does not count assertions (`expect.assertions`), the test holds no
     `return`, and a rejection check is awaited where it stands.
-
-  Two common edits do not start. A guard on the same line as its `throw`
-  (`if (w < 0) throw new TypeError(m)`) earns credit by stricter rules than
-  the braced form (RIPR-SPEC-0027), so a repaired check could fail or never
-  close; `typescript_one_line_guard: no_guided_repair` refuses the packet. A
-  comment changed in the same file, such as `@throws`, stops ripr from
-  pairing the old lines with the new ones.
 
   Whether a call runs the `throw` is worked out, not guessed from the text,
   because a helper, a wrapper or a stub can fail with the same message. The
@@ -349,6 +352,8 @@ that ineligibility and remains the sole packet-readiness authority.
   evidence, #20482) also fails closed with the placeholder: an argument equal
   to the boundary literal is not shown to reach the comparison
   (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
+  So does a parameter of a function inside the owner
+  (`typescript_boundary_inner_parameter` evidence, #23009).
   So does an input beside a changed operator that has no boundary-input fact
   (`typescript_boundary_unconfirmed` evidence, #22276).
 
@@ -366,17 +371,22 @@ packet requires except the four projection fields named in §3. PR 7 produces
 those four fields, builds the `GapRecord`, and calls the shared validator.
 
 The suggested assertion compares the way the related test does (#20864). Beside
-a structural or partial check (`toEqual`, `toMatchObject`, `toHaveProperty`,
-`toHaveLength`, `toContain`, `deepEqual`, `t.like`, `to.deep.equal`), and where
-the changed line begins `return [` or `return {` and the suggestion compares
+a structural, partial or type check (`toEqual`, `toMatchObject`, `toHaveProperty`,
+`toHaveLength`, `toContain`, `toBeInstanceOf`, `deepEqual`, `t.like`,
+`to.deep.equal`), and where the changed line returns or builds a non-primitive
+value—`return {`/`return [` (including a field line of a multi-line literal),
+`return new …`, or `Array.`/`Object.` factory calls—and the suggestion compares
 the owner's call or a test local, it is the library's structural equality,
-because `toBe` fails for every array or object literal. A structural matcher
-given a plain primitive literal (`toEqual(3)`) keeps `toBe`, except in Chai,
-whose `equal` rejects `NaN`. A string or number beside a partial check
-(`toContain`) gets the structural form too, which compares primitives by value.
-The loose `assert.deepEqual` becomes `deepStrictEqual`. Not covered: `toEqual`
-does not see a key whose value is `undefined`, and a returned local, call or
-`new` expression is read as a structure only through the test's check.
+because `toBe` fails for every array or object literal. Beside
+`toBeInstanceOf` (or chai `instanceof`), the same structural form applies even
+when the changed line is only `return local` or another ambiguous expression,
+because `instanceof` never passes for a primitive. A structural matcher given a plain primitive literal
+(`toEqual(3)`) keeps `toBe`, except in Chai, whose `equal` rejects `NaN`.
+Clearly primitive one-line returns (`return n + 2`, `return "ok"`) keep `toBe`.
+A string or number beside a partial check (`toContain`) gets the structural
+form too, which compares primitives by value. The loose `assert.deepEqual` becomes
+`deepStrictEqual`. Not covered: `toEqual` does not see a key whose value is
+`undefined`.
 
 ### 1.3 Result of the gate
 
