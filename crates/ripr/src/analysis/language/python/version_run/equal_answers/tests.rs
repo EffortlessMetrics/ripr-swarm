@@ -11,7 +11,12 @@ use std::path::Path;
 
 /// The finding for the edit `old` to `new` of the one line of `source` that
 /// holds `EDIT`.
-fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
+pub(in super::super) fn finding(
+    source: &str,
+    old: &str,
+    new: &str,
+    tests: &str,
+) -> Result<Finding, String> {
     finding_beside("", source, old, new, tests)
 }
 
@@ -237,6 +242,183 @@ fn one_call_with_two_answers_keeps_the_credit() -> Result<(), String> {
         other_than(ExposureClass::Exposed, &rows)?,
         Vec::<String>::new()
     );
+    Ok(())
+}
+
+/// `f(5)` is 10 and 15, and each body passes with both (#23542).
+#[test]
+fn two_answers_that_no_check_tells_apart_earn_no_credit() -> Result<(), String> {
+    let changed = ("n * 2", "n * 3");
+    let arm = "def f(n):\n    if n > 3:\n        return EDIT\n    return 0\n";
+    let blind = [
+        "assert f(5) > 3",
+        "f(5)",
+        "got = f(5)",
+        "assert isinstance(f(5), int)",
+        "assert f(5)",
+        "assert f(5) != 3",
+        "for n in (4, 5):\n    assert f(n) > n",
+        "assert f(4) == f(4)",
+        "assert f(5) > f(4)",
+        "assert len([f(5)]) == 1",
+        "assert f(5) == 10 or f(5) == 15",
+        "assert f(5) > 3, f(4)",
+        "print(f(5))",
+    ];
+    let telling = [
+        "assert f(5) > 12",
+        "assert f(5) < 12",
+        "assert f(5) == 15",
+        "got = f(5)\nassert got > 12",
+        // No reading follows the name, so the credit stays.
+        "got = f(5)\nassert got > 3",
+    ];
+    for (checks, wanted) in [
+        (blind.as_slice(), ExposureClass::WeaklyExposed),
+        (telling.as_slice(), ExposureClass::Exposed),
+    ] {
+        let bodies: Vec<String> = checks
+            .iter()
+            .flat_map(|check| {
+                [
+                    format!("{check}\nassert f(0) == 0"),
+                    format!("assert f(0) == 0\n{check}"),
+                ]
+            })
+            .collect();
+        let rows: Vec<_> = bodies
+            .iter()
+            .flat_map(|body| {
+                [RETURN, arm].map(|source| (source, changed.0, changed.1, body.as_str()))
+            })
+            .collect();
+        assert_eq!(other_than(wanted, &rows)?, Vec::<String>::new());
+    }
+    let finding = finding(
+        RETURN,
+        changed.0,
+        changed.1,
+        &test_of("assert f(5) > 3\nassert f(0) == 0"),
+    )?;
+    let missing = finding.missing.join(" ");
+    assert!(
+        missing.contains("`f(5)` returns `10` with the old line and `15` with the new one")
+            && missing.contains("Assert that `f(5) == 15`."),
+        "{missing}"
+    );
+    Ok(())
+}
+
+/// The one check of the test takes another shape of the value, in which both
+/// answers are the same (#23593).
+#[test]
+fn a_check_that_drops_what_the_edit_changes_earns_no_credit() -> Result<(), String> {
+    let list = ("[n, 1]", "[1, n]");
+    let dict = ("{\"a\": 1, \"b\": n}", "{\"a\": 1, \"b\": n + 1}");
+    let sources = [
+        "def f(n):\n    out = EDIT\n    return out\n",
+        "def f(n):\n    o = []\n    o.append(EDIT)\n    return o[0]\n",
+        "def f(n):\n    if n > 0:\n        out = EDIT\n    else:\n        out = None\n    return out\n",
+    ];
+    for (wanted, checks) in [
+        (
+            ExposureClass::WeaklyExposed,
+            vec![
+                (list, "assert sorted(f(3)) == [1, 3]"),
+                (list, "assert len(f(3)) == 2"),
+                (dict, "assert f(3)[\"a\"] == 1"),
+                (list, "assert set(f(3)) == {1, 3}"),
+                (list, "assert sum(f(3)) == 4"),
+                (dict, "assert list(f(3)) == [\"a\", \"b\"]"),
+                (dict, "assert set(f(3)) == {\"a\", \"b\"}"),
+            ],
+        ),
+        (
+            ExposureClass::Exposed,
+            vec![
+                (list, "assert f(3) == [1, 3]"),
+                (list, "assert f(3)[0] == 1"),
+                (dict, "assert f(3)[\"b\"] == 4"),
+                (dict, "assert f(3) == {\"a\": 1, \"b\": 4}"),
+                // The items differ.
+                (("[n, 1]", "[n, 2]"), "assert set(f(3)) == {2, 3}"),
+                (("[n, 1]", "[n, 2]"), "assert sorted(f(3)) == [2, 3]"),
+                (("[n, 1]", "[n, 2]"), "assert sum(f(3)) == 5"),
+                (("{\"a\": n}", "{\"b\": n}"), "assert list(f(3)) == [\"b\"]"),
+            ],
+        ),
+    ] {
+        let rows: Vec<_> = sources
+            .iter()
+            .flat_map(|source| {
+                checks
+                    .iter()
+                    .map(move |((old, new), check)| (*source, *old, *new, *check))
+            })
+            .collect();
+        assert_eq!(other_than(wanted, &rows)?, Vec::<String>::new());
+    }
+    let finding = finding(
+        sources.first().ok_or("a source")?,
+        list.0,
+        list.1,
+        &test_of("assert len(f(3)) == 2"),
+    )?;
+    let missing = finding.missing.join(" ");
+    assert!(
+        missing.contains(
+            "`f(3)` returns `[3, 1]` with the old line and `[1, 3]` with the new one, and the test passes with both"
+        ) && missing.contains("Assert that `f(3) == [1, 3]`."),
+        "{missing}"
+    );
+    Ok(())
+}
+
+/// The test's own `print` may check what it gets.
+#[test]
+fn a_print_of_the_test_file_keeps_the_credit() -> Result<(), String> {
+    let source = "def f(n):\n    if n > 3:\n        return EDIT\n    return 0\n";
+    for (own, wanted) in [
+        ("", ExposureClass::WeaklyExposed),
+        (
+            "def print(x):\n    assert x == 15\n\n\n",
+            ExposureClass::Exposed,
+        ),
+        ("from rich import print\n\n\n", ExposureClass::Exposed),
+    ] {
+        let tests = format!(
+            "from src.m import f\n{own}def test_f():\n    print(f(5))\n    assert f(0) == 0\n"
+        );
+        assert_eq!(
+            finding(source, "n * 2", "n * 3", &tests)?.class,
+            wanted,
+            "{own}"
+        );
+    }
+    Ok(())
+}
+
+/// The `unittest` checks are run the same way.
+#[test]
+fn a_unittest_check_that_holds_with_both_answers_earns_no_credit() -> Result<(), String> {
+    for (check, wanted) in [
+        ("self.assertGreater(f(5), 3)", ExposureClass::WeaklyExposed),
+        ("self.assertTrue(f(5))", ExposureClass::WeaklyExposed),
+        ("self.assertIsNotNone(f(5))", ExposureClass::WeaklyExposed),
+        (
+            "self.assertIsInstance(f(5), int)",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("self.assertGreater(f(5), 12)", ExposureClass::Exposed),
+        ("self.assertEqual(f(5), 15)", ExposureClass::Exposed),
+        ("self.assertAlmostEqual(f(5), 15)", ExposureClass::Exposed),
+    ] {
+        let tests = format!(
+            "import unittest\nfrom src.m import f\n\n\nclass TestF(unittest.TestCase):\n    def test_f(self):\n        {check}\n        self.assertEqual(f(0), 0)\n"
+        );
+        let class = finding(RETURN, "n * 2", "n * 3", &tests)?.class;
+        assert_eq!(class, wanted, "{check}");
+    }
     Ok(())
 }
 
@@ -529,5 +711,174 @@ fn a_name_another_module_writes_keeps_the_credit() -> Result<(), String> {
         let class = finding_beside(other, source, &old, &new, &tests)?.class;
         assert_eq!(class, *wanted, "{other}");
     }
+    Ok(())
+}
+
+/// No literal names the number where the answer changes, or the test has to
+/// change two arguments.
+#[test]
+fn an_input_no_literal_names_is_found() -> Result<(), String> {
+    // The parts of lists and dicts vary too, and their length.
+    let rows = [
+        (
+            RETURN,
+            "len(n) > 3",
+            "len(n) >= 3",
+            "assert f([1, 2, 3, 4, 5]) is True",
+        ),
+        (RETURN, "sum(n) * 2", "sum(n) * 3", "assert f([]) == 0"),
+        (
+            RETURN,
+            "n[\"a\"] > 9",
+            "n[\"a\"] >= 9",
+            "assert f({\"a\": 1}) is False",
+        ),
+        (
+            RETURN,
+            "n.get(\"a\", 1)",
+            "n.get(\"a\", 2)",
+            "assert f({\"a\": 5}) == 5",
+        ),
+    ];
+    assert_eq!(
+        other_than(ExposureClass::WeaklyExposed, &rows)?,
+        Vec::<String>::new()
+    );
+    // `int(..)`: a rule for plain arithmetic may name an input of its own.
+    for (source, new, assertion, input) in [
+        (
+            "def f(x):\n    return int(x) * 2 EDIT\n",
+            ">= 100",
+            "assert f(0) is False",
+            "`x == 50`",
+        ),
+        (
+            "def f(x):\n    return int(x) // 7 EDIT\n",
+            ">= 100",
+            "assert f(0) is False",
+            "`x == 704`",
+        ),
+        (
+            "def f(x, y):\n    return int(x) - y EDIT\n",
+            ">= 100",
+            "assert f(0, 3) is False",
+            "`x == 103`",
+        ),
+        (
+            "def f(x, on):\n    return int(x) EDIT and on\n",
+            ">= 100",
+            "assert f(0, False) is False",
+            "`x == 100 and on == True`",
+        ),
+    ] {
+        let finding = finding(source, "> 100", new, &test_of(assertion))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{source}");
+        let text = finding.missing.join("\n");
+        assert!(text.contains(input), "{input}: {text}");
+    }
+    Ok(())
+}
+
+/// The input that notices the edit gives a parameter the test leaves out.
+#[test]
+fn a_parameter_the_tests_leave_out_is_varied_too() -> Result<(), String> {
+    let source = "def f(n, extra=\"\"):\n    return n + extra.replace(\"a\", EDIT)\n";
+    let finding = finding(
+        source,
+        "\"b\"",
+        "\"c\"",
+        &test_of("assert f(\"q\") == \"q\""),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding.missing.join("\n").contains("`extra == 'a'`"),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+const COROUTINE: &str = "async def f(n):\n    return min(n, EDIT)\n";
+
+/// A test that runs the coroutine of `f(argument)` and compares its result.
+fn awaited(argument: i32, result: i32) -> [String; 2] {
+    [
+        format!(
+            "import asyncio\nfrom src.m import f\n\n\ndef test_f():\n    assert asyncio.run(f({argument})) == {result}\n"
+        ),
+        format!(
+            "import pytest\nfrom src.m import f\n\n\n@pytest.mark.asyncio\nasync def test_f():\n    assert await f({argument}) == {result}\n"
+        ),
+    ]
+}
+
+#[test]
+fn a_coroutine_every_test_awaits_with_one_result_earns_no_credit() -> Result<(), String> {
+    for (argument, result, class) in [
+        (5, 5, ExposureClass::WeaklyExposed),
+        (15, 10, ExposureClass::Exposed),
+    ] {
+        let [run, awaits] = awaited(argument, result);
+        let read = finding(COROUTINE, "10", "20", &awaits)?;
+        assert_eq!(read.class, class, "{awaits}");
+        // Another rule holds back what `asyncio.run` returns, told apart or not.
+        let read = finding(COROUTINE, "10", "20", &run)?;
+        assert_eq!(read.class, ExposureClass::WeaklyExposed, "{run}");
+    }
+    Ok(())
+}
+
+/// `check` holds the assert, as most test files with a helper write it.
+const CHECKED: &str = "from src.m import f\n\n\ndef check(value, want):\n    assert f(value) == want\n\n\ndef test_f():\n    check(5, 5)\n";
+
+#[test]
+fn a_call_through_an_assertion_helper_is_read_with_its_values() -> Result<(), String> {
+    for (more, wanted) in [
+        ("", ExposureClass::WeaklyExposed),
+        ("    check(6, 6)\n", ExposureClass::WeaklyExposed),
+        ("    check(0, 0)\n", ExposureClass::Exposed),
+        // A call the rewrite leaves alone may pass any value.
+        (
+            "\n\ndef test_all():\n    for value in (0, 5):\n        check(value, value)\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let class = finding(
+            RETURN,
+            "max(n, 0)",
+            "max(n, 1)",
+            &format!("{CHECKED}{more}"),
+        )?
+        .class;
+        assert_eq!(class, wanted, "{more}");
+    }
+    Ok(())
+}
+
+/// No tested call comes to the changed line. What stands there need not be
+/// read, on one line or over several (#21521).
+#[test]
+fn a_line_no_call_runs_is_not_credited() -> Result<(), String> {
+    let branch = |call: &str| {
+        format!(
+            "import x\n\n\ndef f(n):\n    kind = n > 5\n    if kind:\n        c = {call}\n        return c.go()\n    return n + 2\n"
+        )
+    };
+    let one = branch("x.Calc(a=n, logs=[n] * EDIT)");
+    let several = branch("x.Calc(\n            a=n,\n            logs=[n] * EDIT,\n        )");
+    for source in [&one, &several] {
+        let class = finding(source, "2", "3", &test_of("assert f(2) == 4"))?.class;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{source}");
+    }
+    let idle = finding(&several, "2", "3", &test_of("assert f(2) == 4"))?;
+    let text = idle.missing.join("\n");
+    assert!(
+        text.contains("no related call runs the changed line"),
+        "{text}"
+    );
+    // A call that comes to it is not read, so nothing is known.
+    let both = test_of("assert f(2) == 4\nassert f(9) == 3");
+    let class = finding(&several, "2", "3", &both)?.class;
+    assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }

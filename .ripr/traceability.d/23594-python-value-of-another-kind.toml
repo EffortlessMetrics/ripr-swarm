@@ -1,0 +1,7 @@
+# Registers inputs of another kind than the test passes (#23594) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/conditional_expression_tests.rs::a_condition_on_the_kind_of_a_value_is_met_by_that_kind",
+]
+code = ["crates/ripr/src/analysis/language/python/version_run/telling_input.rs"]

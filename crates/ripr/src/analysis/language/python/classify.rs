@@ -2347,6 +2347,37 @@ fn classify_change_for_owner_inner<'a>(
             && !no_behavior.abstain_boundary_readers()
             && matches!(family, ProbeFamily::Predicate))
         .then(|| {
+            // `a * 2 if n > 3 else b` to `a * 3 if n > 3 else b` moves no limit.
+            if let Some((old, source)) = old_line_text.zip(owner_source) {
+                use super::version_run::{Told, WitnessSite, keeps_the_conditions, tests_tell};
+                let told =
+                    if no_behavior.sole_line_replacement && keeps_the_conditions(line_text, old) {
+                        let site = WitnessSite {
+                            source,
+                            line,
+                            old_line_text: old,
+                        };
+                        tests_tell(owner, site, &related_candidates, owners)
+                    } else {
+                        Told::Unread(related_candidates.to_vec())
+                    };
+                let settled = match told {
+                    Told::Apart => true,
+                    Told::Unread(unread) => {
+                        super::conditional_expression::edits_an_arm_the_calls_settle(
+                            owner,
+                            source,
+                            line,
+                            (line_text, old),
+                            (&related_candidates, &unread),
+                            &focus,
+                        )
+                    }
+                };
+                if settled {
+                    return None;
+                }
+            }
             if no_behavior.sole_line_replacement
                 && let Some((old, source)) = old_line_text.zip(owner_source)
                 && let Some(read) = super::boundary::splat_length::evidence(
@@ -3951,10 +3982,21 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
-            vec![format!(
-                "A strong Python oracle reaches `{}`, but {}. Add a test input where `{}`.",
-                owner.name, term.reason, term.discriminator,
-            )],
+            vec![match &term.discriminator {
+                // A call the tests make already, with an answer none checks.
+                Some(result) if result.starts_with(&format!("{}(", owner.name)) => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Assert that `{result}`.",
+                    owner.name, term.reason,
+                ),
+                Some(discriminator) => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Add a test input where `{discriminator}`.",
+                    owner.name, term.reason,
+                ),
+                None => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Add a test with an input that tells the two apart.",
+                    owner.name, term.reason,
+                ),
+            }],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
@@ -4707,12 +4749,12 @@ fn classify_change_for_owner_inner<'a>(
         } else if term_downgraded {
             inactive_term
                 .as_ref()
-                .map(|term| {
-                    MissingDiscriminatorFact::equality_spelled(
-                        term.discriminator.clone(),
+                .and_then(|term| {
+                    Some(MissingDiscriminatorFact::equality_spelled(
+                        term.discriminator.clone()?,
                         term.reason.clone(),
                         flow_sink.clone(),
-                    )
+                    ))
                 })
                 .into_iter()
                 .collect()

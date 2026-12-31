@@ -1156,6 +1156,17 @@ class C:
     Ok(())
 }
 
+/// `def cost(price)` beside another module's `def price()` names no function.
+#[test]
+fn names_outside_leaves_out_the_parameters_of_a_selected_function() -> Result<(), String> {
+    let source = "def cost(price, *rest, qty=LIMIT, **more):\n    return price\n\ndef test_cost(price):\n    pass\n";
+    let names = names_outside_read(source, |_| true)?;
+    assert_eq!(names, vec!["LIMIT", "price"]);
+    let names = names_outside_read(source, |name| name == "cost")?;
+    assert_eq!(names, vec!["LIMIT", "price", "test_cost"]);
+    Ok(())
+}
+
 #[test]
 fn names_outside_an_import_before_a_selected_body_is_still_skipped() -> Result<(), String> {
     let source = "\

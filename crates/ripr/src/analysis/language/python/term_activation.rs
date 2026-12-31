@@ -30,7 +30,7 @@
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::discarded_call::{joined_statement, makes_assertion};
 use super::boundary::{
-    PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
+    CallRow, PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
     unrebound_constants,
 };
 use super::effect_alignment::ChangedEffect;
@@ -705,7 +705,7 @@ fn bracket_depth(line: &str) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PythonTermEvidence {
     /// The equality that would activate the term (`shipping_fee(subtotal_cents) != 0`).
-    pub(super) discriminator: String,
+    pub(super) discriminator: Option<String>,
     pub(super) observed_values: Vec<ValueFact>,
     pub(super) reason: String,
     /// The infection-stage summary the downgrade reports.
@@ -821,7 +821,7 @@ pub(super) fn python_inactive_term_evidence(
         .join(" and ");
     Some(PythonTermEvidence {
         infection: "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string(),
-        discriminator: format!("{} != 0", term.text),
+        discriminator: Some(format!("{} != 0", term.text)),
         reason: format!(
             "static evidence gives the changed term `{}` the value 0 in every strong related test call a strong assertion observes ({}; `{}` {branch}), so those calls read the same asserted result with or without it",
             term.text,
@@ -855,6 +855,19 @@ fn observed_term_call_rows(
         }
     }
     (!observed.is_empty()).then_some(observed)
+}
+
+/// Whether a strong assertion observes the result of the call `row`, in its
+/// own expression or through the local the call binds. A call beside it is not
+/// observed: `f(5)` before `assert f(2) == 0`.
+pub(super) fn strong_assertion_observes(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    row: CallRow,
+) -> bool {
+    call_observation(owner, related_candidates, focus, &row.into(), false)
+        == CallObservation::Observed
 }
 
 /// How a strong related owner-call row is observed.
