@@ -44,10 +44,15 @@ impl Drop for Scratch {
     }
 }
 
+const MANIFEST: &str =
+    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+
 fn return_value_finding(rest: &str, others: &[(&str, &str)]) -> Result<Value, String> {
+    finding_under(MANIFEST, rest, others)
+}
+
+fn finding_under(manifest: &str, rest: &str, others: &[(&str, &str)]) -> Result<Value, String> {
     let scratch = Scratch::create()?;
-    let manifest =
-        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let lib = format!("pub fn price(q: u32, r: u32) -> u32 {{\n    q + r + 1\n}}\n{rest}");
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
@@ -540,5 +545,105 @@ fn a_cfg_test_module_and_a_glob_import_of_the_file_are_read() -> Result<(), Stri
             conditional(2, "", pin),
         ],
         "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_use_path_from_a_plain_name_needs_edition_2018_or_later() -> Result<(), String> {
+    // Edition 2015 starts `use k::x;` at the crate root, where `x` is 3, so
+    // `price(x, x)` is 7 and the old owner gives 10. Reading the test
+    // module's own `k`, as 2018 does, would take that credit away.
+    let file_k = "\nmod k {\n    pub const x: u32 = 3;\n}\n";
+    let own_k = "    mod k {\n        pub const x: u32 = 2;\n    }\n";
+    let rooted = |body: &str| {
+        format!(
+            "{file_k}{}",
+            test_module(GLOB, &format!("{own_k}{}", test_fn(body)))
+        )
+    };
+    let bodies = [
+        "use k::x;\n        assert_eq!(price(x, x), 7);",
+        "{ use k::x; assert_eq!(price(x, x), 7); }",
+        "{ use k::x as y; assert_eq!(price(y, y), 7); }",
+    ];
+    let package = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    let manifests = [
+        package.to_string(),
+        format!("{package}edition = \"2015\"\n"),
+        // Inherited from a workspace that does not say.
+        format!("{package}edition.workspace = true\n[workspace]\n"),
+        // The library target is on an older edition than the package.
+        format!("{package}edition = \"2021\"\n[lib]\nedition = \"2015\"\n"),
+    ];
+    let mut wrong = Vec::new();
+    for manifest in &manifests {
+        for body in bodies {
+            let rest = rooted(body);
+            let class = classification(&finding_under(manifest, &rest, &[])?).to_string();
+            if class != "exposed" {
+                wrong.push(format!("found {class} under {manifest} for {rest}"));
+            }
+        }
+    }
+    // Under 2018 and later the same path names the module's own `k`, 2.
+    let agree = rooted("{ use k::x; assert_eq!(price(x, x), 5); }");
+    let inherited = format!(
+        "{package}edition.workspace = true\n[workspace]\n[workspace.package]\nedition = \"2021\"\n"
+    );
+    for manifest in [
+        MANIFEST.to_string(),
+        MANIFEST.replace("2021", "2018"),
+        inherited,
+    ] {
+        let class = classification(&finding_under(&manifest, &agree, &[])?).to_string();
+        if class != "weakly_exposed" {
+            wrong.push(format!("found {class} under {manifest} for {agree}"));
+        }
+    }
+    // `self::`, `super::` and a `const` in the block mean the same in 2015.
+    let file_two = "\n#[cfg(test)]\nmod k {\n    pub const x: u32 = 2;\n}\n";
+    for body in [
+        "{ use self::k::x; assert_eq!(price(x, x), 5); }",
+        "{ use super::k::x; assert_eq!(price(x, x), 5); }",
+        "{ const x: u32 = 2; assert_eq!(price(x, x), 5); }",
+    ] {
+        let rest = format!(
+            "{file_two}{}",
+            test_module(GLOB, &format!("{own_k}{}", test_fn(body)))
+        );
+        let class = classification(&finding_under(package, &rest, &[])?).to_string();
+        if class != "weakly_exposed" {
+            wrong.push(format!("found {class} in edition 2015 for {rest}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+#[test]
+fn an_extern_crate_name_is_not_read_as_a_module() -> Result<(), String> {
+    // `extern crate self as k;` makes `k::x` the crate root's `x`, 3, so the
+    // test tells the versions apart. A `mod k` holding 2 stands further out.
+    let pin = "use k::x; assert_eq!(price(x, x), 7);";
+    let root = "\npub const x: u32 = 3;\n";
+    let k = "mod k {\n    pub const x: u32 = 2;\n}\n";
+    let alias = "extern crate self as k;";
+    let in_block = test_fn(&format!("{{ {alias} {pin} }}"));
+    expect_class(
+        &[
+            format!(
+                "{root}{k}{}",
+                test_module(
+                    GLOB,
+                    &format!("    {alias}\n{}", test_fn(&format!("{{ {pin} }}")))
+                )
+            ),
+            format!("{root}{k}{}", test_module(GLOB, &in_block)),
+            format!("{root}{}", test_module(GLOB, &format!("    {k}{in_block}"))),
+        ],
+        "exposed",
     )
 }

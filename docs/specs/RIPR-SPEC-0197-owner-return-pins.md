@@ -6576,7 +6576,12 @@ unmet condition keeps today's reading:
    holding the test `fn`, or an explicit `use` (`as` included) there, or one
    glob of an enclosing block, whose path runs through inline `mod`s of the
    same file (`self::`, `super::`, or a `mod` of the block, the test's module,
-   or the file through its one `use super::*;`). The innermost block that
+   or the file through its one `use super::*;`). Edition 2015, the default
+   when a manifest names none, starts a path such as `use k::x;` at the crate
+   root, so a path that starts with a plain name is read only when the
+   package that owns the file is positively on edition 2018 or later, with no
+   target of an older edition. A name an `extern crate` binds in a block or
+   module on the way is not read as a module. The innermost block that
    binds the name wins, an explicit item or import over a glob. The `const`
    must be an unattributed decimal literal that fits its type, every read of
    the name in the test `fn` must come to the same literal, and the `fn`
