@@ -812,6 +812,7 @@ test = [
   { name = "unread_assertion_macro_row", path = "tests/unread_assertion_macro_row.rs", test = false },
   { name = "unread_boundary_argument", path = "tests/unread_boundary_argument.rs", test = false },
   { name = "unread_boundary_input", path = "tests/unread_boundary_input.rs", test = false },
+  { name = "unread_include_beside_macro", path = "tests/unread_include_beside_macro.rs", test = false },
   { name = "unread_owner_result_field_repair_start", path = "tests/unread_owner_result_field_repair_start.rs", test = false },
   { name = "unrun_assertion_receipt", path = "tests/unrun_assertion_receipt.rs", test = false },
   { name = "unsafe_context", path = "tests/unsafe_context.rs", test = false },
