@@ -2159,6 +2159,16 @@ impl WorkspaceKeyContext<'_> {
             )),
             None => workspace_manifests_hash,
         };
+        // #12256, #20863: a Rust file discovery skips is in no content hash,
+        // yet the mention and uncalled-function readings read its text. Fold
+        // it into the key. A workspace without skipped sources keeps its key.
+        let workspace_manifests_hash =
+            match super::facts::skipped_sources::cache_identity(self.workspace_root) {
+                Some(identity) => hash_str(&format!(
+                    "{workspace_manifests_hash}:skipped-rust-sources:{identity}"
+                )),
+                None => workspace_manifests_hash,
+            };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.

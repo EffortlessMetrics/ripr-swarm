@@ -12409,3 +12409,54 @@ fn cancelled_fingerprint_cannot_publish_or_reuse_a_key() -> Result<(), String> {
     );
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
+
+/// #12256: discovery skips `src/generated.rs`, so no content hash covers it,
+/// yet its names decide whether a proximity test's oracle is lent. Editing it
+/// between two runs, in either direction, must not replay the stored result.
+#[test]
+fn a_skipped_source_edit_moves_the_cached_mention_reading() -> Result<(), String> {
+    use crate::domain::OracleStrength;
+    let root = std::env::temp_dir().join(format!("ripr-skipped-key-{}", unique_suffix()));
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"skipped-key\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         pub fn low() -> u32 { read_word(0) }\n\
+         mod generated;\npub use generated::*;\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n\
+         #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n",
+    )?;
+    let generate = |body: &str| {
+        write_file(
+            &root.join("src/generated.rs"),
+            &format!(
+                "pub struct G;\nimpl G {{ pub fn all(&self, o: &mut Vec<u32>) {{ {body} }} }}\n"
+            ),
+        )
+    };
+    let keeps =
+        || -> Result<bool, String> {
+            let classified = super::inventory_classified_seams_at(&root)?;
+            let seam = classified
+                .iter()
+                .find(|c| {
+                    c.seam.kind() == SeamKind::ReturnValue && c.seam.expression().contains("| 256")
+                })
+                .ok_or_else(|| "owner return seam present".to_string())?;
+            Ok(seam.evidence.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }))
+        };
+    let silent = "o.push(257);";
+    let naming = "o.extend([1u8].iter().copied().map(super::read_word));";
+    for (body, expected) in [(silent, false), (naming, true), (silent, false)] {
+        generate(body)?;
+        assert_eq!(keeps()?, expected, "after `{body}`");
+        // Unchanged inputs keep one key, so the entry is replayed.
+        assert_eq!(keeps()?, expected, "warm `{body}`");
+    }
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
+}

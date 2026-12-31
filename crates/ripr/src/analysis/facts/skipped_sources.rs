@@ -37,6 +37,25 @@ pub(crate) fn shared<'a>(index: &'a RustIndex, workspace_root: &Path) -> Option<
         .as_deref()
 }
 
+/// The cache-key identity of the text [`skipped_rust_sources`] reads below
+/// `workspace_root`: verdicts depend on it and no other key input covers it.
+/// `None` when there is no such text, so a workspace without skipped sources
+/// keeps its key. Doubt has its own value. No index exists when a key is
+/// built, so a link's second name for an indexed file is read too, which only
+/// adds text the key already follows.
+pub(crate) fn cache_identity(workspace_root: &Path) -> Option<String> {
+    let Some(sources) = skipped_rust_sources(&RustIndex::default(), workspace_root) else {
+        return Some("unreadable-or-oversized".to_owned());
+    };
+    // The walk's order follows the directory listing, so sort the digests.
+    let mut digests: Vec<String> = sources
+        .iter()
+        .map(|source| crate::analysis::seam_cache::hash_str(source))
+        .collect();
+    digests.sort();
+    (!digests.is_empty()).then(|| digests.join(","))
+}
+
 /// The text of every discovery-skipped `*.rs` file (any letter case) below
 /// `workspace_root` that the index does not hold. `None` is doubt: an
 /// unreadable configuration, directory or file, or a tree or text past the

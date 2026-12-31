@@ -821,7 +821,10 @@ value, a function pointer held in a struct or a `static`, a helper passed to
 `map` and an implicit trait impl keep the test's credit. A raw identifier is
 the same name as its plain spelling (`r#match` is `match`). Rust sources that
 file discovery skips but a `mod` can still mount (`src/generated.rs`, a
-`// @generated` file) are read the same way (#20863).
+`// @generated` file) are read the same way (#20863). No content hash covers
+those files, so the seam cache key folds a digest of their text, with its own
+value when they cannot be read or are past the bounds. An edit to one of them
+is a cache miss. A workspace without such files keeps its key.
 
 Anything the reading cannot close keeps the earlier credit: the test takes
 parameters; it has a macro ripr cannot read or a parenthesized callee; it makes
@@ -843,7 +846,8 @@ Otherwise `observe` and `discriminate` read `unknown`, not `no`, so no new
 Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
 `proximity_test_that_may_run_the_owner_keeps_its_oracle`,
 `raw_identifiers_on_a_mention_chain_keep_the_oracle`,
-`a_source_discovery_skips_is_read_for_mentions`, and the honesty
+`a_source_discovery_skips_is_read_for_mentions`,
+`a_skipped_source_edit_moves_the_cached_mention_reading`, and the honesty
 cases `rust_repo_exposure_call_free_proximity_lends_no_oracle`,
 `rust_repo_exposure_call_free_proximity_keeps_a_function_value_oracle` and
 `rust_repo_exposure_uncalled_sibling_not_promoted`.

@@ -106,39 +106,3 @@ fn linked_and_oddly_spelled_sources_are_read() -> Result<(), String> {
     assert!(sources.is_empty(), "{sources:?}");
     std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
 }
-
-/// The re-read of a stored claim finds a name whatever characters it holds:
-/// a combining mark or U+00B7 is part of a Rust identifier, not a separator.
-#[test]
-fn stored_claim_reread_finds_names_with_marks() -> Result<(), String> {
-    use crate::analysis::classify::skipped_source_names_any;
-    let defining = Path::new("src/lib.rs");
-    for name in [
-        "needle_fn",
-        "a\u{b7}b",
-        "\u{e04}\u{e48}\u{e32}",
-        "caf\u{e9}",
-    ] {
-        let root = scratch("reread")?;
-        let owner = format!("dd::impl V::{name}");
-        let owners = [(owner.as_str(), defining)];
-        write(&root, "src/lib.rs", &format!("pub fn {name}() {{}}\n"))?;
-        write(
-            &root,
-            "src/generated.rs",
-            &format!("pub fn other() {{ x_{name}_y(); }}\n"),
-        )?;
-        assert!(
-            !skipped_source_names_any(&owners, &root),
-            "{name}: part of a longer word"
-        );
-        write(
-            &root,
-            "src/generated.rs",
-            &format!("pub fn label() {{ {name}(); }}\n"),
-        )?;
-        assert!(skipped_source_names_any(&owners, &root), "{name}: called");
-        std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}

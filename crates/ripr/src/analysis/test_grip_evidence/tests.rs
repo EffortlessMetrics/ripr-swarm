@@ -21614,6 +21614,21 @@ fn raw_identifiers_on_a_mention_chain_keep_the_oracle() -> Result<(), String> {
             full.related_tests
         );
     }
+    // An assertion that calls a raw-named function is not call-free, so it is
+    // left to the other-function refusals.
+    let (full, _) = call_free_case(
+        "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         pub fn r#match(a: u8) -> u32 { u32::from(a) }",
+        "#[test] fn pins() { assert_eq!(r#match(1), 1); }",
+        "| 256",
+    )?;
+    assert!(
+        full.related_tests
+            .iter()
+            .any(|test| test.oracle_strength != OracleStrength::None),
+        "{:?}",
+        full.related_tests
+    );
     // A raw name that leads elsewhere still lends nothing.
     let (full, _) = call_free_case(
         "pub fn r#match(a: u8) -> u32 { u32::from(a) | 256 }\n\

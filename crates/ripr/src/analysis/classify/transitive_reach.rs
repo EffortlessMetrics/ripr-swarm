@@ -2350,7 +2350,10 @@ impl OwnerReach<'_, '_> {
         super::reveal::called_names(assertion_text)
             .iter()
             .any(|name| {
-                self.graph.by_name.contains_key(name.as_str()) || self.graph.is_test_name(name)
+                // A call is read without `r#`; a declaration keeps it.
+                [name.clone(), format!("r#{name}")].iter().any(|name| {
+                    self.graph.by_name.contains_key(name.as_str()) || self.graph.is_test_name(name)
+                })
             })
     }
 

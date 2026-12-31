@@ -9615,6 +9615,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence.rs::tests::proximity_test_that_may_run_the_owner_keeps_its_oracle",
   "crates/ripr/src/analysis/test_grip_evidence.rs::tests::raw_identifiers_on_a_mention_chain_keep_the_oracle",
   "crates/ripr/src/analysis/test_grip_evidence.rs::tests::a_source_discovery_skips_is_read_for_mentions",
+  "crates/ripr/src/analysis/seam_inventory.rs::tests::a_skipped_source_edit_moves_the_cached_mention_reading",
   "crates/ripr/tests/sibling_effect_oracle.rs::independent_token_observer_survives_implicit_refusal",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::refused_implicit_kind_preserves_independent_token_confirmation",
   "crates/ripr/src/analysis/classify/implicit_effect/tests.rs::workspace_expansion_scan_is_once_per_immutable_run",
