@@ -17241,7 +17241,7 @@ fn classify_resolved_owner_once(
             "TypeScript preview advisory: every related call passes the argument whose default changed, so the default never applies; add a test call that omits it before strengthening any assertion. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if prototype_written_unknown => {
-            no_static_path_recommendation(owner)
+            no_static_path_recommendation(owner, workspace_root)
         }
         ExposureClass::ReachableUnrevealed if infection.is_some() => {
             "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.".to_string()
@@ -17328,7 +17328,7 @@ fn classify_resolved_owner_once(
         ExposureClass::NoStaticPath => untied_build_output
             .filter(|untied| untied.likely)
             .map(|untied| untied.next_step.clone())
-            .unwrap_or_else(|| no_static_path_recommendation(owner)),
+            .unwrap_or_else(|| no_static_path_recommendation(owner, workspace_root)),
         // #17571: a component's returned JSX is checked through the text it
         // renders, never by equality on the element.
         _ if let Some(advice) = super::rtl_screen_query::ts_component_text_recommendation(
@@ -17423,6 +17423,18 @@ fn classify_resolved_owner_once(
         }
         _ if !has_oracle_eligible_relation && owner.owner_kind == OwnerKind::Component => {
             "TypeScript preview advisory: related-test proximity is heuristic only; render the component in a test with an input at the changed boundary before treating this as an actionable repair target.".to_string()
+        }
+        _ if !has_oracle_eligible_relation
+            && let Some(root) = workspace_root
+            && build_output_import_limitation(
+                owner,
+                related_candidates.iter().map(|candidate| candidate.test),
+                root,
+                alias_map,
+            )
+            .is_some() =>
+        {
+            "TypeScript preview advisory: related-test proximity is heuristic only; a test that imports the tracked source file directly would let ripr relate it before treating this as an actionable repair target.".to_string()
         }
         _ if !has_oracle_eligible_relation => {
             "TypeScript preview advisory: related-test proximity is heuristic only; add a direct owner call before treating this as an actionable repair target.".to_string()
@@ -23331,27 +23343,31 @@ const MAX_LISTED_ENTRY_NAMES: usize = 3;
 /// decorated methods and instance factories are reached through a receiver
 /// or a getter read, not by calling the name, so they are left out. Empty
 /// when there is none.
-fn exported_entry_names(owner: &TypeScriptOwner) -> String {
-    let names: std::collections::BTreeSet<&str> = owner
+fn exported_entry_names(owner: &TypeScriptOwner, workspace_root: Option<&Path>) -> String {
+    let mut entries: Vec<&TypeScriptModuleEntry> = owner
         .module_entries
         .iter()
         .filter(|entry| {
             entry.class_member.is_none() && entry.decorated.is_none() && !entry.instance_factory
         })
-        .map(|entry| entry.name.as_str())
         .collect();
-    let mut listed: Vec<String> = names
+    entries.sort();
+    entries.dedup();
+    let mut listed: Vec<String> = entries
         .iter()
         .take(MAX_LISTED_ENTRY_NAMES)
-        .map(|name| format!("`{name}`"))
+        .map(|entry| module_entry_summary_name(entry, workspace_root))
         .collect();
-    if names.len() > MAX_LISTED_ENTRY_NAMES {
-        listed.push(format!("{} more", names.len() - MAX_LISTED_ENTRY_NAMES));
+    if entries.len() > MAX_LISTED_ENTRY_NAMES {
+        listed.push(format!("{} more", entries.len() - MAX_LISTED_ENTRY_NAMES));
     }
     listed.join(", ")
 }
 
-pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
+pub(crate) fn no_static_path_recommendation(
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> String {
     use crate::domain::TYPESCRIPT_INSPECT_CALLS_STEP;
     if matches!(
         owner.method_kind,
@@ -23429,7 +23445,7 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
             // stays suppressed on the finding itself.
             // #6655: an owner other exports of its module reach may be
             // module-private, so the call to add goes through those exports.
-            let entries = exported_entry_names(owner);
+            let entries = exported_entry_names(owner, workspace_root);
             if !entries.is_empty() {
                 return format!(
                     "TypeScript preview advisory: no statically linked test calls {} or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
