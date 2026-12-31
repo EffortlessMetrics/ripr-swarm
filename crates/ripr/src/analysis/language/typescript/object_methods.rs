@@ -196,6 +196,7 @@ pub(crate) fn finding_of_line<'o>(
     let of_method = method.and_then(|(at, method)| {
         let finding = classify((at, method))?;
         let usable = !finding.related_tests.is_empty()
+            && !names_a_replacing_spy(&finding)
             && (finding.class != ExposureClass::Exposed
                 || only_calls_the_method(method, &finding, edit.tests));
         usable.then_some(finding)
@@ -218,6 +219,16 @@ pub(crate) fn finding_of_line<'o>(
         },
         None => constant.and_then(classify),
     }
+}
+
+/// Whether the finding of a method says that a test replaces it. That reader
+/// goes by the name of the method alone, so it also means `spyOn(other, "code")`;
+/// the one of the constant looks at the object.
+fn names_a_replacing_spy(finding: &Finding) -> bool {
+    finding
+        .evidence
+        .iter()
+        .any(|line| line == "typescript_limitation: typescript_spy_fabricated_observer")
 }
 
 /// The changed line, and the tests that may see it.
