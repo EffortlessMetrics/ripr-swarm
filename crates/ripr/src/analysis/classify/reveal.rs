@@ -636,6 +636,11 @@ pub(in crate::analysis) struct RevealOutcome {
     /// an owner call selecting the changed arm, so the new variant's missing
     /// exact assertion no longer stands for this probe.
     pub(in crate::analysis) removed_variant_pin_credited: bool,
+    /// Producer-backed rows for the final observe reading (#13453).
+    pub(in crate::analysis) observe_attribution: Vec<StageAttributedTestRef>,
+    /// Confirmed rows at the strength discriminate reports. Any of them may
+    /// pass on both versions, so none is attributed until one is read on both.
+    pub(in crate::analysis) discriminate_candidates: Vec<RelatedTestRowIdentity>,
 }
 
 /// Summaries of the `no` observe/discriminate stages when no related test
@@ -684,6 +689,8 @@ pub(in crate::analysis) fn reveal_outcome(
             owner_pin_credited: false,
             fixture_receiver_credited: false,
             removed_variant_pin_credited: false,
+            observe_attribution: Vec::new(),
+            discriminate_candidates: Vec::new(),
         };
     }
 
@@ -719,6 +726,14 @@ pub(in crate::analysis) fn reveal_outcome(
     } else {
         build_observe_evidence(analysis.matched_any, analysis.refused_context)
     };
+    let observe_attribution = analysis
+        .observe_establishing
+        .iter()
+        .map(|identity| StageAttributedTestRef {
+            identity: identity.clone(),
+            role: StageTestAttributionRole::Establishing,
+        })
+        .collect::<Vec<_>>();
     let discriminate = if analysis.refused_context && !analysis.matched_any {
         StageEvidence::new(
             StageState::No,
@@ -789,6 +804,8 @@ pub(in crate::analysis) fn reveal_outcome(
         owner_pin_credited: analysis.owner_pin_credited,
         fixture_receiver_credited: analysis.fixture_receiver_credited,
         removed_variant_pin_credited: analysis.removed_variant_pin_credited,
+        observe_attribution,
+        discriminate_candidates: analysis.discriminate_candidates,
     }
 }
 
@@ -835,6 +852,11 @@ struct RevealAssertionAnalysis {
     related: Vec<RelatedTest>,
     strongest: OracleStrength,
     strongest_kind: OracleKind,
+    /// Confirmed rows at the winning strength (`discriminate_row`), not yet
+    /// read on both versions.
+    discriminate_candidates: Vec<RelatedTestRowIdentity>,
+    /// Assertion rows that confirmed observation for this probe.
+    observe_establishing: Vec<RelatedTestRowIdentity>,
     /// The assertion supplying `strongest_kind` sits in a test related only by
     /// file or module proximity (#9122), so its kind is not a claim about the
     /// assertion that observes the changed behavior.
@@ -5271,6 +5293,8 @@ fn analyze_related_assertions(
     let mut related = Vec::new();
     let mut strongest = OracleStrength::None;
     let mut strongest_kind = OracleKind::Unknown;
+    let mut discriminate_row = discriminate_row::DiscriminateRow::default();
+    let mut observe_establishing = Vec::new();
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
     let mut strongest_reach_only = false;
@@ -6714,6 +6738,32 @@ fn analyze_related_assertions(
                     strongest_owner_value_masked = owner_value_masked;
                     strongest_reach_only = reach_only;
                 }
+                if !constant_receipt {
+                    discriminate_row.read(
+                        relative_strength.rank(),
+                        sign_test_separates || observation_confirmed,
+                        || RelatedTestRowIdentity {
+                            name: test.name.clone(),
+                            file: test.file.clone(),
+                            line: test.start_line,
+                            oracle: Some(assertion.text.clone()),
+                        },
+                    );
+                }
+                if observation_confirmed && credits_oracle {
+                    let identity = RelatedTestRowIdentity {
+                        name: test.name.clone(),
+                        file: test.file.clone(),
+                        line: test.start_line,
+                        oracle: Some(assertion.text.clone()),
+                    };
+                    if !observe_establishing
+                        .iter()
+                        .any(|existing| existing == &identity)
+                    {
+                        observe_establishing.push(identity);
+                    }
+                }
                 matched_any = true;
                 related.push(RelatedTest {
                     name: test.name.clone(),
@@ -6780,10 +6830,13 @@ fn analyze_related_assertions(
         }
     }
 
+    let discriminate_candidates = discriminate_row.at(strongest.rank());
     RevealAssertionAnalysis {
         related,
         strongest,
         strongest_kind,
+        discriminate_candidates,
+        observe_establishing,
         strongest_proximity_only,
         strongest_observation_confirmed,
         matched_any,
@@ -7697,6 +7750,8 @@ pub(in crate::analysis) use owner_call_inputs::{LineReach, callee_for_function, 
 
 #[cfg(any(test, kani))]
 mod cap_contract;
+
+mod discriminate_row;
 
 mod bound_wrapped_operand;
 mod collection_view;
