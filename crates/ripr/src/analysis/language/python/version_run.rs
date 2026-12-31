@@ -27,8 +27,8 @@ mod telling_input;
 mod witness;
 
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
-pub(in crate::analysis::language::python) use same_outcome::same_outcome_evidence;
 use raised::{Answer, Raised};
+pub(in crate::analysis::language::python) use same_outcome::same_outcome_evidence;
 pub(super) use witness::WitnessSite;
 
 /// Expressions and statements one version may run for one test.
@@ -381,10 +381,11 @@ impl<'m, 'a> Run<'m, 'a> {
         keywords: Vec<(String, Value)>,
     ) -> Option<Value> {
         let function = self.module.functions.get(name)?;
-        self.finish_call(function, positional, keywords).map(|exit| match exit {
-            Exit::Returned(value) => value,
-            Exit::Through => Value::None,
-        })
+        self.finish_call(function, positional, keywords)
+            .map(|exit| match exit {
+                Exit::Returned(value) => value,
+                Exit::Through => Value::None,
+            })
     }
 
     fn finish_call(

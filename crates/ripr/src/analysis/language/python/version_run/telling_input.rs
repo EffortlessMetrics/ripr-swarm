@@ -131,6 +131,91 @@ pub(super) fn telling_input(
     None
 }
 
+/// Like [`telling_input`], but uses `callable` (for constructors) and only
+/// needs to find one input whose [`super::raised::Answer`] differs (#22273).
+pub(super) fn telling_outcome_separator(
+    owner: &PythonOwner,
+    callable: &str,
+    (old, new): (&Module<'_>, &Module<'_>),
+    given: &[Arguments],
+    changed_lines: &[&str],
+) -> Option<TellingInput> {
+    let literals = literals(changed_lines);
+    let mut runs = 0;
+    let mut unread = 0;
+    for (positional, keywords) in given.iter().take(MAX_STARTS) {
+        for at in 0..positional.len() + keywords.len() {
+            let (name, tested) = match at.checked_sub(positional.len()) {
+                None => (owner.parameters.get(at)?.name.as_str(), positional.get(at)?),
+                Some(at) => {
+                    let (name, value) = keywords.get(at)?;
+                    (name.as_str(), value)
+                }
+            };
+            for value in nearby(tested, &literals, MAX_DEPTH) {
+                runs += 1;
+                if runs > MAX_RUNS {
+                    return None;
+                }
+                let (mut positional, mut keywords) = (positional.clone(), keywords.clone());
+                match at.checked_sub(positional.len()) {
+                    None => *positional.get_mut(at)? = value.clone(),
+                    Some(at) => keywords.get_mut(at)?.1 = value.clone(),
+                }
+                let answer = |module| {
+                    Run::new(module).answer(callable, positional.clone(), keywords.clone())
+                };
+                let (Some(before), Some(after)) = (answer(old), answer(new)) else {
+                    unread += 1;
+                    if unread > MAX_UNREAD {
+                        return None;
+                    }
+                    continue;
+                };
+                if before.alike(&after, |left, right| left.equals(right) != Some(false)) {
+                    continue;
+                }
+                let verbs = (before.verb(), after.verb());
+                let texts = (value.repr(), before.shown(SHOWN), after.shown(SHOWN), {
+                    let mut given = Vec::new();
+                    given.extend(positional.iter().map(Value::repr));
+                    given.extend(
+                        keywords
+                            .iter()
+                            .map(|(name, value)| Some(format!("{name}={}", value.repr()?))),
+                    );
+                    given.into_iter().collect::<Option<Vec<_>>>()
+                });
+                let (Some(value), Some(before), Some(after), Some(given)) = texts else {
+                    continue;
+                };
+                let call = format!("{callable}({})", given.join(", "));
+                if [&value, &before, &after, &call]
+                    .iter()
+                    .any(|text| text.len() > SHOWN)
+                {
+                    continue;
+                }
+                return Some(TellingInput {
+                    input: format!("{name} == {value}"),
+                    results: if verbs.0 == verbs.1 {
+                        format!(
+                            "`{call}` {} `{before}` with the old line and `{after}` with the new one",
+                            verbs.0
+                        )
+                    } else {
+                        format!(
+                            "`{call}` {} `{before}` with the old line and {} `{after}` with the new one",
+                            verbs.0, verbs.1
+                        )
+                    },
+                });
+            }
+        }
+    }
+    None
+}
+
 /// The call with one `bool` argument turned over, once for each it has.
 fn with_a_flag_turned((positional, keywords): &Arguments) -> Vec<Arguments> {
     (0..positional.len() + keywords.len())
