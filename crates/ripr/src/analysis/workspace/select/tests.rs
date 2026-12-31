@@ -759,6 +759,72 @@ fn module_closure_brings_lib_sibling_for_bin_only_change() {
     );
 }
 
+/// The closure as it was before directories were asked once: every file asks,
+/// and every level inserts into one ordered set.
+fn module_context_file_by_file(all_files: &[PathBuf], selected: Vec<PathBuf>) -> Vec<PathBuf> {
+    if selected.len() >= all_files.len() {
+        return selected;
+    }
+    let known: BTreeSet<&PathBuf> = all_files.iter().collect();
+    let mut result: BTreeSet<PathBuf> = selected.into_iter().collect();
+    let mut frontier: Vec<PathBuf> = result.iter().cloned().collect();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for candidate in frontier
+            .iter()
+            .flat_map(|file| module_parent_candidates(file))
+        {
+            if known.contains(&candidate) && result.insert(candidate.clone()) {
+                next.push(candidate);
+            }
+        }
+        frontier = next;
+    }
+    result.into_iter().collect()
+}
+
+#[test]
+fn the_files_of_one_directory_ask_for_its_module_files_once() {
+    let mut all = files(&[
+        "a/src/lib.rs",
+        "a/src/deep.rs",
+        "a/src/deep/mod.rs",
+        "b/main.rs",
+    ]);
+    all.extend((0..40).map(|n| PathBuf::from(format!("a/src/deep/er/m{n}.rs"))));
+    all.extend(files(&[
+        "a/src/deep/er.rs",
+        "b/x/mod.rs",
+        "b/x/y.rs",
+        "top.rs",
+        "mod.rs",
+    ]));
+    for step in 1..all.len() {
+        for start in 0..3 {
+            let mut selected: Vec<PathBuf> =
+                all.iter().skip(start).step_by(step).cloned().collect();
+            // Unsorted, with a file twice and one the workspace does not list.
+            selected.reverse();
+            selected.extend(files(&["b/x/y.rs", "a/src/deep/er/unlisted.rs"]));
+            assert_eq!(
+                with_module_context_files(&all, selected.clone()),
+                module_context_file_by_file(&all, selected),
+                "every {step} from {start}"
+            );
+        }
+    }
+    let selected = all
+        .iter()
+        .filter(|file| file.starts_with("a/src/deep/er"))
+        .cloned();
+    let before = DIRECTORIES_ASKED.with(std::cell::Cell::get);
+    let found = with_module_context_files(&all, selected.collect());
+    // `er` for all forty files, then the directories of `deep/er.rs` and
+    // `deep/mod.rs`, and of `deep.rs` and `lib.rs`.
+    assert_eq!(DIRECTORIES_ASKED.with(std::cell::Cell::get) - before, 3);
+    assert_eq!(found.len(), 44);
+}
+
 /// #3705 / RIPR-SPEC-0174: custom-path ownership. A changed
 /// custom-target file with no heuristic root (`[lib] path =
 /// "lib/core.rs"`) belongs to its nearest manifest, so Draft narrowing
