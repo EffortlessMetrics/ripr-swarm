@@ -11296,7 +11296,13 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
                 leaf,
                 "vec" | "format" | "print" | "println" | "eprint" | "eprintln" | "dbg"
             );
+    // Another reader still takes `std::println!()` for a call it cannot pair,
+    // so without arguments such a macro stays the unknown it was.
+    let empty = call
+        .token_tree()
+        .is_none_or(|tree| tree.syntax().children_with_tokens().count() <= 2);
     exported
+        && (STANDARD_ASSERTIONS.contains(&leaf) || !empty)
         && matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
         && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
