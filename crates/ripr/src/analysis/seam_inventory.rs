@@ -1796,8 +1796,8 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
         .analyzable;
     let mut state =
         workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files);
-    let mut cached = state
-        .build_index_single_pass(config)
+    let (mut cached, changed_test_unreached) = state
+        .build_index_single_pass_keeping(config, Some(changed_test))
         .map_err(TargetedTestInventoryError::from)?;
     let workspace_cache_key = state.cache_key();
     let changed_test_key = inventory_scope_key(changed_test);
@@ -1830,6 +1830,15 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
                 test_node.map_or(String::new(), |node| format!("::{node}"))
             ),
             0,
+        ));
+    }
+    if changed_test_unreached {
+        return Err(selector_limitation(
+            CHANGED_TEST_OWNER_UNRESOLVED,
+            format!(
+                "targeted rerun changed test `{changed_test}` is in a file whose tests a default `cargo test` does not run"
+            ),
+            selected_tests.len(),
         ));
     }
 
@@ -2929,6 +2938,12 @@ pub(crate) trait ScopedEvidenceConsumer {
     /// would still have evaluated. The consumer must not present anything it
     /// observed in the second stage as part of a complete selection.
     fn second_stage_stopped(&mut self, _pending: usize) {}
+    /// The diff this consumer's changed-line seams are read against
+    /// (#20561). `None` (the default) reads every seam from the head source
+    /// alone.
+    fn changed_line_reading(&self) -> Option<Arc<test_grip_evidence::ChangedLineReading>> {
+        None
+    }
 }
 
 const DEFAULT_REVIEW_EVIDENCE_WINDOW: usize = 32;
@@ -3021,7 +3036,10 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
     }
     #[cfg(test)]
     source_lifetime_probe::observe_evidence_boundary();
-    let pass = test_grip_evidence::EvidencePass::with_shared_context(index, shared_context);
+    let mut pass = test_grip_evidence::EvidencePass::with_shared_context(index, shared_context);
+    if let Some(reading) = consumer.changed_line_reading() {
+        pass.read_changed_lines(reading);
+    }
     cancellation::checkpoint()?;
     let mut first = Vec::new();
     let mut rest = Vec::new();
@@ -3284,13 +3302,26 @@ fn classify_evidence_windows(
     let mut consumer = LivePayloadMeter::begin(pass, consumer);
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
+        // #20561: a seam the review's diff reads at another boundary than
+        // the head source spells is evaluated as read, so its evidence, its
+        // class and its required boundary come from that one reading. The
+        // entry keeps the changed line's own text.
         let window_seams = window
             .iter()
-            .map(|ordinal| seams[*ordinal].clone())
+            .map(|ordinal| {
+                let seam = &seams[*ordinal];
+                pass.seam_read_against_diff(seam)
+                    .unwrap_or_else(|| seam.clone())
+            })
             .collect::<Vec<_>>();
         let evidence = pass.evidence_for(&window_seams);
         pass.clear_window_memos();
         cancellation::checkpoint()?;
+        let window_seams = window_seams
+            .into_iter()
+            .zip(window)
+            .map(|(seam, ordinal)| seam.spelled_as(&seams[*ordinal]))
+            .collect();
         let classified = seam_classification::classify_seams_owned(window_seams, evidence);
         if classified.len() != window.len() {
             return Err(
@@ -3891,10 +3922,14 @@ fn skipped_reading_matches(
 /// override's message.
 type SeamLimitFact = Result<Option<SeamLimitInfo>, String>;
 
-/// The repo-wide seam-limit fact without evidence or classification: the
-/// same bounded seam walk and `limit_info` rule the full classified inventory
-/// applies (`inventory_classified_seams_from_state_with_config`), over the
-/// already-built index. An invalid override is `Err`, as there.
+/// Retain an empty prefix while counting every distinct seam (#21684).
+/// This is internal to the collector. A user setting of zero maps to
+/// `None` (retain every seam) in `repo_exposure_seam_limit`.
+const COUNT_ONLY: Option<usize> = Some(0);
+
+/// Compute the seam-limit fact from the existing index without a repo-wide
+/// classification pass. Use the full inventory's bounded walk, including
+/// field admission, and report an invalid override as `Err`.
 ///
 /// Also returns the grip context the walk's field admission built, when it
 /// built one, so the caller's scoped walk and evidence pass over the same
@@ -3913,9 +3948,8 @@ fn repo_seam_limit_from_index<'index>(
         Ok(limit) => limit,
         Err(error) => return Ok((Err(error), None)),
     };
-    let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
     let (bounded, walk_context) =
-        inventory_seams_from_index_bounded_with_context(production_files, index, limit)?;
+        inventory_seams_from_index_bounded_with_context(production_files, index, COUNT_ONLY)?;
     let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
     let limit_fact = limit_and_source.and_then(|(limit, source)| {
         // The consumer of this fact judges completeness the way `ripr repair`
@@ -3930,7 +3964,8 @@ fn repo_seam_limit_from_index<'index>(
             widened && bounded.total_unique > limit,
         );
         (bounded.total_unique > limit && !widened).then_some(SeamLimitInfo {
-            analyzed: bounded.seams.len(),
+            // A cut means the full inventory fills exactly this many slots.
+            analyzed: limit,
             total: bounded.total_unique,
             source,
         })
@@ -4763,6 +4798,17 @@ impl OwnedWorkspaceState {
     /// facts from a different workspace (#4996). Nothing is stored or
     /// returned as complete from a refused build.
     fn build_index(&self, config: &RiprConfig) -> Result<super::facts::CachedRustIndex, String> {
+        let mut cached = self.build_index_keeping_all_tests(config)?;
+        self.withhold_unreached_tests(config, &mut cached.index, None);
+        Ok(cached)
+    }
+
+    /// [`Self::build_index`] without the #6979 drop, for a caller that reads
+    /// only function facts and must not pay for the walk.
+    fn build_index_keeping_all_tests(
+        &self,
+        config: &RiprConfig,
+    ) -> Result<super::facts::CachedRustIndex, String> {
         // The fold is in input order, and `files_content_hash` folds sorted
         // paths, so the two compare only for sorted input.
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
@@ -4789,17 +4835,46 @@ impl OwnedWorkspaceState {
         &mut self,
         config: &RiprConfig,
     ) -> Result<super::facts::CachedRustIndex, String> {
+        let (cached, _) = self.build_index_single_pass_keeping(config, None)?;
+        Ok(cached)
+    }
+
+    /// [`Self::build_index_single_pass`] that keeps the tests of `keep` and
+    /// says whether a default `cargo test` leaves its tests out.
+    fn build_index_single_pass_keeping(
+        &mut self,
+        config: &RiprConfig,
+        keep: Option<&Path>,
+    ) -> Result<(super::facts::CachedRustIndex, bool), String> {
         debug_assert!(self.files_content_hash.is_empty());
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
-        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
-            &self.workspace_root,
-            &self.files,
-            harness_registrations(config),
-            Some(&mut self.consumed),
-            Arc::clone(&self.inputs.providers),
-        )?;
+        let mut cached =
+            rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
+                &self.workspace_root,
+                &self.files,
+                harness_registrations(config),
+                Some(&mut self.consumed),
+                Arc::clone(&self.inputs.providers),
+            )?;
         self.files_content_hash = cached.files_content_hash.clone();
-        Ok(cached)
+        let keep_unreached = self.withhold_unreached_tests(config, &mut cached.index, keep);
+        Ok((cached, keep_unreached))
+    }
+
+    /// #6979: no seam evidence may credit a test that ripr can show a
+    /// default `cargo test` does not run (the diff path's drop).
+    fn withhold_unreached_tests(
+        &self,
+        config: &RiprConfig,
+        index: &mut RustIndex,
+        keep: Option<&Path>,
+    ) -> bool {
+        super::language::withhold_unreached_tests(
+            &self.workspace_root,
+            harness_registrations(config),
+            index,
+            keep,
+        )
     }
 
     /// Re-read the corpus and require the bytes this state hashed (#9899).
@@ -5096,7 +5171,7 @@ pub(crate) fn locate_seam_file_at_with_config(
     let limit = repo_exposure_seam_limit()?.map(|(limit, _)| limit);
     let state = collect_workspace_state(root, config)?;
     let production_files = production_files_from_state_with_role(&state, config);
-    let mut cached = state.build_index(config)?;
+    let mut cached = state.build_index_keeping_all_tests(config)?;
     rust_index::apply_oracle_policy(&mut cached.index, config.oracles());
     cancellation::checkpoint()?;
     #[cfg(test)]
@@ -5436,7 +5511,6 @@ impl SharedOrigins {
 struct BoundedSeamCollector {
     retained: BTreeMap<SeamSortKey, RepoSeam>,
     seen: HashSet<SeamSortKey>,
-    total_unique: usize,
     limit: Option<usize>,
     peak_retained: usize,
 }
@@ -5446,7 +5520,6 @@ impl BoundedSeamCollector {
         Self {
             retained: BTreeMap::new(),
             seen: HashSet::new(),
-            total_unique: 0,
             limit,
             peak_retained: 0,
         }
@@ -5454,10 +5527,14 @@ impl BoundedSeamCollector {
 
     fn push(&mut self, seam: RepoSeam) {
         let key = SeamSortKey::of(&seam);
+        if self.limit == COUNT_ONLY {
+            // No second copy of the key is needed for the ordered prefix.
+            self.seen.insert(key);
+            return;
+        }
         if !self.seen.insert(key.clone()) {
             return;
         }
-        self.total_unique += 1;
         match self.limit {
             None => {
                 self.retained.insert(key, seam);
@@ -5481,7 +5558,7 @@ impl BoundedSeamCollector {
     fn finish(self) -> BoundedSeamInventory {
         BoundedSeamInventory {
             seams: self.retained.into_values().collect(),
-            total_unique: self.total_unique,
+            total_unique: self.seen.len(),
             peak_retained: self.peak_retained,
         }
     }
@@ -5555,7 +5632,14 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
         // instead of rescanning the source per seam.
         let line_starts = build_line_starts(&facts.source);
         let crlf_pairs = CrlfPairPositions::build(&facts.source);
-        let arm_ranges = match_arm_source_ranges(&facts.source, &facts.probe_shapes);
+        // Arm spans are for returned seams. The sort key uses the arrow
+        // offset and expression extent, and only field writes need evidence
+        // for admission. Their spans come from the shape itself (#21684).
+        let arm_ranges = if limit == COUNT_ONLY {
+            BTreeMap::new()
+        } else {
+            match_arm_source_ranges(&facts.source, &facts.probe_shapes)
+        };
         let twins = rust_index::error_path_twins(&facts.probe_shapes, &facts.source);
         let build = |shape: &ProbeShapeFact| {
             build_seam_from_shape(
@@ -5685,7 +5769,9 @@ impl<'a> FieldSeamAdmission<'a> {
                         while let Some(dot) = rest.find('.') {
                             rest = &rest[dot + 1..];
                             let end = rest
-                                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                                .find(|ch: char| {
+                                    !(crate::analysis::is_name_letter(ch) || ch == '_')
+                                })
                                 .unwrap_or(rest.len());
                             if end > 0 {
                                 names.insert(rest[..end].to_string());
@@ -5934,7 +6020,7 @@ fn field_declared_public(source: &str, field: &str) -> bool {
         let word_start = source[..at]
             .chars()
             .next_back()
-            .is_none_or(|before| !(before.is_alphanumeric() || before == '_'));
+            .is_none_or(|before| !(crate::analysis::is_name_letter(before) || before == '_'));
         let rest = &source[at + 3..];
         let Some(after_name) = rest
             .strip_prefix(char::is_whitespace)

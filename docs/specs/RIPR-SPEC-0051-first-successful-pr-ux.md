@@ -102,6 +102,13 @@ bounded, non-writing inspection may be offered when the selected head is live.
 Verified same-root zero-record projection retains its existing recovery route;
 this root check does not establish complete preview-corpus currentness.
 
+At a Cargo root, the missing gap ledger must come from `ripr check --json` when
+`base...head` changes production code of an enabled Python, TypeScript or
+JavaScript adapter and no Rust source or Cargo manifest: the repo-exposure
+report reads Rust alone. When both change, the Rust route stays and a no-action
+reason must say that the other languages were not read. When Git or the
+configuration cannot establish the changed files, the Rust route stays.
+
 The packet must answer these reviewer questions in stable, user-facing terms:
 
 | Question | Required answer |

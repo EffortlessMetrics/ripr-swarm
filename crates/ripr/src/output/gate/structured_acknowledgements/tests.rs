@@ -57,6 +57,7 @@ max_matches = 1
         Some("gap:a"),
         None,
         None,
+        None,
         true,
     );
     assert!(matches!(first, CandidateAcknowledgement::Applied(_)));
@@ -66,6 +67,7 @@ max_matches = 1
         "2026-06-01",
         "/repo",
         Some("gap:a"),
+        None,
         None,
         None,
         true,
@@ -88,6 +90,7 @@ fn resolve_for_gap_a(
         "2026-06-01",
         "/repo",
         Some("gap:a"),
+        None,
         None,
         legacy_label,
         true,
@@ -195,5 +198,41 @@ fn all_matching_rows_limited_reports_the_first_limitation_not_the_legacy_label()
         other => return Err(format!("expected expired limitation, got {other:?}")),
     }
     assert_eq!(counters.count("first") + counters.count("second"), 0);
+    Ok(())
+}
+
+/// #21199: the gap id stays the same when `>` becomes `>=` or `!=`, so a row
+/// that names the reviewed expression does not carry over to the next change.
+#[test]
+fn a_row_with_changed_behavior_applies_to_that_expression_only() -> Result<(), String> {
+    let ledger = two_row_ledger(
+        "changed_behavior = \"used >= 100\"",
+        "seam_id = \"another\"",
+    )?;
+    let resolve = |changed_behavior: Option<&str>| {
+        resolve_candidate_acknowledgement(
+            Some(&ledger),
+            &mut MatchCounters::default(),
+            "2026-06-01",
+            "/repo",
+            Some("gap:a"),
+            Some("seam"),
+            changed_behavior,
+            None,
+            true,
+        )
+    };
+    assert_eq!(applied_id(&resolve(Some("used >= 100")))?, "first");
+    for other in [Some("used > 100"), Some("used != 100"), None] {
+        assert_eq!(resolve(other), CandidateAcknowledgement::None, "{other:?}");
+    }
+    let named = ledger.rows_not_applied("gap:a", Some("seam"), Some("used > 100"), "/repo");
+    assert!(
+        named.len() == 2
+            && named[0].contains("`changed_behavior` is `used >= 100`")
+            && named[0].contains("now reads `used > 100`")
+            && named[1].contains("`seam_id` is `another`"),
+        "{named:?}"
+    );
     Ok(())
 }

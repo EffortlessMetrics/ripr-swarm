@@ -1156,7 +1156,9 @@ pub(crate) fn canonical_repair_command_for(
 /// portable `.` inside durable artifacts, the bound selected root in
 /// copy/paste guidance (#3999/#4000).
 ///
-/// Two conditions, both fail-closed:
+/// Three conditions, all fail-closed:
+/// - the seam is read as its head source spells it, the reading the repair
+///   transaction itself takes (#20561);
 /// - the repair-packet flip (`repair_packet_eligibility(..).eligible()`);
 /// - the edit target the packet will name is one the edit cage can route
 ///   (`recommended_test_is_repair_edit_target`): a test surface, or the
@@ -1169,6 +1171,12 @@ pub(crate) fn repair_start_command_for(entry: &ClassifiedSeam, root: &str) -> Op
         return None;
     }
     if !recommended_test_is_repair_edit_target(entry) {
+        return None;
+    }
+    // #20561: a review read this boundary against its diff. The repair
+    // transaction reads the seam from the head source alone and would name
+    // another value, so its start is not offered for this reading.
+    if entry.seam.boundary_read_against_diff() {
         return None;
     }
     Some(format!(
@@ -1288,6 +1296,11 @@ pub(crate) fn canonical_receipt_command_for(
     root: &str,
 ) -> Option<String> {
     if gap_state != "actionable" {
+        return None;
+    }
+    // #20561: the receipt reads the seam from the head source alone, as the
+    // repair start does (`repair_start_command_for`).
+    if entry.seam.boundary_read_against_diff() {
         return None;
     }
 

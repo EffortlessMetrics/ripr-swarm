@@ -24,6 +24,7 @@ use super::tests_extract::second_argument_literal;
 use super::types::TypeScriptTest;
 
 mod harmless_spies;
+mod spied_objects;
 pub(crate) use harmless_spies::harmless_spy_members;
 
 /// Calls whose second argument names the member they replace or wrap:
@@ -54,23 +55,60 @@ pub(super) const REPLACEMENT_CALLS: [&str; 7] = [
 ///   any-name marker hides the file's names.
 ///
 /// A member whose every spy is harmless (`harmless_spies_in_file`) is not
-/// refused for those spies.
-pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
-    let spies_are_harmless = test
-        .harmless_spies_in_file
-        .iter()
-        .any(|member| member == name);
+/// refused for those spies. `owner_classes` answers the names the test file has
+/// for the class of the method.
+pub(crate) fn method_replaced_in_test(
+    test: &TypeScriptTest,
+    name: &str,
+    owner_classes: impl FnOnce() -> Vec<String>,
+) -> bool {
+    let harmless = spies_are_harmless(test, name, owner_classes);
     if test.member_replacements_in_file.iter().any(|replaced| {
-        (replaced == name && !spies_are_harmless)
+        (replaced == name && !harmless)
             || replaced == super::tests_extract::MEMBER_REPLACEMENT_PROTOTYPE
     }) {
         return true;
     }
     // Read unmasked: `defineProperty(c, 'apply', ...)` names the member in a
     // string, and a match inside a comment or string only withholds.
-    class_entries::assigns_member_named(&test.body_text, name)
+    !harmless && class_entries::assigns_member_named(&test.body_text, name)
         || bracket_assigns_member_named(&test.body_text, name)
-        || replacement_call_names_member(&test.body_text, name, spies_are_harmless)
+        || replacement_call_names_member(&test.body_text, name, harmless)
+}
+
+/// `harmless_spies_in_file` holds `name`, or `name@Class` for each other class
+/// that a spy replaces it on.
+fn spies_are_harmless(
+    test: &TypeScriptTest,
+    name: &str,
+    owner_classes: impl FnOnce() -> Vec<String>,
+) -> bool {
+    let mut others = Vec::new();
+    for entry in test.harmless_spies_in_file.iter() {
+        match entry.split_once('@') {
+            None if entry == name => return true,
+            Some((member, class)) if member == name => others.push(class),
+            _ => {}
+        }
+    }
+    if others.is_empty() {
+        return false;
+    }
+    let owner_classes = owner_classes();
+    let is_owner = |class: &str| owner_classes.iter().any(|owner| owner == class);
+    !owner_classes.is_empty()
+        && others.iter().all(|class| match class.strip_prefix('.') {
+            // `users.repo` is not the `Users` under test, but `app.users` may be.
+            Some(holder) => is_owner(holder),
+            None => !is_owner(class),
+        })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread searched a test for a replaced sibling entry.
+    pub(super) static ENTRY_REPLACEMENT_SCANS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// An indirect same-class call keeps a call-through spy (#9942). Use the
@@ -78,6 +116,8 @@ pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool
 /// instead of the broader list of every spied member. As with assignments
 /// in the body, the receiver may be the instance or its prototype.
 pub(super) fn class_entry_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
+    #[cfg(test)]
+    ENTRY_REPLACEMENT_SCANS.with(|count| count.set(count.get() + 1));
     class_entries::assigns_member_named(&test.body_text, name)
         || bracket_assigns_member_named(&test.body_text, name)
         || test.function_replacements_in_file.iter().any(|entry| {

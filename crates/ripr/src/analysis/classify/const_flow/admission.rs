@@ -190,6 +190,11 @@ pub(super) fn tokens(item: &SyntaxNode) -> Vec<String> {
         .collect()
 }
 
+/// [`call_prefixes`] for the reader of the code before the change.
+pub(super) fn call_paths(text: &str, name: &str) -> Option<Vec<Option<String>>> {
+    call_prefixes(text, name)
+}
+
 /// Whether every assertion of `test` that calls one of `readers`
 /// calls that reader, not another item of its name.
 ///
@@ -219,7 +224,7 @@ pub(in crate::analysis) fn test_calls_the_readers(
 /// `demo::name(..)`, `None` for a bare call. No answer for a path written with
 /// a space or a comment in it.
 fn call_prefixes(text: &str, name: &str) -> Option<Vec<Option<String>>> {
-    let in_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
+    let in_path = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':';
     let masked = mask_comments_and_strings(text);
     let mut prefixes = Vec::new();
     for (at, _) in masked.match_indices(name) {

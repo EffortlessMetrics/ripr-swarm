@@ -113,6 +113,9 @@ cache_layers! {
     // Per-file workspace macro-site scans with their recorded context
     // questions (#11613): content-keyed, written once.
     MacroSiteScans => "repo-macro-site-scans",
+    // What each file adds to the workspace's module declarations and gates
+    // (#11613): keyed by path and content, written once.
+    ModuleReadings => "repo-module-readings",
     ScopedClassifiedSeams => "repo-scoped-classified-seams",
     // Test-only producer: `RepoSeamCountCache` is constructed only under
     // `#[cfg(test)]`. It stays registered so `cache clear` still removes
@@ -181,6 +184,7 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
     dirs.push(PythonFileFactStore::at_base(base).entry_dir());
     dirs.push(RepoModuleTreeScanCache::at_base(base).entry_dir());
     dirs.push(RepoMacroSiteScanCache::at_base(base).entry_dir());
+    dirs.push(RepoModuleReadingCache::at_base(base).entry_dir());
     dirs.push(RepoScopedInventoryCache::at_base(base).entry_dir());
     dirs
 }
@@ -1467,6 +1471,8 @@ mod macro_site_scans;
 pub(crate) use macro_site_scans::{
     PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
 };
+mod module_readings;
+pub(crate) use module_readings::{RepoModuleReadingCache, StoredModuleReading, module_reading_key};
 pub(crate) mod path_dependencies;
 mod scoped_inventory;
 #[cfg(test)]
@@ -1605,18 +1611,30 @@ fn inspect_cache_dir_attributed(
     // per-layer/full inspection: every descendant is owned.
     let mut stack = vec![(cache_dir.to_path_buf(), true, true)];
     while let Some((dir, owned, is_top_level)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            partially_readable = true;
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                partially_readable = true;
+                continue;
+            }
         };
         for entry in entries {
-            let Ok(entry) = entry else {
-                partially_readable = true;
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    partially_readable = true;
+                    continue;
+                }
             };
-            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
-                partially_readable = true;
-                continue;
+            let metadata = match std::fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    partially_readable = true;
+                    continue;
+                }
             };
             let file_type = metadata.file_type();
             if file_type.is_symlink() {

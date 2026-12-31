@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::*;
 use crate::domain::ProbeFamily;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn line_comment_terminators_preserve_lexical_boundaries() {
@@ -228,4 +228,48 @@ fn normalize_expression_collapses_whitespace() {
     assert_eq!(normalize_expression("  if   x > 0  {  "), "if x > 0 {");
     assert_eq!(normalize_expression("hello"), "hello");
     assert_eq!(normalize_expression(""), "");
+}
+
+#[test]
+fn control_characters_in_a_path_stay_inside_the_id_token() {
+    let path = PathBuf::from("src/a\nb\rc\td\u{2028}.rs");
+    assert_eq!(sanitize_path(&path), "src_a%0Ab%0Dc%09d%E2%80%A8.rs");
+    // A literal spelling of the escape in a file name stays distinct.
+    assert_eq!(sanitize_path(Path::new("src/a%0Ab.rs")), "src_a%250Ab.rs");
+    let owner = Some(SymbolId("src/a\nb.rs::f".to_string()));
+    let id = diff_probe_id(&path, &ProbeFamily::Predicate, owner.as_ref(), "a > b", 1);
+    assert!(!id.0.chars().any(char::is_control), "{:?}", id.0);
+    // Preview languages build their own path segment and share the minting.
+    let preview = fingerprint_probe_id("probe", "src_a\nb.ts", "typescript_preview", "", "x", 2);
+    assert!(
+        preview
+            .0
+            .starts_with("probe:src_a%0Ab.ts:typescript_preview:"),
+        "{:?}",
+        preview.0
+    );
+    let literal = fingerprint_probe_id("probe", "src_a%0Ab.ts", "typescript_preview", "", "x", 2);
+    assert_ne!(preview, literal);
+}
+
+/// Two files never share the path part of an id (review of #21121).
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
+#[test]
+fn a_file_name_that_spells_an_escape_keeps_its_own_id_text() {
+    assert_eq!(escape_id_path("src/a\nb.py"), "src/a%0Ab.py");
+    assert_eq!(escape_id_path("src/a%0Ab.py"), "src/a%250Ab.py");
+    assert_eq!(escape_id_path("src/a%250Ab.py"), "src/a%25250Ab.py");
+    assert_eq!(escape_id_path("src/a\u{2028}b.py"), "src/a%E2%80%A8b.py");
+    assert_eq!(escape_id_path("src/a%E2%80%A8b.py"), "src/a%25E2%80%A8b.py");
+    for plain in [
+        "src/100%.py",
+        "src/a%zz.py",
+        "src/a%20b.py",
+        "src/%é.py",
+        "src/a.py",
+        "%",
+        "%a",
+    ] {
+        assert_eq!(escape_id_path(plain), plain);
+    }
 }

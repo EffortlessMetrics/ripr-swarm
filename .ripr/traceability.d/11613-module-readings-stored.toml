@@ -1,0 +1,11 @@
+# A file's module and gate reading is kept between runs (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/diff/base_owner/stored_reading/tests.rs::a_stored_reading_equals_the_reading_from_source",
+  "crates/ripr/src/analysis/diff/base_owner/stored_reading/tests.rs::an_unchanged_file_is_served_without_a_parse",
+]
+code = [
+  "crates/ripr/src/analysis/diff/base_owner/stored_reading.rs",
+  "crates/ripr/src/analysis/seam_cache/module_readings.rs",
+]

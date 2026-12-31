@@ -28,6 +28,7 @@
 use crate::analysis::classify::{changed_comparison_conjunct, comparison_operands};
 use crate::analysis::seams::SeamKind;
 use crate::domain::{FindingCanonicalGap, ProbeFamily, SymbolId};
+use ra_ap_syntax::ast;
 use std::path::Path;
 
 /// Build the canonical gap identity for one Rust finding's probe, or `None`
@@ -88,7 +89,9 @@ fn mint_rust_gap_id(
     probe_kind: &str,
     normalized_discriminator: &str,
 ) -> String {
-    format!("gap:rust:{file}:{owner}:{behavior_kind}:{probe_kind}:{normalized_discriminator}")
+    crate::analysis::escape_id_controls(&format!(
+        "gap:rust:{file}:{owner}:{behavior_kind}:{probe_kind}:{normalized_discriminator}"
+    ))
 }
 
 /// The probe family a seam kind is produced from, when it has one.
@@ -105,6 +108,57 @@ fn probe_family_for_seam_kind(seam_kind: SeamKind) -> Option<ProbeFamily> {
     FAMILIES.into_iter().find(|family| {
         crate::analysis::seam_kind_for_probe_family(family.as_str()) == Some(seam_kind)
     })
+}
+
+/// The `gap:rust:` identity with the workspace-relative file segment removed.
+/// Two ids that differ only by file agree here; used when relocating a
+/// baselined gap without changing `canonical_gap_id` hashing (#20369).
+pub(crate) fn rust_check_gap_file_agnostic_key(gap_id: &str) -> Option<String> {
+    let tail = gap_id.strip_prefix("gap:rust:")?;
+    let (_, rest) = tail.split_once(':')?;
+    Some(format!("gap:rust:{rest}"))
+}
+
+const RUST_CHECK_GAP_BEHAVIOR_KINDS: &[&str] = &[
+    "predicate_boundary",
+    "return_value",
+    "error_variant",
+    "field_construction",
+    "side_effect",
+    "match_arm",
+    "call_deletion",
+    "static_unknown",
+];
+
+/// Qualified owner segment minted into a `gap:rust:` id for `function`.
+pub(crate) fn rust_gap_qualified_owner_for_function(
+    file: &Path,
+    function: &ast::Fn,
+) -> Option<String> {
+    let symbol = crate::analysis::syntax::ra::rust_symbol_id_for_function(file, function)?;
+    let file_text = crate::analysis::stable_path_text(file);
+    let prefix = format!("{file_text}::");
+    Some(
+        symbol
+            .0
+            .strip_prefix(&prefix)
+            .unwrap_or(symbol.0.as_str())
+            .to_string(),
+    )
+}
+
+/// Workspace-relative file and qualified owner from a `gap:rust:` check id.
+pub(crate) fn rust_check_gap_location(gap_id: &str) -> Option<(&str, &str)> {
+    let tail = gap_id.strip_prefix("gap:rust:")?;
+    let (file, after_file) = tail.split_once(':')?;
+    for behavior in RUST_CHECK_GAP_BEHAVIOR_KINDS {
+        let needle = format!(":{behavior}:");
+        if let Some(pos) = after_file.find(needle.as_str()) {
+            let owner = &after_file[..pos];
+            return Some((file, owner));
+        }
+    }
+    None
 }
 
 /// Re-mint the readable producer gap id (as `ripr check` prints it and

@@ -179,7 +179,10 @@ The first implementation should start with deterministic routing:
 6. Unchanged receipts route to `revise_focused_test`.
 7. Waived, acknowledged, or suppressed items remain visible but are not the top
    action unless there is no unsuppressed PR-local work.
-8. No actionable seam returns `no_actionable_seam` and `no_action` rather than
+8. A PR guidance `static_limitation` row is not a suppression. When changed-line
+   rows of that kind are all that remains, `no_actionable_seam` says how many
+   need manual review and does not report a clean state (#20315).
+9. No actionable seam returns `no_actionable_seam` and `no_action` rather than
    silence.
 
 The CI packet passes the gap decision ledger to first-action. If the packet's

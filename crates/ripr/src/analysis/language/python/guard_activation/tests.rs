@@ -305,6 +305,8 @@ fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
         "    match 1:\n        case int() as x if x > 0:\n            pass\n",
         "    async for x in rows():\n        pass\n",
         "    async for _, x in rows():\n        pass\n",
+        "    for (\n        x,\n    ) in rows():\n        pass\n",
+        "    async for (\n        x,\n    ) in rows():\n        pass\n",
         // Bracketed `as` targets and function-local imports.
         "    with pair() as (x, other):\n        pass\n",
         "    with pair() as (other, x):\n        pass\n",
@@ -877,6 +879,47 @@ fn rebinding_scan_keeps_reads_and_attributes_readable() {
     );
 }
 
+/// The colon that ends a header is no annotation (#22125).
+#[test]
+fn rebinding_scan_reads_a_name_before_the_header_colon() {
+    let row = test_row(&[("total", "100.0")]);
+    for (above, bound) in [
+        (
+            "    match total:\n        case 0:\n            return 1\n",
+            false,
+        ),
+        ("    if total:\n        print(1)\n", false),
+        ("    if not total:\n        return 1\n", false),
+        (
+            "    if rate:\n        pass\n    elif total:\n        pass\n",
+            false,
+        ),
+        ("    while not total:\n        break\n", false),
+        ("    for _ in range(3) or total:\n        pass\n", false),
+        // These bind the name.
+        ("    total: float = 2000\n", true),
+        ("    if rate: total: float = 2000\n", true),
+        ("    if (total := 2000):\n        pass\n", true),
+        ("    if total: total = 2000\n", true),
+        (
+            "    match rate:\n        case total:\n            pass\n",
+            true,
+        ),
+        ("    with rate as total:\n        pass\n", true),
+        ("    for total in [2000]:\n        pass\n", true),
+    ] {
+        let source =
+            format!("def quote(total, rate):\n{above}    if total > 1000:\n        return 42\n");
+        let line = source.lines().count() - 2;
+        let expected = if bound { None } else { Some(false) };
+        assert_eq!(
+            eval_comparison("total > 1000", line, &row, &[], &source, 0),
+            expected,
+            "{above}"
+        );
+    }
+}
+
 #[test]
 fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
     let source = "def quote(x):\n    if x > 0:\n        first = 1\n        a = 1; b = 2\n        next = 2\n        return first\n        late = 3\n";
@@ -914,5 +957,29 @@ fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
     let edited = long.replace("rate = rate + 1", "pass");
     assert!(owner_binding_lines(&edited, &owner, "rate").is_empty());
     assert_eq!(scans() - start, 2);
+    Ok(())
+}
+
+/// #20731: a docstring's `depth : int` is text, not an annotated assignment.
+#[test]
+fn a_line_inside_a_string_binds_nothing() -> Result<(), String> {
+    let source = "def quote(depth=None):\n    \"\"\"Clip.\n\n    depth : int\n        Maximum depth.\n    \"\"\"\n    return depth\n";
+    let owner = quote_owner(source)?;
+    assert!(owner_binding_lines(source, &owner, "depth").is_empty());
+    assert!(!name_rebound_in_owner(source, &owner, "depth"));
+    // The same text as code, and code after the closing quotes, still bind.
+    let code = source.replace("    return depth", "    depth : int = 3\n    return depth");
+    let owner = quote_owner(&code)?;
+    assert_eq!(
+        owner_binding_lines(&code, &owner, "depth"),
+        vec![(6, "depth : int = 3")]
+    );
+    let closing = "def quote(depth=None):\n    note = \"\"\"\n    depth : int\n    \"\"\"; depth = 3\n    return depth\n";
+    let owner = quote_owner(closing)?;
+    let lines: Vec<usize> = owner_binding_lines(closing, &owner, "depth")
+        .into_iter()
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!lines.contains(&2), "{lines:?}");
     Ok(())
 }

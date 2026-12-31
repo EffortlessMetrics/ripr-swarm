@@ -157,11 +157,11 @@ fn owner_qualifiers_and_inner_attributes() {
 #[test]
 fn a_multibyte_character_before_a_macro_name_is_read_whole() {
     // `\u{85}` is a blank to `trim_end`; `\u{301}` is a combining mark.
-    // Both are two bytes, so the name starts past the whole character.
+    // Both are two bytes. The blank ends the name; the mark belongs to it.
     for (source, observes) in [
         ("let s = \u{85}stringify!(x);", false),
         ("let s = stringify\u{85}!(x);", false),
-        ("e\u{301}assert!(x);", false),
+        ("e\u{301}assert!(x);", true),
         ("let s = \u{85}tracing_info!(x);", true),
     ] {
         assert_eq!(

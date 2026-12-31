@@ -22,6 +22,7 @@ Linked issues:
 
 - #8999
 - #20309 (an undeclared file beside a `cfg_attr` module path)
+- #23142 (code templates saved as `.rs`)
 - #14768 (benchmark inputs that contain module-generating syntax)
 - #14962 (tests compiled only into a target `cargo test` skips: `[lib]
   test = false`, `[[bin]] test = false`, a bin's unmet default-feature
@@ -104,6 +105,17 @@ The workspace assertion macro-binding scan omits parser-refused files with
 this source-role verdict. A parser-refused reachable or unresolved file
 retains its assertion-binding uncertainty.
 
+The scan also omits a parser-refused file whose text shows it is a code
+template saved as `.rs`, wherever it lies and whoever names it (#23142).
+Askama's `#[template(path = "x.rs")]` names such a file, and it often lies
+below `src/`, so the conditions above do not cover it. Outside the tokens of a
+macro call and of an attribute, `{%`, a `{#` comment, and `fn`, `struct`,
+`enum`, `trait` or `mod` followed by `{` are errors in every edition (a
+`'static {` lifetime is not): a crate that loaded the file would not build, so it defines no macro. A file
+that defines a `macro` or leaves such tokens open, and one that the parser
+refuses for any other reason, keeps its uncertainty. Its indexing and its
+lexical-fallback note stay as they are.
+
 Any doubt keeps the file as before: it stays indexed with its tests. The
 change only removes credit; it never adds a relation, raises a class or
 strengthens an oracle.
@@ -171,7 +183,13 @@ file are withheld, exactly as for an uncompiled file, when all of these hold:
    is doubt; a directory link without Rust sources is not. The
    file keeps its tests when any source outside its own skipped ancestry
    spells its file name (a `#[path]`, a static `include!`, a build script that
-   writes a mount) or declares a `mod` of its stem; when any source may mount
+   writes a mount) or declares a `mod` of its stem where rustc would look for
+   this file (#22076): below the source's own directory for a crate root, a
+   `mod.rs`, a file in `src/bin/`, `examples/`, `tests/` or `benches/`, a file
+   that some source spells as `<stem>.rs` or whose stem a `Cargo.toml` holds,
+   and below `<dir>/<stem>/` for any other module file. A source that holds a
+   `path = ".."` attribute, or sits outside the workspace root, may declare it
+   from anywhere; when any source may mount
    through a file the scan cannot name or read, judged on Rust tokens (a
    small lexer that drops comments and keeps string, raw-string and char
    literals whole, so neither a comment nor a `"http://x"` string can hide or
@@ -341,6 +359,10 @@ change.
   false` crate still read `exposed`, as does a module a tested bin also
   declares; and a same-run index extension that revives withheld tests
   matches a fresh build.
+- Same layout (#22076): with `[lib] test = false`, a test in `src/m/tests.rs`
+  stays without credit in every `--mode` when another member has the same files,
+  and when a sibling module also declares `mod tests;`. A binary beside the file
+  and a `#[path]` mount of its parent module keep `exposed`.
 - Mounts (#14962 review): a `#[path]` mount of the file from another member,
   from a `tests/` target, from a build-script-generated `include!`, from a
   module directory named `target` and through a symlinked alias keep
@@ -413,13 +435,14 @@ change.
   selection is #17280's follow-up.
 - Skipped targets (#14962): a non-member package outside the workspace root
   that `#[path]`-mounts the file is not walked. The mount scan is textual, so
-  an unrelated mention of the file name or a same-named `mod` anywhere keeps
-  the credit (more doubt, never less). A file whose skipped ancestry the run
+  an unrelated mention of the file name anywhere, or a same-named `mod` in a
+  directory that could hold the file, keeps the credit (more doubt, never
+  less). A file whose skipped ancestry the run
   did not index keeps its tests (`--mode instant` can then credit what
   `ready` withholds, the over-credit direction the base already had).
   `[lib] harness = false` is not modelled. Further over-credit limits, all
-  in the doubt direction: a same-stem `mod` anywhere keeps the file (the stem
-  is not tied to a directory), a mention inside a comment counts, a file
+  in the doubt direction: a same-stem `mod` in any source with a `path`
+  attribute keeps the file, a mention inside a comment counts, a file
   named `tests.rs` is matched by name like any other, and a tree with more
   than 20,000 entries fails open to credit.
 - Skipped targets, under-credit (#14962 review n4): the walk does not read

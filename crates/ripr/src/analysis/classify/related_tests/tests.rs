@@ -508,6 +508,68 @@ fn candidate_index_bounds_large_unrelated_test_set() {
     assert_eq!(related[0].1, RelationReason::DirectOwnerCall);
 }
 
+/// #8629: how a test relates to an owner it names does not depend on the
+/// changed expression, so the second one asks nothing again. Another owner of
+/// the same test keeps its own answer.
+#[test]
+fn every_changed_expression_of_an_owner_shares_its_test_relations() {
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "target_owner"),
+            established_free_function("src/lib.rs", "other_owner"),
+        ],
+        tests: vec![test_with_call(
+            "tests/target.rs",
+            "both_are_named",
+            "target_owner(site.other_owner(1))",
+            "target_owner",
+        )],
+        ..Default::default()
+    });
+    let candidate_index = RelatedTestCandidateIndex::new(&index);
+    let reason = |owner: &str, expression: &str| {
+        let owner = index
+            .functions()
+            .iter()
+            .find(|function| function.name == owner);
+        find_related_tests_with_candidate_index(
+            &probe("src/lib.rs", expression),
+            owner,
+            &index,
+            true,
+            None,
+            None,
+            &candidate_index,
+        )
+        .first()
+        .map(|(_, reason)| *reason)
+    };
+    let reads = || {
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(
+        reason("target_owner", "value + 1"),
+        Some(RelationReason::DirectOwnerCall)
+    );
+    let first = reads();
+    assert!(first > 0, "the relation was read");
+    for expression in ["value + 2", "limit > 3"] {
+        assert_eq!(
+            reason("target_owner", expression),
+            Some(RelationReason::DirectOwnerCall)
+        );
+    }
+    assert_eq!(reads(), first);
+    assert_eq!(
+        reason("other_owner", "value + 1"),
+        Some(RelationReason::WeakTokenSubstring)
+    );
+    assert!(reads() > first, "another owner is read for itself");
+}
+
 /// #8387: a test the diff itself adds or changes leads its confidence
 /// tier, ahead of name order, but is never lifted into a higher tier.
 #[test]
@@ -8302,6 +8364,8 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
                     .map_err(|error| error.to_string())?;
             index.insert_file(PathBuf::from(path), facts, true);
         }
+        // The tests name the owner's crate `discount_lib`, as its manifest would.
+        index.package_names.insert("discount_lib".to_string());
         assert!(
             index
                 .functions()
@@ -8371,6 +8435,16 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
             name == "body_glob_owner" && *reason == RelationReason::DirectOwnerCall
         }),
         "a body glob of the production module shadows the rival import, got {body_glob:?}"
+    );
+    // #22064: a file-root decoy `fn` is shadowed by a body glob the same way.
+    let file_root = relation(
+        "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\n#[test]\nfn eq_boundary() {\n    use discount_lib::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n",
+    )?;
+    assert!(
+        file_root.iter().any(|(name, reason)| {
+            name == "eq_boundary" && *reason == RelationReason::DirectOwnerCall
+        }),
+        "a body glob must credit the owner over a file-root rival, got {file_root:?}"
     );
     Ok(())
 }
@@ -9446,6 +9520,26 @@ fn test_module_rebinds_free_function_matches_start_line_issue_8917() -> Result<(
         !test_module_rebinds_free_function(&index, &second, "fixture"),
         "root dup must not inherit with_use's import"
     );
+    // #8629: the answers are kept, so asking for every receiver of a test
+    // does not walk its file again.
+    let imports_tuple = parent_tuple_import::test_module_imports_parent_tuple_struct;
+    let rebinds = parent_tuple_import::rebinds_free_function;
+    assert!(rebinds(&index, &first, "fixture"));
+    assert!(!rebinds(&index, &second, "fixture"));
+    assert!(!imports_tuple(&index, &first, "fixture"));
+    let reads = || {
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(reads(), 3);
+    for _ in 0..3 {
+        assert!(rebinds(&index, &first, "fixture"));
+        assert!(!rebinds(&index, &second, "fixture"));
+        assert!(!imports_tuple(&index, &first, "fixture"));
+    }
+    assert_eq!(reads(), 3);
     Ok(())
 }
 
@@ -9533,6 +9627,52 @@ fn body_import() {
             "{name}",
         );
     }
+    Ok(())
+}
+
+/// #8629: a test with many assertions is read for one method. Only an operand
+/// that spells the method can hold its call, so the others are never parsed,
+/// and a body that does not spell it is not parsed at all.
+#[test]
+fn only_operands_that_spell_the_method_are_parsed() -> Result<(), String> {
+    let root = temp_dir("operands-that-spell-the-method")?;
+    write_manifest(&root)?;
+    let others = (0..20)
+        .map(|n| format!("    assert_eq!(other({n}), {n} + 1);\n"))
+        .collect::<String>();
+    let path = write(
+        &root,
+        "src/lib.rs",
+        &format!(
+            "pub struct Meter;\nimpl Meter {{\n    pub fn limit(&self) -> u32 {{ 3 }}\n    \
+             pub fn floor(&self) -> u32 {{ 1 }}\n}}\npub fn other(n: u32) -> u32 {{ n + 1 }}\n\
+             #[cfg(test)]\nmod tests {{\nuse super::*;\n#[test]\nfn reads() {{\n{others}    \
+             assert_eq!(Meter.limit(), 3);\n}}\n}}\n"
+        ),
+    )?;
+    let index = crate::analysis::facts::build_index(&root, &[path])?;
+    let owner = |name: &str| {
+        index
+            .functions()
+            .iter()
+            .find(|function| function.name == name)
+            .ok_or_else(|| format!("fixture did not index {name}"))
+    };
+    let test = index.tests().first().ok_or("fixture did not index reads")?;
+    let resolves = |method: &str| -> Result<(bool, usize), String> {
+        let before = index.source_syntax.fragment_count();
+        let found = inherent_receiver_call_resolves(
+            test,
+            method,
+            "Meter",
+            Some(&index),
+            Some(owner(method)?),
+        );
+        Ok((found, index.source_syntax.fragment_count() - before))
+    };
+    assert_eq!(resolves("floor")?, (false, 0));
+    // The test body and the one operand `Meter.limit()`.
+    assert_eq!(resolves("limit")?, (true, 2));
     Ok(())
 }
 

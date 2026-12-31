@@ -203,6 +203,18 @@ still read without the rebinding check. The shared rebinding scan counts
 six `no_std` bytesize verdict-corpus rows from `no_static_path` to
 `weakly_exposed`, with no user macro involved.
 
+A macro whose whole definition ripr can read also leaves reach at `no` when
+nothing in it can hide a call (#17339, #21279). The definition may be in the
+test's own file, or be the workspace's own macro in scope there through
+`#[macro_use]`, an earlier definition in a parent module, or a crate-path
+import. Its body may use only macros read as calling nothing and other macros
+closed in the same way. A macro that builds names, emits an attribute, takes a
+macro name as input, has two definitions, or is reached through a path keeps
+reach `weak`. A `#[cfg(..)]` definition in another file may be compiled out, so
+it counts only when no file from the test up to the crate root imports that
+name or a glob from another crate; `core`, `alloc` and `std` globs bring no
+user macro. A body that names the owner is a macro witness, as before.
+
 #### `infection_unknown` with an owner-named test (#11481)
 
 The same trigger also admits an `infection_unknown` finding with `weak` reach
@@ -1088,6 +1100,7 @@ unresolved rather than credited.
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_without_a_witness_keeps_the_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_owner_named_admission_needs_every_row_and_excludes_reachable_unrevealed`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_infection_unknown_private_helper_behind_a_public_entry_names_the_limit`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_test_that_only_shares_the_owner_name_does_not_hide_the_test_that_reaches_it`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_shared_owner_name_without_any_reaching_test_keeps_its_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_reading_does_not_depend_on_which_reaching_test_sorts_first`
@@ -1120,7 +1133,7 @@ unresolved rather than credited.
 - Verdict corpus cases `macro-table-boundary-rows`, `macro-table-semicolon-rows`, `macro-table-far-rows`, `macro-table-smoke-rows` and `macro-table-arrow-rows-refused`.
 - `crates/ripr/src/analysis/facts/macro_generated_tests/tests.rs::macro_generated_tests_are_indexed_at_their_invocations`
 - `crates/ripr/tests/macro_generated_tests.rs::a_macro_generated_test_reads_like_the_hand_written_test`
-- `crates/ripr/tests/macro_generated_tests.rs::refused_shapes_and_uninvoked_generators_add_no_test`
+- `crates/ripr/tests/macro_generated_tests.rs::an_uninvoked_generator_adds_no_test`
 - `crates/ripr/tests/macro_generated_tests.rs::a_deferred_assertion_in_a_generated_test_is_refused_like_a_hand_written_one`
 - `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::literal_tests_in_an_identity_macro_are_expanded_to_their_own_text`
 - `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::a_macro_that_is_not_the_identity_expands_nothing`

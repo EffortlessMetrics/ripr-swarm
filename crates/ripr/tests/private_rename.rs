@@ -146,6 +146,16 @@ export function limit(n: number): number {
 }
 ";
 
+/// Whether this build reads the language of `path`: the Rust-only build
+/// leaves the preview languages out (#20634).
+fn is_read(path: &str) -> bool {
+    match path.rsplit('.').next() {
+        Some("py") => cfg!(feature = "lang-python"),
+        Some("ts") => cfg!(feature = "lang-typescript"),
+        _ => true,
+    }
+}
+
 #[test]
 fn a_private_rename_reports_only_the_real_edit_beside_it() -> Result<(), String> {
     let cases = [
@@ -169,7 +179,7 @@ fn a_private_rename_reports_only_the_real_edit_beside_it() -> Result<(), String>
             "7 return n + 2;",
         ),
     ];
-    for (path, before, after, edit) in cases {
+    for (path, before, after, edit) in cases.into_iter().filter(|case| is_read(case.0)) {
         assert_eq!(
             findings(path, before, &after)?,
             Vec::<String>::new(),
@@ -201,7 +211,7 @@ fn a_rename_whose_spelling_is_visible_is_still_reported() -> Result<(), String> 
             ("RE", "LEADING"),
         ),
     ];
-    for (path, before, (from, to)) in cases {
+    for (path, before, (from, to)) in cases.into_iter().filter(|case| is_read(case.0)) {
         let after = before.replace(from, to);
         assert!(!findings(path, &before, &after)?.is_empty(), "{path}");
     }
