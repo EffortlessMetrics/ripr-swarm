@@ -2141,6 +2141,173 @@ fn a_method_is_run_where_its_instance_is_used() -> Result<(), String> {
     Ok(())
 }
 
+/// A function that declares it returns a `boolean`.
+const DECLARED: Edit = Edit {
+    source: r#"export const both = (n: number, m: number): boolean => @@;
+"#,
+    old: "n > 1 && m > 1",
+    new: "n > 1 || m > 1",
+};
+
+/// The same function without a declared result.
+const UNDECLARED: Edit = Edit {
+    source: r#"export const both = (n: number, m: number) => @@;
+"#,
+    old: "n > 1 && m > 1",
+    new: "n > 1 || m > 1",
+};
+
+/// A test of `both` with `body`.
+fn both_test(body: &str) -> String {
+    format!(
+        "import assert from \"node:assert\";\nimport * as chai from \"chai\";\nimport {{ expect, it }} from \"vitest\";\nimport {{ both }} from \"./m\";\nit(\"checks\", () => {{\n  {body}\n}});\n"
+    )
+}
+
+/// #21991: `!` loses nothing of a `boolean`, so a negated answer compared with
+/// `true` or `false` is as exact as the plain one. Each row stands for a call
+/// on which the versions differ (`2, 0`), and for one on which they agree
+/// (`2, 2`): that one passes on both versions.
+#[test]
+fn a_negated_boolean_answer_is_judged_like_the_plain_one() -> Result<(), String> {
+    let mut caught = Vec::new();
+    let mut blind = Vec::new();
+    for body in [
+        "expect(both(@)).toBe(true);",
+        "expect(!both(@)).toBe(false);",
+        "expect(!!both(@)).toEqual(true);",
+        "assert.strictEqual(!both(@), false);",
+        "assert.ok(both(@));",
+        "expect(both(@)).not.toBeFalsy();",
+        "expect(!both(@)).not.toBeTruthy();",
+        "chai.expect(both(@)).to.be.ok;",
+        "chai.expect(!both(@)).to.not.be.ok;",
+        "const bad = !both(@);\n  expect(bad).not.toBeTruthy();",
+        "const bad = !both(@); expect(bad).toBe(false);",
+        "let bad = !both(@);\n  expect(bad).toBe(false);",
+        "const r = both(@); expect(!r).toBe(false);",
+        "const good = both(@); assert.ok(good);",
+    ] {
+        caught.push((body, &DECLARED, both_test(&body.replace('@', "2, 0"))));
+        blind.push((body, &DECLARED, both_test(&body.replace('@', "2, 2"))));
+    }
+    assert_class(&caught, "exposed")?;
+    assert_class(&blind, "weakly_exposed")
+}
+
+/// Without a declared `boolean`, `!` may fold two different answers into one.
+#[test]
+fn a_negated_answer_of_unknown_type_stays_a_smoke_check() -> Result<(), String> {
+    let cases = [
+        "expect(!both(2, 0)).toBe(false);",
+        "const bad = !both(2, 0); expect(bad).toBe(false);",
+    ]
+    .map(|body| (body, &UNDECLARED, both_test(body)));
+    assert_class(&cases, "weakly_exposed")
+}
+
+/// #21991: the rules that withdraw credit from a plain check withdraw it from
+/// the negated and the truthiness form too, on edits ripr judges without
+/// running both versions. A boundary edit is credited at its boundary only.
+#[test]
+fn other_edits_judge_a_negated_answer_like_the_plain_one() -> Result<(), String> {
+    const AT_LEAST: Edit = Edit {
+        source: "export const both = (n: number, m: number): boolean => @@;\n",
+        old: "n >= 18",
+        new: "n > 18",
+    };
+    const TEXT: Edit = Edit {
+        source: "export function both(n: string): boolean {\n  return @@;\n}\n",
+        old: "n.toLowerCase() === \"x\"",
+        new: "n === \"x\"",
+    };
+    const WHOLE: Edit = Edit {
+        source: "export function both(n: number, m: number): boolean {\n  return @@;\n}\n",
+        old: "Number.isInteger(n) || m > 3",
+        new: "Number.isInteger(n) && m > 3",
+    };
+    const LOOSE: Edit = Edit {
+        source: "export function both(n: number): boolean {\n  return @@;\n}\n",
+        old: "n === 3",
+        new: "n == 3",
+    };
+    // `@` stands for the arguments, `%` for `!` where the answer is `false`.
+    let forms = [
+        "expect(!both(@)).toBe(NOT);",
+        "assert.ok(%both(@));",
+        "expect(%both(@)).not.toBeFalsy();",
+        "const bad = !both(@);\n  expect(bad).toBe(NOT);",
+        "const good = %both(@);\n  assert.ok(good);",
+        "expect(both(@)).toBe(IS);\n  expect(!both(@)).toBe(NOT);",
+    ];
+    let row = |form: &'static str, edit: &'static Edit, arguments: &str, answer: bool| {
+        let body = form
+            .replace('@', arguments)
+            .replace('%', if answer { "" } else { "!" })
+            .replace("NOT", if answer { "false" } else { "true" })
+            .replace("IS", if answer { "true" } else { "false" });
+        (form, edit, both_test(&body))
+    };
+    let mut caught = Vec::new();
+    let mut blind = Vec::new();
+    for form in forms {
+        caught.push(row(form, &AT_LEAST, "18, 0", true));
+        blind.push(row(form, &AT_LEAST, "30, 0", true));
+        blind.push(row(form, &TEXT, "\"x\"", true));
+    }
+    for form in &forms[..3] {
+        blind.push(row(form, &WHOLE, "1.5, 1", false));
+        blind.push(row(form, &LOOSE, "3", true));
+    }
+    assert_class(&caught, "exposed")?;
+    assert_class(&blind, "weakly_exposed")
+}
+
+/// Beside a check that passes on both versions, a negated local whose check
+/// the rule does not read may be the one that notices the edit, so the credit
+/// stays (#21991).
+#[test]
+fn a_negated_local_the_rule_does_not_read_keeps_the_credit() -> Result<(), String> {
+    let mut cases = Vec::new();
+    for (edit, body) in [
+        (
+            &DECLARED,
+            "const bad: boolean = !both(2, 0);\n  expect(bad).toBe(false);",
+        ),
+        (
+            &DECLARED,
+            "const bad = !both(2, 0); // the bad pair\n  expect(bad).toBe(false);",
+        ),
+        (
+            &DECLARED,
+            "const bad = !both(2, 0);\n  assert.ok(bad === false);",
+        ),
+        (
+            &UNDECLARED,
+            "const bad = !both(2, 0);\n  expect(bad).toBe(false);",
+        ),
+    ] {
+        let body = format!("{body}\n  expect(both(2, 2)).toBe(true);");
+        cases.push((body.clone(), edit, both_test(&body)));
+    }
+    let named: Vec<_> = cases
+        .iter()
+        .map(|(name, edit, test)| (name.as_str(), *edit, test.clone()))
+        .collect();
+    assert_class(&named, "exposed")?;
+
+    // Another file may check what this one exports.
+    let test = both_test("expect(both(2, 2)).toBe(true);");
+    let other = "import { expect, it } from \"vitest\";\nimport { bad } from \"./m.test\";\nit(\"other\", () => {\n  expect(bad).toBe(false);\n});\n";
+    let class = class_beside(
+        &DECLARED,
+        &format!("{test}export const bad = !both(2, 0);\n"),
+        &[("src/other.test.ts", other)],
+    )?;
+    assert_eq!(class, "exposed");
+    Ok(())
+}
+
 /// #22251: a non-ASCII letter or Windows line ends move bytes, not meaning.
 /// The input both versions agree on stays weak, and one that tells them apart
 /// stays exposed.

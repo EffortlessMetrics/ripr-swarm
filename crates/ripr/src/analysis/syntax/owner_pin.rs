@@ -33,8 +33,8 @@ pub(crate) use process_readings::enable_process_assertion_readings;
 use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
-    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
-    use_tree_binds_name,
+    is_expect_test_comparison, slice_macro_call_text, slice_text,
+    std_macro_explicit_root_unrebound, std_macro_root_is_unrebound, use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -2069,7 +2069,24 @@ fn macro_binding_sites_in_tree(
                             _ => false,
                         }
                     });
-                if standard_extern_crate {
+                // #21534: a registry crate whose exported macros were audited
+                // (`#[macro_use] extern crate anyhow;`) exports no trusted name,
+                // so it cannot rebind one. The manifest and lock must prove the
+                // package and an audited version; a renamed or attributed
+                // import keeps the refusal.
+                let audited_extern_crate = attr
+                    .syntax()
+                    .parent()
+                    .and_then(ast::ExternCrate::cast)
+                    .filter(|krate| krate.rename().is_none() && krate.attrs().count() == 1)
+                    .and_then(|krate| krate.name_ref())
+                    .and_then(|name| {
+                        crate::analysis::facts::drop_in::macro_use_exports_key(
+                            name.text().trim_start_matches("r#"),
+                        )
+                    })
+                    .is_some_and(|key| drop_in_verified(&key));
+                if standard_extern_crate || audited_extern_crate {
                     continue;
                 }
                 if !resolved {
@@ -7090,9 +7107,6 @@ fn hands_exit_through_pointer(
     else {
         return false;
     };
-    if node_cfg_disabled(call.syntax(), test.syntax()) {
-        return false;
-    }
     let Some(arguments) = call.arg_list() else {
         return false;
     };
@@ -7101,7 +7115,9 @@ fn hands_exit_through_pointer(
     let hands_exiting = arguments.args().any(|argument| {
         pointer_argument_path(&argument).is_some_and(|spelled| exiting.contains(&spelled))
     });
-    if !hands_exiting {
+    // The attribute reading walks every enclosing node's children, so only a
+    // call that hands a helper over asks for it.
+    if !hands_exiting || node_cfg_disabled(call.syntax(), test.syntax()) {
         return false;
     }
     let root = test
@@ -11248,10 +11264,15 @@ fn names_candidate_assertion(path: &str) -> bool {
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
-    path.rsplit("::")
-        .next()
-        .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
-        && std_macro_root_is_unrebound(&path, call.syntax())
+    let Some(leaf) = path.rsplit("::").next() else {
+        return false;
+    };
+    if !(STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf)) {
+        return false;
+    }
+    let unrooted = path.strip_prefix("::").unwrap_or(path.as_str());
+    matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
+        && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 
 /// Macros of the async test crates that yield a value and cannot leave the
@@ -11852,7 +11873,30 @@ struct ForEachTable {
 /// `?`, `break`, `continue`, `yield`, inner closure or process exit that
 /// could end the test (or the closure) after the first call or row. Macro
 /// arguments are token trees, so the exits are also matched as tokens.
+///
+/// Every assertion under a closure asks this about the same body, so the last
+/// answer is kept.
 fn body_runs_to_completion(body: &ast::Expr) -> bool {
+    thread_local! {
+        static LAST_BODY: std::cell::RefCell<Option<(SyntaxNode, bool)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let known = LAST_BODY.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(read, _)| read == body.syntax())
+            .map(|(_, runs)| *runs)
+    });
+    known.unwrap_or_else(|| {
+        let runs = reads_no_early_end(body);
+        LAST_BODY.with(|last| last.replace(Some((body.syntax().clone(), runs))));
+        runs
+    })
+}
+
+fn reads_no_early_end(body: &ast::Expr) -> bool {
+    #[cfg(test)]
+    BODY_END_SCANS.with(|count| count.set(count.get() + 1));
     if body.syntax().descendants().any(|node| {
         matches!(
             node.kind(),
@@ -14147,6 +14191,14 @@ mod closure_invocation_tests;
 
 #[cfg(test)]
 mod closure_call_rows_tests;
+
+#[cfg(test)]
+thread_local! {
+    static BODY_END_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod long_test_tests;
 
 #[cfg(test)]
 mod for_each_table_tests;

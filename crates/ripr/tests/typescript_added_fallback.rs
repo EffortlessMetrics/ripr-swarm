@@ -411,8 +411,7 @@ fn an_or_fallback_on_a_parameter_needs_a_falsy_or_null_argument() -> Result<(), 
                 "expect(label(who)).toBe('bob');",
                 "weakly_exposed",
             ),
-            // `name` has no default, so the call supplies `undefined`. Running
-            // both versions shows it (#21049).
+            // Read by running the call on both versions (#22621).
             ("or-omitted", "expect(label()).toBe('anon');", "exposed"),
             (
                 "or-undefined",
@@ -1011,7 +1010,7 @@ fn template_literals_and_numeric_key_spellings_are_not_read_as_witnesses() -> Re
             ),
         ],
     )?;
-    // Running both versions reads `NaN` when the test does not shadow it (#21049).
+    // `NaN` counts while the test file does not bind that name (#22621).
     assert_rows(
         "value",
         "export function value(opts: { n?: number }): number {\n  return opts.n || 99;\n}\n",
@@ -1101,7 +1100,7 @@ fn parenthesized_spaced_and_parameter_default_writes_unbind_the_argument() -> Re
             "export function label({signature}): string {{\n  return name || 'anon';\n}}\n"
         );
         // A default that runs leaves 'Bob' on both versions; the arrow body
-        // never runs here, as running both versions shows (#21049).
+        // never runs here, which running the call shows (#22621).
         let result = if matches!(
             label,
             "arrow-body-default-writes-operand" | "own-default-only"
@@ -1236,7 +1235,8 @@ fn a_field_written_with_a_fallback_before_the_fallback_unbinds_the_argument() ->
 fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone()
 -> Result<(), String> {
     // `a && (b || 'd')` never evaluates the fallback when `a` is falsy, so an
-    // empty `b` beside a falsy guard does not discriminate the edit.
+    // empty `b` beside a falsy guard does not discriminate the edit. Beside a
+    // truthy one, running the call on both versions does (#22621).
     let owner = "export function pick(a: boolean, b: string): string | boolean {\n  return a && (b || 'd');\n}\n";
     assert_rows(
         "pick",
@@ -1259,7 +1259,7 @@ fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone
 }
 
 #[test]
-fn a_bare_undefined_the_test_does_not_shadow_is_a_witness() -> Result<(), String> {
+fn a_bare_undefined_is_a_witness_unless_the_test_shadows_it() -> Result<(), String> {
     let owner = "export function title(opts: { name?: string }): string {\n  return opts.name || 'untitled';\n}\n";
     assert_rows(
         "title",
@@ -1271,6 +1271,11 @@ fn a_bare_undefined_the_test_does_not_shadow_is_a_witness() -> Result<(), String
                 "undefined-field",
                 "expect(title({ name: undefined })).toBe('untitled');",
                 "exposed",
+            ),
+            (
+                "shadowed-undefined-field",
+                "const undefined = 'untitled'; expect(title({ name: undefined })).toBe('untitled');",
+                "weakly_exposed",
             ),
             (
                 "void-zero-field",

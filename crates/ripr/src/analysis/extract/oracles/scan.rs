@@ -11,7 +11,8 @@ use super::classify::{classify_assertion, classify_assertion_with, without_unfil
 use super::pattern_admission::LazyDecls;
 use super::patterns::{
     ExpectErrForm, contains_macro_invocation, contains_named_enum_variant, has_argument_tokens,
-    is_custom_assertion_helper, is_inline_unwrap_err_error_assertion, is_mock_expectation_line,
+    is_bound_result_error_assertion, is_custom_assertion_helper,
+    is_inline_unwrap_err_error_assertion, is_mock_expectation_line,
     is_side_effect_observer_assertion, is_snapshot_assertion, is_unwrap_err_bound_error_assertion,
     next_expect_err_open, without_expect_err,
 };
@@ -29,6 +30,7 @@ pub(crate) fn extract_assertions_in(
     decls: &LazyDecls,
 ) -> Vec<OracleFact> {
     let bound_error_vars = unwrap_err_bound_variables(body);
+    let call_results = call_result_variables(body);
     // #14810: a local the body binds only to an unfilled placeholder macro
     // (`let expected: i32 = todo!(..)`) pins no expected value, so an
     // assertion compared with it earns no strong credit.
@@ -153,7 +155,8 @@ pub(crate) fn extract_assertions_in(
                 OracleKind::ExactValue | OracleKind::WholeObjectEquality
             ) && classification.strength == OracleStrength::Strong
                 && (is_unwrap_err_bound_error_assertion(&trimmed, &bound_error_vars)
-                    || is_inline_unwrap_err_error_assertion(&trimmed))
+                    || is_inline_unwrap_err_error_assertion(&trimmed)
+                    || is_bound_result_error_assertion(&trimmed, &call_results))
             {
                 classification.kind = OracleKind::ExactErrorVariant;
                 classification.strength = OracleStrength::Strong;
@@ -2429,6 +2432,14 @@ fn collect_owned_observer_statement<'a, I>(
 where
     I: Iterator<Item = (usize, &'a str)> + Clone,
 {
+    // Joining a block reads it to its end, and each nested block asks again.
+    // Only a `matches!` somewhere ahead can make the joined text a matcher.
+    if !admitted_observer
+        && !statement.contains("matches")
+        && !lines.clone().any(|(_, row)| row.contains("matches"))
+    {
+        return false;
+    }
     let mut candidate = statement.clone();
     let mut lookahead = lines.clone();
     collect_multiline_assertion(&mut candidate, &mut lookahead);
@@ -2478,6 +2489,49 @@ pub(crate) fn unwrap_err_bound_variables(body: &str) -> std::collections::BTreeS
         }
     }
     vars
+}
+
+/// Names `body` binds once, by `let <name> = <call>;`, to a call's own result
+/// (#20742), so `<name>.unwrap_err()` reads the error that call returned. A
+/// second `let` that mentions the name, a `mut` binding, an `Err(..)` or
+/// `Ok(..)` the test builds, and an adapter that can replace the error leave
+/// the name out.
+pub(crate) fn call_result_variables(body: &str) -> std::collections::BTreeSet<String> {
+    let masked = mask_comments_and_strings(body);
+    let mut bound = std::collections::BTreeMap::<String, bool>::new();
+    let mut patterns = Vec::new();
+    for (start, end) in split_statement_ranges(&masked) {
+        let Some(binding) = let_binding_substring(&masked[start..end]) else {
+            continue;
+        };
+        let pattern = binding.split('=').next().unwrap_or_default();
+        // Whole words, not `extract_identifier_tokens`: it drops short names
+        // such as `r`.
+        patterns.push(
+            pattern
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+                .collect::<Vec<_>>(),
+        );
+        if let Some((name, value)) = let_binding_parts(binding) {
+            let mutable = binding["let ".len()..].trim_start().starts_with("mut ");
+            bound.insert(
+                name.to_string(),
+                !mutable && super::patterns::is_owner_call_result(value),
+            );
+        }
+    }
+    bound
+        .into_iter()
+        .filter(|(name, admitted)| {
+            *admitted
+                && patterns
+                    .iter()
+                    .filter(|words| words.contains(&name.as_str()))
+                    .count()
+                    == 1
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// Names `body` binds in a `let` whose every visible initializer is a diverging
@@ -2672,18 +2726,24 @@ fn collect_closure_parameters(masked: &str, out: &mut std::collections::BTreeSet
 }
 
 fn collect_match_arm_bindings(masked: &str, out: &mut std::collections::BTreeSet<String>) {
-    let mut search = 0;
-    while let Some(rel) = masked[search..].find("=>") {
-        let idx = search + rel;
-        search = idx + 2;
-        let before = &masked[..idx];
-        let start = before
-            .rfind([';', '{', '}', ','])
-            .map(|p| p + 1)
-            .unwrap_or(0);
-        let pattern = before[start..].trim();
-        let pattern = pattern.split(" if ").next().unwrap_or(pattern);
-        out.extend(pattern_binding_names(pattern));
+    let bytes = masked.as_bytes();
+    let mut arm_start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b';' | b'{' | b'}' | b',' => {
+                arm_start = index + 1;
+                index += 1;
+            }
+            b'=' if bytes.get(index + 1) == Some(&b'>') => {
+                let pattern = masked[arm_start..index].trim();
+                let pattern = pattern.split(" if ").next().unwrap_or(pattern);
+                out.extend(pattern_binding_names(pattern));
+                index += 2;
+                arm_start = index;
+            }
+            _ => index += 1,
+        }
     }
 }
 

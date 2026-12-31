@@ -246,7 +246,7 @@ const BY_SHARED_REFERENCE: &[(&str, &[&str])] = &[
 ];
 
 fn is_word(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 fn plain(ident: &str) -> &str {
