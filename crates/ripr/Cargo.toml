@@ -931,6 +931,8 @@ name = "ripr"
 path = "src/main.rs"
 
 [dependencies]
+tree-sitter = { version = "=0.27.1", optional = true }
+tree-sitter-go = { version = "=0.25.0", optional = true }
 # Authenticate Cargo version requirements before crediting a doctest dependency.
 semver = "1"
 # ADR 0027 (#8382/#12726): internal contract crate, published in lockstep with
@@ -1053,6 +1055,7 @@ lang-rust = ["dep:ra_ap_syntax", "dep:unicode-properties", "ripr-contract/lang-r
 lang-typescript = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "ripr-contract/lang-typescript"]
 lang-python = ["dep:rustpython-parser", "ripr-contract/lang-python"]
 lang-perl = ["ripr-contract/lang-perl"]
+lang-go = ["go-identity-preview", "dep:tree-sitter", "dep:tree-sitter-go"]
 go-identity-preview = ["ripr-contract/go-identity-preview"]
 
 [dev-dependencies]
