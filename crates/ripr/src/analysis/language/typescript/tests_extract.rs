@@ -8811,7 +8811,7 @@ fn find_conditional_assertion_credit(
             // Conditions inside `stmt` are still walked; the tail is empty,
             // so this exit is not recorded twice from there.
             find_conditional_assertion_credit(std::slice::from_ref(stmt), source, raw, sample);
-            let line = source.line_for_offset(exit.span().start as usize);
+            let line = source.line_for_offset(exit.start as usize);
             if !sample
                 .sites
                 .iter()
@@ -8821,8 +8821,8 @@ fn find_conditional_assertion_credit(
                     line,
                     snippet_for_span(
                         raw,
-                        exit.test.span().start as usize,
-                        exit.test.span().end as usize,
+                        exit.condition.span().start as usize,
+                        exit.condition.span().end as usize,
                     ),
                     true,
                 );
@@ -9029,7 +9029,7 @@ fn find_conditional_assertion_credit(
                 ) {
                     sample.record_site(
                         source.line_for_offset(for_stmt.span().start as usize),
-                        "loop over an empty array literal".to_string(),
+                        super::environment_gate::EMPTY_LOOP.to_string(),
                         true,
                     );
                 }

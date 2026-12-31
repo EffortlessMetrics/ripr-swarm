@@ -21,6 +21,7 @@ use super::build_output::{BuildOutput, build_output_of};
 use super::*;
 use crate::analysis::committed_source::is_file_at;
 
+mod closest_import;
 mod omitted_assertion;
 
 /// A named TypeScript limitation derived from a real detected TypeScript construct.
@@ -120,8 +121,9 @@ pub(crate) fn conditional_assertion_credit_limitation(
 
 /// Build the `typescript_conditional_assertion_withheld` named limitation from
 /// one site whose assertions the collector withheld (#17987): an `if`,
-/// early `return` or `switch` on the process environment, or a loop over an
-/// empty array literal (`environment_gate`).
+/// early `return` or `switch` on the process environment, a `return` on
+/// something else outside the test (#23010), or a loop over an empty array
+/// literal (`environment_gate`).
 ///
 /// Fail-closed: the assertions earn no credit, so a finding that consults the
 /// test can read `weakly_exposed` where an unconditional assertion would have
@@ -129,11 +131,19 @@ pub(crate) fn conditional_assertion_credit_limitation(
 pub(crate) fn conditional_assertion_withheld_limitation(
     gap: &TypeScriptConditionalCreditGap,
 ) -> TypeScriptNamedLimitation {
+    // A loop over an empty literal is named in words, not by its condition.
+    let why = if super::environment_gate::reads_environment(&gap.condition)
+        || gap.condition == super::environment_gate::EMPTY_LOOP
+    {
+        "depends on the process environment or never runs"
+    } else {
+        "reads nothing the test set up, such as a clock or a call on fixed values"
+    };
     TypeScriptNamedLimitation {
         name: "typescript_conditional_assertion_withheld",
         sample_source: format!("{}:{}", normalized_path(&gap.file), gap.sample_line),
         why_not_actionable: format!(
-            "the recognized test file `{}` holds an assertion under `{condition}`, which depends on the process environment or never runs; static analysis cannot tell that the assertion executes, so it earns no credit",
+            "the recognized test file `{}` holds an assertion under `{condition}`, which {why}; static analysis cannot tell that the assertion executes, so it earns no credit",
             normalized_path(&gap.file),
             condition = gap.condition,
         ),
@@ -611,7 +621,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
-    for test in all_tests {
+    for test in closest_import::closest_import_first(owner, all_tests) {
         if owner_was_credited(test) {
             // Already credited — no gap to disclose.
             continue;

@@ -89,6 +89,9 @@ pub(crate) mod inventory_progress;
 pub(crate) mod latency_phase_status;
 mod probe_read_trace;
 mod probes;
+mod process_text_memo;
+pub(crate) use process_text_memo::enable_process_text_memos;
+pub(crate) use syntax::run_memo::keep_pure_products_between_runs as keep_pure_run_products_between_runs;
 pub(crate) mod repair_route;
 /// Process CPU time and peak resident memory observability (#5213). One
 /// owner for the whole `RIPR_REPO_EXPOSURE_LATENCY_TRACE` family: the
@@ -1214,7 +1217,8 @@ impl PreviewLanguageAdvisory {
 
     /// The detail of the `language_adapter_unavailable` limitation for this
     /// advisory. The review comment reads the language back out of it, so its
-    /// tests take the text from here.
+    /// tests take the text from here, and the badge tells this limitation
+    /// apart from other `language_adapter_unavailable` causes by it.
     pub(crate) fn unavailable_adapter_detail(&self) -> String {
         if self.language == "typescript" && self.javascript_file_count > 0 {
             let (adapter, files) = self.prose_names();

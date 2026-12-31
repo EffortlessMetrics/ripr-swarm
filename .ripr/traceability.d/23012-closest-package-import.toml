@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/closest_import_tests.rs::the_changed_files_own_entry_point_comes_first",
+  "crates/ripr/src/analysis/language/typescript/tests/closest_import_tests.rs::without_one_the_first_test_is_named",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/static_limit/closest_import.rs",
+]
