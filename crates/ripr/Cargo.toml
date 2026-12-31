@@ -320,6 +320,7 @@ test = [
   { name = "match_arm_bare_input_constant", path = "tests/match_arm_bare_input_constant.rs", test = false },
   { name = "match_arm_deref_scrutinee", path = "tests/match_arm_deref_scrutinee.rs", test = false },
   { name = "match_arm_geometry", path = "tests/match_arm_geometry.rs", test = false },
+  { name = "match_arm_held_in_local_21775", path = "tests/match_arm_held_in_local_21775.rs", test = false },
   { name = "match_arm_helper_selection", path = "tests/match_arm_helper_selection.rs", test = false },
   { name = "match_arm_method_call_forms", path = "tests/match_arm_method_call_forms.rs", test = false },
   { name = "match_arm_pattern_identity", path = "tests/match_arm_pattern_identity.rs", test = false },

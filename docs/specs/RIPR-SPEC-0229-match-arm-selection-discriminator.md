@@ -407,13 +407,16 @@ rejected alternative. Any can be reversed later without touching the rest.
    let got = rate(kind); assert_eq!(got, 2);` reads as
    `assert_eq!(rate(Kind::A), 2)`, and `assert!(a == b)`, whose whole
    condition is one `==`, reads as `assert_eq!(a, b)`. This credits only.
-   The assertion must be a statement of the test function's own block. A
-   name reads as its initializer when the test introduces it once, by a
+   The assertion must be a statement of the test function's own block, with
+   no attribute (`#[cfg(any())]`). A name reads as its initializer when the
+   test introduces it once, by a
    `let` of that block with no `mut`, `ref`, attribute or `else`, before the
    assertion. An input's initializer is made of literals, paths, calls,
    borrows and tuples; a result's is exactly the owner call, and its only
-   other uses are whole operands of a known macro (`dbg!(got)`) or `len`,
-   `is_empty`, `is_some`, `is_none`, `is_ok` and `is_err` in one. Any other
+   other uses are whole operands of a known macro or `len`, `is_empty`,
+   `is_some`, `is_none`, `is_ok` and `is_err` in one. `dbg!` and `vec!` hand
+   an operand on, so they count only as a statement of their own
+   (`dbg!(got);`, not `dbg!(&got).set(2)`). Any other
    local in an input selects no arm.
    The assertion confirms nothing when both sides come from the owner, also
    through other locals, a format capture, another function, or a constant

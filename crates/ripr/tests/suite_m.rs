@@ -32,6 +32,8 @@ mod match_arm_bare_input_constant;
 mod match_arm_deref_scrutinee;
 #[path = "match_arm_geometry.rs"]
 mod match_arm_geometry;
+#[path = "match_arm_held_in_local_21775.rs"]
+mod match_arm_held_in_local_21775;
 #[path = "match_arm_helper_selection.rs"]
 mod match_arm_helper_selection;
 #[path = "match_arm_method_call_forms.rs"]

@@ -57,6 +57,9 @@ const READING_MACROS: &[&str] = &[
     "vec",
 ];
 
+/// The reading macros whose value is or holds the operand itself.
+const HANDING_BACK_MACROS: &[&str] = &["dbg", "vec"];
+
 /// Stands for a local whose value is not read. No variant is spelled so.
 const UNREAD_LOCAL: &str = "unread_local";
 
@@ -203,7 +206,15 @@ fn top_level_macros(block: &ast::BlockExpr) -> impl Iterator<Item = ast::MacroCa
         })
         .chain(tail)
         .filter_map(|expression| match expression {
-            ast::Expr::MacroExpr(expression) => expression.macro_call(),
+            // `#[cfg(any())] assert_eq!(..);` holds its attribute outside the call.
+            ast::Expr::MacroExpr(expression)
+                if !expression
+                    .syntax()
+                    .children()
+                    .any(|child| ast::Attr::can_cast(child.kind())) =>
+            {
+                expression.macro_call()
+            }
             _ => None,
         })
         .filter(|call| call.attrs().next().is_none())
@@ -441,8 +452,9 @@ fn introduced_names(root: &SyntaxNode, bound: &mut BTreeSet<String>) -> BTreeMap
 }
 
 /// Whether a use of `name` may change what it holds: `got.set(2)`, also
-/// among a macro's operands. A use as a whole operand (`dbg!(got)`), or
-/// under one of the [`READING_METHODS`], only reads it.
+/// among a macro's operands. A use as a whole operand (`dbg!(got);`), or
+/// under one of the [`READING_METHODS`], only reads it. `dbg!(&got).set(2)`
+/// does not: the macro hands `got` on.
 fn may_change(block: &SyntaxNode, name: &str) -> bool {
     let outside_macros = block
         .descendants()
@@ -452,8 +464,8 @@ fn may_change(block: &SyntaxNode, name: &str) -> bool {
         || block
             .descendants()
             .filter_map(ast::MacroCall::cast)
-            .filter_map(|call| call.token_tree())
-            .any(|operands| {
+            .filter_map(|call| Some((hands_operands_on(&call), call.token_tree()?)))
+            .any(|(hands_on, operands)| {
                 operands
                     .syntax()
                     .descendants_with_tokens()
@@ -468,9 +480,23 @@ fn may_change(block: &SyntaxNode, name: &str) -> bool {
                                 .next()
                                 .is_none_or(|method| !READING_METHODS.contains(&method.text()));
                         }
-                        token.parent().as_ref() != Some(operands.syntax())
+                        hands_on || token.parent().as_ref() != Some(operands.syntax())
                     })
             })
+}
+
+/// Whether code around `call` gets one of its operands: `dbg!(&got).set(2)`,
+/// `let held = vec![&got];`. A `dbg!(got);` of its own drops it.
+fn hands_operands_on(call: &ast::MacroCall) -> bool {
+    let hands_back = call
+        .path()
+        .is_some_and(|path| HANDING_BACK_MACROS.contains(&&*path.syntax().text().to_string()));
+    hands_back
+        && !call
+            .syntax()
+            .parent()
+            .and_then(|expression| expression.parent())
+            .is_some_and(|parent| ast::ExprStmt::can_cast(parent.kind()))
 }
 
 /// The start of the first thing that may leave the test early.

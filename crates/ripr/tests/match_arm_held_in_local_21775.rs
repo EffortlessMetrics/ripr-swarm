@@ -148,6 +148,7 @@ fn a_local_that_does_not_show_the_changed_arm_leaves_it_weak() -> Result<(), Str
         "let mut kind = Kind::A;\nkind = Kind::B;\nassert_eq!(rate(kind), 7);",
         // The assertion need not run, or need not fail.
         "let got = rate(Kind::A);\nif got == 0 {\n    assert_eq!(got, 2);\n}",
+        "let got = rate(Kind::A);\nassert!(got > 0);\n#[cfg(any())]\nassert_eq!(got, 2);",
         "let got = rate(Kind::A);\nif got != 2 {\n    return;\n}\nassert_eq!(got, 2);",
         "let got = rate(Kind::A);\nassert_ne!(got, 9);",
         "let got = rate(Kind::A);\nassert!(got == 2 || got == 1);",
@@ -302,15 +303,21 @@ fn a_result_that_a_macro_operand_may_change_earns_nothing() -> Result<(), String
         "let _ = vec![got.set(2)];",
         "dbg!(set(&got));",
         "assert_ne!(got.replace(2), 9);",
+        // The macro hands the result on.
+        "dbg!(&got).set(2);",
+        "vec![&got][0].set(2);",
+        "let held = dbg!(&got);\nheld.set(2);",
+        "let _ = dbg!(&got).replace(2);",
     ] {
         let body =
             format!("let got = rate(None);\n{change}\nassert_eq!(got, std::cell::Cell::new(2));");
         assert!(!exposed_beside(CELL, SET, &body)?, "{body}");
     }
-    assert!(exposed_beside(
-        CELL,
-        SET,
-        "let got = rate(None);\nassert_eq!(got, std::cell::Cell::new(2));"
-    )?);
+    for body in [
+        "let got = rate(None);\nassert_eq!(got, std::cell::Cell::new(2));",
+        "let got = rate(None);\ndbg!(&got);\nassert_eq!(got, std::cell::Cell::new(2));",
+    ] {
+        assert!(exposed_beside(CELL, SET, body)?, "{body}");
+    }
     Ok(())
 }
