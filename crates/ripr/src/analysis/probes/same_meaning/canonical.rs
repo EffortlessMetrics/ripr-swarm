@@ -243,21 +243,25 @@ impl Form {
                     }),
                 )
             }),
-            None => taken_out(&value).map(|(variant, value, otherwise)| {
-                let pattern = Self::apart(|form| form.node(pattern.syntax()));
-                (
-                    format!("{variant} ( {pattern}) "),
-                    value,
-                    Self::apart(|form| match &otherwise {
-                        ast::Expr::BlockExpr(block) if plain_block(block) => {
-                            form.block(block, Tail::Value);
-                        }
-                        otherwise => {
-                            form.last(otherwise, Tail::Value);
-                        }
-                    }),
-                )
-            }),
+            None => taken_out(&value)
+                .filter(|(variant, value, otherwise)| {
+                    !may_stay_borrowed(variant, value) || !runs_code(otherwise)
+                })
+                .map(|(variant, value, otherwise)| {
+                    let pattern = Self::apart(|form| form.node(pattern.syntax()));
+                    (
+                        format!("{variant} ( {pattern}) "),
+                        value,
+                        Self::apart(|form| match &otherwise {
+                            ast::Expr::BlockExpr(block) if plain_block(block) => {
+                                form.block(block, Tail::Value);
+                            }
+                            otherwise => {
+                                form.last(otherwise, Tail::Value);
+                            }
+                        }),
+                    )
+                }),
         };
         self.push("let");
         match bound {
@@ -712,6 +716,41 @@ fn variant_value(pattern: &ast::Pat, body: &ast::Expr) -> Option<String> {
         })
         .trim_end()
         .to_string()
+    })
+}
+
+/// Whether something `value` borrowed may live while the other arm runs. In a
+/// `match` and an `if let` it does, in a `let .. else` it does not: `match
+/// c.borrow_mut().pop()` panics when that arm borrows `c` again. One call that
+/// gave `None` left nothing behind; an `Err` can hold a guard (`m.lock()`).
+fn may_stay_borrowed(variant: &str, value: &ast::Expr) -> bool {
+    let makes_a_value = |kind| {
+        matches!(
+            kind,
+            SyntaxKind::CALL_EXPR
+                | SyntaxKind::METHOD_CALL_EXPR
+                | SyntaxKind::MACRO_CALL
+                | SyntaxKind::AWAIT_EXPR
+                | SyntaxKind::RECORD_EXPR
+        )
+    };
+    let made = (value.syntax().descendants())
+        .filter(|node| makes_a_value(node.kind()))
+        .count();
+    made > 1 || made == 1 && !(variant == "Some" && makes_a_value(value.syntax().kind()))
+}
+
+/// Whether `expr` calls anything but a variant (`Err(Missing)`).
+fn runs_code(expr: &ast::Expr) -> bool {
+    expr.syntax().descendants().any(|node| match node.kind() {
+        SyntaxKind::CALL_EXPR => !ast::CallExpr::cast(node)
+            .and_then(|call| match call.expr()? {
+                ast::Expr::PathExpr(path) => path.path()?.segment()?.name_ref(),
+                _ => None,
+            })
+            .is_some_and(|name| name.text().starts_with(|first: char| first.is_uppercase())),
+        SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::MACRO_CALL | SyntaxKind::AWAIT_EXPR => true,
+        _ => false,
     })
 }
 

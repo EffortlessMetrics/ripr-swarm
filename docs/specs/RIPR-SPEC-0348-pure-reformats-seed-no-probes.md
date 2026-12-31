@@ -416,7 +416,10 @@ These have one form:
 - `match E { Some(v) => v, None => D }`, `if let Some(v) = E { v } else { D }`
   and `let Some(v) = E else { D };` in a `let`, for any variant with one value
   and another arm that binds no name; also `let v = E?;` when `D` is
-  `return None`;
+  `return None`. Not when `D` makes a call (`Err(x)` is none) and `E`
+  makes several, or one that gives another type than an `Option`: a `match` or
+  `if let` still borrows what `E` borrowed while `D` runs, so
+  `match c.borrow_mut().pop()` can panic where `let .. else` does not;
 - `return x;` and `x` at the end of a function or closure, in each branch that
   ends it, and `let v = E; v` and `E`;
 - `if c { return a; } else { b }` and `if c { return a; } b`;
@@ -426,6 +429,10 @@ These have one form:
   redundant parentheses, a `mut` that is not needed, `_` in a number;
 - `P { a: a }` and `P { a }`, `|x| f(x)` and `f`, `core::x` and `std::x`;
 - the ways to pass an argument to a standard format macro: `{}`, `{0}`, `{n}`.
+
+A temporary in `let v = tmp().num(); v` is dropped at another moment than in
+`tmp().num()` at the end of a function before edition 2024; the two still count
+as one form.
 
 These keep their probes: a rewrite whose meaning rests on a type (`v = v + 2`
 and `v += 2`, `len() == 0` and `is_empty()`, an added type annotation), a

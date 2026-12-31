@@ -28,6 +28,10 @@ fn two_ways_to_write_the_same_have_one_form() -> Result<(), String> {
             "let Some(w) = o.get(1) else { log(); return 0 }; w * 2",
         ),
         (
+            "let w = match m.get(&k) { Some(v) => v, None => return Err(E::Missing(k)) }; g(w)",
+            "let Some(w) = m.get(&k) else { return Err(E::Missing(k)); }; g(w)",
+        ),
+        (
             "let v = if let Ok(v) = r { v } else { return 0; }; v * 2",
             "let Ok(v) = r else { return 0; }; v * 2",
         ),
@@ -134,6 +138,27 @@ fn a_change_of_meaning_changes_the_form() -> Result<(), String> {
             "let v = match o { Some(v) => v, None => return 0 }; v",
             "let Some(v) = p else { return 0; }; v",
         ),
+        // The other arm runs while the value is still borrowed.
+        (
+            "let v = match c.borrow_mut().pop() { Some(v) => v, None => return fill(c) }; v",
+            "let Some(v) = c.borrow_mut().pop() else { return fill(c); }; v",
+        ),
+        (
+            "let v = if let Some(v) = c.lock().pop() { v } else { c.lock().push(1); return 0; }; v",
+            "let Some(v) = c.lock().pop() else { c.lock().push(1); return 0; }; v",
+        ),
+        (
+            "let v = match c.lock().pop() { Some(v) => v, None => panic!(\"{c:?}\") }; v",
+            "let Some(v) = c.lock().pop() else { panic!(\"{c:?}\") }; v",
+        ),
+        (
+            "let g = match m.lock() { Ok(g) => g, Err(_) => return fill(m) }; g.len()",
+            "let Ok(g) = m.lock() else { return fill(m); }; g.len()",
+        ),
+        (
+            "let v = match D(1).val() { Some(v) => v, None => { log(); return 0; } }; v",
+            "let Some(v) = D(1).val() else { log(); return 0; }; v",
+        ),
         // A `_` arm that stands first takes every value.
         (
             "let v = match o { _ => return 0, Some(v) => v }; v",
@@ -198,6 +223,10 @@ fn a_change_of_meaning_changes_the_form() -> Result<(), String> {
         ("unsafe { g() }", "{ g() }"),
         ("format!(\"{} {}\", a, b)", "format!(\"{b} {a}\")"),
         ("format!(\"{0} {0}\", g())", "format!(\"{} {}\", g(), g())"),
+        (
+            "format!(\"{a} {b}\", b = f(), a = g())",
+            "format!(\"{a} {b}\", a = g(), b = f())",
+        ),
         // `f()` runs first on one side and `g()` on the other.
         (
             "format!(\"{1} {0}\", f(), g())",
