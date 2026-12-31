@@ -23,7 +23,7 @@ use super::module_value::{
 };
 use super::related_tests::{
     PythonRelatedCandidate, import_source_module_matches_owner, module_name_identifies_owner_for,
-    owner_module_paths,
+    owner_defining_modules_for, owner_module_paths,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start};
@@ -1442,12 +1442,13 @@ fn test_bindings_intact(
     expected_kind: ClassKind<'_>,
 ) -> bool {
     let rebinding = &test.constant_rebinding;
-    let owner_modules = owner_module_paths(&owner.file);
+    let owner_modules = owner_defining_modules_for(owner, &test.file);
     stable_test_bindings(test, owner, old_type, new_type)
         && test.imports.iter().any(|import| {
             import.imported == owner.name
                 && import.alias == owner.name
-                && owner_modules.contains(&import.source_module)
+                && (owner_modules.contains(&import.source_module)
+                    || matches!(expected_kind, ClassKind::Builtin))
                 && import_source_module_matches_owner(import, owner, &test.file)
                 && match expected_kind {
                     // A local class is the owner module's own definition.

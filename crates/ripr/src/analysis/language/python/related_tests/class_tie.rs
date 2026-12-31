@@ -39,7 +39,7 @@ fn top_class(class: &str) -> &str {
 /// Whether the import binds the owner's class, from its module or a package
 /// that hands it on.
 fn imports_class(import: &PythonImport, owner: &PythonOwner, top: &str, test_file: &Path) -> bool {
-    imports_owner_class(import, owner, top)
+    imports_owner_class(import, owner, top, test_file)
         || (import.imported == top && import_source_module_matches_owner(import, owner, test_file))
 }
 
@@ -114,7 +114,7 @@ pub(in crate::analysis::language::python) fn class_no_related_test_names<'a>(
         if test.imports.iter().any(|import| {
             import.imported != "*"
                 && (imports_class(import, owner, top, &test.file)
-                    || (imports_owner_module(import, owner)
+                    || (imports_owner_module(import, owner, &test.file)
                         && test.body_text.contains(&format!(".{top}"))))
         }) {
             *files.entry(normalized_path(&test.file)).or_default() += 1;

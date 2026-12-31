@@ -1,0 +1,14 @@
+# a Python class or function imported from its package gets the credit of a module import (#23627), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_package_import.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows/receiver_fields.rs",
+  "crates/ripr/src/analysis/language/python/constructor_store.rs",
+  "crates/ripr/src/analysis/language/python/environment_default.rs",
+  "crates/ripr/src/analysis/language/python/call_chain.rs",
+  "crates/ripr/src/analysis/language/python/owner_result_field.rs",
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]

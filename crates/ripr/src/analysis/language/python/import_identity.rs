@@ -235,7 +235,7 @@ fn own_package_chain(root: &Path, file: &Path, sources: &HashMap<PathBuf, String
             }
         } else {
             let init = directory.join("__init__.py");
-            if init != file && !inert_initializer(root, &init, sources) {
+            if init != file && !inert_initializer(root, &init, file, sources) {
                 return false;
             }
         }
@@ -278,7 +278,7 @@ fn module_route_unshadowed(
         if initializer {
             let init = directory.join("__init__.py");
             if !own.starts_with(&directory)
-                || (init != own && !inert_initializer(root, &init, sources))
+                || (init != own && !inert_initializer(root, &init, own, sources))
             {
                 return false;
             }
@@ -323,7 +323,17 @@ fn source_initializer(root: &Path, directory: &Path) -> Option<bool> {
     Some(source)
 }
 
-fn inert_initializer(root: &Path, file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+/// Whether the package initializer `file` leaves the import of `own`, a module
+/// below its directory, alone: it holds only a docstring, `pass`, the usual
+/// literal dunders, and imports that bind no name of `own`'s path (#23636).
+/// An imported file that rewrites a module is the workspace scan's to find
+/// ([`ForeignWrites`]).
+fn inert_initializer(
+    root: &Path,
+    file: &Path,
+    own: &Path,
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
     let Some(source) = sources.get(file) else {
         return false;
     };
@@ -333,12 +343,39 @@ fn inert_initializer(root: &Path, file: &Path, sources: &HashMap<PathBuf, String
     let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
         return false;
     };
+    let names_own_path = |name: &str| {
+        own.with_extension("")
+            .components()
+            .any(|component| component.as_os_str().to_str() == Some(name))
+    };
+    let plain_import = |names: &[ast::Alias]| {
+        names.iter().all(|alias| {
+            alias.name.as_str() != "*" && !names_own_path(super::reexports::import_binding(alias))
+        })
+    };
     module.body.iter().all(|statement| match statement {
         Stmt::Pass(_) => true,
         Stmt::Expr(statement) => matches!(statement.value.as_ref(),
             Expr::Constant(value) if matches!(value.value, ast::Constant::Str(_))),
+        Stmt::Import(import) => plain_import(&import.names),
+        Stmt::ImportFrom(import) => plain_import(&import.names),
+        Stmt::Assign(assign) => {
+            matches!(assign.targets.as_slice(), [Expr::Name(name)]
+                if matches!(name.id.as_str(), "__all__" | "__version__" | "__author__"))
+                && string_literals(&assign.value)
+        }
         _ => false,
     })
+}
+
+/// A string, or a list or tuple of strings.
+fn string_literals(value: &Expr) -> bool {
+    let string = |value: &Expr| matches!(value, Expr::Constant(value) if matches!(value.value, ast::Constant::Str(_)));
+    match value {
+        Expr::List(list) => list.elts.iter().all(string),
+        Expr::Tuple(tuple) => tuple.elts.iter().all(string),
+        _ => string(value),
+    }
 }
 
 /// Check every component, because leaf metadata alone follows parent links.
