@@ -1,0 +1,18 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unit_success_check.rs::a_test_that_the_call_succeeds_is_credited",
+  "crates/ripr/tests/unit_success_check.rs::a_check_that_the_edit_cannot_fail_is_not_credited",
+  "crates/ripr/tests/unit_success_check.rs::only_the_one_success_of_the_changed_method_is_credited",
+  "crates/ripr/tests/unit_success_check.rs::a_new_function_and_an_option_are_read_alike",
+  "crates/ripr/tests/unit_success_check.rs::an_old_version_that_succeeded_too_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/unit_success.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0259"
+tests = [
+  "crates/ripr/tests/unit_success_check.rs::the_next_step_does_not_ask_for_an_exact_value",
+]
