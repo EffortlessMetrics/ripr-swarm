@@ -72,6 +72,7 @@ pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
 pub(super) use persisted_macro_scan::stored_macro_binding_sites;
 mod refusal_memo;
+mod relative_reexport;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
@@ -16948,7 +16949,8 @@ fn library_import_statements(source: &str) -> Vec<String> {
 /// - a library file uses `include!`, or declares a `const` or `static` named
 ///   `name`;
 /// - a `pub use` in a library file names `name` or globs, and its path is
-///   rooted outside `crate`, `self` and `super` (`pub use fastscore::score;`)
+///   rooted outside `crate`, `self`, `super` and the modules its own scope
+///   declares (`pub use fastscore::score;`, [`relative_reexport`])
 ///   or passes through a segment that is not a `mod` the library declares
 ///   (`use fastscore as fs; pub use self::fs::score;`).
 pub(super) fn library_may_export_other(index: &RustIndex, owner_root: &Path, name: &str) -> bool {
@@ -17018,11 +17020,11 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
         // Public re-exports are read from every file of the owner's crate
         // root, as before, not only those under its source directory.
         if root.as_deref() == Some(owner_root) {
-            public_uses.extend(
-                public_use_statements(&facts.source)
-                    .into_iter()
-                    .map(String::from),
-            );
+            public_uses.extend(relative_reexport::library_public_uses(
+                &facts.source,
+                path == owner_root,
+                || index.member_crates.use_paths_start_at_the_root(path),
+            ));
         }
     }
     // A module name some `use` or `extern crate` also binds may name that
@@ -17240,10 +17242,10 @@ fn library_declares_value_named(summary: &LibraryExportSummary, name: &str) -> b
         .any(|masked| declares_value_named(masked, name))
 }
 
-/// The `use ..;` text of every `pub use` declaration in `source` (plain
+/// The byte range of the `use ..` text of every `pub use` declaration in `source` (plain
 /// `pub` only: a `pub(crate)` or `pub(in ..)` import is not visible to
 /// another crate).
-fn public_use_statements(source: &str) -> Vec<&str> {
+fn public_use_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
     let masked = mask_comments_and_strings(source);
     let bytes = masked.as_bytes();
     let word = |at: usize, text: &str| {
@@ -17268,7 +17270,7 @@ fn public_use_statements(source: &str) -> Vec<&str> {
         let Some(end) = masked[use_at..].find(';') else {
             break;
         };
-        statements.push(&source[use_at..use_at + end]);
+        statements.push(use_at..use_at + end);
         at = use_at + end;
     }
     statements

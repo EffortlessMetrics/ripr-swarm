@@ -160,7 +160,12 @@ pub(crate) fn fingerprint_probe_id(
     normalized_expression: &str,
     ordinal: u32,
 ) -> ProbeId {
+    // Every producer passes through here, including the preview languages that
+    // build their own path segment.
+    // The fingerprint reads the segment as given: a name that spells the
+    // escape literally (`a%0Ab`) then keeps an id of its own.
     let fp8 = compute_fp8(sanitized_path, family_str, owner_str, normalized_expression);
+    let sanitized_path = &escape_id_controls(sanitized_path);
     if ordinal <= 1 {
         ProbeId(format!("{prefix}:{sanitized_path}:{family_str}:{fp8}"))
     } else {
@@ -239,8 +244,55 @@ pub(crate) fn repo_probe_id(
     fingerprint_probe_id("repo-probe", &sp, family_str, owner_str, &norm, ordinal)
 }
 
+/// An id is one token of one output row, so a control character or line
+/// separator taken from a file name is percent-encoded (a line feed becomes
+/// `%0A`). Text without one is returned byte for byte.
+pub(crate) fn escape_id_controls(text: &str) -> String {
+    let breaks_a_row = |ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}');
+    if !text.chars().any(breaks_a_row) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if breaks_a_row(ch) {
+            let mut buf = [0u8; 4];
+            for byte in ch.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// A path that an id prints as it is: [`escape_id_controls`], where a name
+/// that already spells such an escape (`a%0Ab`) has its `%` escaped too, so no
+/// two paths share the text. Any other `%` stays, also in `a%20b`, which no
+/// escape here writes: its id is the one saved reports and clients hold.
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
+pub(crate) fn escape_id_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for (at, ch) in path.char_indices() {
+        out.push(ch);
+        let spells_an_escape = ch == '%'
+            && path
+                .get(at + 1..at + 3)
+                .filter(|pair| pair.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                // The first byte of a control character (C0, DEL, C1), of
+                // U+2028 or U+2029, or the `%` this function escapes.
+                .is_some_and(|byte| byte.is_ascii_control() || matches!(byte, 0xC2 | 0xE2 | b'%'));
+        if spells_an_escape {
+            out.push_str("25");
+        }
+    }
+    escape_id_controls(&out)
+}
+
 pub(crate) fn sanitize_path(path: &Path) -> String {
-    crate::analysis::stable_path_text(path)
+    // `stable_path_text` has escaped every `%` of the name already.
+    escape_id_controls(&crate::analysis::stable_path_text(path))
         .replace(['/', '\\', ':'], "_")
         .trim_matches('_')
         .to_string()
