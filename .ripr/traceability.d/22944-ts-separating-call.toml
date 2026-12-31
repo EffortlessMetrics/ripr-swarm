@@ -1,0 +1,18 @@
+# Registers the nearby calls that tell two versions apart (#22944).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/version_run/tests.rs::a_call_near_the_tested_one_tells_the_versions_apart",
+  "crates/ripr/src/analysis/language/typescript/version_run/tests.rs::an_expression_has_the_value_javascript_gives_it",
+]
+fixtures = [
+  "fixtures/typescript_dropped_comparator_small_numbers",
+  "fixtures/typescript_dropped_comparator_two_digits_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_dropped_comparator_small_numbers",
+  "fixtures/typescript_dropped_comparator_two_digits_control",
+]

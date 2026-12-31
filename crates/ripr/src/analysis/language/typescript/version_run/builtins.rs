@@ -259,13 +259,14 @@ pub(super) fn string_method<'a>(
                 }
                 _ => return None,
             };
+            let groups = matches!(args.first()?, Value::Regex(pattern) if pattern.captures > 0);
             let mut whole = String::new();
             let mut from = 0;
             for (start, end) in matches {
                 let matched = value.get(start..end)?;
                 whole.push_str(value.get(from..start)?);
                 match args.get(1)? {
-                    Value::Str(template) => whole.push_str(&expanded(template, matched)?),
+                    Value::Str(template) => whole.push_str(&expanded(template, matched, groups)?),
                     by @ Value::Func(_) => {
                         let given = [text(matched)?, Value::Num(start as f64), text(value)?];
                         whole.push_str(&run.call(by, given.to_vec())?.to_text()?);
@@ -287,8 +288,9 @@ fn short(text: &str) -> Option<()> {
     (text.len() <= TEXT_LIMIT).then_some(())
 }
 
-/// A replacement text with `$$` and `$&` read; a group reference is not.
-fn expanded(template: &str, matched: &str) -> Option<String> {
+/// A replacement text with `$$` and `$&` read. A reference to a group is not,
+/// nor is the text around the match. Without `groups`, `$1` stands for itself.
+fn expanded(template: &str, matched: &str, groups: bool) -> Option<String> {
     let mut out = String::new();
     let mut rest = template;
     while let Some(at) = rest.find('$') {
@@ -296,7 +298,14 @@ fn expanded(template: &str, matched: &str) -> Option<String> {
         match rest.as_bytes().get(at + 1) {
             Some(b'$') => out.push('$'),
             Some(b'&') => out.push_str(matched),
-            _ => return None,
+            Some(b'`' | b'\'') => return None,
+            Some(b'0'..=b'9' | b'<') if groups => return None,
+            _ => {
+                out.push('$');
+                short(&out)?;
+                rest = rest.get(at + 1..)?;
+                continue;
+            }
         }
         short(&out)?;
         rest = rest.get(at + 2..)?;
@@ -505,50 +514,55 @@ fn flatten<'a>(items: &[Value<'a>], depth: f64, out: &mut Vec<Value<'a>>) -> Opt
     (out.len() <= ITEM_LIMIT).then_some(())
 }
 
-fn compared<'a>(
-    run: &mut Run<'a>,
-    by: &Value<'a>,
-    left: &Value<'a>,
-    right: &Value<'a>,
-) -> Option<std::cmp::Ordering> {
-    match run.call(by, vec![left.clone(), right.clone()])? {
-        Value::Num(order) => order.partial_cmp(&0.0),
-        _ => None,
-    }
-}
-
-/// `sort` on a copy; stable, as JavaScript's is.
+/// `sort` on a copy, step by step as V8 does it for fewer than 64 items: the
+/// run the array starts with, then each further item into its place by halves.
+/// A comparator that contradicts itself, as `(a, b) => (a > b ? 1 : 0)` does,
+/// orders the array by those steps alone.
 pub(super) fn sorted<'a>(
     run: &mut Run<'a>,
     items: &[Value<'a>],
     args: &[Value<'a>],
 ) -> Option<Value<'a>> {
-    if items.len() > 64 || items.iter().any(|item| matches!(item, Value::Undefined)) {
+    if items.len() >= 64 || items.iter().any(|item| matches!(item, Value::Undefined)) {
         return None;
     }
-    let mut ordered: Vec<Value<'a>> = Vec::new();
-    for item in items {
-        let mut at = ordered.len();
-        while at > 0 {
-            let before = ordered.get(at - 1)?;
-            let after = match args.first() {
-                None | Some(Value::Undefined) => before.to_text()? > item.to_text()?,
-                Some(by) => {
-                    // `(a, b) => (a > b ? 1 : 0)` leaves the order to the
-                    // engine's algorithm, so both ways round have to agree.
-                    let order = compared(run, by, before, item)?;
-                    if order != compared(run, by, item, before)?.reverse() {
-                        return None;
-                    }
-                    order.is_gt()
-                }
-            };
-            if !after {
-                break;
-            }
-            at -= 1;
+    let mut goes_before = |left: &Value<'a>, right: &Value<'a>| {
+        Some(match args.first() {
+            None | Some(Value::Undefined) => left.to_text()? < right.to_text()?,
+            Some(by) => match run.call(by, vec![left.clone(), right.clone()])? {
+                Value::Num(order) => order < 0.0,
+                Value::Bool(_) => false,
+                _ => return None,
+            },
+        })
+    };
+    let mut ordered = items.to_vec();
+    let [first, second, ..] = items else {
+        return Value::array(ordered);
+    };
+    let descends = goes_before(second, first)?;
+    let mut start = 2;
+    for pair in items.get(1..)?.windows(2) {
+        let [before, item] = pair else { break };
+        if goes_before(item, before)? != descends {
+            break;
         }
-        ordered.insert(at, item.clone());
+        start += 1;
+    }
+    if descends {
+        ordered.get_mut(..start)?.reverse();
+    }
+    for (at, item) in items.iter().enumerate().skip(start) {
+        let (mut low, mut high) = (0, at);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if goes_before(item, ordered.get(middle)?)? {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        ordered.get_mut(low..=at)?.rotate_right(1);
     }
     Value::array(ordered)
 }
@@ -966,16 +980,9 @@ pub(super) fn call_builtin<'a>(
                 if next.is_nan() {
                     return Some(Value::Num(f64::NAN));
                 }
-                // `-0` is below `0`, which no comparison shows.
-                if *next == 0.0
-                    && best.is_some_and(|best| {
-                        best == 0.0 && best.is_sign_negative() != next.is_sign_negative()
-                    })
-                {
-                    return None;
-                }
                 best = Some(match best {
-                    Some(best) if (path == "Math.min") == (best < *next) => best,
+                    // `total_cmp` puts `-0` below `0`, as these two do.
+                    Some(best) if (path == "Math.min") == best.total_cmp(next).is_lt() => best,
                     _ => *next,
                 });
             }

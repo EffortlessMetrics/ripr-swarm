@@ -321,6 +321,39 @@ fn an_expression_has_the_value_javascript_gives_it() {
         ("((xs) => ({ xs }))([2, 1]).xs.sort()", "[1, 2]"),
         ("((xs) => xs)([2, 1]).sort()", "[1, 2]"),
         ("[10, 9, 1].slice().sort((a, b) => a - b)", "[1, 9, 10]"),
+        // V8 asks only whether the second of two items goes first, and these
+        // two comparators never or always say so for equal items.
+        ("[2, 1].slice().sort((a, b) => (a > b ? 1 : 0))", "[2, 1]"),
+        (
+            "[2, 1, 2].slice().sort((a, b) => (a > b ? 1 : -1))",
+            "[1, 2, 2]",
+        ),
+        ("[3, 1, 2].slice().sort((a, b) => a < b)", "[3, 1, 2]"),
+        ("(({ a, b = 2 }) => a === b)({ a: { c: 3 } })", "false"),
+        (
+            "((o) => { const { a, b = 2 } = o; return a === b; })({ a: { c: 3 } })",
+            "false",
+        ),
+        ("((o) => o.a === 2)({ a: { c: 3 } })", "false"),
+        ("\"12px\".replace(/a/g, \"$1\")", "\"12px\""),
+        ("((s) => parseFloat(s))(\"a1b22\")", "NaN"),
+        ("((s) => +s)(\"a1b22\")", "NaN"),
+        ("Math.max(0, -0)", "0"),
+        ("Object.is(Math.min(0, -0), -0)", "true"),
+        ("Object.is(Math.min(-0, 0), -0)", "true"),
+        ("Object.is(Math.max(-0, 0), 0)", "true"),
+        ("Number(\"0x1f\")", "31"),
+        ("Number(\"0x1g\")", "NaN"),
+        ("Number(\"1e3\")", "1000"),
+        ("Number(\"1e\")", "NaN"),
+        ("Number(\"5.\")", "5"),
+        ("Number(\".\")", "NaN"),
+        ("Number(\"-Infinity\") < 0", "true"),
+        ("Number(\"inf\")", "NaN"),
+        ("Number(\"1_000\")", "NaN"),
+        ("Number(\"-0x1f\")", "NaN"),
+        ("\"abc\".replace(\"b\", \"$1$\")", "\"a$1$c\""),
+        ("\"abc\".replace(/b/, \"$x\")", "\"a$xc\""),
         ("[1, 2, 3].slice().reverse()", "[3, 2, 1]"),
         ("[1, NaN].includes(NaN)", "true"),
         ("[1, NaN].indexOf(NaN)", "-1"),
@@ -491,7 +524,6 @@ fn an_expression_outside_the_model_is_not_read() {
         "this",
         "\"\u{e9}\".length",
         "(0.5).toFixed(0)",
-        "[2, 1].slice().sort((a, b) => (a > b ? 1 : 0))",
         "[2, 1].sort",
         // Something else holds the array that is sorted.
         "((xs) => ((ys) => ys)(xs).sort())([2, 1])",
@@ -1469,6 +1501,44 @@ fn a_value_of_the_test_inside_a_list_is_read_while_nothing_writes_to_it() {
         "  const held = { first };\n  held.first.n = 2;\n",
         "f([first])"
     ));
+}
+
+/// The tested call gives one value on both versions. That says something only
+/// beside a call that tells them apart, which has to be found.
+#[test]
+fn a_call_near_the_tested_one_tells_the_versions_apart() {
+    for (old, new, seen) in [
+        // The code compares with a value of another type.
+        ("o.a === 2", "o.a === 3", "f({ a: \"x\" })"),
+        // The tested object lacks the member.
+        ("o.b === 2", "o.b === 3", "f({ a: { c: 3 } })"),
+        (
+            "(({ a, b = 2 }) => a === b)(o)",
+            "(({ a, b = 1 }) => a === b)(o)",
+            "f({ a: [1] })",
+        ),
+        (
+            "o.replace(/a/g, \"$\")",
+            "o.replace(/a/g, \"y\")",
+            "f(\"12px\")",
+        ),
+        ("+o", "parseFloat(o)", "f(\"a1b22\")"),
+        (
+            "[...o].sort((x, y) => (x > y ? 1 : -1))",
+            "[...o].sort()",
+            "f([2, 2, 3])",
+        ),
+    ] {
+        let source = "export function f(o: any): any {\n  return @@;\n}\n";
+        let test = format!(
+            "import {{ f }} from \"./m\";\nit(\"t\", () => {{ expect({seen}).toBe(1); }});\n"
+        );
+        let reading = unseen(source, old, new, &test, &[seen]);
+        assert!(
+            reading.is_some_and(|reading| reading.example.is_some()),
+            "{new} for {seen}"
+        );
+    }
 }
 
 #[test]

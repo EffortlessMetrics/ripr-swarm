@@ -1133,6 +1133,7 @@ fn inputs_near<'a>(
             axis.extend(sharing_a_name(value, call, at));
             if takes_any_type(owner, at) {
                 axis.extend(other_types(value));
+                axis.extend(with_a_written_member(value, hints));
                 axis.extend(hints.words.iter().filter_map(|word| builtins::tagged(word)));
             }
             axis
@@ -1238,6 +1239,28 @@ fn other_types<'a>(value: &Value<'a>) -> Vec<Value<'a>> {
             || matches!(other, Value::Arr(_)) != matches!(value, Value::Arr(_))
     })
     .collect()
+}
+
+/// The object `value` with one member that holds a literal the code writes, of
+/// whatever type.
+fn with_a_written_member<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
+    let Value::Obj(members) = value else {
+        return Vec::new();
+    };
+    let numbers = hints.numbers.iter().take(3).copied().map(Value::Num);
+    let words = hints.words.iter().take(3).filter_map(text);
+    let written: Vec<Value<'a>> = numbers.chain(words).collect();
+    let mut inputs = Vec::new();
+    for at in 0..members.len().min(6) {
+        for literal in &written {
+            let mut members = members.to_vec();
+            if let Some(slot) = members.get_mut(at) {
+                slot.1 = literal.clone();
+            }
+            inputs.extend(Value::object(members));
+        }
+    }
+    inputs
 }
 
 /// `call` with one value left out, for a changed line that reads a missing
@@ -1417,9 +1440,13 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
             // A member the code names and the tested object lacks.
             for name in &hints.names {
                 if !members.iter().any(|(known, _)| known == name) {
-                    let mut members = members.to_vec();
-                    members.push((name.clone(), Value::Num(2.0)));
-                    axis.extend(Value::object(members));
+                    let written = numbers.iter().take(2).copied().map(Value::Num);
+                    let words = words.iter().take(2).filter_map(text);
+                    for held in [Value::Num(2.0)].into_iter().chain(written).chain(words) {
+                        let mut members = members.to_vec();
+                        members.push((name.clone(), held));
+                        axis.extend(Value::object(members));
+                    }
                 }
             }
             for (at, (_, member)) in members.iter().enumerate().take(6) {

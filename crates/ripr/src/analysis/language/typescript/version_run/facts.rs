@@ -552,7 +552,7 @@ impl<'a> Visit<'a> for FileFacts {
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
     pub(super) numbers: Vec<f64>,
-    /// Member names of the object literals the code writes.
+    /// Names of the members the code writes in an object literal or reads.
     pub(super) names: Vec<String>,
     /// The line or the owner reads a missing value: `??`, `undefined` or `null`.
     pub(super) fallback: bool,
@@ -606,6 +606,15 @@ impl LineLiterals {
         span.start >= self.line.start && span.end <= self.line.end
     }
 
+    fn name(&mut self, name: &IdentifierName<'_>) {
+        if self.holds(name.span)
+            && self.names.len() < self.limits.0
+            && !self.names.iter().any(|known| known == name.name.as_str())
+        {
+            self.names.push(name.name.to_string());
+        }
+    }
+
     fn word(&mut self, word: &str) {
         if !word.is_empty()
             && self.words.len() < self.limits.0
@@ -618,14 +627,24 @@ impl LineLiterals {
 
 impl<'a> Visit<'a> for LineLiterals {
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if let PropertyKey::StaticIdentifier(name) = &property.key
-            && self.holds(name.span)
-            && self.names.len() < self.limits.0
-            && !self.names.iter().any(|known| known == name.name.as_str())
-        {
-            self.names.push(name.name.to_string());
+        if let PropertyKey::StaticIdentifier(name) = &property.key {
+            self.name(name);
         }
         walk::walk_object_property(self, property);
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        if let PropertyKey::StaticIdentifier(name) = &property.key {
+            self.name(name);
+        }
+        walk::walk_binding_property(self, property);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if matches!(member.object, Expression::Identifier(_)) {
+            self.name(&member.property);
+        }
+        walk::walk_static_member_expression(self, member);
     }
 
     fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {

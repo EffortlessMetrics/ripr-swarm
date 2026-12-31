@@ -495,26 +495,7 @@ impl<'a> Value<'a> {
             Value::Num(number) => *number,
             Value::Str(text) => {
                 budget::spend_letters(text.len())?;
-                let text = text.trim();
-                let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
-                if text.is_empty() {
-                    0.0
-                } else if digits
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
-                    && digits.bytes().any(|byte| byte.is_ascii_digit())
-                    && digits.matches('.').count() <= 1
-                {
-                    text.parse().ok()?
-                } else if digits
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphabetic() || byte == b' ')
-                    && digits != "Infinity"
-                {
-                    f64::NAN
-                } else {
-                    return None;
-                }
+                number_of_text(text)?
             }
             _ => return None,
         })
@@ -947,4 +928,43 @@ fn number_text(number: f64) -> Option<String> {
 /// A place or a length: the whole number, 0 for a negative one.
 pub(super) fn whole(number: f64) -> usize {
     usize::try_from(number as i64).unwrap_or(0)
+}
+
+/// `Number(text)`. The blanks of the two languages differ outside ASCII.
+fn number_of_text(text: &str) -> Option<f64> {
+    if text.starts_with(|c: char| !c.is_ascii()) || text.ends_with(|c: char| !c.is_ascii()) {
+        return None;
+    }
+    let text = text.trim_matches(|c: char| matches!(c, ' ' | '\t'..='\r'));
+    if text.is_empty() {
+        return Some(0.0);
+    }
+    for (marks, radix) in [(["0x", "0X"], 16), (["0o", "0O"], 8), (["0b", "0B"], 2)] {
+        if let Some(digits) = marks.iter().find_map(|mark| text.strip_prefix(mark)) {
+            if !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(radix)) {
+                // Longer ones are rounded, which this does not do.
+                let whole = u32::from_str_radix(digits, radix).ok()?;
+                return Some(f64::from(whole));
+            }
+            return Some(f64::NAN);
+        }
+    }
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if unsigned == "Infinity" {
+        let below = text.starts_with('-');
+        return Some(if below {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    // Rust also reads `inf` and `nan`; beside these letters it takes what
+    // JavaScript takes.
+    if unsigned
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        return Some(text.parse().unwrap_or(f64::NAN));
+    }
+    Some(f64::NAN)
 }
