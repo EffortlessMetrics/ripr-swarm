@@ -2622,8 +2622,8 @@ fn check_agent_header_counts_a_listed_preview_gap_as_unconfirmed() -> Result<(),
         assert!(!text.contains("unconfirmed_gaps="), "{text}");
     }
 
-    // An incomplete analysis lists no limited records, so it counts no
-    // preview gaps.
+    // #21275: an incomplete analysis lists the record too, so it counts it,
+    // but it offers no repair start.
     let incomplete = render(
         &outcome_output(
             crate::analysis_outcome::AnalysisOutcomeKind::PartialWithLimitations,
@@ -2633,7 +2633,11 @@ fn check_agent_header_counts_a_listed_preview_gap_as_unconfirmed() -> Result<(),
         Some(&gap_route_drill_in("probe:a")),
         committed,
     );
-    assert!(!incomplete.contains("unconfirmed_gaps="), "{incomplete}");
+    assert!(
+        header(&incomplete).contains(" unconfirmed_gaps=1 "),
+        "{incomplete}"
+    );
+    assert!(!incomplete.contains("repairable="), "{incomplete}");
     Ok(())
 }
 
@@ -3943,6 +3947,38 @@ fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
             "{stop}"
         );
     }
+}
+
+/// #21275: one unreadable test title makes a run incomplete. The rows are
+/// still the places to look, so they print, bounded, and the terminal says
+/// what they are worth.
+#[test]
+fn agent_incomplete_run_lists_its_limited_rows() -> Result<(), String> {
+    let findings = (1..=10)
+        .map(|line| finding(&format!("probe:{line}"), ExposureClass::StaticUnknown, line))
+        .collect();
+    let text = render(
+        &outcome_output(
+            crate::analysis_outcome::AnalysisOutcomeKind::PartialWithLimitations,
+            findings,
+        )?,
+        &RiprConfig::default(),
+        None,
+        CheckDiffProvenance::CommittedHistory,
+    );
+    let rows = text
+        .lines()
+        .filter(|line| line.starts_with("static_unknown|"))
+        .count();
+    assert_eq!(rows, MIN_GAP_LINES, "{text}");
+    assert!(text.contains("more limited findings not shown: "), "{text}");
+    assert!(
+        text.contains("\nstop=analysis incomplete; retained findings are advisory"),
+        "{text}"
+    );
+    assert!(!text.contains("\nopen="), "{text}");
+    assert!(!text.contains("\ndone="), "{text}");
+    Ok(())
 }
 
 /// An incomplete run still names the explain drill-in for the finding the
