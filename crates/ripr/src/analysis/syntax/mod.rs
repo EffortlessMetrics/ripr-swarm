@@ -41,10 +41,11 @@ pub(crate) use module_ancestors::{
     declares_module_named, enclosing_module_files, enclosing_module_files_where,
 };
 pub(crate) use mut_parameter::mut_parameter_unwritten_at;
-#[cfg(test)]
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
+#[cfg(test)]
+pub(crate) use owner_pin::TRUSTED_ATTRIBUTE_CRATES;
 pub(crate) use owner_pin::attribute_ignores_test;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
@@ -62,11 +63,11 @@ pub(crate) use owner_pin::take_binding_free_index_count;
 pub(crate) use owner_pin::unraw as unraw_identifier;
 pub(crate) use owner_pin::{
     AssertionContextRefusal, EmptyVec, HelperLoan, MacroBindingCandidates, MacroBindingKind,
-    MacroBindingSite, OwnerPinAssertions, TRUSTED_ATTRIBUTE_CRATES, TRUSTED_MACRO_NAMES,
-    attribute_settles_test_outcome, constant_table_call_column, constant_table_column,
-    constant_table_column_around, direct_literal_call_column, eager_doctest_let_macros,
-    empty_local_macro_invocation_ranges, empty_macro_binding_ambiguities, empty_vec_reference,
-    err_return_guard_key, literal_root_macro_exports, local_empty_macro_names, macro_binding_scan,
+    MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,
+    constant_table_call_column, constant_table_column, constant_table_column_around,
+    direct_literal_call_column, eager_doctest_let_macros, empty_local_macro_invocation_ranges,
+    empty_macro_binding_ambiguities, empty_vec_reference, err_return_guard_key,
+    literal_root_macro_exports, local_empty_macro_names, macro_binding_scan,
     macro_call_is_statement, may_rebind_empty_vec, node_has_macro_escape, opaque_row_names,
     owner_pin_assertions, owner_pin_assertions_with_default_features, owner_reference_count,
     owner_reference_count_with_vec_argument, qualified_matches_paths, repeated_table_column,
