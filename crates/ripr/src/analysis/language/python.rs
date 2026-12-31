@@ -2091,6 +2091,8 @@ impl PythonAdapter {
         );
         let mut all_owners: Vec<PythonOwner> = Vec::new();
         let mut all_tests: Vec<PythonTest> = Vec::new();
+        // Functions of files named like a test (#20405).
+        let mut test_file_functions: Vec<PythonOwner> = Vec::new();
         let mut fixture_defs_by_file: BTreeMap<PathBuf, Vec<PythonFixtureDef>> = BTreeMap::new();
         let mut fixture_side_by_file: BTreeMap<PathBuf, fixtures::FixtureSideEffects> =
             BTreeMap::new();
@@ -2263,6 +2265,7 @@ impl PythonAdapter {
                         generated_machines_by_file
                             .insert(relative.clone(), facts.generated_machines);
                     }
+                    test_file_functions.extend(facts.owners);
                     all_tests.extend(facts.tests);
                     if !facts.exported_mixin_tests.is_empty() {
                         exported_mixin_tests.insert(
@@ -2447,7 +2450,12 @@ impl PythonAdapter {
                 .map_or(&workspace_files, |admission| &admission.discovered)
                 .iter(),
         );
-        related_tests::apply_rival_definition_modules(&mut all_owners);
+        let test_file_definitions = related_tests::own_definitions::own_definitions(
+            test_file_functions,
+            &all_owners,
+            |file| workspace_read.sources.get(file).map(String::as_str),
+        );
+        related_tests::apply_rival_modules_with_test_files(&mut all_owners, &test_file_definitions);
         related_tests::apply_class_facts(&mut all_owners);
         bool_oracle::mark_repair_blocked_by_runtime_rewrite(
             &mut all_owners,
