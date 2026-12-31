@@ -1,4 +1,4 @@
-use super::{LOADS_RESOLVED, loaded_writes, module_facts};
+use super::{ChangedMembers, LOADS_RESOLVED, loaded_writes, module_facts};
 
 fn writes(source: &str) -> Vec<String> {
     module_facts("src/plugin.ts", source)
@@ -136,7 +136,7 @@ fn loads_keep_relative_literal_specifiers_at_any_depth() {
 
 #[test]
 fn a_module_many_tests_load_is_resolved_once() {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::HashMap;
     let mut sources = HashMap::from([
         (
             "src/cart.js".to_string(),
@@ -166,7 +166,7 @@ fn a_module_many_tests_load_is_resolved_once() {
             &mut entries,
             test,
             Vec::new(),
-            &BTreeMap::new(),
+            &ChangedMembers::default(),
         );
         assert_eq!(written.into_iter().collect::<Vec<_>>(), ["first"]);
     }

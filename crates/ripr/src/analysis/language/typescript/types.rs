@@ -126,14 +126,16 @@ pub(crate) fn exported_key(object: &str, key: &str) -> String {
 }
 
 /// The object and the key of one entry.
-fn object_and_key(entry: &String) -> (&str, &str) {
+fn object_and_key(entry: &str) -> (&str, &str) {
     entry.split_once('.').unwrap_or((DEFAULT_OBJECT, entry))
 }
 
 impl TypeScriptOwner {
     /// The exported objects that hold this owner, each with its key.
     pub(crate) fn object_keys(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.default_object_keys.iter().map(object_and_key)
+        self.default_object_keys
+            .iter()
+            .map(|entry| object_and_key(entry))
     }
 
     /// The keys through which a default import can call this owner.
@@ -147,7 +149,7 @@ impl TypeScriptOwner {
     pub(crate) fn unsafe_siblings(&self) -> impl Iterator<Item = (&str, &str)> {
         self.default_object_unsafe_siblings
             .iter()
-            .map(object_and_key)
+            .map(|entry| object_and_key(entry))
     }
 
     /// The 1-indexed line `source_text` starts on. `start_line` is the
