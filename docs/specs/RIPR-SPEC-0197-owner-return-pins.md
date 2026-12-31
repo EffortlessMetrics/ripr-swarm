@@ -1355,7 +1355,18 @@ wrong credits.
      `use std::{self};`) is not shown foreign and keeps the last-segment
      reading.
      The test's file must not import it from outside the workspace,
-     rename another item to it, or declare a `type` alias of it. A rename
+     rename another item to it, or declare a `type` alias of it. The names
+     under which the test's package imports the library of the changed
+     method, read from the manifests, are inside the workspace (#23399):
+     `use gauge::Cap;` in a member's `tests/`, or `use meter::Cap;` for a
+     renamed dependency. Another crate under such a name is outside. A
+     workspace library that hands the type on is inside too (#23665: `pub use gauge::*;`,
+     `pub use gauge as cap;` or `pub mod cap { pub use gauge::*; }` in
+     `front`), as long as nothing on the way can supply another type of the
+     name: `front` and each workspace library it hands on re-export no outside
+     crate by glob and no outside item or module under a name of the import's
+     path, rename nothing to the type's name, and hold one declaration of it
+     in all, none from a macro. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
      raw-identifier alias rebinds the same name (#7067). Related-test
      reach shares the single-file rename refusal: a rebound receiver keeps

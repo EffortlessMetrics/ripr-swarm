@@ -146,6 +146,8 @@ mod rust_macro_use_audited_crate;
 mod rust_moved_item;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
+#[path = "rust_names_a_member_type.rs"]
+mod rust_names_a_member_type;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
 #[path = "rust_owner_named_like_its_method.rs"]
@@ -158,5 +160,7 @@ mod rust_second_crate_type;
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
 mod rust_trait_default_test_double_override;
+#[path = "rust_type_through_a_facade_crate.rs"]
+mod rust_type_through_a_facade_crate;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
