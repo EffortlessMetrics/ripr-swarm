@@ -15476,8 +15476,10 @@ fn classify_resolved_owner_once(
         handwritten_files: &context.handwritten_files,
         body_free_members: body_free_members.as_deref(),
         ref_write: context.ref_write.as_ref(),
-        sources_for_other_uses: sources,
-        callers_may_notice: &callers_may_notice,
+        sources_for_other_uses: OtherUseSources {
+            sources,
+            callers_may_notice: &callers_may_notice,
+        },
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #20492 (RIPR-SPEC-0243, #19460): a prototype write in the owner's file
@@ -17732,9 +17734,25 @@ struct TsPostLadderContext<'a> {
     ref_write: Option<&'a RefWriteFacts<'a>>,
     /// The files' text, to look for a use of the owner outside the judged
     /// assertions. Not read beside a tested caller, whose rule asks after these.
-    sources_for_other_uses: Option<&'a std::collections::HashMap<PathBuf, String>>,
-    /// Whether a tested caller may notice the edit. Looks the callers up.
+    sources_for_other_uses: OtherUseSources<'a>,
+}
+
+/// The files' text for a rule that stands back where a tested caller may notice
+/// the edit. The callers are looked up last: that is the costly part (#22007).
+struct OtherUseSources<'a> {
+    sources: Option<&'a std::collections::HashMap<PathBuf, String>>,
     callers_may_notice: &'a dyn Fn() -> bool,
+}
+
+impl<'a> OtherUseSources<'a> {
+    /// Whether `found` holds for the files' text and no tested caller may
+    /// notice the edit.
+    fn is_some_and(
+        &self,
+        found: impl FnOnce(&'a std::collections::HashMap<PathBuf, String>) -> bool,
+    ) -> bool {
+        self.sources.is_some_and(found) && !(self.callers_may_notice)()
+    }
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,
@@ -17816,7 +17834,7 @@ fn ts_apply_post_ladder_rules(
                 context.candidates,
                 sources,
                 context.alias_map,
-            ) && !(context.callers_may_notice)()
+            )
         })
     {
         verdict.class = ExposureClass::WeaklyExposed;
