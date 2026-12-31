@@ -480,6 +480,7 @@ mod nested_result;
 mod new_error_test;
 mod new_function_test;
 mod no_behavior;
+mod one_line_body;
 mod operand_activation;
 mod oracles;
 mod other_uses;
@@ -4377,6 +4378,8 @@ mod inline_factory_return_tests;
 mod library_decorators_tests;
 #[cfg(test)]
 mod loop_walk_tests;
+#[cfg(test)]
+mod one_line_body_tests;
 #[cfg(test)]
 mod overload_stub_tests;
 #[cfg(test)]
