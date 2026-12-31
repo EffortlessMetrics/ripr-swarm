@@ -806,12 +806,18 @@ pub(super) fn module_helper_dunder_caller_dispatch_limit(
     }
     let by_class = dunder_owner_index(owners);
     let mut dunders: Vec<(usize, &PythonOwner, &str)> =
-        module_function_callers_with_dunder_entries(owner, owners, Some(&by_class), CallScope::Own)
-            .into_iter()
-            .filter_map(|(caller, _, via)| {
-                dunder_method_class(caller).map(|class| (via.len(), caller, class))
-            })
-            .collect();
+        module_function_callers_with_dunder_entries(
+            owner,
+            owners,
+            Some(&by_class),
+            CallScope::Own,
+            None,
+        )
+        .into_iter()
+        .filter_map(|(caller, _, via)| {
+            dunder_method_class(caller).map(|class| (via.len(), caller, class))
+        })
+        .collect();
     dunders.sort_by_key(|(depth, caller, _)| (*depth, caller.qualified_name.as_str()));
     for (_, dunder, class) in dunders {
         // Importing the class is not enough: the test must assert through protocol
@@ -2769,6 +2775,7 @@ pub(super) fn opaque_decorated_caller_limit(
     owners: &[PythonOwner],
     all_tests: &[super::PythonTest],
     related_candidates: &[PythonRelatedCandidate<'_>],
+    caller_facts: Option<&super::related_tests::PythonCallerFactsIndex<'_>>,
 ) -> Option<PythonStaticLimit> {
     if !related_candidates.is_empty()
         || owner.is_module_owner()
@@ -2809,7 +2816,7 @@ pub(super) fn opaque_decorated_caller_limit(
                 // The shadow check looks through every owner, so it runs only
                 // for a caller that names the function (#11738).
                 if !(calls || calls_opaquely)
-                    || enclosing_function_shadows_bare_name(caller, name, owners)
+                    || enclosing_function_shadows_bare_name(caller, name, owners, caller_facts)
                 {
                     continue;
                 }

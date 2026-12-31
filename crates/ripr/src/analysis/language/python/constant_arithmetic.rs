@@ -677,7 +677,7 @@ fn paths_enumerated(
             .iter()
             .all(|helper| super::test_activation::never_runs(helper.candidate.test).is_some())
         && !helper_caller_walk_incomplete(owner, owners)
-        && !cross_module_callers_exceed_cap(owner, owners)
+        && !cross_module_callers_exceed_cap(owner, owners, None)
         && !all_tests
             .iter()
             .any(|test| calls_an_unknown_name_of_the_package(test, owner, owners))
