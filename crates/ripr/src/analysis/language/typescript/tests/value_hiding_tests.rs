@@ -414,7 +414,31 @@ fn two_held_results_compared_with_each_other_are_a_relation() -> Result<(), Stri
             "  const a = normalize(\" x \");\n  const b = normalize(\" x \");\n  expect(a).toBe(b);\n  expect(b).toEqual(a);",
         ),
     ] {
+        // Another rule may see that both sides are one call and say so first
+        // (#20322). One of the two reasons is given, never both.
         let finding = normalize_finding(label, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        let reasons = finding
+            .missing
+            .iter()
+            .filter(|line| {
+                line.contains("compares one `normalize(...)` call with another")
+                    || line.contains("comes from the same `normalize(...)` call")
+            })
+            .count();
+        assert_eq!(reasons, 1, "{label}: {:?}", finding.missing);
+        // Of an owner that calls more than its input's own methods only this
+        // rule speaks.
+        let test = format!(
+            "import {{ normalize }} from \"../src/lib\";\ntest(\"normalize\", () => {{\n{body}\n}});\n"
+        );
+        let finding = finding_for(
+            label,
+            "export function normalize(text: string): string {\n  return text.trim().toLowerCase();\n}\n",
+            "  return text.trim().toLowerCase();",
+            "  return text.trim() + \"!\";",
+            &test,
+        )?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
         let named = finding
             .missing
