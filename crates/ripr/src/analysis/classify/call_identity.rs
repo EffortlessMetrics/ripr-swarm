@@ -7776,40 +7776,57 @@ fn source_spells_rename_to(source: &str, name: &str) -> bool {
     })
 }
 
-/// Whether every free-call spelling of the owner's name in `test` is bare
-/// and that bare name is a renaming import of another function, or is bound
-/// only by standard-library globs (#14069): the test then calls the other
-/// function and never the owner. A qualified
-/// spelling (`super::discount(..)`) or a value mention that may still reach
-/// the owner keeps the prior relation.
-/// Whether a test-body line with a resolved owner call keeps that call's value
-/// rather than discarding it (`tag(1);`, `let _ = tag(1);`) (#22216).
-fn free_fn_line_retains_owner_call_value(line: &str) -> bool {
+fn previous_line_ends_statement_boundary(prev: Option<&str>) -> bool {
+    prev.is_none_or(|line| {
+        let trimmed = line.trim_end();
+        trimmed.ends_with(';') || trimmed.ends_with('{') || trimmed.ends_with('}')
+    })
+}
+
+/// Whether `line` is only a free call to `name`, from the name through `);`.
+fn line_is_only_owner_free_call_statement(line: &str, name: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(body) = trimmed.strip_suffix(';') else {
+        return false;
+    };
+    let body = body.trim();
+    if body.contains(',') || body.contains("assert") {
+        return false;
+    }
+    if body.contains('.') && !body.contains("::") {
+        return false;
+    }
+    let sites = call_sites(body, name, true);
+    if sites.is_empty() || sites.iter().any(|(_, is_method)| *is_method) {
+        return false;
+    }
+    true
+}
+
+/// Whether a resolved owner call on this line is discarded (`let _ = tag(1);`,
+/// or a bare `tag(1);` whose previous line ends a statement or opens a block)
+/// (#22216).
+fn free_fn_owner_call_line_discards_value(line: &str, prev: Option<&str>, name: &str) -> bool {
     let trimmed = line.trim();
     if trimmed.starts_with("let ") {
         let rest = trimmed.strip_prefix("let ").unwrap_or(trimmed).trim();
         let rest = rest.strip_prefix("mut ").unwrap_or(rest);
-        let name_part = rest.split('=').next().unwrap_or(rest).trim();
-        let binding = name_part
-            .split_whitespace()
+        let binding = rest
+            .split('=')
             .next()
             .unwrap_or("")
-            .trim_end_matches(':');
-        if binding == "_" {
-            return false;
-        }
-        return name_part.contains('=') || rest.contains('=');
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        return binding == "_" && line.contains(name);
     }
     if trimmed.contains('=') {
-        return true;
-    }
-    if trimmed.contains("assert") {
-        return true;
-    }
-    if trimmed.ends_with(';') {
         return false;
     }
-    true
+    if line_is_only_owner_free_call_statement(line, name) {
+        return previous_line_ends_statement_boundary(prev);
+    }
+    false
 }
 
 /// Whether the test retains the value of any production owner free call (so a
@@ -7823,7 +7840,8 @@ fn free_fn_test_retains_any_owner_call_value(
         return false;
     };
     let name = &owner.name;
-    test.body.lines().any(|line| {
+    let lines: Vec<&str> = test.body.lines().collect();
+    lines.iter().enumerate().any(|(offset, line)| {
         if !line.contains(name) {
             return false;
         }
@@ -7834,7 +7852,11 @@ fn free_fn_test_retains_any_owner_call_value(
                     && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
                         == CallTarget::Owner
             });
-        names_owner && free_fn_line_retains_owner_call_value(line)
+        if !names_owner {
+            return false;
+        }
+        let prev = offset.checked_sub(1).and_then(|i| lines.get(i)).copied();
+        !free_fn_owner_call_line_discards_value(line, prev, name)
     })
 }
 
@@ -7862,8 +7884,9 @@ pub(in crate::analysis) fn test_assertion_observes_free_owner_call(
     })
 }
 
-/// Assertion-local rival-module bindings (`let f = p::name; f(..)`) without
-/// any assertion that settles on the owner (#22216).
+/// Rival assertion lines pin the test only when every production owner call
+/// discards its value (`tag(1);`, `let _ = tag(1);`) and no assertion settles
+/// on the owner (#22216).
 pub(in crate::analysis) fn test_assertion_settles_only_on_rival_free_fn(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -7907,6 +7930,12 @@ pub(in crate::analysis) fn test_assertion_settles_only_on_rival_free_fn(
     pinned
 }
 
+/// Whether every free-call spelling of the owner's name in `test` is bare
+/// and that bare name is a renaming import of another function, or is bound
+/// only by standard-library globs (#14069): the test then calls the other
+/// function and never the owner. A qualified
+/// spelling (`super::discount(..)`) or a value mention that may still reach
+/// the owner keeps the prior relation.
 pub(in crate::analysis) fn test_calls_only_a_renamed_other_function(
     index: &RustIndex,
     owner: &FunctionSummary,

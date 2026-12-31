@@ -80,6 +80,21 @@ const TAG_DIFF_V2: &str = "diff --git a/src/lib.rs b/src/lib.rs
  }
 ";
 
+const TAG_LIB_WITH_CHECK: &str = "pub fn tag(n: u32) -> u32 {
+    n + 2
+}
+
+pub fn check(got: u32, want: u32) {
+    assert_eq!(got, want);
+}
+
+pub mod p {
+    pub fn tag(n: u32) -> u32 {
+        n + 2
+    }
+}
+";
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -328,6 +343,28 @@ fn owner_free_fn_split_let_and_assign_stays_credited_beside_rival() -> Result<()
     assert_eq!(got, 4);
     assert_eq!(p::tag(1), 3);";
     let (class, reason) = finding_root_tag(TAG_LIB_V2, TAG_DIFF_V2, body)?;
+    assert_eq!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn owner_free_fn_multiline_let_init_stays_credited_beside_rival() -> Result<(), String> {
+    let body = "let got =
+    tag(1);
+    assert_eq!(got, 4);
+    assert_eq!(p::tag(1), 4);";
+    let (class, reason) = finding_root_tag(TAG_LIB_V2, TAG_DIFF_V2, body)?;
+    assert_eq!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn owner_free_fn_helper_assert_stays_credited_beside_rival() -> Result<(), String> {
+    let body = "check(tag(1), 4);
+    assert_eq!(p::tag(1), 4);";
+    let (class, reason) = finding_root_tag(TAG_LIB_WITH_CHECK, TAG_DIFF_V2, body)?;
     assert_eq!(reason, RelationReason::DirectOwnerCall);
     assert_ne!(class, ExposureClass::ReachableUnrevealed);
     Ok(())
