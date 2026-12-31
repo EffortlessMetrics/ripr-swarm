@@ -94,6 +94,7 @@ mod macro_item_names;
 mod mask_pin;
 mod match_transfer;
 mod nested_record_read;
+mod old_value_returned;
 mod operand_pin;
 mod other_receiver_method;
 mod out_parameter;
@@ -391,6 +392,7 @@ pub(in crate::analysis) use uncalled_chain::UncalledChain;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
+pub(in crate::analysis) use old_value_returned::OldValueReturned;
 pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;

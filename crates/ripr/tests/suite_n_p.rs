@@ -44,6 +44,8 @@ mod npm_consumer;
 mod observation_wording_python_literals;
 #[path = "observation_wording_source_literals.rs"]
 mod observation_wording_source_literals;
+#[path = "old_value_returned.rs"]
+mod old_value_returned;
 #[path = "one_hop_field_projection.rs"]
 mod one_hop_field_projection;
 #[path = "operand_callee_identity.rs"]

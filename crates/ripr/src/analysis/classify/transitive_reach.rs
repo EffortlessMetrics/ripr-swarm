@@ -1862,6 +1862,24 @@ impl OwnerReach<'_, '_> {
         )
     }
 
+    /// #23280: whether `test` sees nothing of the owner but the old value that
+    /// one call of it hands back (`old_value_returned`).
+    pub(in crate::analysis) fn test_reads_only_the_old_value(
+        &self,
+        returned: &super::OldValueReturned,
+        test: &TestFact,
+    ) -> bool {
+        if self.dispatch.implicit_dispatch || self.dispatch.path_untraced {
+            return false;
+        }
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        returned.is_all_that(test, &|name| {
+            self.reaching.contains(name) || closure.contains(name)
+        })
+    }
+
     /// #21039: whether a value the owner returned may reach `assertion`
     /// through the test's locals (`other_receiver_method`).
     pub(in crate::analysis) fn owner_result_may_reach_assertion(
