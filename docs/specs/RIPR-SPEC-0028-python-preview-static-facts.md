@@ -3872,8 +3872,8 @@ another module that binds the helper through `from <helper module> import
 <name>` (aliased or not) and bare-calls that binding; later hops stay in the
 file of the function they call, within the same hop and caller bounds, and past the
 module boundary only top-level functions are callers. A method of another
-module is never followed, because a test's bare call of its name is not shown
-to reach it. Such a
+module is followed under its own rule below (#23362), because a test's bare
+call of its name is not shown to reach it. Such a
 test is related with the reach-only `cross_module_caller_call` relation: it
 carries no graded oracle, and when every related test is reached that way the finding
 is `static_unknown` with no repair card. Its limit is `missing_import_graph`,
@@ -3927,10 +3927,23 @@ not be a parameter of the function (`*args` and `**kwargs` included), be
 declared `global`, or be bound in any nested scope (a parameter or type
 parameter of a nested `def`, `class` or `lambda`, a nested function or class
 local, a `nonlocal`, a comprehension target). An import inside a nested scope only, a
-call in the function's own decorators or parameter defaults, a routed
-handler, and a method make no edge. Module-level bindings of the same name do
+call in the function's own decorators or parameter defaults, and a routed
+handler make no edge. Module-level bindings of the same name do
 not matter, because the local shadows them. Pinned by
 `python_helper_imported_in_caller_body`.
+
+A class method is a caller too, with the proof on the test (#23362). A method
+leads to the helper when it calls it from another module through one of the
+bindings above, calls a followed function of its own file, or reaches such a
+method, or a method of the helper's own file that calls it, through `self.`. A
+test is related through it only when it calls the method on a receiver bound to
+the method's class (`Store().prune(`, a local or a setup or fixture instance
+built from the imported class) and replaces neither method; a bare `prune(`, a
+`.prune(` on another object, or an import of the class alone relates nothing. A
+test that another caller already relates keeps it. The relation is the same
+reach-only one, so the finding reads `static_unknown` and never credits the
+test. More than 32 methods of other modules are not followed and are named as
+above. Pinned by `tests/python_method_entries.rs`.
 
 ## Bracketed String Argument Amendment (2026-11-16, #13875)
 

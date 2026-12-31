@@ -303,9 +303,33 @@ pub(super) fn test_keeps_same_class_reach(
     owners: &[PythonOwner],
     inherited: &[PythonOwner],
 ) -> bool {
-    if !test_references_owner_class(test, owner, &owner.class_path) {
-        return false;
-    }
+    test_references_owner_class(test, owner, &owner.class_path)
+        && route_is_kept(test, caller, owner, owners, inherited)
+}
+
+/// Whether `test` calls the method `entry` on an instance of its class, or on
+/// the class, and replaces nothing on the way (#23362). Unlike
+/// [`test_keeps_same_class_reach`], a fixture or setup instance of the class
+/// counts although the body does not name the class.
+pub(super) fn test_calls_method_entry(
+    test: &PythonTest,
+    entry: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
+    (test_references_owner_class(test, entry, &entry.class_path)
+        || !instance_bound_receivers(test, entry, &entry.class_path, &entry.name).is_empty())
+        && route_is_kept(test, &entry.qualified_name, entry, owners, &[])
+}
+
+/// The checks of [`test_keeps_same_class_reach`] past the reference to the
+/// class.
+fn route_is_kept(
+    test: &PythonTest,
+    caller: &str,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    inherited: &[PythonOwner],
+) -> bool {
     let Some(caller) = owners
         .iter()
         .find(|candidate| {
