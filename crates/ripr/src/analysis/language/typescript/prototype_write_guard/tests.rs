@@ -384,9 +384,9 @@ fn nested_wrapping_calls_are_not_each_read_to_their_close() {
 
     let (read, writes) = close_search_bytes(|| prototype_writes(&source));
     // A wrapping call closes past the limit, and nothing hands a prototype
-    // over: only the written member counts (#23596).
-    assert!(!writes.dynamic);
-    assert_eq!(writes.named, ["keep"]);
+    // over (#23596). `N.prototype.keep = 1` is read as a member write by the
+    // caller, not here.
+    assert_eq!(writes, PrototypeWrites::default());
     // Each `wrap(` reads at most the limit; `function (` and the body's
     // calls close within their own few bytes, less than the source in all.
     // Unbounded, the `wrap(` calls alone read `depth` times the body.
