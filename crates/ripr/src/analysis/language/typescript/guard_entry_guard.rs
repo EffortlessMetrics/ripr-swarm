@@ -851,7 +851,6 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
-        self.conditions.append(&mut block.clause_exits);
         // #21149: the block's last statement may follow others that end
         // at their line breaks.
         let tail = &masked[span];
@@ -871,6 +870,7 @@ impl PriorExits {
                     ..condition
                 }));
         }
+        self.conditions.append(&mut block.clause_exits);
         let depth = stack.len();
         if let Some(parent) = depth.checked_sub(2).and_then(|at| stack.get_mut(at)) {
             parent.exits = false;
