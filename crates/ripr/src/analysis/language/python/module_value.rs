@@ -990,16 +990,18 @@ pub(super) fn names_may_differ(source: &str) -> bool {
         .enumerate()
         .any(|(at, byte)| *byte == 0 || (*byte == b'\r' && bytes.get(at + 1) != Some(&b'\n')))
         || declares_foreign_encoding(source)
-        || spells_non_ascii_name(source)
+        || spells_folding_name(source)
 }
 
-fn spells_non_ascii_name(source: &str) -> bool {
+fn spells_folding_name(source: &str) -> bool {
     use rustpython_parser::{Mode, Tok, lexer::lex};
     !source.is_ascii()
         && lex(source, Mode::Module).any(|token| match token {
             Err(_) => true,
-            Ok((Tok::Name { name }, _)) => !name.is_ascii(),
-            Ok((Tok::String { value, kind, .. }, _)) => kind.is_any_fstring() && !value.is_ascii(),
+            Ok((Tok::Name { name }, _)) => !name.chars().all(crate::analysis::folds_to_itself),
+            Ok((Tok::String { value, kind, .. }, _)) => {
+                kind.is_any_fstring() && !value.chars().all(crate::analysis::folds_to_itself)
+            }
             Ok(_) => false,
         })
 }

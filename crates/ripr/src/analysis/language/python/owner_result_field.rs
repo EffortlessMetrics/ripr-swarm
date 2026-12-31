@@ -216,8 +216,9 @@ fn changed_self_field(
         return None;
     }
     // Python folds identifiers by NFKC, so `Ｒｅｑ.timeout = _fixed` names the
-    // class without the text check below seeing it: ASCII owner modules only.
-    if !source.is_ascii() {
+    // class without the text check below seeing it: every letter must have one
+    // spelling.
+    if !source.chars().all(crate::analysis::folds_to_itself) {
         return None;
     }
     let class_text = text_of(source, class.range)?;
@@ -571,7 +572,7 @@ fn binding_of_owner_result(
         || !test.fixtures.is_empty()
         || test.parametrized
         || test.qualified_name != test.name
-        || !test.body_text.is_ascii()
+        || !test.body_text.chars().all(crate::analysis::folds_to_itself)
         || test.body_text.contains(field) != (field_use == FieldUse::ExactRead)
         || TEST_REFUSAL_MARKERS
             .iter()

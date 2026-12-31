@@ -139,7 +139,10 @@ fn module_may_replace(text: &str, name: &str, package: &str) -> bool {
         }
         let replaces = match token {
             Tok::Name { name: ident } => {
-                (after_dot && (ident == name || ident == "__class__" || !ident.is_ascii()))
+                (after_dot
+                    && (ident == name
+                        || ident == "__class__"
+                        || !ident.chars().all(crate::analysis::folds_to_itself)))
                     || replaces_by_reference(&ident)
                     || matches!(
                         ident.as_str(),
@@ -278,7 +281,7 @@ fn names_attribute(text: &str, name: &str) -> bool {
             .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .unwrap_or(rest.len());
         let attribute = &rest[..end];
-        attribute == name || !attribute.is_ascii()
+        attribute == name || !attribute.chars().all(crate::analysis::folds_to_itself)
     })
 }
 
@@ -392,8 +395,11 @@ fn initializer_binding(
     // An attribute spelled `name` (`tests.tomllib = other`, through any
     // receiver) can replace the package attribute the test later reads.
     // Identifiers are NFKC-folded by Python (`ｔｏｍｌｌｉｂ` is
-    // `tomllib`), so a non-ASCII initializer is not read at all.
-    if !text.is_ascii() || rebinds_dynamically(text) || names_attribute(text, name) {
+    // `tomllib`), so an initializer with a letter that folds is not read at all.
+    if !text.chars().all(crate::analysis::folds_to_itself)
+        || rebinds_dynamically(text)
+        || names_attribute(text, name)
+    {
         return None;
     }
     // Another workspace module that spells the name as an attribute or

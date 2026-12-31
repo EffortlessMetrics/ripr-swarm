@@ -520,11 +520,11 @@ fn single_guard_variants_carry_no_fact() -> Result<(), String> {
             "\n    def snapshot(self):\n        self.state = self.__getstate__()\n",
         ),
         (
-            "the owner module names the class in non-ASCII text",
+            "the owner module holds a letter Python folds",
             "",
             "        self.timeout_value = t * 2",
             "        self.timeout_value = t",
-            "\n\nLABEL = 'r\u{e9}q'\n",
+            "\n\nLABEL = 'r\u{ff45}q'\n",
         ),
         (
             "another method shadows the builder on the instance",
@@ -644,8 +644,8 @@ fn single_guard_variants_carry_no_fact() -> Result<(), String> {
             "from fx.core import Req\n\n\ndef test_builder_sets_url():\n    label = 'getattr'\n    r = Req('http://x').timeout(10)\n    assert r.url == 'http://x'\n",
         ),
         (
-            "the test text is not ASCII",
-            "from fx.core import Req\n\n\ndef test_builder_sets_url():\n    label = 'r\u{e9}q'\n    r = Req('http://x').timeout(10)\n    assert r.url == 'http://x'\n",
+            "the test text holds a letter Python folds",
+            "from fx.core import Req\n\n\ndef test_builder_sets_url():\n    label = 'r\u{ff45}q'\n    r = Req('http://x').timeout(10)\n    assert r.url == 'http://x'\n",
         ),
         (
             "the test mocks",

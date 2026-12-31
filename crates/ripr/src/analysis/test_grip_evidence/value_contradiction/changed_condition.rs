@@ -758,7 +758,11 @@ impl ChangedCondition {
             .syntax()
             .descendants()
             .any(|node| ast::Use::can_cast(node.kind()));
-        if imports || !bindings.iter().all(|name| name.is_ascii()) {
+        if imports
+            || !bindings
+                .iter()
+                .all(|name| name.chars().all(crate::analysis::folds_to_itself))
+        {
             return None;
         }
         let constant = |name: &str| {

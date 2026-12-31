@@ -465,8 +465,8 @@ pub(super) fn owner_declares_plain_property(
     source: &str,
     line_text: &str,
 ) -> bool {
-    // Python folds identifiers by NFKC: ASCII owner modules only.
-    if !source.is_ascii()
+    // Python folds identifiers by NFKC: every letter must have one spelling.
+    if !source.chars().all(crate::analysis::folds_to_itself)
         || MODULE_REFUSAL_MARKERS
             .iter()
             .any(|marker| source.contains(marker))
@@ -704,7 +704,7 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
     if test.framework != PythonFramework::Pytest
         || !property_read_decorators_allowed(&test.decorators)
         || test.qualified_name != test.name
-        || !test.body_text.is_ascii()
+        || !test.body_text.chars().all(crate::analysis::folds_to_itself)
         || !names_identifier(&test.body_text, &owner.name)
         || TEST_REFUSAL_MARKERS
             .iter()

@@ -250,7 +250,15 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
                     printed |=
                         matches!(&constant.value, Constant::Str(text) if text.contains(name));
                 }
-                Expr::Name(read) if !read.id.as_str().is_ascii() => printed = true,
+                Expr::Name(read)
+                    if !read
+                        .id
+                        .as_str()
+                        .chars()
+                        .all(crate::analysis::folds_to_itself) =>
+                {
+                    printed = true
+                }
                 Expr::Name(read) if read.id.as_str() == name => {
                     reads.insert(read.range.start());
                 }
@@ -394,7 +402,7 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                 let previous = at.checked_sub(1).map(|before| &tokens[before].0);
                 let next = tokens.get(at + 1).map(|(tok, _)| tok);
                 let member = matches!(previous, Some(Tok::Dot));
-                if !found.is_ascii()
+                if !found.chars().all(crate::analysis::folds_to_itself)
                     || NAME_READERS.contains(&found.as_str())
                     || (member && found == "__name__")
                 {

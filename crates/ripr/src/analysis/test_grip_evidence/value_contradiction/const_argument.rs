@@ -26,8 +26,9 @@
 //!   and every macro it invokes is one of the standard assertion or
 //!   formatting macros;
 //! - the file defines no `macro_rules!` macro, which could put an item of
-//!   the name in any scope without spelling a declaration, and its code is
-//!   ASCII with no raw identifier, so no other spelling declares the name.
+//!   the name in any scope without spelling a declaration, and its code
+//!   holds no raw identifier and no letter with a second spelling
+//!   (`folds_to_itself`), so no other spelling declares the name.
 //!
 //! The literal is the const's value in the analyzed tree. A diff that also
 //! retunes the const does not change the question asked of the owner's
@@ -177,7 +178,10 @@ impl FileItems {
         let masked = mask_comments_and_strings(source);
         // A raw identifier (`r#A`) or one that only normalizes to the name
         // (`\u{212A}` is `K`) declares the name without spelling it.
-        if has_word(&masked, "macro_rules") || masked.contains("r#") || !masked.is_ascii() {
+        if has_word(&masked, "macro_rules")
+            || masked.contains("r#")
+            || !masked.chars().all(crate::analysis::folds_to_itself)
+        {
             return None;
         }
         let file = parse_clean_source_file(source)?.tree();
@@ -422,7 +426,7 @@ fn integer_max(ty: &str) -> Option<u128> {
 
 fn has_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(at, _)| {
-        let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+        let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         !text[..at].chars().next_back().is_some_and(is_word)
             && !text[at + word.len()..].chars().next().is_some_and(is_word)
     })

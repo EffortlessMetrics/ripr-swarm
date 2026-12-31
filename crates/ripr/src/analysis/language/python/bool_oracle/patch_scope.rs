@@ -124,9 +124,11 @@ pub(super) fn may_patch_names(source: &str, names: &[&str], module: &[Stmt]) -> 
     for (index, token) in tokens.iter().enumerate() {
         match token {
             // CPython normalizes identifiers with NFKC; this lexer preserves
-            // their spelling. Refuse unsupported identity instead of borrowing
-            // the ASCII import/receiver proof for a different token spelling.
-            Tok::Name { name } if !name.is_ascii() => return true,
+            // their spelling. Refuse a letter that folds instead of borrowing the
+            // import/receiver proof for a different token spelling.
+            Tok::Name { name } if !name.chars().all(crate::analysis::folds_to_itself) => {
+                return true;
+            }
             Tok::Name { name } if INDIRECT_NAMES.contains(&name.as_str()) => return true,
             Tok::Name { name } if mentions_patcher && CONTEXTUAL_NAMES.contains(&name.as_str()) => {
                 return true;

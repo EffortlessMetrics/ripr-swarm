@@ -357,13 +357,14 @@ fn framed_digest_matches_the_legacy_semantic_digest() -> Result<(), String> {
 fn a_stored_envelope_keeps_the_loose_name_answer() -> Result<(), String> {
     // The foreign index reads `loose_names` from served lexes instead of
     // lexing the file again (#10914), so the answer must survive the disk
-    // round trip both ways: a non-ASCII name is loose, a non-ASCII string is
-    // not.
+    // round trip both ways: a name Python folds to another one is loose, a
+    // name with one spelling and a non-ASCII string are not.
     let root = unique_tempdir("loose-names")?;
     let store = PythonFileFactStore::at(&root);
     let checks = (|| -> Result<(), String> {
         for (file, source, loose) in [
-            ("src/cafe.py", "caf\u{e9} = 1\n", true),
+            ("src/folded.py", "\u{ff4b}ey = 1\n", true),
+            ("src/cafe.py", "caf\u{e9} = 1\n", false),
             ("src/menu.py", "label = 'caf\u{e9}'\n", false),
         ] {
             let relative = Path::new(file);

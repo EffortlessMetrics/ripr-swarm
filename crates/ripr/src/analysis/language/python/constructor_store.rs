@@ -373,8 +373,8 @@ fn store_changes(
     line_text: &str,
     old_line_text: &str,
 ) -> Option<Vec<StoreChange>> {
-    // Python folds identifiers by NFKC: ASCII owner modules only.
-    if !source.is_ascii()
+    // Python folds identifiers by NFKC: every letter must have one spelling.
+    if !source.chars().all(crate::analysis::folds_to_itself)
         || MODULE_REFUSAL_MARKERS
             .iter()
             .any(|marker| source.contains(marker))
@@ -813,7 +813,7 @@ fn flipped_assertions(
         || !test.fixtures.is_empty()
         || test.parametrized
         || test.qualified_name != test.name
-        || !test.body_text.is_ascii()
+        || !test.body_text.chars().all(crate::analysis::folds_to_itself)
         || TEST_REFUSAL_MARKERS
             .iter()
             .any(|marker| test.body_text.contains(marker))

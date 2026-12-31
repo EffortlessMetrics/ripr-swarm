@@ -46,6 +46,22 @@ const COMPARED_AS_WRITTEN: &[(&str, &str)] = &[
     ("python_deleted_guarded_assignment_outside", "total"),
     ("python_guard_body_loop_input", "n"),
     ("rust_changed_guard_no_call_separates", "price_cents"),
+    (
+        "invisible_change_test_file_const_argument",
+        "same_const_twice",
+    ),
+    ("python_bool_method_bare_assert_exposed", "is_dir"),
+    ("python_property_membership_getter", "is_redirect"),
+    (
+        "python_unittest_bool_assert_on_boundary_exposed",
+        "is_small",
+    ),
+    ("python_error_path_shape", "require_positive"),
+    ("python_call_chain_credit", "render_ledger"),
+    ("python_method_result_local_exposed", "expire"),
+    ("python_guarded_field_retained", "note"),
+    ("python_guarded_write_entered", "note"),
+    ("python_method_result_module_factory_exposed", "bump_pre"),
 ];
 
 /// A precomposed letter, a decomposed one (`e` and U+0301) and a letter
@@ -159,6 +175,28 @@ fn keep_their_verdicts(cases: &[(&str, &str)], letters: &[&str]) -> Result<(), S
                 .collect::<Result<Vec<_>, String>>()
         })?;
         wrong.extend(results.into_iter().flatten());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Python reads the fullwidth `\u{ff52}` as `r`, so two names in one file can
+/// be the same without looking so. Such a name still withholds the credit.
+#[test]
+fn a_letter_that_python_folds_still_withholds_the_credit() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for (fixture, name) in [
+        ("python_bool_method_bare_assert_exposed", "is_dir"),
+        (
+            "python_unittest_bool_assert_on_boundary_exposed",
+            "is_small",
+        ),
+        ("python_method_result_local_exposed", "expire"),
+    ] {
+        let found = classes(fixture, name, &format!("{name}\u{ff52}"))?;
+        if found.is_empty() || found.iter().any(|class| class.ends_with("\"exposed\"")) {
+            wrong.push(format!("{fixture}: {found:?}"));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())

@@ -300,7 +300,9 @@ pub(in super::super) fn rebinds_builtin_dict(source: &str) -> bool {
                 return true;
             }
             Tok::Name { name } => {
-                if !name.is_ascii() || NAMESPACE_WRITERS.contains(&name.as_str()) {
+                if !name.chars().all(crate::analysis::folds_to_itself)
+                    || NAMESPACE_WRITERS.contains(&name.as_str())
+                {
                     return true;
                 }
                 if name == "dict" {
