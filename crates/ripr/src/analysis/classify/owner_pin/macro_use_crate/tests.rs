@@ -39,6 +39,14 @@ fn a_library_without_such_a_macro_hands_over_none() {
         )],
         &[("", "fn f() {\n    use outside::*;\n}\n")],
         &[("", "pub use std::collections::*;\nuse std::assert_eq;\n")],
+        // No glob carries what `h` re-exports to the root.
+        &[
+            ("", "pub mod h;\npub use h::m::*;\n"),
+            (
+                "h",
+                "pub mod m {}\npub use outside::*;\npub use outside::assert_eq;\n",
+            ),
+        ],
         &[
             ("", "mod a;\n"),
             ("a", "mod b;\npub use b::*;\n"),
@@ -95,6 +103,12 @@ fn what_ripr_cannot_follow_leaves_it_open() {
         &[
             ("", "mod a;\nuse a::*;\n"),
             ("a", "pub(crate) use outside::*;\n"),
+        ],
+        &[
+            ("", "mod a;\nmod c;\nuse a::b::*;\n"),
+            ("a", "pub mod b;\n"),
+            ("a/b", "pub use super::super::c::*;\n"),
+            ("c", "pub use outside::*;\n"),
         ],
         &[("", "pub use {a::b, ::outside::*};\n")],
         &[(

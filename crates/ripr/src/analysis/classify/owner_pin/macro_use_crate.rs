@@ -130,8 +130,8 @@ struct Leaf {
     module: Vec<String>,
     path: Vec<String>,
     binds: String,
-    /// The leaf may bring a macro into the root of the crate.
-    reaches_root: bool,
+    /// Its item has a visibility, so a glob of `module` carries it on.
+    has_visibility: bool,
 }
 
 /// One macro called where an item stands.
@@ -187,15 +187,23 @@ fn names_of(
             )?;
         }
     }
-    for leaf in leaves.iter().filter(|leaf| leaf.reaches_root) {
-        if leaf.binds == "*" {
-            // A glob of another crate may hand on a macro of any name.
-            if !library.holds(&leaf.module, &leaf.path) {
-                return None;
+    // Only the root, and the modules whose items a glob carries there, matter.
+    let mut open = vec![Vec::new()];
+    let mut read = BTreeSet::new();
+    while let Some(module) = open.pop() {
+        for leaf in leaves
+            .iter()
+            .filter(|leaf| leaf.module == module && (module.is_empty() || leaf.has_visibility))
+        {
+            if leaf.binds == "*" {
+                // A glob of another crate may hand on a macro of any name.
+                open.extend(library.glob_target(&leaf.module, &leaf.path)?);
+            } else if audited.contains(&leaf.binds.as_str()) && !library.is_standard(leaf) {
+                exported.insert(leaf.binds.clone());
             }
-        } else if audited.contains(&leaf.binds.as_str()) && !library.is_standard(leaf) {
-            exported.insert(leaf.binds.clone());
         }
+        read.insert(module);
+        open.retain(|module| !read.contains(module));
     }
     for text in &tokens {
         exported.extend(token_imports(text, &library, &audited)?);
@@ -230,8 +238,7 @@ fn read_node(
             .any(|attr| attr.syntax().text().to_string().contains("macro_use"));
     } else if let Some(item) = ast::Use::cast(node.clone()) {
         if let Some(module) = module_scope(node, file) {
-            let reaches_root = module.is_empty() || item.visibility().is_some();
-            read_leaves(&item, &module, reaches_root, leaves);
+            read_leaves(&item, &module, leaves);
         }
     } else if let Some(item) = ast::MacroRules::cast(node.clone()) {
         let name = plain_name(&item.name()?.text());
@@ -298,7 +305,7 @@ fn module_scope(node: &SyntaxNode, file: &[String]) -> Option<Vec<String>> {
     Some(file.iter().cloned().chain(inner).collect())
 }
 
-fn read_leaves(item: &ast::Use, module: &[String], reaches_root: bool, leaves: &mut Vec<Leaf>) {
+fn read_leaves(item: &ast::Use, module: &[String], leaves: &mut Vec<Leaf>) {
     for tree in item
         .syntax()
         .descendants()
@@ -330,7 +337,7 @@ fn read_leaves(item: &ast::Use, module: &[String], reaches_root: bool, leaves: &
             module: module.to_vec(),
             path,
             binds,
-            reaches_root,
+            has_visibility: item.visibility().is_some(),
         });
     }
 }
@@ -347,9 +354,10 @@ fn segments(path: &str) -> Vec<String> {
 }
 
 impl Library {
-    /// Whether every step of `path`, read in `module`, is a module or enum
-    /// this package declares, or the path is one of the standard library.
-    fn holds(&self, module: &[String], path: &[String]) -> bool {
+    /// The module or enum of this package that `path`, read in `module`,
+    /// leads to by declarations alone. `Some(None)` is a path of the standard
+    /// library, `None` any other.
+    fn glob_target(&self, module: &[String], path: &[String]) -> Option<Option<Vec<String>>> {
         let mut at = module.to_vec();
         let mut steps = path.iter().peekable();
         match steps.peek().map(|step| step.as_str()) {
@@ -361,20 +369,29 @@ impl Library {
                 while let Some(step) =
                     steps.next_if(|step| matches!(step.as_str(), "self" | "super"))
                 {
-                    if step == "super" && at.pop().is_none() {
-                        return false;
+                    if step == "super" {
+                        at.pop()?;
                     }
                 }
             }
             // The name may be another crate's or the root's (edition 2015).
-            Some(first) if self.crates.contains(first) => return false,
-            Some(first @ ("std" | "core" | "alloc")) => return !self.declares(first),
+            Some(first) if self.crates.contains(first) => return None,
+            Some(first @ ("std" | "core" | "alloc")) => {
+                return (!self.declares(first)).then_some(None);
+            }
             _ => {}
         }
-        steps.all(|step| {
+        for step in steps {
             at.push(step.clone());
-            self.scopes.contains(&at)
-        })
+            if !self.scopes.contains(&at) {
+                return None;
+            }
+        }
+        Some(Some(at))
+    }
+
+    fn holds(&self, module: &[String], path: &[String]) -> bool {
+        self.glob_target(module, path).is_some()
     }
 
     fn declares(&self, name: &str) -> bool {

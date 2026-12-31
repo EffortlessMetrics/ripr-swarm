@@ -111,8 +111,8 @@ The same import is no ambiguity for a name that the selected local library
 cannot hand over (#23184). ripr reads every `.rs` file in the library's
 directory for that, whether or not the run indexes it. The import keeps its
 refusal when one of them exports a macro of that name, when the crate root
-imports it, in private too, or when an import of another module with a
-visibility does. It also keeps it for such an import by glob whose path does
+imports it, in private too, or when a module whose items a glob carries to the
+root imports it with a visibility. It also keeps it for such an import by glob whose path does
 not lead, step by step from the importing module, to modules or enums that the
 package declares without a `cfg` (`std`, `core` and `alloc` excepted); for a
 macro called where an item stands, unless ripr reads its body in the package
