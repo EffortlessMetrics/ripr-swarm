@@ -6,14 +6,20 @@ pub enum E {
     Bad,
 }
 
-fn digit(c: char) -> Result<u32, E> {
-    c.to_digit(10).ok_or(E::Bad)
+trait Digit {
+    fn digit<T: From<u32>>(self) -> Result<T, E>;
+}
+
+impl Digit for char {
+    fn digit<T: From<u32>>(self) -> Result<T, E> {
+        self.to_digit(10).map(T::from).ok_or(E::Bad)
+    }
 }
 
 pub fn total(s: &str) -> Result<u32, E> {
     let mut sum = 0;
     for c in s.chars() {
-        let d = digit(c)?;
+        let d = c.digit::<u32>()?;
         sum += d;
     }
     Ok(sum)

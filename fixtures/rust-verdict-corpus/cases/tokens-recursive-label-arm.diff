@@ -7,7 +7,7 @@ index 0421b61..8793884 100644
      match text {
          "a" => "alpha",
 -        "b" => label_of("a"),
-+        "b" => { label_of("a") }
++        "b" => label_of(r"a"),
          _ => "other",
      }
  }

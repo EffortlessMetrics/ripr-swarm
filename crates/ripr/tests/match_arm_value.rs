@@ -336,7 +336,7 @@ fn a_function_the_diff_adds_or_moves_is_not_read() -> Result<(), String> {
             "-pub fn factor(unit: &str) -> Option<u64> {
 +pub fn cost(unit: &str) -> Option<u64> {
      match unit {
--        \"m\" => Some(2),
+-        \"m\" => Some(1 + 1),
 +        \"m\" => Some(9),
          _ => None,
      }

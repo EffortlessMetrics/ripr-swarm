@@ -2497,7 +2497,7 @@ fn check_drill_down_omits_repair_when_top_seam_is_not_eligible() -> Result<(), S
     git_commit(root, "grip the boundary")?;
     // A semantics-preserving predicate edit keeps the seam gripped (the
     // Slice A ineligible state) while still producing its check finding:
-    // parenthesizing the comparison changes the changed line, not the
+    // turning the comparison round changes the changed line, not the
     // behavior the boundary test discriminates.
     let lib = root.join("src/lib.rs");
     let source = std::fs::read_to_string(&lib).map_err(|e| e.to_string())?;
@@ -2505,7 +2505,7 @@ fn check_drill_down_omits_repair_when_top_seam_is_not_eligible() -> Result<(), S
         &lib,
         source.replace(
             "amount >= discount_threshold",
-            "(amount) >= discount_threshold",
+            "discount_threshold <= amount",
         ),
     )
     .map_err(|e| e.to_string())?;

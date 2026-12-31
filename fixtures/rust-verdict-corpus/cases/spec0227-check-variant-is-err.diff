@@ -7,7 +7,7 @@ index 4d31986..0d760a9 100644
  pub fn check_is_err(len: usize) -> Result<usize, E> {
      if len >= 256 {
 -        return Err(E::TooLong);
-+        return Err(E::TooLong)
++        return Err(E::from(E::TooLong));
      }
      Ok(len)
  }

@@ -7,7 +7,7 @@ index 8840c6e..6a82f14 100644
  /// Same shape; the test takes the `Ok(..)` exit.
  pub fn checked_third(x: i32) -> Result<i32, HalfError> {
 -    Ok(validate(x)? / 3)
-+    Ok((validate(x)?) / 3)
++    Ok(1 * validate(x)? / 3)
  }
  
  #[cfg(test)]

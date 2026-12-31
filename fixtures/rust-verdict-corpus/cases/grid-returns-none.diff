@@ -7,7 +7,7 @@ index 08239b9..f71cf26 100644
  
  pub fn banner(version: u32) -> String {
 -    format!("v{version}")
-+    format!("v{}", version)
++    format!("{}{version}", "v")
  }
  
  #[cfg(test)]

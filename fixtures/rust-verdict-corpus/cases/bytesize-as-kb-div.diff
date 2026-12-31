@@ -7,7 +7,7 @@ index fbfe305..21a9af9 100644
      #[inline(always)]
      pub fn as_kb(&self) -> f64 {
 -        self.0 as f64 / KB as f64
-+        self.0 as f64 / (KB as f64)
++        self.0 as f64 / (1.0 * KB as f64)
      }
  
      /// Returns byte count as kibibytes.

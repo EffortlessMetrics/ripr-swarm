@@ -9,7 +9,7 @@
   "edit_kind": "behavior_preserving_rewrite",
   "behavior_family": "error_return",
   "test_shape": "guarded_error_return_unentered",
-  "hard_case": "Issue #11147: the changed `return Err(PriceError::TooLarge)` sits in `if price > 1_000_000`, and the tests call discount with 100 and -1 only, with an exact `Err(PriceError::Negative)` assertion on the -1 call. The finding must read weakly_exposed (missing input `if price > 1_000_000`), not exposed.",
+  "hard_case": "Issue #11147: the changed `return Err(PriceError::from(PriceError::TooLarge));` sits in `if price > 1_000_000`, and the tests call discount with 100 and -1 only, with an exact `Err(PriceError::Negative)` assertion on the -1 call. The finding must read weakly_exposed (missing input `if price > 1_000_000`), not exposed.",
   "truth": {
     "state": "not_discriminated",
     "method": "runtime_mutant_kill",

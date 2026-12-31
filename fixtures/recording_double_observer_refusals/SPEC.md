@@ -28,7 +28,9 @@ E0034 for both payloads. It is a binding refusal, not a runtime fault witness.
 
 ## When
 
-The public analyzer reads the eight formatting rewrites with all input files.
+The public analyzer reads the eight changed messages (`count={}` to `n={n}`)
+with all input files. A rewrite that only inlines the argument is no change
+(#23424) and would seed nothing.
 
 ## Then
 

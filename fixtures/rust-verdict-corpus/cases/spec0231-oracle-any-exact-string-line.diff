@@ -6,7 +6,7 @@ index e7af7ea..671a852 100644
  pub fn audit(n: u32) -> Vec<String> {
      let mut lines = vec![String::from("start")];
 -    lines.push(format!("audited {n}"));
-+    lines.push(format!("audited {}", n));
++    lines.push(format!("{} {n}", "audited"));
      lines
  }
  

@@ -34,9 +34,9 @@ impl Drop for Scratch {
 const MANIFEST: &str =
     "[package]\nname = \"local_macro\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
 
-/// The changed line is always line 3: `base + base / 10` becomes
+/// The changed line is always line 3: `base / 10 + base` becomes
 /// `base + (base / 10)`.
-const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n pub fn surcharge(base: u32) -> u32 {\n-    base + base / 10\n+    base + (base / 10)\n }\n";
+const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n pub fn surcharge(base: u32) -> u32 {\n-    base / 10 + base\n+    base + (base / 10)\n }\n";
 
 fn source(definition: &str, body: &str) -> String {
     format!(

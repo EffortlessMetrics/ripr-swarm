@@ -19,6 +19,7 @@ mod propagation_boundary;
 mod reindented_lines;
 mod repo;
 mod rewrapped_statement;
+mod same_meaning;
 mod self_type_respelling;
 mod unchanged_code_line;
 mod verification_erased;

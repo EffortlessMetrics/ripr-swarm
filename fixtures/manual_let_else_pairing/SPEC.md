@@ -27,10 +27,8 @@ ripr check --root fixtures/manual_let_else_pairing/input --diff fixtures/manual_
 
 ## Then
 
-`ripr` pairs the removed `None => return R,` arm with the added `return R;`
-when the scrutinee pairs, so the rewrite yields no repairable Start-here gap
-and no `return_value` row whose text equals a removed line modulo the trailing
-`,`/`;`.
+`ripr` reads both versions of each function as the same code (RIPR-SPEC-0348
+Rule 10, #23424), so the rewrite yields no finding at all.
 
 ## Must Not
 

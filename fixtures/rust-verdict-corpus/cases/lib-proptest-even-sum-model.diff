@@ -7,7 +7,7 @@ index 159e349..64fc49f 100644
      values
          .iter()
 -        .filter(|v| *v & 1 == 0)
-+        .filter(|v| (*v & 1) == 0)
++        .filter(|v| 1 & *v == 0)
          .map(|v| u64::from(*v))
          .sum()
  }

@@ -7,7 +7,7 @@ index f0c1e43..d236856 100644
  
      pub fn complete(&mut self) {
 -        self.state = TaskState::Done;
-+        self.state = (TaskState::Done);
++        self.state = TaskState::from(TaskState::Done);
      }
  }
  

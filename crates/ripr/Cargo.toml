@@ -567,6 +567,7 @@ test = [
   { name = "report_writer_link_containment", path = "tests/report_writer_link_containment.rs", test = false },
   { name = "rerun_json_schema", path = "tests/rerun_json_schema.rs", test = false },
   { name = "resource_cost_trace", path = "tests/resource_cost_trace.rs", test = false },
+  { name = "restyled_function", path = "tests/restyled_function.rs", test = false },
   { name = "result_map_callback", path = "tests/result_map_callback.rs", test = false },
   { name = "return_diagnostic_confirmation", path = "tests/return_diagnostic_confirmation.rs", test = false },
   { name = "return_value_discarded_owner_value", path = "tests/return_value_discarded_owner_value.rs", test = false },

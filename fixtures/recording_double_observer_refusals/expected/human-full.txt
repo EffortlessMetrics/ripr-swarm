@@ -17,7 +17,7 @@ NOTE ./src/assertion_message.rs:13
   id: probe:src_assertion_message.rs:call_deletion:24b7502f
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -72,7 +72,7 @@ NOTE ./src/assertion_message.rs:13
   id: probe:src_assertion_message.rs:side_effect:04fd9380
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -127,7 +127,7 @@ NOTE ./src/dyn_inherent.rs:13
   id: probe:src_dyn_inherent.rs:call_deletion:44b421e2
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -179,7 +179,7 @@ NOTE ./src/dyn_inherent.rs:13
   id: probe:src_dyn_inherent.rs:side_effect:3993f2f3
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -231,7 +231,7 @@ NOTE ./src/let_else.rs:13
   id: probe:src_let_else.rs:call_deletion:fbb4d2a8
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -283,7 +283,7 @@ NOTE ./src/let_else.rs:13
   id: probe:src_let_else.rs:side_effect:e3ecfb19
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -335,7 +335,7 @@ NOTE ./src/owned_clone.rs:13
   id: probe:src_owned_clone.rs:call_deletion:832b944c
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -387,7 +387,7 @@ NOTE ./src/owned_clone.rs:13
   id: probe:src_owned_clone.rs:side_effect:64c4dbe2
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -439,7 +439,7 @@ NOTE ./src/push_dispatch.rs:13
   id: probe:src_push_dispatch.rs:call_deletion:cf682a63
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -491,7 +491,7 @@ NOTE ./src/push_dispatch.rs:13
   id: probe:src_push_dispatch.rs:side_effect:da040992
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -543,7 +543,7 @@ NOTE ./src/raw_binding.rs:13
   id: probe:src_raw_binding.rs:call_deletion:ef9b1af4
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -596,7 +596,7 @@ NOTE ./src/raw_binding.rs:13
   id: probe:src_raw_binding.rs:side_effect:a6de246b
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -649,7 +649,7 @@ NOTE ./src/raw_receiver.rs:13
   id: probe:src_raw_receiver.rs:call_deletion:705f92d0
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -701,7 +701,7 @@ NOTE ./src/raw_receiver.rs:13
   id: probe:src_raw_receiver.rs:side_effect:33d3c050
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -753,7 +753,7 @@ NOTE ./src/unicode_binding.rs:13
   id: probe:src_unicode_binding.rs:call_deletion:cbcd6182
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type
@@ -806,7 +806,7 @@ NOTE ./src/unicode_binding.rs:13
   id: probe:src_unicode_binding.rs:side_effect:c1f54828
 
 Changed
-  before: sink.send(format!("n={}", n))
+  before: sink.send(format!("count={}", n))
   after:  sink.send(format!("n={n}"))
 
 Change type

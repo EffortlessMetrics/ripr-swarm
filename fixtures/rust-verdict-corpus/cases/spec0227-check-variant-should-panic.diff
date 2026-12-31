@@ -7,7 +7,7 @@ index cc639e2..0b12dc3 100644
  pub fn check_panics(len: usize) -> Result<usize, E> {
      if len >= 256 {
 -        return Err(E::TooLong);
-+        return Err(E::TooLong)
++        return Err(E::from(E::TooLong));
      }
      Ok(len)
  }

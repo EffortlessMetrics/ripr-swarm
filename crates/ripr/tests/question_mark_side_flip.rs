@@ -18,14 +18,14 @@ pub enum E {
     Bad,
 }
 
-fn digit(c: char) -> Result<u32, E> {
-    c.to_digit(10).ok_or(E::Bad)
+impl From<std::num::ParseIntError> for E {
+    fn from(_: std::num::ParseIntError) -> Self { E::Bad }
 }
 
 pub fn total(s: &str) -> Result<u32, E> {
     let mut sum = 0;
     for c in s.chars() {
-        let d = (digit(c))?;
+        let d: u32 = c.to_string().parse()?;
         sum += d;
     }
     Ok(sum)
@@ -39,15 +39,15 @@ pub enum E {
     Bad,
 }
 
-fn digit(c: char) -> Result<u32, E> {
-    c.to_digit(10).ok_or(E::Bad)
+impl From<std::num::ParseIntError> for E {
+    fn from(_: std::num::ParseIntError) -> Self { E::Bad }
 }
 
 pub fn total(s: &str) -> Result<u32, E> {
-    digit(s.chars().next().unwrap_or('0'))?;
+    s.parse::<u32>()?;
     let mut sum = 0;
     for c in s.chars() {
-        let d = (digit(c))?;
+        let d: u32 = c.to_string().parse()?;
         sum += d;
     }
     Ok(sum)
@@ -56,7 +56,7 @@ pub fn total(s: &str) -> Result<u32, E> {
 
 const SOLE_LINE: usize = 13;
 const EARLIER_LINE: usize = 14;
-const OLD_LINE: &str = "        let d = digit(c)?;";
+const OLD_LINE: &str = "        let d = c.to_string().parse::<u32>()?;";
 
 fn test_file(body: &str) -> String {
     format!(
@@ -161,7 +161,7 @@ fn error_path_class_in(
     if matches.next().is_some() {
         return Err(format!("duplicate error_path findings at line {line}"));
     }
-    if !finding.probe.expression.contains("(digit(c))?") {
+    if !finding.probe.expression.contains(".parse()?") {
         return Err(format!(
             "error_path finding is `{}`, not the changed `?` line",
             finding.probe.expression
@@ -227,7 +227,7 @@ fn a_changed_question_mark_operand_keeps_the_gap() -> Result<(), String> {
     let class = error_path_class(
         SOLE_SOURCE,
         SOLE_LINE,
-        "        let d = strict_digit(c)?;",
+        "        let d: u32 = c.to_string().trim().parse()?;",
         "assert!(total(\"x\").is_err());",
     )?;
     assert_ne!(class, ExposureClass::Exposed);
@@ -267,7 +267,7 @@ fn a_changed_statement_around_the_same_operand_keeps_the_gap() -> Result<(), Str
     let class = error_path_class(
         SOLE_SOURCE,
         SOLE_LINE,
-        "        let d: u32 = digit(c)?;",
+        "        let d = c.to_string().parse()?;",
         "assert!(total(\"x\").is_err());",
     )?;
     assert_ne!(class, ExposureClass::Exposed);

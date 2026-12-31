@@ -8,8 +8,8 @@ use std::path::PathBuf;
 #[test]
 fn diverging_calls_before_an_err_side_assertion_never_credit_exposed() -> Result<(), String> {
     let root_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("diverging_call_error_side");
-    let production = "#[derive(Debug)]\npub struct E;\nfn digit(c: char) -> Result<u32, E> {\n    c.to_digit(10).ok_or(E)\n}\npub fn total(s: &str) -> Result<u32, E> {\n    let mut sum = 0;\n    for c in s.chars() {\n        let d = digit(c)?;\n        sum += d;\n    }\n    Ok(sum)\n}\n";
-    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,3 +8,3 @@ pub fn total(s: &str) -> Result<u32, E> {\n     for c in s.chars() {\n-        let d = (digit(c))?;\n+        let d = digit(c)?;\n         sum += d;\n";
+    let production = "#[derive(Debug)]\npub struct E;\nimpl From<std::num::ParseIntError> for E {\n    fn from(_: std::num::ParseIntError) -> Self { E }\n}\npub fn total(s: &str) -> Result<u32, E> {\n    let mut sum = 0;\n    for c in s.chars() {\n        let d: u32 = c.to_string().parse()?;\n        sum += d;\n    }\n    Ok(sum)\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,3 +8,3 @@ pub fn total(s: &str) -> Result<u32, E> {\n     for c in s.chars() {\n-        let d = c.to_string().parse::<u32>()?;\n+        let d: u32 = c.to_string().parse()?;\n         sum += d;\n";
     // (name, production tail, test-module helpers, test body, credited)
     let cases = [
         ("control", "", "", "assert!(total(\"1x\").is_err());", true),

@@ -2,41 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/recording_double_observer_refusals/input
 
-Summary: 16 changed behaviors checked on 8 candidate lines: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 16 unclear. 16 found, 0 suppressed by your settings
+Summary: 16 changed behaviors checked on 8 candidate lines: 16 unclear
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 8 changed file(s), 16 changed line(s), 8 candidate line(s), 16 changed behavior(s) checked, 16 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
-  File: ./src/assertion_message.rs:13
-  Static exposure: unknown (severity: note, confidence 0.92)
-  Why unknown: the analysis could not determine a static exposure state
-  Changed behavior: sink.send(format!("n={n}"))
-  Analyzer limit: A related Rust test checks this code through a test-framework idiom that ripr does
-    not evaluate (an environment variable the test sets or removes, a mockall closure that reads the
-    call's arguments, an expect-test debug literal, an insta snapshot kept outside the source, a
-    helper-built receiver under a changed closure, a hand-written recording double, or an async
-    owner driven by an executor helper in the test's file), so ripr cannot say whether the check
-    notices the change. ripr does not claim a gap; this is a named limitation, not a coverage claim
-  Related test: src/assertion_message.rs:19 exact_line (ripr could not confirm that this assertion observes the changed behavior)
-  Next step: `exact_line` (src/assertion_message.rs:19) passes the owner a test double and compares
-    what the double recorded, and ripr does not follow the changed value through the double's own
-    method into that field, so ripr does not report a gap. Check that the test's setup reaches the
-    changed code and that its expectation differs between the old and the new behavior; add a test
-    only if either fails
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach report_assertion_message: exact_line
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 10 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast probe:src_assertion_message.rs:call_deletion:24b7502f
-  ripr context --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast --at probe:src_assertion_message.rs:call_deletion:24b7502f
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  Counts: 8 changed files, 16 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -50,17 +19,37 @@ Next: drill into the top finding:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Next step: `exact_line` (src/assertion_message.rs:19) passes the owner a test double and compares
+    what the double recorded, and ripr does not follow the changed value through the double's own
+    method into that field, so ripr does not report a gap. Check that the test's setup reaches the
+    changed code and that its expectation differs between the old and the new behavior; add a test
+    only if either fails
+  File: ./src/assertion_message.rs:13
+  Static exposure: unknown (severity: note, confidence 0.92)
+  Why unknown: the analysis could not determine a static exposure state
+  Changed behavior: sink.send(format!("n={n}"))
+  Analyzer limit: A related Rust test checks this code through a test-framework idiom that ripr does
+    not evaluate (an environment variable the test sets or removes, a mockall closure that reads the
+    call's arguments, an expect-test debug literal, an insta snapshot kept outside the source, a
+    helper-built receiver under a changed closure, a hand-written recording double, or an async
+    owner driven by an executor helper in the test's file), so ripr cannot say whether the check
+    notices the change. ripr does not claim a gap; this is a named limitation, not a coverage claim
+  Related test: src/assertion_message.rs:19 exact_line (ripr could not confirm that this assertion observes the changed behavior)
+  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach report_assertion_message: exact_line
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 10 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast probe:src_assertion_message.rs:call_deletion:24b7502f
+  ripr context --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast --at probe:src_assertion_message.rs:call_deletion:24b7502f
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+
 Hidden:
   15 lower-priority finding(s) omitted from default human output.
-    - ./src/assertion_message.rs:13 (unknown: static analysis limited); kind: side_effect; reason: A related Rust test checks this code through a test-framework idiom that ripr does not evaluate (an environment variable the test sets or removes, a mockall closure that reads the…
-    - ./src/dyn_inherent.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_dyn_inherent`; kinds: call_deletion, side_effect; reason: same as above
-    - ./src/let_else.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_let_else`; kinds: call_deletion, side_effect; reason: same as above
-    - ./src/owned_clone.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_owned_clone`; kinds: call_deletion, side_effect; reason: same as above
-    - ./src/push_dispatch.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_push_dispatch`; kinds: call_deletion, side_effect; reason: same as above
-    - ./src/raw_binding.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_raw_binding`; kinds: call_deletion, side_effect; reason: same as above
-    - ./src/raw_receiver.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_raw_receiver`; kinds: call_deletion, side_effect; reason: same as above
-    - ./src/unicode_binding.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_unicode_binding`; kinds: call_deletion, side_effect; reason: same as above
-  Hidden classes:
-    unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  Not listed: 15 ripr could not judge
+  More: rerun with --format human-full (full evidence) or --format json (machine data)

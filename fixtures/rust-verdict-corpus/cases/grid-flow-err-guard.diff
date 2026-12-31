@@ -7,7 +7,7 @@ index f0ab98d..5992379 100644
  
  pub fn label(version: u32) -> String {
 -    format!("v{version}")
-+    format!("v{}", version)
++    format!("{}{version}", "v")
  }
  
  #[cfg(test)]

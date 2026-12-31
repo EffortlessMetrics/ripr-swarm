@@ -7,7 +7,7 @@ index e35ed82..9f336f5 100644
  
  pub fn parse_x(raw: &str) -> Result<u32, ParseXError> {
 -    try_parse_x(raw).map_err(Into::into)
-+    (try_parse_x(raw)).map_err(Into::into)
++    try_parse_x(raw).map_err(ParseXError::from)
  }
  
  #[cfg(test)]

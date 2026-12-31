@@ -7,7 +7,7 @@ index b0178e0..6eeeb3c 100644
  
  pub fn discount(price: u32) -> u32 {
 -    price - price / 10
-+    price - (price / 10)
++    price - 1 * price / 10
  }
  
  #[cfg(test)]
