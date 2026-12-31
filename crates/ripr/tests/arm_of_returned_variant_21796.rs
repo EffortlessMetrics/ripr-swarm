@@ -269,6 +269,15 @@ same!(Tier);
     }
     let gated = tier_type.replace("Copy)]", "Copy)]\n#[cfg_attr(all(), derive(PartialEq))]");
     assert_eq!(class(&gated)?, ExposureClass::Exposed);
+    // What else the enum derives or carries does not change its `==`.
+    for attributes in [
+        "#[derive(Debug, PartialEq, serde::Serialize)]\n#[serde(rename_all = \"lowercase\")]",
+        "#[derive(Debug, PartialEq, thiserror::Error)]",
+        "#[derive(Debug, PartialEq)]\n#[cfg_attr(feature = \"serde\", derive(serde::Serialize))]",
+    ] {
+        let derived = tier_type.replace("#[derive(Debug, Clone, Copy)]", attributes);
+        assert_eq!(class(&derived)?, ExposureClass::Exposed, "{attributes}");
+    }
     Ok(())
 }
 

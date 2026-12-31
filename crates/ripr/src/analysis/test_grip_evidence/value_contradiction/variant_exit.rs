@@ -8,7 +8,7 @@
 //! the owner gives: a call that returns it came from the changed line.
 
 use super::{FunctionSummary, TestSummary, assertion_operands, resolve_operands};
-use crate::analysis::classify::declared_variants_compare_by_value;
+use crate::analysis::classify::derived_equality_tells_variants_apart;
 use crate::analysis::extract::outer_assertion_condition;
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::{parse_clean_expression, parse_clean_source_file};
@@ -91,10 +91,7 @@ impl SoleVariantExit {
             && read
                 .iter()
                 .all(|name| matches!(name.as_str(), "Less" | "Equal" | "Greater"));
-        if !std_ordering
-            && !read.iter().all(|name| {
-                declared_variants_compare_by_value(&enum_name, &changed, name, owner, index)
-            })
+        if !std_ordering && !derived_equality_tells_variants_apart(&enum_name, &read, owner, index)
         {
             return None;
         }

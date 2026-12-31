@@ -235,6 +235,7 @@ pub(in crate::analysis) use flow::{
 };
 
 pub(in crate::analysis) use owner_pin::declared_variants_compare_by_value;
+pub(in crate::analysis) use returned_equality::derived_equality_tells_variants_apart;
 
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,

@@ -1,6 +1,6 @@
 //! Whether a workspace type compares by a derived `==` (#21796).
 
-use crate::analysis::rust_index::RustIndex;
+use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
@@ -12,6 +12,33 @@ use ra_ap_syntax::{
 pub(super) fn every_declaration_derives_equality(name: &str, index: &RustIndex) -> bool {
     let found = workspace_declarations(name, index);
     !found.is_empty() && found.iter().all(derives_equality)
+}
+
+/// Whether `names` are variants of the enum `enum_name`, which the owner's file
+/// names as itself and which derives its `==`. A derived `==` tells two
+/// variants apart whatever they hold and whatever else the enum derives.
+pub(in crate::analysis) fn derived_equality_tells_variants_apart(
+    enum_name: &str,
+    names: &[&String],
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let found = workspace_declarations(enum_name, index);
+    !found.is_empty()
+        && found.iter().all(|declaration| {
+            let ast::Adt::Enum(declared) = declaration else {
+                return false;
+            };
+            let variants: Vec<String> = declared
+                .variant_list()
+                .into_iter()
+                .flat_map(|list| list.variants())
+                .filter_map(|variant| variant.name())
+                .map(|name| name.text().to_string())
+                .collect();
+            derives_equality(declaration) && names.iter().all(|name| variants.contains(name))
+        })
+        && super::owner_pin::owner_file_names_enum(enum_name, owner, index)
 }
 
 fn workspace_declarations(name: &str, index: &RustIndex) -> Vec<ast::Adt> {
