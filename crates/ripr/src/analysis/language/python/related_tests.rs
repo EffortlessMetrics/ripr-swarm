@@ -2094,7 +2094,7 @@ fn same_package_factory_callees_for_dunder(
                 && (factory.file == caller.file
                     || factory.imports.iter().any(|import| {
                         import.imported == top_class
-                            && module_contains_owner(&import.source_module, caller)
+                            && module_contains_owner(&import.source_module, caller, &factory.file)
                     }))
                 && owners
                     .iter()
@@ -2122,7 +2122,7 @@ fn same_package_factory_callees_for_dunder(
                 && !test.imports.iter().any(|import| {
                     import.alias == factory.name
                         || (import.alias == "*"
-                            && !module_contains_owner(&import.source_module, factory))
+                            && !module_contains_owner(&import.source_module, factory, &test.file))
                 })
             {
                 callees.push(factory.name.clone());
@@ -2154,7 +2154,7 @@ pub(super) fn dunder_protocol_helper_call(
     let class_reaches_caller = test_references_owner_class(test, caller, class)
         || test.imports.iter().any(|import| {
             (import.imported == top_class || import.imported == "*")
-                && module_contains_owner(&import.source_module, caller)
+                && module_contains_owner(&import.source_module, caller, &test.file)
                 && !test_rebinds_import_alias(test, &import.alias)
                 && test
                     .imports
@@ -3083,7 +3083,7 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
         && !test_binds_bare_owner_name(test, owner)
         && !test.imports.iter().any(|import| {
             ((imported_module_matches_owner(import, owner, &test.file)
-                || imports_owner_module(import, owner))
+                || imports_owner_module(import, owner, &test.file))
                 && (calls_through(&import.alias) || calls_through(&import.imported)))
                 || submodule_receivers(import, owner, &test.file)
                     .iter()
@@ -3936,7 +3936,8 @@ fn test_calls_owner_class_method(test: &PythonTest, owner: &PythonOwner, class: 
 /// package above it. Importing the module runs its top-level statements.
 pub(super) fn test_imports_owner_module(test: &PythonTest, owner: &PythonOwner) -> bool {
     test.imports.iter().any(|import| {
-        imports_owner_module(import, owner) || module_contains_owner(&import.source_module, owner)
+        imports_owner_module(import, owner, &test.file)
+            || module_contains_owner(&import.source_module, owner, &test.file)
     })
 }
 
@@ -3985,7 +3986,7 @@ fn test_uses_owner_class(
         .split_once('.')
         .map_or((class, ""), |(top, _)| (top, &class[top.len()..]));
     test.imports.iter().any(|import| {
-        if imports_owner_class(import, owner, top) {
+        if imports_owner_class(import, owner, top, &test.file) {
             // `from pkg.cache import *` binds the class under its own name.
             let local = if import.imported == "*" {
                 top
@@ -3994,7 +3995,7 @@ fn test_uses_owner_class(
             };
             return !test_binds_local(test, local) && uses_name(body, &format!("{local}{nested}"));
         }
-        (imports_owner_module(import, owner)
+        (imports_owner_module(import, owner, &test.file)
             || bound_reexporting_module(import, owner, &owner.class_reexport_modules).is_some())
             && !test_binds_local(test, &import.alias)
             && uses_member(body, &import.alias, class)
@@ -4005,9 +4006,14 @@ fn test_uses_owner_class(
 /// module or a package that contains it (`from attr import Attribute` for
 /// `src/attr/_make.py`: packages re-export their submodules' classes), or a
 /// module beside it that imports the class (`class_reexport_modules`).
-fn imports_owner_class(import: &PythonImport, owner: &PythonOwner, class: &str) -> bool {
+fn imports_owner_class(
+    import: &PythonImport,
+    owner: &PythonOwner,
+    class: &str,
+    test_file: &Path,
+) -> bool {
     ((import.imported == class || import.imported == "*")
-        && module_contains_owner(&import.source_module, owner))
+        && module_contains_owner(&import.source_module, owner, test_file))
         || (import.imported == class
             && owner.class_path == class
             && owner.class_reexport_modules.contains(&import.source_module))
@@ -4018,7 +4024,7 @@ fn imports_owner_class(import: &PythonImport, owner: &PythonOwner, class: &str) 
 /// `src/cachetools/__init__.py`, `import attr` for `src/attr/_make.py`. The
 /// full dotted path must match: `from other import cache` binds a different
 /// `cache` module.
-fn imports_owner_module(import: &PythonImport, owner: &PythonOwner) -> bool {
+fn imports_owner_module(import: &PythonImport, owner: &PythonOwner, test_file: &Path) -> bool {
     if import.imported == "*" {
         return false;
     }
@@ -4027,24 +4033,27 @@ fn imports_owner_module(import: &PythonImport, owner: &PythonOwner) -> bool {
     } else {
         format!("{}.{}", import.source_module, import.imported)
     };
-    module_contains_owner(&module, owner)
+    module_contains_owner(&module, owner, test_file)
 }
 
 /// Whether dotted `module` names the owner's module or a package above it.
 /// Only the owner's own module paths count (repository root, below `src`,
-/// or below a root `lib`): a trailing part of one (`collections` for
+/// below a root `lib`, or below the root of a project that holds `test_file`):
+/// a trailing part of one (`collections` for
 /// `src/mylib/collections.py`, `util.cache` for `src/pkg/util/cache.py`)
 /// can name an unrelated module, such as the standard library's. A bare `src`
 /// layout root is not a package. Empty never matches.
-fn module_contains_owner(module: &str, owner: &PythonOwner) -> bool {
+fn module_contains_owner(module: &str, owner: &PythonOwner, test_file: &Path) -> bool {
     !module.is_empty()
         && module != "src"
-        && owner_module_paths(&owner.file).iter().any(|path| {
-            path == module
-                || path
-                    .strip_prefix(module)
-                    .is_some_and(|rest| rest.starts_with('.'))
-        })
+        && owner_import_modules_for(owner, test_file)
+            .iter()
+            .any(|path| {
+                path == module
+                    || path
+                        .strip_prefix(module)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
 }
 
 /// Whether a test may reach the dunder owner's class in a shape this adapter
@@ -4064,9 +4073,9 @@ pub(super) fn test_may_reach_owner_class(
     let top = class.split_once('.').map_or(class, |(top, _)| top);
     contains_name_reference(&test.body_text, class)
         || test.imports.iter().any(|import| {
-            imports_owner_module(import, owner)
-                || imports_owner_class(import, owner, top)
-                || module_contains_owner(&import.source_module, owner)
+            imports_owner_module(import, owner, &test.file)
+                || imports_owner_class(import, owner, top, &test.file)
+                || module_contains_owner(&import.source_module, owner, &test.file)
         })
 }
 

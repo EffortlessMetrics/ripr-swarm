@@ -45,6 +45,7 @@ fn classes(owner: &str, edit: (&str, &str), files: &[(&str, &str)]) -> Result<Ve
     let mut all = vec![
         ("libs/pkg0/pyproject.toml", manifest),
         ("libs/pkg1/pyproject.toml", manifest),
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
         ("change.diff", diff.as_str()),
     ];
     all.extend(files.iter().map(|(name, text)| {
@@ -82,6 +83,8 @@ fn classes(owner: &str, edit: (&str, &str), files: &[(&str, &str)]) -> Result<Ve
 
 const OVER: &str = "def over(n):\n    return n > 5\n";
 const CAP: &str = "class Cap:\n    def __init__(self, limit):\n        self.limit = limit\n\n    def over(self, n):\n        return n > self.limit\n";
+const STORE: &str =
+    "class Store:\n    def __init__(self, limit):\n        self.limit = limit + 0\n";
 const LIMIT: &str = "import os\n\n\ndef limit():\n    return os.environ.get(\"LIMIT\", \"5\")\n";
 
 #[test]
@@ -105,6 +108,12 @@ fn a_nested_package_without_a_src_folder_gets_the_credit_of_a_root_package() -> 
             CAP,
             ("n > ", "n >= "),
             "from pkg0.m import Cap\n\n\ndef test_over():\n    cap = Cap(5)\n    assert cap.over(5) == False\n    assert cap.over(6) == True\n",
+        ),
+        (
+            "value the constructor stores",
+            STORE,
+            ("limit + 0", "limit + 1"),
+            "from pkg0.m import Store\n\n\ndef test_store():\n    store = Store(5)\n    assert store.limit == 5\n",
         ),
         (
             "default from the environment",
