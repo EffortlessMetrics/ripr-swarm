@@ -807,7 +807,7 @@ fn mentions_value(text: &str, name: &str, container: &str) -> bool {
         let before_ok = rest[..start]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'));
         let args = &rest[start + 4..];
         if before_ok
             && let Some((argument, after)) = args.split_once(')')
@@ -1027,7 +1027,7 @@ fn has_inert_argument(line: &str) -> bool {
         argument[..start]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']'))
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']'))
     });
     !argument.contains('(')
         && !argument.contains(":=")
@@ -1081,7 +1081,7 @@ fn test_local_escapes(body: &str) -> bool {
         })
         .filter(|name| is_simple_python_identifier(name))
         .collect();
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     locals.iter().any(|name| {
         code_lines.iter().any(|line| {
             line.match_indices(name).any(|(start, _)| {
@@ -1113,7 +1113,7 @@ fn calls_own_helper_method(body: &str) -> bool {
     body.match_indices("self.").any(|(start, _)| {
         let rest = &body[start + "self.".len()..];
         let name_len = rest
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(rest.len());
         let name = &rest[..name_len];
         !name.is_empty()
@@ -1128,7 +1128,7 @@ fn calls_own_helper_method(body: &str) -> bool {
 /// chose.
 fn uses_as_object(line: &str, name: &str) -> bool {
     let code = line.split('#').next().unwrap_or(line);
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     code.match_indices(name).any(|(start, _)| {
         let before = code[..start].chars().next_back();
         let after = code[start + name.len()..].trim_start();
@@ -1151,7 +1151,7 @@ fn argument_names(line: &str) -> impl Iterator<Item = &str> {
     line.split_once('(')
         .and_then(|(_, rest)| rest.rsplit_once(')'))
         .map_or("", |(argument, _)| argument)
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| is_simple_python_identifier(word))
 }
 
@@ -1192,7 +1192,7 @@ fn has_single_integer_seed(line: &str, target: &str) -> bool {
 /// Whether `line` names `self` other than as the receiver of an attribute.
 fn names_bare_self(line: &str) -> bool {
     let code = line.split('#').next().unwrap_or(line);
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     code.match_indices("self").any(|(start, _)| {
         let before = code[..start].chars().next_back();
         let after = code[start + 4..].chars().next();

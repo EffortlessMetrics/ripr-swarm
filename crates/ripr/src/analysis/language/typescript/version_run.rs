@@ -7,16 +7,16 @@
 //! owner still returns the same value on both versions, so the assertion
 //! passes on both. Rule 18 (`literal_eval`) decides this for a changed
 //! `return <expression>;` alone. This reader takes a whole small function:
-//! defaults, locals, branches, and the functions and constants of the same
-//! file.
+//! defaults, destructuring, `const` locals, branches, loops, callbacks and
+//! the functions and constants of the same file.
 //!
 //! It only shows that no assertion can tell the two versions apart. Every
 //! assertion handed in must read, agree on both versions, and one of
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
-//! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds.
+//! an import, `this`, `new`, `throw`, module state, a clock, a name the test
+//! rebinds.
 //!
 //! [`results_differ`] is the other answer for one written call: both versions
 //! read, and they return different values (#22276).
@@ -30,8 +30,10 @@ use std::ops::Range;
 use values::{Value, text};
 
 mod budget;
+mod builtins;
 mod facts;
 mod interpreter;
+mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -71,6 +73,9 @@ pub(super) struct ObservingFile {
 pub(super) struct Unseen {
     /// A call on which the versions differ, with both results.
     pub(super) example: Option<Example>,
+    /// Built-in globals the reading used; the caller checks that no test
+    /// file replaces one.
+    pub(super) globals: BTreeSet<&'static str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -130,7 +135,8 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         if !budget::is_left() {
             return None;
         }
-        Some(Unseen { example })
+        let globals = old.run.globals.union(&new.run.globals).copied().collect();
+        Some(Unseen { example, globals })
     })
     .ok()
     .flatten()
@@ -145,6 +151,34 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
             return None;
         };
         (!before.holds_function() && !after.holds_function()).then(|| before.always_differs(after))
+    })
+}
+
+/// How two equal calls compare, on the old version and on the new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResultsAlike {
+    /// `===` and `Object.is` find them equal.
+    Same,
+    /// Only a matcher that compares content does, or one that takes `NaN`.
+    ByContent,
+}
+
+/// `None` when a call with `arguments` fails or is not read to the end on
+/// either version, or returns something that holds a function.
+pub(super) fn results_alike(owner: OwnerVersions, arguments: &[String]) -> Option<ResultsAlike> {
+    judged_results(owner, &[arguments], None, |results, _| {
+        if results.iter().any(|value| value.holds_function()) {
+            return None;
+        }
+        let is_same = |value: &Value<'_>| match value {
+            Value::Num(number) => !number.is_nan(),
+            other => !other.has_identity(),
+        };
+        Some(if results.iter().all(is_same) {
+            ResultsAlike::Same
+        } else {
+            ResultsAlike::ByContent
+        })
     })
 }
 
@@ -215,6 +249,13 @@ struct VersionMatch {
 
 impl VersionMatch {
     fn read(value: &Value<'_>, expected: &Value<'_>) -> Option<Self> {
+        if let Value::Promise(settled) = value {
+            return Some(Self {
+                raw: Some(false),
+                awaited: Self::read(settled, expected)?.awaited,
+                thenable: true,
+            });
+        }
         if let Value::Obj(members) = value {
             budget::spend_names(members.len())?;
             if let Some((_, Value::Func(function))) = members.iter().find(|(key, _)| key == "then")
@@ -338,7 +379,11 @@ fn judged_results<T: Send + 'static>(
                 let only = only_expression(path, text, allocator)?;
                 wanted = Some(version.run.value(only, nameless)?);
             }
-            if !version.keeps_shared() || version.run.shared_holds_more {
+            // This answer can grant credit, and no test file is at hand here
+            // that shows whether a test replaces the built-in.
+            let is_plain = version.run.globals.iter().all(|name| *name == "Boolean");
+            let is_plain = is_plain && !version.run.looped;
+            if !version.keeps_shared() || version.run.shared_holds_more || !is_plain {
                 return None;
             }
         }
@@ -381,8 +426,10 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
+        if !facts.keeps_builtins(source) {
+            return None;
+        }
         let mut names = steady_names(&program.body, &facts);
-        facts.hide_replaced_boolean(&mut names);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.
@@ -395,6 +442,8 @@ impl<'a> Version<'a> {
         if declared != 1 || span.start > line.end || span.end < line.start {
             return None;
         }
+        // The last entry of a name wins, so the file's own come after.
+        names.splice(0..0, facts.own_builtins());
         let mut run = Run::new();
         let module = run.frame(None, true, names);
         let owner = run.follow_owner(name, module)?;
@@ -402,7 +451,7 @@ impl<'a> Version<'a> {
             run,
             owner,
             name,
-            literals: facts::LineLiterals::read(program, line),
+            literals: facts::LineLiterals::read(program, line, span.start..span.end),
             facts,
         })
     }
@@ -414,6 +463,11 @@ impl<'a> Version<'a> {
             .shared
             .iter()
             .all(|name| self.facts.only_reads(name) && !self.facts.exported.contains(*name))
+            && self
+                .run
+                .globals
+                .iter()
+                .all(|name| !self.facts.written.contains(*name))
     }
 }
 
@@ -468,10 +522,18 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             tested.push(call.clone());
         }
     }
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
+    let mut words: Vec<String> = Vec::new();
+    for word in old.literals.words.iter().chain(&new.literals.words) {
+        if !words.contains(word) {
+            words.push(word.clone());
+        }
+    }
+    let mut numbers: Vec<f64> = Vec::new();
+    for number in old.literals.numbers.iter().chain(&new.literals.numbers) {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
     let mut probes = 0;
     let mut unwritten = false;
     for call in tested {
@@ -612,6 +674,11 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
             let mut axis = Vec::new();
             axis.extend(Value::array(items.iter().rev().cloned().collect()));
             axis.extend(Value::array(Vec::new()));
+            if items.is_empty() {
+                let numbers = vec![Value::Num(2.0), Value::Num(3.0)];
+                axis.extend(Value::array(numbers));
+                axis.extend(text("a").and_then(|word| Value::array(vec![word])));
+            }
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, words, numbers) {
                     let mut items = items.to_vec();

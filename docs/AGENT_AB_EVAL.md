@@ -4,6 +4,59 @@ Does giving a coding agent `ripr` make it write better tests, or cheaper ones?
 This page records paired runs: the same agent, the same task, with and
 without ripr. Governing issue: #12912.
 
+## Real pull requests, 2026-12-30
+
+The same question on 15 merged pull requests from other projects, five each in
+Rust, Python and TypeScript. Only small breaks that the project's own tests miss
+are counted. An added test is useful when it passes on the real code and fails on
+at least one counted break. These runs are not pooled with the November result
+below: the tasks, models and scoring differ.
+
+**Larger model (Opus 5.6), 90 runs, two per setup and pull request.** The
+instructions on main asked for repeated checks until `verify=complete`; the draft
+in #21373 reworded them.
+
+| | agent alone | ripr on main | ripr with #21373 |
+|---|---|---|---|
+| runs that added a useful test | 26/30 | 26/30 | 24/30 |
+| breaks caught | 133/202 | 126/202 | 117/202 |
+| median seconds per run | 124 | 215 | 275 |
+
+Mean difference per pull request, with 95% ranges: main against alone -4.9
+points (-11.4 to +1.0), #21373 against alone -11.6 (-22.8 to -3.5), #21373
+against main -6.7 (-16.9 to +1.4). All 60 runs with ripr ended on
+`verify=refused`.
+
+**Smaller model (Haiku 5.5), 45 runs, one per setup and pull request.** The
+instruction is "break the changed line in a copy and test what no test notices".
+
+| | agent alone | instruction | instruction and ripr |
+|---|---|---|---|
+| runs that added a useful test | 10/15 | 13/15 | 13/15 |
+| breaks caught | 33/101 | 43/101 | 41/101 |
+| tests added | 41 | 37 | 25 |
+| tests that catch no counted break | 23 | 10 | 5 |
+| tests that fail on the real code | 2 | 0 | 0 |
+| median seconds per run | 80 | 138 | 149 |
+
+The instruction against the agent alone: +11.9 points (-3.5 to +30.5). Adding
+ripr to the instruction: +0.7 points (-3.9 to +6.2). Neither is settled.
+
+**Reading.** ripr's report did not measurably help an agent write better tests on
+these pull requests, so the installed instructions ask for one look at it and no
+repeated check.
+
+**Limits.** Few runs per pull request. The counted breaks are a finite list, so a
+test that catches none of them is not necessarily useless. Runs shared four
+processors, so times are rough, and every setup carried this repository's own
+`CLAUDE.md` in its context. An earlier count was corrected for Python subtest
+failures. The final wording of the installed instructions was not itself measured.
+
+Sources on #21275:
+[rules](https://github.com/EffortlessMetrics/ripr-swarm/issues/21275#issuecomment-8065235606),
+[rules for the smaller model](https://github.com/EffortlessMetrics/ripr-swarm/issues/21275#issuecomment-8068024412),
+[corrected results](https://github.com/EffortlessMetrics/ripr-swarm/issues/21275#issuecomment-8211975589).
+
 ## Result, 2026-11-15 (ripr 0.11.0 at `60114de3`)
 
 72 runs: 12 tasks × 2 arms × 3 reps. Every run is listed in the appendix.

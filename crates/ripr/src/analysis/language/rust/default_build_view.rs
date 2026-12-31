@@ -170,7 +170,7 @@ fn spells_word(text: &str, name: &str) -> bool {
         return false;
     }
     crate::analysis::extract::mask_comments_and_strings(text)
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| word == name)
 }
 
@@ -802,7 +802,7 @@ fn declared_and_never_set(script: &str) -> BTreeSet<String> {
         return none;
     }
     let code = crate::analysis::extract::mask_comments_and_strings(script);
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut printlns_spelled = 0usize;
     let mut cursor = 0;
     while let Some(found) = code[cursor..].find(is_word) {

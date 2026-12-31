@@ -188,7 +188,7 @@ pub(super) fn arguments_mention(masked: &str, open: usize, callee: &str) -> bool
     let Some(arguments) = delimited(masked, open) else {
         return true;
     };
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     arguments.match_indices(callee).any(|(at, _)| {
         let before = arguments[..at].chars().next_back();
         let after = arguments[at + callee.len()..].chars().next();

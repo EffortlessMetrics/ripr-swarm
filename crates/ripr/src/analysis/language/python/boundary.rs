@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod chained_comparison;
 pub(super) mod identity_swap;
 pub(super) mod predicate_edit;
 pub(super) mod splat_length;
@@ -69,7 +70,6 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod after_guards;
-mod chained_comparison;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
@@ -1000,16 +1000,29 @@ fn boundary_evidence_from_test_calls(
                 ),
             });
         }
-        return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::Unresolved,
-            observed_calls: Default::default(),
-            discriminator,
-            observed_values,
-            reason: format!(
-                "no strong related test call to `{}` binds a literal argument, so static evidence cannot place an input at the changed boundary of `{condition}`",
-                owner.name
-            ),
+        let operands_resolve = operands.as_ref().is_some_and(|(left, right)| {
+            rows.iter().any(|row| {
+                let resolves =
+                    |operand: &str| resolve_gate_operand(operand, row, &constants).is_some();
+                resolves(left) && resolves(right)
+            })
         });
+        if !(read_some_input && operands_resolve) {
+            // List-shaped inputs keep `Unresolved` so loop-selector and identity
+            // rules judge them. Only resolved compared operands (for example
+            // `low=None, high=None` defaults) enter the main boundary loop when
+            // defaults stay out of `observed_values` (#22186).
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::Unresolved,
+                observed_calls: Default::default(),
+                discriminator,
+                observed_values,
+                reason: format!(
+                    "no strong related test call to `{}` binds a literal argument, so static evidence cannot place an input at the changed boundary of `{condition}`",
+                    owner.name
+                ),
+            });
+        }
     }
 
     let Some((left, right)) = operands else {
@@ -1292,6 +1305,12 @@ fn boundary_evidence_from_test_calls(
         }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
+        let places_boundary = |left_value: &str, right_value: &str| {
+            literals_equal(left_value, right_value) == Some(true)
+                && (equality_gate
+                    || (chained_comparison::has_an_order(left_value)
+                        && chained_comparison::has_an_order(right_value)))
+        };
         let on_moved_end =
             moved_end.is_none_or(|moved_end| moved_end.placed_by(row, &constants, &coerced));
         let placed_new = left_candidates
@@ -1300,7 +1319,7 @@ fn boundary_evidence_from_test_calls(
             .find_map(|left_value| {
                 right_candidates
                     .iter()
-                    .find(|right_value| literals_equal(left_value, right_value) == Some(true))
+                    .find(|right_value| places_boundary(left_value, right_value))
                     .map(|right_value| (left_value, right_value))
             });
         let old_values = old_equality_operands
@@ -1313,7 +1332,7 @@ fn boundary_evidence_from_test_calls(
             });
         let placed_old = old_values
             .as_ref()
-            .filter(|(old_left, old_right)| literals_equal(old_left, old_right) == Some(true));
+            .filter(|(old_left, old_right)| places_boundary(old_left, old_right));
         // A changed comparison is witnessed by a different result. When both
         // sides are read, equal results credit nothing; an unread side keeps
         // the equality the call does place, except for `!=`, where only a
@@ -1420,9 +1439,11 @@ fn boundary_evidence_from_test_calls(
         })
         .filter(|step| {
             !rows.iter().any(|row| {
-                candidates(&step.variable, row)
-                    .iter()
-                    .any(|value| literals_equal(value, &step.value) == Some(true))
+                candidates(&step.variable, row).iter().any(|value| {
+                    literals_equal(value, &step.value) == Some(true)
+                        && chained_comparison::has_an_order(value)
+                        && chained_comparison::has_an_order(&step.value)
+                })
             })
         });
     if let Some(step) = step {
@@ -3272,7 +3293,7 @@ fn candidate_call_rows(
                             for (parameter, argname) in &measured {
                                 row.lengths.extend(
                                     case.get(argname)
-                                        .and_then(|value| length_boundary::display_length(value))
+                                        .and_then(|value| length_boundary::static_length(value))
                                         .map(|length| (parameter.clone(), length)),
                                 );
                             }
@@ -3611,6 +3632,14 @@ fn bind_call_arguments(
                 },
             );
         } else if let Some(value) = super::test_local_literal::test_module_constant(test, value) {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
+        } else if let Some(value) = super::class_constant::test_class_constant_value(test, value) {
             bindings.insert(
                 name,
                 Binding {
@@ -4249,6 +4278,12 @@ mod literals_equal_tests;
 
 #[cfg(test)]
 mod call_line_text_tests;
+
+#[cfg(test)]
+mod length_boundary_static_length_tests;
+
+#[cfg(test)]
+mod length_boundary_unreadable_row_tests;
 
 /// The seed line without a trailing `#` comment. A `#` inside a quoted
 /// string (the `float("-inf")` seed) is not a comment.

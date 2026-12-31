@@ -89,6 +89,10 @@ pub(super) struct PythonSourceFacts {
     /// import binds (`imported_mixins.rs`, #17852).
     #[serde(default)]
     pub(super) imported_mixin_uses: Vec<super::imported_mixins::PythonImportedMixinUse>,
+    /// A test file's classes that only an imported base can make a unittest
+    /// case, with their tests (`project_case_bases.rs`, #21496).
+    #[serde(default)]
+    pub(super) imported_base_tests: super::project_case_bases::ImportedBaseTests,
     /// What this non-test module's own level proves about route
     /// applications: factories and router inclusions (`route_apps.rs`,
     /// #14144/#14145). Default for a test file or one that does not parse.
@@ -712,6 +716,7 @@ fn extract_source_facts_with(
         exported_mixin_tests: Vec::new(),
         overriding_mixins: Vec::new(),
         imported_mixin_uses: Vec::new(),
+        imported_base_tests: Default::default(),
         route_apps: super::route_apps::RouteAppFacts::default(),
         generated_machines: Vec::new(),
     };
@@ -741,7 +746,7 @@ fn extract_source_facts_with(
     let imports = collect_imports_from_statements(file, &module.body);
     let file_imports = super::shared_list::SharedList::from(imports.as_slice());
     snapshot.module_attribute_writes =
-        super::module_constants::module_attribute_writes(&module.body, &imports);
+        super::module_constants::module_attribute_writes(file, &module.body, &imports);
     // A plain test's calls to a same-file assertion helper read as the
     // helper's asserts (#9636); extract from the rewritten source, which keeps
     // every line number. The foreign index reads the file as written, so the
@@ -770,6 +775,11 @@ fn extract_source_facts_with(
                     extract_source_facts_with(file, kept, false, false).exported_mixin_tests;
             }
         }
+        // Tests an imported base may add take the same passes as the others.
+        let certain_tests = rewritten.tests.len();
+        rewritten
+            .tests
+            .append(&mut rewritten.imported_base_tests.tests);
         // A test whose helper call was inlined no longer spells the helper;
         // read the file as written so it keeps the helper reach (#19567).
         for test in &mut rewritten.tests {
@@ -818,6 +828,7 @@ fn extract_source_facts_with(
                     inlined,
                 ));
         }
+        rewritten.imported_base_tests.tests = rewritten.tests.split_off(certain_tests);
         return rewritten;
     }
     // One line-start index per file; every line lookup below is a binary
@@ -858,9 +869,12 @@ fn extract_source_facts_with(
     let import_time_called =
         super::related_tests::import_time_calls::import_time_called_functions(&module.body);
     let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
+    let attributes_read =
+        super::related_tests::imported_module_calls::attribute_names_read(&module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
+        owner.class_facts.name_read_as_attribute = attributes_read.contains(&owner.name);
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
         owner.class_facts.opaque_module_rebound_names = opaque_module_rebound_names.clone();
@@ -989,10 +1003,12 @@ fn extract_source_facts_with(
         body: &imports,
         definition: &[],
         module_values: &module_values,
+        module_statements: &module.body,
         standard_unittest_root: None,
         almost_unittest_root: None,
         subclassed: false,
         async_case: false,
+        assumed: None,
         admission: &admission,
     };
     collect_tests_from_statements(
@@ -1004,6 +1020,33 @@ fn extract_source_facts_with(
         module_import_context,
         &mut snapshot.tests,
     );
+    // The tests of classes that only the workspace pass can call unittest
+    // cases (#21496). They take every module-level pass below, then move to
+    // `imported_base_tests` at the end.
+    let certain_tests = snapshot.tests.len();
+    if is_test_file(file) {
+        let (assumed, classes) =
+            super::owners_tests::classes_with_imported_bases(&module.body, &imports);
+        if !classes.is_empty() {
+            collect_tests_from_statements(
+                file,
+                source,
+                &module.body,
+                None,
+                false,
+                TestImportContext {
+                    assumed: Some(&assumed),
+                    ..module_import_context
+                },
+                &mut snapshot.tests,
+            );
+            snapshot.imported_base_tests.classes = classes;
+        }
+    }
+    let assumed_names: Vec<String> = snapshot.tests[certain_tests..]
+        .iter()
+        .map(|test| test.qualified_name.clone())
+        .collect();
     super::owners_tests::apply_replaced_checks(source, &module.body, &mut snapshot.tests);
     // A sibling module's class may inherit this module's mixins (#17852).
     // Their tests take every module-level pass below with this module's own
@@ -1041,6 +1084,8 @@ fn extract_source_facts_with(
                         module_values: &module_values,
                         class_names: &[],
                         class_opaque: false,
+                        module_source: Some(source),
+                        module_statements: Some(&module.body),
                     },
                 ),
             ),
@@ -1103,6 +1148,8 @@ fn extract_source_facts_with(
                     module_values: &module_values,
                     class_names: &[],
                     class_opaque: false,
+                    module_source: Some(source),
+                    module_statements: Some(&module.body),
                 },
             ),
         &mut snapshot.tests,
@@ -1210,6 +1257,16 @@ fn extract_source_facts_with(
         .eq(exported_names.iter())
     {
         snapshot.exported_mixin_tests = exported;
+    }
+    let assumed = snapshot
+        .tests
+        .split_off(certain_tests.min(snapshot.tests.len()));
+    if assumed
+        .iter()
+        .map(|test| &test.qualified_name)
+        .eq(assumed_names.iter())
+    {
+        snapshot.imported_base_tests.tests = assumed;
     }
     snapshot
 }
@@ -2403,7 +2460,7 @@ fn is_plain_decorator(text: &str) -> bool {
         && !head.ends_with('.')
         && head
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '.');
     if !plain_head {
         return false;
     }
@@ -2456,8 +2513,9 @@ fn is_typing_import_line(line: &str) -> bool {
     let module_import = ["import typing", "import typing_extensions"]
         .iter()
         .any(|prefix| {
-            line.strip_prefix(prefix)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            line.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+            })
         });
     (line.starts_with("from typing import")
         || line.starts_with("from typing_extensions import")
@@ -2505,7 +2563,7 @@ fn contains_word(line: &str, word: &str) -> bool {
     line.match_indices(word).any(|(start, _)| {
         let before = line[..start].chars().next_back();
         let after = line[start + word.len()..].chars().next();
-        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+        let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
         !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
     })
 }

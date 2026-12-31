@@ -21,6 +21,8 @@
 //! to ignore annotations keeps the finding: `@app.get` or `@validate_call`
 //! acts on an annotation at run time.
 
+use super::annotation_reads::Readers;
+use super::module_constants::ModuleBindingFacts;
 use super::no_behavior::{DefSignatureSkeleton, signature_skeleton};
 use super::source_facts::parse_module_result;
 use super::source_utils::SourceText;
@@ -35,19 +37,29 @@ struct Header {
     lines: RangeInclusive<usize>,
     text: String,
     annotations_inert: bool,
+    /// An observed key to the simple type name and its source line.
+    observed: BTreeMap<String, (String, usize)>,
 }
 
-/// The new and the old header lines of every function whose header edit
-/// changes only annotations or layout.
+/// Both ranges remain structural for aligning adjacent body deletions. Only
+/// the new line of a changed annotation a test actually reads gets a probe.
+#[derive(Default)]
+pub(super) struct HeaderLines {
+    pub(super) new: Vec<RangeInclusive<usize>>,
+    pub(super) old: Vec<RangeInclusive<usize>>,
+    pub(super) readers: BTreeMap<usize, Vec<usize>>,
+}
+
 pub(super) fn annotation_only_header_lines(
     file: &Path,
     new_source: Option<&str>,
     old_source: Option<&str>,
-) -> (Vec<RangeInclusive<usize>>, Vec<RangeInclusive<usize>>) {
+    readers: Option<&Readers>,
+) -> HeaderLines {
     let read = || {
-        let new = headers(file, new_source?)?;
-        let mut old = headers(file, old_source?)?;
-        let mut lines = (Vec::new(), Vec::new());
+        let new = headers(file, new_source?, readers)?;
+        let mut old = headers(file, old_source?, readers)?;
+        let mut lines = HeaderLines::default();
         for (name, new) in new {
             let (Some(new), Some(Some(old))) = (new, old.remove(&name)) else {
                 continue;
@@ -57,8 +69,18 @@ pub(super) fn annotation_only_header_lines(
                 && new.annotations_inert
                 && old.annotations_inert
             {
-                lines.0.push(new.lines);
-                lines.1.push(old.lines);
+                if let Some(keys) = readers.and_then(|all| all.get(&name)) {
+                    for (key, tests) in keys {
+                        if let Some((current, line)) = new.observed.get(key)
+                            && let Some((prior, _)) = old.observed.get(key)
+                            && current != prior
+                        {
+                            lines.readers.entry(*line).or_default().extend(tests);
+                        }
+                    }
+                }
+                lines.new.push(new.lines);
+                lines.old.push(old.lines);
             }
         }
         Some(lines)
@@ -68,7 +90,11 @@ pub(super) fn annotation_only_header_lines(
 
 /// Every function header by qualified name; `None` for a name defined more
 /// than once, because its definitions cannot be told apart across versions.
-fn headers(file: &Path, source: &str) -> Option<BTreeMap<String, Option<Header>>> {
+fn headers(
+    file: &Path,
+    source: &str,
+    readers: Option<&Readers>,
+) -> Option<BTreeMap<String, Option<Header>>> {
     let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
         return None;
     };
@@ -78,6 +104,9 @@ fn headers(file: &Path, source: &str) -> Option<BTreeMap<String, Option<Header>>
         by_name: BTreeMap::new(),
     };
     found.read(&module.body, "");
+    if let Some(readers) = readers {
+        found.observe(&module.body, readers);
+    }
     Some(found.by_name)
 }
 
@@ -88,6 +117,59 @@ struct Headers<'a> {
 }
 
 impl Headers<'_> {
+    /// Use the module we already parsed. Restrict reads to one unambiguous,
+    /// undecorated module-level definition on each side of the change.
+    fn observe(&mut self, body: &[Stmt], readers: &Readers) {
+        let bindings = ModuleBindingFacts::of(self.source, body);
+        if bindings.may_assign_attribute("__annotations__") {
+            return;
+        }
+        for statement in body {
+            let (name, args, returns) = match statement {
+                Stmt::FunctionDef(f) if f.decorator_list.is_empty() => {
+                    (&f.name, &f.args, &f.returns)
+                }
+                Stmt::AsyncFunctionDef(f) if f.decorator_list.is_empty() => {
+                    (&f.name, &f.args, &f.returns)
+                }
+                _ => continue,
+            };
+            let Some(keys) = readers.get(name.as_str()) else {
+                continue;
+            };
+            let Some(Some(header)) = self.by_name.get_mut(name.as_str()) else {
+                continue;
+            };
+            if !bindings.bound_once(name.as_str()) {
+                continue;
+            }
+            let mut record = |key: &str, annotation: Option<&Expr>| {
+                if keys.contains_key(key)
+                    && let Some(Expr::Name(value)) = annotation
+                {
+                    let line = self.text.line_for_offset(usize::from(value.range.start()));
+                    if header.lines.contains(&line) {
+                        header
+                            .observed
+                            .insert(key.to_owned(), (value.id.to_string(), line));
+                    }
+                }
+            };
+            for arg in args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+                .map(|arg| &arg.def)
+                .chain(args.vararg.as_deref())
+                .chain(args.kwarg.as_deref())
+            {
+                record(arg.arg.as_str(), arg.annotation.as_deref());
+            }
+            record("return", returns.as_deref());
+        }
+    }
+
     fn read(&mut self, body: &[Stmt], scope: &str) {
         for statement in body {
             match statement {
@@ -141,6 +223,7 @@ impl Headers<'_> {
                 lines,
                 text,
                 annotations_inert: decorators.iter().all(ignores_annotations),
+                observed: BTreeMap::new(),
             });
         self.by_name
             .entry(name.to_string())

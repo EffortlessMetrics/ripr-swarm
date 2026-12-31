@@ -294,6 +294,7 @@ const RIPR_CLIENT_COMMANDS: readonly string[] = [
   'ripr.copyAgentReceiptCommand',
   'ripr.copyAgentRepairCommand',
   'ripr.copyAgentVerifyCommand',
+  'ripr.copyBeforeSnapshotCommand',
   'ripr.copyContext',
   'ripr.copyCurrentRepairPacket',
   'ripr.copyFirstPrReceiptCommand',
@@ -3384,7 +3385,7 @@ export class RiprClientController {
     const config = this.runtime.getConfig();
     return {
       extensionVersion: extensionVersion(this.context),
-      expectedServerVersion: requestedServerVersion(this.context, config),
+      ...expectedServerVersion(this.context, config),
       workspaceTrusted: this.runtime.isWorkspaceTrusted(),
       workspaceRootState: this.reportedRootState(),
       workspaceRoot: this.reportedRootState().root,
@@ -3484,9 +3485,28 @@ interface RiprSetupArtifactDefinition {
   relativePath: string;
 }
 
+/**
+ * The expected server version for status text. Every status update needs it, so
+ * an unusable `ripr.server.version` must be reported here, never thrown:
+ * throwing stopped the extension from activating, with no command left to
+ * explain or repair the setting.
+ */
+function expectedServerVersion(
+  context: vscode.ExtensionContext,
+  config: RiprConfig
+): Pick<RiprStatusContext, 'expectedServerVersion' | 'expectedServerVersionProblem'> {
+  try {
+    return { expectedServerVersion: requestedServerVersion(context, config) };
+  } catch (error) {
+    return { expectedServerVersion: undefined, expectedServerVersionProblem: errorMessage(error) };
+  }
+}
+
 export interface RiprStatusContext {
   extensionVersion: string;
-  expectedServerVersion: string;
+  /** Undefined when it cannot be told; `expectedServerVersionProblem` says why. */
+  expectedServerVersion: string | undefined;
+  expectedServerVersionProblem?: string;
   workspaceTrusted: boolean;
   workspaceRootState: RiprWorkspaceRootState;
   workspaceRoot?: string;
@@ -3710,7 +3730,7 @@ function setupCompatibilityLines(context: RiprStatusContext): string[] {
   const serverState = riprServerVersionState(context);
   return [
     `Extension state: extension_version_ok (${context.extensionVersion})`,
-    `Expected ripr server version: ${context.expectedServerVersion}`,
+    `Expected ripr server version: ${context.expectedServerVersion ?? `unknown (${context.expectedServerVersionProblem ?? 'not reported'})`}`,
     `ripr server state: ${serverState.state}${serverState.detail ? ` (${serverState.detail})` : ''}`,
     `Workspace trust state: ${workspaceTrustState(context)}`,
     `Config state: ${configSetupState(context.setupStatus.config)}`,
@@ -3787,7 +3807,9 @@ function riprServerVersionState(context: RiprStatusContext): { state: RiprSetupS
   if (!version || version.trim() === '') {
     return { state: 'ripr_version_unknown', detail: 'server did not report --version output' };
   }
-  const order = compareReportedVersions(version, context.expectedServerVersion);
+  const order = context.expectedServerVersion === undefined
+    ? undefined
+    : compareReportedVersions(version, context.expectedServerVersion);
   if (order === undefined) {
     return { state: 'ripr_version_unknown', detail: `reported ${version}` };
   }
@@ -4580,7 +4602,7 @@ export function statusForRunStatus(
     startHere?: AnalysisStatusStartHere;
   } = {}
 ): RiprStatusState {
-  const status = withStartHere(presentRunStatus(runStatus, input), input.startHere);
+  const status = withStartHere(runStatus, presentRunStatus(runStatus, input), input.startHere);
   // #2962: the validated unavailable-language rows ride on every status, not
   // only the `languageNotEnabled` presentation, so Diagnose Setup still prints
   // their availability state and remediation when a stale, deferred, cache,
@@ -4597,14 +4619,19 @@ export function statusForRunStatus(
 /**
  * #21212: the Problems list is sorted by severity and line, so the topmost row
  * is often one ripr could not classify. Name the finding `ripr check` leads
- * with in front of the next step. A stale, incomplete or otherwise degraded run
- * keeps its recovery as the only step.
+ * with in front of the next step. A run that covered only part of a large
+ * change names it too, as `ripr check` does: its findings hold, and many files
+ * have one. A stale or otherwise degraded run keeps its recovery as the only
+ * step.
  */
 function withStartHere(
+  runStatus: string | undefined,
   status: RiprStatusState,
   startHere: AnalysisStatusStartHere | undefined
 ): RiprStatusState {
-  const trusted = status.kind === 'analysisReady'
+  const partial = status.kind === 'analysisLimited' && runStatus === 'limited_partial_scope';
+  const trusted = partial
+    || status.kind === 'analysisReady'
     || status.kind === 'analysisDeferred'
     || status.kind === 'analysisFiltered'
     || status.kind === 'analysisStaticLimit';
@@ -4616,7 +4643,7 @@ function withStartHere(
   ) {
     return status;
   }
-  const place = `Look at ${startHere.file}:${startHere.line} first.`;
+  const place = `Look at ${startHere.file}:${startHere.line} first${partial ? ', of the part ripr analyzed' : ''}.`;
   return { ...status, nextStep: status.nextStep ? `${place} ${status.nextStep}` : place };
 }
 

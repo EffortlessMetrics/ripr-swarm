@@ -899,6 +899,10 @@ fn a_git_write_alone_refreshes(git: &[&str], written: &str) -> Result<(), String
             written.display()
         ));
     }
+    // The editor reports a change below the folder the server registered, which
+    // is the canonical one, not a Windows short name like `RUNNER~1`.
+    let written = std::fs::canonicalize(&written).map_err(|err| err.to_string())?;
+    let written = PathBuf::from(written.to_string_lossy().trim_start_matches(r"\\?\"));
     let before = status_text(&gap, "/analysis_status/attempt_id").to_string();
     // No refresh request follows: the event alone must schedule one.
     session.notify(
