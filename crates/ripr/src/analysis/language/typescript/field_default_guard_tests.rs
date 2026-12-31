@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! A changed default of a destructured field, against tests that pass the
 //! field and tests that leave it out (#23496).
 
