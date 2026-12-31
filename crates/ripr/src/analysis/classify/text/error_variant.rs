@@ -217,22 +217,30 @@ impl Rewrite {
 }
 
 /// Whether the text spliced in at `start..end` touches a neighbour in a way
-/// that can change what is a comment or a string: `/` meeting `*` or `/`, or
-/// a name or `#` meeting a name or a quote (`r` + `"a"`). The edited mask is
-/// then not the mask of the edited text, and the caller masks again.
+/// that can change what is a comment or a string: `/` meeting `*` or `/`, a
+/// quote meeting a name or a quote, or a name or `#` meeting a quote, a `#`
+/// or a string prefix (`None` + `r"a"` is no raw string). The edited mask is
+/// then not the mask of the edited text, and the caller masks again. Two
+/// plain names that meet (`None` + `as`) change no mask.
 fn joins_tokens(text: &str, start: usize, end: usize) -> bool {
     let joins = |at: usize| {
         let (Some(left), Some(right)) = (text[..at].chars().next_back(), text[at..].chars().next())
         else {
             return false;
         };
+        let quote = |ch: char| matches!(ch, '"' | '\'' | '#');
+        let prefixes_a_string = || {
+            text[at..]
+                .trim_start_matches(continues_identifier)
+                .starts_with(quote)
+        };
         match left {
             '/' => matches!(right, '/' | '*'),
-            '#' => matches!(right, '"' | '\'' | '#'),
-            left => {
-                continues_identifier(left)
-                    && (continues_identifier(right) || matches!(right, '"' | '\'' | '#'))
+            '"' | '\'' => continues_identifier(right) || quote(right),
+            left if left == '#' || continues_identifier(left) => {
+                quote(right) || (continues_identifier(right) && prefixes_a_string())
             }
+            _ => false,
         }
     };
     joins(start) || (end != start && joins(end))

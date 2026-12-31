@@ -262,7 +262,7 @@ fn compared_value_text_rescanning(text: &str) -> Option<String> {
     (current != text).then_some(current)
 }
 
-const REWRITE_PIECES: [&str; 46] = [
+const REWRITE_PIECES: [&str; 48] = [
     "3",
     "Error::Empty",
     "Ok::<u64, Error>(3)",
@@ -309,6 +309,8 @@ const REWRITE_PIECES: [&str; 46] = [
     "([0], Error::Empty).0",
     "(\"a\", Error::Empty).0",
     "(Error::Empty, b)",
+    "(r\"a\\\", 1).0",
+    "(br#\"a\"#, Error::Empty).0",
 ];
 
 /// #23363: the in-place rewrite gives the answer of the rescanning one on
@@ -333,6 +335,7 @@ fn compared_value_text_matches_a_full_rescan_after_every_rewrite() {
             texts.push(format!("assert_eq!(x, {a}.{b});"));
             texts.push(format!("assert_eq!(x, {a} . ({b}, 1).1);"));
             texts.push(format!("assert_eq!(x, r{a} + br#{b});"));
+            texts.push(format!("assert_eq!(x, 'x'{a} + \"s\"{b});"));
         }
     }
     let mut changed = 0usize;
