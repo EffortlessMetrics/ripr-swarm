@@ -31,6 +31,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod by_name;
+
 /// Declarations followed for one changed function, and modules read for all
 /// of them. Past either the finding keeps `no_static_path`.
 const MAX_PLACES: usize = 4_000;
@@ -58,6 +60,8 @@ struct ModuleNames {
     /// What the file calls in a top-level statement that passes no function:
     /// `enableMapSet()`, not `describe(.., () => ..)`.
     setup: Uses,
+    /// The names it takes a computed member of, `x[name]`.
+    computed: BTreeSet<String>,
     supplied: Supplied,
     imports: Vec<Imported>,
     /// `export { local as exported }`; a declaration's own export is here too.
@@ -309,6 +313,8 @@ pub(crate) struct CallerReachIndex<'a> {
     /// through a helper ([`may_check_through_a_helper`]), and the modules
     /// each one mocks.
     asserting: HashMap<String, Vec<String>>,
+    /// Every file with a test, and the modules it mocks.
+    with_tests: HashMap<String, Vec<String>>,
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
     modules: RefCell<HashMap<String, Rc<ModuleNames>>>,
@@ -326,6 +332,10 @@ impl<'a> CallerReachIndex<'a> {
             let mocks = test.mocks_in_file.iter();
             mocks.map(|mock| mock.specifier().to_string()).collect()
         };
+        let mut with_tests: HashMap<String, Vec<String>> = HashMap::new();
+        for test in tests {
+            (with_tests.entry(normalized_path(&test.file))).or_insert_with(|| mocks(test));
+        }
         for test in tests.iter().filter(|test| !test.assertions.is_empty()) {
             asserting
                 .entry(normalized_path(&test.file))
@@ -355,6 +365,7 @@ impl<'a> CallerReachIndex<'a> {
         Self {
             graph,
             asserting,
+            with_tests,
             importers: OnceCell::new(),
             modules: RefCell::default(),
             links: RefCell::default(),
@@ -528,7 +539,7 @@ impl<'a> CallerReachIndex<'a> {
 
     /// The nearest test that uses something whose code leads to `owner`.
     pub(crate) fn caller_reach_of(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
-        if self.asserting.is_empty() {
+        if self.with_tests.is_empty() {
             return None;
         }
         let module = self.names_of(&owner.file)?;
@@ -614,6 +625,9 @@ impl<'a> CallerReachIndex<'a> {
                 });
             }
         }
+        if let Some(reach) = self.called_by_name(&seen) {
+            return Some(reach);
+        }
         // A mock hides a test from this function only.
         if !used {
             self.unused.borrow_mut().extend(seen.into_keys());
@@ -665,7 +679,7 @@ impl<'a> CallerReachIndex<'a> {
         seen: &HashMap<Place, Option<Place>>,
     ) -> bool {
         let key = normalized_path(test_file);
-        let mocks = self.asserting.get(&key).into_iter().flatten();
+        let mocks = self.with_tests.get(&key).into_iter().flatten();
         let mocks = mocks.map(|mock| self.graph.resolve(test_file, mock));
         let mocked: Vec<Edge> = mocks.collect();
         let module = self.graph.files.get(&normalized_module_path(test_file));
@@ -1165,6 +1179,7 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
             module.read_statement(statement);
         }
         module.supplied.visit_program(&ret.program);
+        module.computed = by_name::computed_objects(&ret.program);
         Some(module)
     })
     .ok()
