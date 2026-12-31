@@ -6746,6 +6746,34 @@ unmet condition keeps today's reading:
    is ASCII with no raw identifier. Any other const argument leaves the fold
    unread (#20188). The literal is the const's value in the analyzed tree, also
    when the diff retunes the const.
+   A plain name of any case also resolves to a `const` that an item brings
+   into scope (#21740): a `const` of an enclosing block or of the module
+   holding the test `fn`, or an explicit `use` (`as` included) there, or one
+   glob of an enclosing block, whose path runs through inline `mod`s of the
+   same file (`self::`, `super::`, or a `mod` of the block, the test's module,
+   or the file through its one `use super::*;`). Edition 2015, the default
+   when a manifest names none, starts a path such as `use k::x;` at the crate
+   root, so a path that starts with a plain name is read only when every
+   manifest at or above the file that declares a package is positively on
+   edition 2018 or later, with no target of an older edition and no legacy
+   `[project]` table, because the nearest manifest need not be the one that
+   compiles the file. A name an `extern crate` binds in a block or
+   module on the way is not read as a module. The innermost block that
+   binds the name wins, an explicit item or import over a glob. The `const`
+   must be an unattributed decimal literal that fits its type, every read of
+   the name in the test `fn` must come to the same literal, and the `fn`
+   invokes only standard assertion and formatting macros. A pattern binding of
+   the name, a `static`, a computed or attributed `const`, a re-export, two
+   globs in one block, a `crate::` path, an out-of-line `mod`, a path read or
+   a macro input with a block or closure leaves the fold unread. Which item a
+   name means can depend on the build configuration, so the lookup chooses
+   nothing past a condition: a `cfg` other than `cfg(test)`, a `cfg_attr` or
+   another unread attribute, inner ones other than documentation included, on
+   the `fn`, on anything in it, on the test's module, or on a `mod`, `use` or
+   `const` on the way leaves the fold unread, as does a path segment that both
+   a `mod` and an import could name. A glob takes only a bare `pub` const, or
+   one without a visibility from an enclosing module. A test `fn` with more
+   than 256 reads of the name, or more than 256 names asked, is not read.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`
