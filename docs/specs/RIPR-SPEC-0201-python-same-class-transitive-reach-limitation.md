@@ -320,8 +320,13 @@ every method of its class that the name can spell. All of these hold:
   and `led = getattr(self, .., None) or self.method`, read in written order
   up to the first operand that always binds (any `self.name`, or a lookup
   whose default is not the literal `None`), and not at all when another kind of operand is present.
-  Any other binding of the local, anywhere in the method, keeps the lookup
-  unread;
+  A lookup bound by a walrus is read in one place (#21643): as the whole
+  test of an `if` or `elif` of the method's own statements, or compared
+  there with `is None` / `is not None`
+  (`if (led := getattr(self, .., None)) is not None:`), when that walrus is
+  the only binding of the name in the method and the only walrus that names
+  it. Any other binding of the local, anywhere in the method, keeps the
+  lookup unread;
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of
@@ -335,9 +340,8 @@ The other guards of this relation are unchanged, so a subclass override in the
 file, a test that replaces the method and a test that does not call an entry
 method on the class still relate nothing. Which values the slot takes at run
 time is not read: a fitting method that no input selects is still related,
-which is why the reading stays weak. A dispatch table, a lookup bound by a
-walrus (`if (led := getattr(..)) is not None:`) and a lookup inside a nested
-function or lambda are not read.
+which is why the reading stays weak. A dispatch table and a lookup inside a
+nested function or lambda are not read.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a
 dead branch or after a `return` still counts); the class reference is read

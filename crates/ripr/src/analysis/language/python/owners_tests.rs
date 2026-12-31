@@ -838,12 +838,12 @@ fn owner_from_function(
     // #18358: a parameter or local named `getattr` is not the builtin. A module
     // binding of the name is refused for the whole file after extraction.
     if !same_class_dispatch.is_empty()
-        && super::module_constants::closure_owner_scope_names(
+        && super::module_constants::closure_owner_may_bind(
             args,
             body,
             &text_for_range(context.source, range),
+            "getattr",
         )
-        .is_none_or(|names| names.iter().any(|name| name == "getattr"))
     {
         same_class_dispatch.clear();
     }

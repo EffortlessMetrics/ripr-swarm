@@ -173,13 +173,71 @@ fn retain_sole_dispatch_aliases(
     slots: &[NameSlot],
 ) {
     let walrus_targets = walrus_targets(body);
+    let test_lookups = branch_test_lookups(body, receiver, slots);
     aliases.retain(|(name, callee, _)| {
-        !matches!(callee, Callee::Dispatch(_))
-            || (!parameter_names.contains(&name.as_str())
-                && !walrus_targets.contains(name)
-                && (super::module_constants::scope_binds_once(body, name)
-                    || dispatch_with_fallbacks(body, name, receiver, slots)))
+        if !matches!(callee, Callee::Dispatch(_)) {
+            return true;
+        }
+        if parameter_names.contains(&name.as_str()) {
+            return false;
+        }
+        let walruses = walrus_targets.iter().filter(|bound| *bound == name).count();
+        if walruses == 0 {
+            return super::module_constants::scope_binds_once(body, name)
+                || dispatch_with_fallbacks(body, name, receiver, slots);
+        }
+        // #21643: `if (led := getattr(self, ..)) is not None:` is the one
+        // binding of the name, by the one walrus that names it.
+        // The scope walk does not enumerate walrus targets: counted here.
+        walruses == 1
+            && test_lookups.iter().filter(|bound| *bound == name).count() == 1
+            && super::module_constants::scope_binding_count_beside_walruses(body, name) == Some(0)
     });
+}
+
+/// The lookup a branch test binds: `name := getattr(receiver, ..)` as the
+/// whole test of an `if`, or compared there with `is None` / `is not None`.
+fn branch_test_lookup(test: &Expr) -> Option<(&str, &Expr)> {
+    let named = match test {
+        Expr::NamedExpr(named) => named,
+        Expr::Compare(compare)
+            if matches!(compare.ops.as_slice(), [ast::CmpOp::Is | ast::CmpOp::IsNot])
+                && matches!(compare.comparators.as_slice(), [Expr::Constant(constant)]
+                    if matches!(constant.value, ast::Constant::None)) =>
+        {
+            match compare.left.as_ref() {
+                Expr::NamedExpr(named) => named,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    match named.target.as_ref() {
+        Expr::Name(target) => Some((target.id.as_str(), named.value.as_ref())),
+        _ => None,
+    }
+}
+
+/// The names bound by a [`branch_test_lookup`] of a dispatch in the method's
+/// own statements, once per occurrence.
+fn branch_test_lookups(body: &[Stmt], receiver: &str, slots: &[NameSlot]) -> Vec<String> {
+    let mut names = Vec::new();
+    super::module_constants::visit_statements_while(body, &mut |stmt| {
+        if let Stmt::If(branch) = stmt
+            && let Some((name, value)) = branch_test_lookup(&branch.test)
+            && matches!(
+                getattr_dispatch(value, receiver, slots),
+                Some(Callee::Dispatch(_))
+            )
+        {
+            names.push(name.to_string());
+        }
+        !matches!(
+            stmt,
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+        )
+    });
+    names
 }
 
 /// The value of `name = value` when `stmt` is that plain assignment.
@@ -557,6 +615,14 @@ fn collect_bound_method_aliases(
                 }
             }
             Stmt::If(stmt) => {
+                if let Some((name, value)) = branch_test_lookup(&stmt.test)
+                    && matches!(
+                        getattr_dispatch(value, receiver, slots),
+                        Some(Callee::Dispatch(_))
+                    )
+                {
+                    push_alias(name, value, receiver, slots, aliases);
+                }
                 collect_aliases_in_branches(&[&stmt.body, &stmt.orelse], receiver, slots, aliases)
             }
             Stmt::For(stmt) => {

@@ -1092,6 +1092,61 @@ fn given_name_local_or_same_receiver_fallback_when_the_method_changes_then_relat
 /// #21643: a name local or a lookup local that may hold something else when
 /// the lookup or the call runs stays unread.
 #[test]
+fn given_a_lookup_bound_by_a_branch_test_walrus_when_the_method_changes_then_related()
+-> Result<(), String> {
+    for body in [
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
+        "        if led := getattr(self, '_led_' + text, None):\n            return led(text)\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is None:\n            return text\n        return led(text)\n",
+        "        if text:\n            return text\n        elif (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_walrus_lookup_outside_the_branch_test_shape_then_unrelated() -> Result<(), String> {
+    for body in [
+        // The name is bound again: an assignment, a second walrus, a loop.
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            led = str.upper\n            return led(text)\n        return text\n",
+        "        led = str.upper\n        if (led := getattr(self, '_led_' + text, None)) is not None:\n            pass\n        return led(text)\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return [led(text) for item in text if (led := str.upper)]\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return (led := str.upper)(text)\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            for led in [str.upper]:\n                return led(text)\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return text\n        elif (led := getattr(self, 'gen' + text, None)) is not None:\n            return led(text)\n        return text\n",
+        // The walrus is not the test, or binds a parameter.
+        "        if text and (led := getattr(self, '_led_' + text, None)):\n            return led(text)\n        return text\n",
+        "        if ((led := getattr(self, '_led_' + text, None)), str.upper)[1]:\n            return text\n        return text\n",
+        "        while (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
+        "        if (text := getattr(self, '_led_' + text, None)) is not None:\n            return text('dot')\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) == text:\n            return led(text)\n        return text\n",
+        // The call is written before the walrus, or the result is not called.
+        "        out = led(text) if text else None\n        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return out\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led\n        return text\n",
+        // A walrus in the method rebinds `getattr` itself.
+        "        if (getattr := text.startswith) is not None:\n            return text\n        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return [text for item in text if (getattr := item)]\n",
+        // A `match` may bind the name.
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            match text:\n                case led:\n                    pass\n            return led(text)\n        return text\n",
+        // The walrus sits in a nested function.
+        "        def inner():\n            if (led := getattr(self, '_led_' + text, None)) is not None:\n                return led\n        led = inner()\n        return text\n",
+        // The walrus binds a plain method, not a lookup; a second walrus of the name rebinds it.
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return text\n        if (led := self.generic) is not None:\n            return led(text)\n        return text\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{body}: {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn given_name_local_or_fallback_outside_the_read_shapes_then_unrelated() -> Result<(), String> {
     for body in [
         // The name local is bound twice, after the lookup, by a loop, is a
