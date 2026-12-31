@@ -4670,21 +4670,12 @@ impl TargetRoots {
     }
 
     /// Whether `site` binds `name` only through an expansion that may not
-    /// rebind it silently ([`expansion_prelude_site`]), in a package whose
-    /// build output withheld its placement (#14116). It is routed by the test
-    /// it could reach, as it is with placement off, not charged to the crate.
-    fn routes_as_expansion(
-        &self,
-        file: &Path,
-        name: &str,
-        site: &MacroBindingSite,
-        index: &RustIndex,
-    ) -> bool {
-        !self.built.is_empty()
-            && expansion_prelude_site(name, site)
-            && index
-                .execution_context(file)
-                .is_some_and(|context| !context.roots.is_disjoint(&self.built))
+    /// rebind it silently ([`expansion_prelude_site`]), while some package lost
+    /// its placement to its build output (#14116). It is then routed by the
+    /// test it could reach, as it is with placement off: a test of that package
+    /// has no root to compare with the site's.
+    fn routes_as_expansion(&self, name: &str, site: &MacroBindingSite) -> bool {
+        !self.built.is_empty() && expansion_prelude_site(name, site)
     }
 
     /// The roots of a file whose every crate is one nothing can depend on: a
@@ -6333,7 +6324,7 @@ fn retain_macro_sites(
                 .absorb(path, *position, site);
             continue;
         }
-        let contexts = (!roots.routes_as_expansion(path, name, site, index))
+        let contexts = (!roots.routes_as_expansion(name, site))
             .then(|| roots.binding_roots(path, site, index))
             .flatten();
         if let Some(contexts) = contexts {
@@ -6481,7 +6472,7 @@ fn absorb_macro_sites(
             binding.names.insert(name.clone());
             continue;
         }
-        let contexts = (!roots.routes_as_expansion(path, name, site, index))
+        let contexts = (!roots.routes_as_expansion(name, site))
             .then(|| roots.binding_roots(path, site, index))
             .flatten();
         if let Some(contexts) = contexts {
