@@ -417,6 +417,21 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
             );
         }
+        // #21184: the same block for guidance read from other files than the
+        // head commit's.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::HEAD_UNBOUND_BLOCK_WARNING)
+        {
+            let reason = report
+                .warnings
+                .iter()
+                .find(|warning| warning.contains("the PR guidance was made from a working tree"))
+                .map(String::as_str)
+                .unwrap_or("");
+            return format!(": the PR guidance does not describe the head commit; {reason}");
+        }
         // #21204: the same block for seams in the changed code that the
         // review cap left out of the gate input.
         if report

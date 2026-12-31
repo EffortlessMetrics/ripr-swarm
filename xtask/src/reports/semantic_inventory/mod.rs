@@ -142,8 +142,23 @@ impl<'a> Collector<'a> {
 
     fn children(&mut self, path: &str) -> Checked<Vec<String>> {
         let dir = self.require(path)?;
+        self.children_of_existing_dir(path, dir)
+    }
+
+    /// Like [`Self::children`], but an absent directory is an empty listing.
+    /// `read_evidence_promotion_corpus` treats a missing split `cases/` tree
+    /// the same way, so inventory collection must not fail before it runs.
+    fn children_if_present(&mut self, path: &str) -> Checked<Vec<String>> {
+        let joined = self.root.join(path);
+        if !joined.is_dir() {
+            return Ok(Vec::new());
+        }
+        self.children_of_existing_dir(path, joined)
+    }
+
+    fn children_of_existing_dir(&mut self, path: &str, dir: PathBuf) -> Checked<Vec<String>> {
         let mut result = Vec::new();
-        for entry in fs::read_dir(dir).map_err(|e| format!("list {path}: {e}"))? {
+        for entry in fs::read_dir(&dir).map_err(|e| format!("list {path}: {e}"))? {
             let name = entry
                 .map_err(|e| format!("list {path}: {e}"))?
                 .file_name()
@@ -177,6 +192,11 @@ impl<'a> Collector<'a> {
             fs::read_to_string(self.require(path)?).map_err(|e| format!("read {path}: {e}"))?;
         crate::python_judged_panel::parse_json_without_duplicate_keys(&bytes)
             .map_err(|e| format!("parse {path}: {e}"))
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains_artifact(&self, id: &str) -> bool {
+        self.artifacts.contains_key(id)
     }
 
     fn add(&mut self, mut row: Artifact) -> Checked<()> {

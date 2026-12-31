@@ -3768,6 +3768,9 @@ exec '{git}' "$@"
     if repeated.pointer("/result/isError") != Some(&json!(true))
         || repeated.pointer("/result/structuredContent/failure/code")
             != Some(&json!("analysis_in_flight"))
+        // #21903: the remedy names the tool to poll, not the refused one.
+        || repeated.pointer("/result/structuredContent/failure/remedy/tool")
+            != Some(&json!("ripr_workspace_status"))
     {
         return Err(format!(
             "a repeated refresh was not refused in flight: {repeated}"
@@ -6751,7 +6754,13 @@ fn shallow_clone_without_merge_base_recovers_by_fetching_history() -> Result<(),
     // The whole spaced root arrives quoted as one `-C` argument.
     // On Windows the command spells the root as every printed command does:
     // forward slashes and no verbatim prefix (#15601).
-    let clone_text = clone.display().to_string();
+    // The server prints the canonical root, not a short name like `RUNNER~1`.
+    let clone_text = clone
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string();
+    let clone_text = clone_text.trim_start_matches(r"\\?\").to_string();
     let quoted_root = if cfg!(windows) {
         format!("\"{}\"", clone_text.replace('\\', "/"))
     } else {
