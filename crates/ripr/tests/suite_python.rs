@@ -18,6 +18,8 @@ mod python_argument_raise_first;
 mod python_argument_write_read;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
+#[path = "python_called_with_checks.rs"]
+mod python_called_with_checks;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
 #[path = "python_closure_argument.rs"]
@@ -68,8 +70,6 @@ mod python_installed_package_path_rival;
 mod python_length_repair_loop;
 #[path = "python_missing_branch_input.rs"]
 mod python_missing_branch_input;
-#[path = "python_mock_call_checks.rs"]
-mod python_mock_call_checks;
 #[path = "python_moved_bound.rs"]
 mod python_moved_bound;
 #[path = "python_multiline_def_boundary.rs"]
