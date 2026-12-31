@@ -6,6 +6,7 @@ use super::super::classify::classify_change_with_source;
 use super::super::owners_tests::{extract_owners, extract_tests};
 use crate::domain::ExposureClass;
 use std::path::Path;
+use std::sync::Arc;
 
 const LINE: &str = "            return self.message";
 const OWNER: &str = r#"class UsageError(Exception):
@@ -72,6 +73,18 @@ if FLAG:
             return "twice"
 
 
+class Narrow(UsageError):
+    def format_message(self):
+        min = self.message
+        return min.upper() if min else "none"
+
+
+class Renamed(UsageError):
+    def format_message(self):
+        str = self.message
+        return str("q")
+
+
 class Unread(base()):
     def format_message(self):
         return self.message
@@ -109,7 +122,13 @@ fn class_from(
         + 1;
     let mut owners = extract_owners(Path::new(file), source);
     for owner in &mut owners {
-        owner.class_reexport_modules = packages.iter().map(|name| name.to_string()).collect();
+        let packages: Vec<String> = packages.iter().map(|name| name.to_string()).collect();
+        owner.class_reexport_modules = packages.clone();
+        owner.file_class_reexports = Arc::new(
+            ["FileError", "NoOption"]
+                .map(|class| (class.to_string(), packages.clone()))
+                .to_vec(),
+        );
     }
     classify_change_with_source(
         Path::new(file),
@@ -137,7 +156,7 @@ fn body(statements: &[&str]) -> String {
 
 #[test]
 fn the_same_method_of_another_class_is_no_evidence() -> Result<(), String> {
-    let from = "from m import FileError, Loud, Plain";
+    let from = "from m import FileError, Loud, Narrow, Plain";
     for (import, test) in [
         (
             from,
@@ -191,6 +210,14 @@ fn the_same_method_of_another_class_is_no_evidence() -> Result<(), String> {
                 "assert message == 'q'",
             ]),
         ),
+        // A local named after a builtin that the method never calls.
+        (
+            from,
+            body(&[
+                "message = Narrow('q').format_message()",
+                "assert message == 'Q'",
+            ]),
+        ),
         (
             from,
             "@pytest.mark.parametrize('expected', ['Could not open q'])\ndef test_a(expected):\n    message = FileError('q').format_message()\n    assert message == expected\n".to_string(),
@@ -207,7 +234,7 @@ fn the_same_method_of_another_class_is_no_evidence() -> Result<(), String> {
 
 #[test]
 fn a_value_the_changed_method_may_have_made_keeps_its_credit() -> Result<(), String> {
-    let all = "from m import Child, FileError, Given, Made, NoOption, Swapped, Twice, Unread, Wrap";
+    let all = "from m import Child, FileError, Given, Made, NoOption, Renamed, Swapped, Twice, Unread, Wrap";
     for (import, statements) in [
         // The changed class and a subclass of it.
         (all, vec!["message = NoOption('q').format_message()"]),
@@ -217,6 +244,7 @@ fn a_value_the_changed_method_may_have_made_keeps_its_credit() -> Result<(), Str
         (all, vec!["message = Wrap('q').format_message()"]),
         (all, vec!["message = Made('q').format_message()"]),
         (all, vec!["message = Given('q').format_message(str)"]),
+        (all, vec!["message = Renamed('q').format_message()"]),
         // It is given a value that may be an object of the changed class, which
         // it could run without spelling the name (`str(self.inner)`).
         (all, vec!["message = FileError(inner).format_message()"]),
@@ -400,5 +428,56 @@ fn a_class_that_reads_a_table_the_changed_class_is_in_keeps_its_credit() -> Resu
             assert_eq!(other, ExposureClass::WeaklyExposed, "{statement}\n{source}");
         }
     }
+    Ok(())
+}
+
+/// `type.convert(value)` where the parametrize table fills `type` with objects
+/// of other classes only, as click's `test_range` does.
+#[test]
+fn an_object_a_table_builds_from_another_class_is_no_evidence() -> Result<(), String> {
+    let import = "from m import FileError, Loud, NoOption, Wrap";
+    let of_error = "message = error.format_message()";
+    let of_value = "message = FileError(value).format_message()";
+    for (names, rows, statement, kept) in [
+        ("error", "[FileError('q')]", of_error, false),
+        ("error", "[FileError('q'), Loud('q')]", of_error, false),
+        ("error, x", "[(FileError(message='q'), 1)]", of_error, false),
+        ("value", "['q', ['q', 1]]", of_value, false),
+        // The changed class, or an object that may be or hold one of it.
+        ("error", "[NoOption('q')]", of_error, true),
+        ("error", "[FileError('q'), NoOption('q')]", of_error, true),
+        ("error", "[FileError(NoOption('q'))]", of_error, true),
+        ("error", "[FileError('q'), made]", of_error, true),
+        ("error", "[FileError(made)]", of_error, true),
+        ("error", "[Wrap('q')]", of_error, true),
+        ("error", "built()", of_error, true),
+        ("value", "['q', made]", of_value, true),
+        ("value", "built()", of_value, true),
+        ("error", "[FileError('q')]", "error = made", true),
+    ] {
+        let test = format!(
+            "@pytest.mark.parametrize('{names}', {rows})\ndef test_a({names}):\n    {statement}\n{}    assert message == 'q'\n",
+            if statement == "error = made" {
+                "    message = error.format_message()\n"
+            } else {
+                ""
+            }
+        );
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(class_of(import, &test)?, expected, "{test}");
+    }
+    // The module may change its list before the decorator runs.
+    let list = format!("{import}\nCASES = [FileError('q')]\nCASES.append(NoOption('q'))");
+    let test = body(&["message = error.format_message()", "assert message == 'q'"]).replacen(
+        "def test_a():",
+        "@pytest.mark.parametrize('error', CASES)\ndef test_a(error):",
+        1,
+    );
+    assert!(test.contains("CASES"), "{test}");
+    assert_eq!(class_of(&list, &test)?, ExposureClass::Exposed);
     Ok(())
 }

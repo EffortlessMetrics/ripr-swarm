@@ -54,6 +54,10 @@ pub(super) fn reads_only_a_stranger(
         return false;
     };
     let mut mentioned = mentions(&body);
+    // `[(IntRange(5), "3")]`: the table builds what the body only names.
+    for (_, callee) in &test.parametrized_constructions {
+        mentioned.extend(callee.split('.').map(str::to_string));
+    }
     // `from m import FileError as F`: `F` is `FileError`.
     for import in &test.imports {
         if mentioned.contains(import.alias.as_str()) {
@@ -74,26 +78,43 @@ pub(super) fn reads_only_a_stranger(
         .iter()
         .flat_map(|class| sibling_class_locals(test, owner, class))
         .collect();
+    let (objects, literals) = table_values(test, &classes);
     let mut reads = Reads {
         method: owner.name.as_str(),
         classes,
-        objects: BTreeSet::new(),
+        objects,
         results: BTreeSet::new(),
-        literals: test
-            .direct_parametrized
-            .iter()
-            .filter(|name| {
-                !test
-                    .parametrized_constructions
-                    .iter()
-                    .any(|(built, _)| built == *name)
-            })
-            .cloned()
-            .collect(),
+        literals,
     };
     reads.bind(&parameters, &body);
     reads.every_use_is_a_strangers(&body)
         && asserted(assertion).is_some_and(|values| reads.all(&values) == Some(true))
+}
+
+/// The parameters a parametrize table fills with an object of one of `classes`
+/// in every row, and those it fills with literals.
+fn table_values(
+    test: &PythonTest,
+    classes: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut objects = BTreeSet::new();
+    let mut literals = BTreeSet::new();
+    for name in &test.direct_parametrized {
+        if test.parametrized_unread.contains(name) {
+            continue;
+        }
+        let mut built = test
+            .parametrized_constructions
+            .iter()
+            .filter(|(built, _)| built == name)
+            .peekable();
+        if built.peek().is_none() {
+            literals.insert(name.clone());
+        } else if built.all(|(_, callee)| classes.contains(callee)) {
+            objects.insert(name.clone());
+        }
+    }
+    (objects, literals)
 }
 
 /// Every name and attribute the statements spell.
@@ -376,32 +397,46 @@ fn answers_itself(method: &Stmt, name: &str, known: &BTreeSet<&str>) -> bool {
         _ => return false,
     };
     let mut itself = true;
+    let mut called: BTreeSet<String> = BTreeSet::new();
+    let mut stored: BTreeSet<String> = BTreeSet::new();
     visit_exprs_in_statements(std::slice::from_ref(method), &mut |expr| match expr {
         Expr::Attribute(attribute) if attribute.attr.as_str() == name => {
             itself &= matches!(attribute.value.as_ref(), Expr::Call(call)
                 if matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "super"));
         }
         Expr::Call(call) => {
-            itself &= match call.func.as_ref() {
-                Expr::Name(name) => {
-                    let name = name.id.as_str();
-                    !DISPATCHES.contains(&name) && (known.contains(name) || builtin(name))
-                }
-                Expr::Attribute(_) => true,
-                _ => false,
-            };
+            itself &= runs_a_known_callee(&call.func, known);
+            if !matches!(call.func.as_ref(), Expr::Attribute(_)) {
+                called.extend(names_in(&call.func));
+            }
         }
         Expr::Name(name) if matches!(name.ctx, ExprContext::Store) => {
-            // `len = given` makes a known name any value.
-            itself &= !known.contains(name.id.as_str()) && !builtin(name.id.as_str());
+            stored.insert(name.id.to_string());
         }
         _ => {}
     });
+    // `len = given` makes a known name any value.
     itself
+        && called.is_disjoint(&stored)
         && !body.is_empty()
         && parameters_of(method)
             .iter()
             .all(|name| !calls_name(body, name))
+}
+
+/// `str(..)`, `self._clamp(..)`, `(operator.le if strict else operator.lt)(..)`.
+fn runs_a_known_callee(callee: &Expr, known: &BTreeSet<&str>) -> bool {
+    match callee {
+        Expr::Name(name) => {
+            let name = name.id.as_str();
+            !DISPATCHES.contains(&name) && (known.contains(name) || builtin(name))
+        }
+        Expr::Attribute(_) => true,
+        Expr::IfExp(either) => {
+            runs_a_known_callee(&either.body, known) && runs_a_known_callee(&either.orelse, known)
+        }
+        _ => false,
+    }
 }
 
 fn parameters_of(method: &Stmt) -> Vec<String> {
@@ -453,7 +488,8 @@ struct Reads<'a> {
     method: &'a str,
     /// Spellings of the other classes in this test.
     classes: BTreeSet<String>,
-    /// Names bound once, to an object of one of them.
+    /// Names bound once, to an object of one of them, and parameters a
+    /// parametrize table only fills with such objects.
     objects: BTreeSet<String>,
     /// Names bound once, to what the method returned on one of them.
     results: BTreeSet<String>,
@@ -487,6 +523,7 @@ impl Reads<'_> {
             }
         });
         self.literals.retain(|name| stores.get(name) == Some(&1));
+        self.objects.retain(|name| stores.get(name) == Some(&1));
         visit_statements(body, &mut |statement| {
             let Stmt::Assign(assign) = statement else {
                 return;

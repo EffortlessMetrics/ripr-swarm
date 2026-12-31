@@ -6096,8 +6096,7 @@ pub(super) fn owner_class_locals(
 
 /// Local names of `class`, another top-level class of the owner's file, in
 /// `test` (#23094): those of [`owner_class_locals`], and the class through a
-/// package that re-exports the owner's class (`from click import FileError`,
-/// `click.FileError`), which is where it hands on the rest of that file.
+/// package that re-exports it (`from click import IntRange`, `click.IntRange`).
 pub(super) fn sibling_class_locals(
     test: &PythonTest,
     owner: &PythonOwner,
@@ -6108,6 +6107,13 @@ pub(super) fn sibling_class_locals(
     if rebinding.may_replace_class(class) {
         return locals;
     }
+    let Some((_, modules)) = owner
+        .file_class_reexports
+        .iter()
+        .find(|(name, _)| name == class)
+    else {
+        return locals;
+    };
     for import in &test.imports {
         if another_import_binds(test, import)
             || rebinding.may_replace_class(&import.alias)
@@ -6117,14 +6123,12 @@ pub(super) fn sibling_class_locals(
         }
         if import.imported == class
             && !import.alias.is_empty()
-            && owner.class_reexport_modules.contains(&import.source_module)
+            && modules.contains(&import.source_module)
             && module_name_identifies_owner_for(owner, &import.source_module, &test.file)
         {
             locals.push(import.alias.clone());
         }
-        if let Some(receiver) =
-            class_reexport_receiver(import, owner, &owner.class_path, &test.file)
-        {
+        if let Some(receiver) = reexport_receiver(import, owner, modules, &test.file) {
             locals.push(format!("{receiver}.{class}"));
         }
     }
@@ -6190,14 +6194,24 @@ fn class_reexport_receiver<'i>(
     class: &str,
     test_file: &Path,
 ) -> Option<&'i str> {
-    if owner.class_reexport_modules.is_empty()
-        || class != owner.class_path
-        || import.alias.is_empty()
-        || import.imported == "*"
-    {
+    if class != owner.class_path {
         return None;
     }
-    let bound = bound_reexporting_module(import, owner, &owner.class_reexport_modules)?;
+    reexport_receiver(import, owner, &owner.class_reexport_modules, test_file)
+}
+
+/// The import's local name when it binds one of `modules`, the paths that
+/// re-export a class of the owner's file.
+fn reexport_receiver<'i>(
+    import: &'i PythonImport,
+    owner: &PythonOwner,
+    modules: &[String],
+    test_file: &Path,
+) -> Option<&'i str> {
+    if modules.is_empty() || import.alias.is_empty() || import.imported == "*" {
+        return None;
+    }
+    let bound = bound_reexporting_module(import, owner, modules)?;
     (import_module_may_be_owners(import, owner, test_file)
         && module_name_identifies_owner_for(owner, bound, test_file))
     .then_some(import.alias.as_str())

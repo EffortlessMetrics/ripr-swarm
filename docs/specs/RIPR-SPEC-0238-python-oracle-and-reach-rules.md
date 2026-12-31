@@ -1807,7 +1807,7 @@ same-named method of another class (#23094). `message = FileError("q").format_me
 `NoOption.format_message`, although the test spells `message`. This holds when
 everything the assertion reads is a literal or the result of that method on an
 object the test builds from a top-level class of the owner's file, imported
-from that file or from a package that re-exports the changed class, and every
+from that file or from a package that re-exports it, and every
 use of the method's name in the test is such a call. The class may not descend
 from the changed one, its bases must be readable, and neither it nor a base may
 name the changed class, a function that leads to it, or run the method, or a
@@ -1819,6 +1819,13 @@ stays too when the class reads a name that the file hands the changed class to:
 `REGISTRY["c"] = NoOption("q")`, `REGISTRY.append(NoOption)`, or a decorator,
 `__init_subclass__` or constructor that writes to `REGISTRY`. A module name bound
 to an empty table (`REGISTRY = {}`) counts as well, since another file may fill it.
+
+A `pytest.mark.parametrize` table may build the object too: with rows such as
+`(click.IntRange(0, 5), "3", 3)` the parameter holds an object of another class
+when every row builds one, and a parameter that only holds literals counts as a
+literal. The table must stand in the decorator. A name, a call of a function, a
+list of the module (`CASES`, which `CASES.append(..)` may have changed) or an
+object of the changed class in any row keeps the credit.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or

@@ -43,6 +43,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
         importing_modules: Vec::new(),
+        file_class_reexports: Default::default(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),

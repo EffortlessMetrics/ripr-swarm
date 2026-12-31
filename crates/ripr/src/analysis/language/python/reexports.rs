@@ -43,6 +43,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Maximum number of package `__init__.py` hops followed from the owner module.
 const MAX_REEXPORT_HOPS: usize = 3;
@@ -436,10 +437,44 @@ fn apply_class_reexports<'s>(
             })
         })
         .collect();
+    let of_files = file_class_reexports(owners, &classes);
     for (index, modules, importing) in assignments {
         owners[index].class_reexport_modules = modules;
         owners[index].importing_modules = importing;
     }
+    for owner in owners.iter_mut() {
+        if !owner.class_path.is_empty()
+            && !owner.class_path.contains('.')
+            && let Some(classes) = of_files.get(&owner.file)
+        {
+            owner.file_class_reexports = Arc::clone(classes);
+        }
+    }
+}
+
+/// Each file's re-exported top-level classes with the paths that re-export
+/// them. A class the file defines more than once is left out.
+fn file_class_reexports(
+    owners: &[PythonOwner],
+    classes: &HashMap<(&Path, &str), (usize, usize)>,
+) -> HashMap<PathBuf, Arc<Vec<(String, Vec<String>)>>> {
+    let mut of_files: HashMap<PathBuf, Vec<(String, Vec<String>)>> = HashMap::new();
+    for ((file, class), (count, index)) in classes {
+        let modules = &owners[*index].reexport_modules;
+        if *count == 1 && !modules.is_empty() {
+            of_files
+                .entry(file.to_path_buf())
+                .or_default()
+                .push(((*class).to_string(), modules.clone()));
+        }
+    }
+    of_files
+        .into_iter()
+        .map(|(file, mut classes)| {
+            classes.sort();
+            (file, Arc::new(classes))
+        })
+        .collect()
 }
 
 /// Whether the file binds the class's name anywhere outside its one

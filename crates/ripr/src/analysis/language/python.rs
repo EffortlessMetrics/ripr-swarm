@@ -75,6 +75,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::RangeInclusive,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// Mark unavailable lexical context. This exact text is not an established stable
@@ -792,6 +793,12 @@ struct PythonOwner {
     /// the workspace pass fills it.
     #[serde(default)]
     importing_modules: Vec<String>,
+    /// For a method owner whose class is defined at module top level: every
+    /// top-level class its file defines once, with the paths that re-export
+    /// that class (`reexports.rs`). One list for the file. Empty until the
+    /// workspace pass fills it.
+    #[serde(skip)]
+    file_class_reexports: Arc<Vec<(String, Vec<String>)>>,
     /// Whether a `from <owner module> import *` binds this owner: the name is
     /// public and the module's `__all__` is absent or lists it. `false` until
     /// the workspace pass fills it, and when the module source is unavailable
@@ -1119,6 +1126,11 @@ struct PythonTest {
     /// reach, never as an oracle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parametrized_constructions: Vec<(String, String)>,
+    /// The `direct_parametrized` names for which some row may hold more than a
+    /// literal or a plain call on literals: a name, a nested object, a row or
+    /// table that cannot be read (#23094).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parametrized_unread: Vec<String>,
     /// Literal `@pytest.mark.parametrize` cases, when statically certain (#4559).
     parametrize: Option<parametrize::PythonParametrizeCases>,
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.

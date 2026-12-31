@@ -1,0 +1,6 @@
+diff --git a/src/shop/errors.py b/src/shop/errors.py
+--- a/src/shop/errors.py
++++ b/src/shop/errors.py
+@@ -13 +13 @@ def format_message(self):
+-        return f"{self.choices}"
++        return f"{self.message} Choose from {self.choices}."
