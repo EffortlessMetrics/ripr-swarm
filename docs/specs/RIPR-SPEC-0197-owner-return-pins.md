@@ -938,8 +938,8 @@ wrong credits.
      declaration in the declaring parent, so `use super::name` and
      `use super::*` there resolve past it; include edges never climb.
      Anything unplaced — a
-     foreign crate, an unresolved path, a re-export chain past one hop —
-     refuses
+     foreign crate, an unresolved path, a re-export chain past one hop (the
+     followed names below read a longer one) — refuses
      (`a_bare_call_to_an_imported_same_named_twin_is_not_a_pin`,
      `a_bare_call_beside_a_competing_import_is_not_a_pin`,
      `a_same_named_item_in_the_test_file_is_not_the_owner`,
@@ -1103,7 +1103,7 @@ wrong credits.
      including one that re-exports the owner, does not pin under this rule.
    - Followed names (#21350). When the rules above give no answer, a second
      reading follows what the files write:
-     - a re-export in a crate root that starts at a child module without
+     - a re-export that starts at a child module of its own module without
        `self::` (`mod rates; pub use rates::scale;`). A path that starts
        with `::` is not read this way, since from the 2018 edition on it
        names a dependency;
@@ -1122,6 +1122,18 @@ wrong credits.
        test body may spell the module's name only as the start of a path
        and may hold no glob import, the import carries no alias and no
        `cfg`, and the test's crate may not bind the crate's name.
+     - a chain of at most four re-exports, by name or by glob (#22700).
+       Each module on the way must meet the rules for one re-export: it holds
+       no twin of the name, and its one import of the name, or its only glob,
+       leads on to the owner. An import that comes back to a module already
+       passed uses up the steps and gives no answer.
+     - a path that starts at another library of the workspace (#22716):
+       `use facade::scale;` or `facade::scale(2)`, where `facade` holds
+       `pub use rates::scale;`. The manifest of the test's package must give
+       that name to one library only, and neither the test's crate nor the
+       root of `facade` may bind the name. The re-exports in `facade` count as
+       steps of the chain above. A crate renamed on the way
+       (`pub use rates as core;`) is not followed.
      Every out-of-line `mod name;` on the way must be declared in the module
      the path has reached, not in a function body and not at another depth
      of the same file. In the 2015 edition, or in a package that sets an
