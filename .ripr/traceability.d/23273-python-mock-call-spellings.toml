@@ -3,13 +3,13 @@
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
-  "crates/ripr/tests/python_mock_call_checks.rs::a_check_of_the_changed_argument_is_credited_in_each_spelling",
-  "crates/ripr/tests/python_mock_call_checks.rs::a_check_of_another_part_of_the_call_is_not_credited",
-  "crates/ripr/tests/python_mock_call_checks.rs::another_call_of_the_method_may_meet_the_check",
-  "crates/ripr/tests/python_mock_call_checks.rs::an_argument_with_one_value_on_both_lines_earns_no_credit",
-  "crates/ripr/tests/python_mock_call_checks.rs::an_input_that_is_not_known_takes_no_credit_away",
-  "crates/ripr/tests/python_mock_call_checks.rs::one_value_under_two_names_earns_no_credit",
-  "crates/ripr/tests/python_mock_call_checks.rs::a_check_that_may_not_tell_the_calls_apart_earns_no_credit",
+  "crates/ripr/tests/python_called_with_checks.rs::a_check_of_the_changed_argument_is_credited_in_each_spelling",
+  "crates/ripr/tests/python_called_with_checks.rs::a_check_of_another_part_of_the_call_is_not_credited",
+  "crates/ripr/tests/python_called_with_checks.rs::another_call_of_the_method_may_meet_the_check",
+  "crates/ripr/tests/python_called_with_checks.rs::an_argument_with_one_value_on_both_lines_earns_no_credit",
+  "crates/ripr/tests/python_called_with_checks.rs::an_input_that_is_not_known_takes_no_credit_away",
+  "crates/ripr/tests/python_called_with_checks.rs::one_value_under_two_names_earns_no_credit",
+  "crates/ripr/tests/python_called_with_checks.rs::a_check_that_may_not_tell_the_calls_apart_earns_no_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/argument_values.rs",
