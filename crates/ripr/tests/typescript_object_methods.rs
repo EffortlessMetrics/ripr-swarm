@@ -310,9 +310,10 @@ fn a_method_never_lowers_what_its_object_earns() -> Result<(), String> {
   code(d: number) {
     this.count = d + 1;§    this.count = d + 2;
   },
+  get total() { return this.count; },
 };";
     for (module, body) in [
-        (state, "def.code(1); expect(def.count).toBe(2);"),
+        (state, "def.code(1); expect(def.total).toBe(2);"),
         (
             outer,
             "expect(def.outer(1)).toBe('1 of x'); }); it('weak', () => { expect(def.code(1)).toContain('1');",
