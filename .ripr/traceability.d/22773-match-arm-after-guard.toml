@@ -1,0 +1,11 @@
+# An arm after a guarded one, or after an unbraced body without a comma, is read
+# as selected by an input that the earlier pattern misses (#22773).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_after_guard_22773.rs::an_arm_after_a_guarded_or_unbraced_one_is_gripped_by_a_call_that_selects_it",
+  "crates/ripr/src/analysis/classify/arm_selection/tests.rs::an_earlier_guarded_arm_that_misses_does_not_block_selection",
+]
+code = [
+  "crates/ripr/src/analysis/classify/arm_selection.rs",
+]

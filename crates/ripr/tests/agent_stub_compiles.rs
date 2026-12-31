@@ -410,6 +410,22 @@ pub fn shout(text: &mut str, n: usize) {
     if n > 77 { text.make_ascii_uppercase(); }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum PairError {
+    Both(String, String),
+    At { left: usize, right: usize },
+}
+
+pub fn pair(a: &str, b: &str) -> Result<usize, PairError> {
+    if a.len() > 88 {
+        return Err(PairError::At { left: b.len(), right: 0 });
+    }
+    if a != b {
+        return Err(PairError::Both(b.into(), a.into()));
+    }
+    Ok(a.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +618,16 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
             "n > 77",
             Expect::WritesInput("let expected_text: std::string::String = "),
         ),
+        // A changed payload is asserted value by value; a variant check alone
+        // passes on the old and the new code (#20742).
+        (
+            "return Err(PairError::Both(b.into(), a.into()))",
+            Expect::WritesInput("assert_eq!(actual, Err(PairError::Both(todo!("),
+        ),
+        (
+            "return Err(PairError::At {",
+            Expect::WritesInput("assert_eq!(actual, Err(PairError::At { left: todo!("),
+        ),
         // `#[derive(Default)]` beside an inherent `default(hits)`.
         (
             "n > 21",
@@ -631,7 +657,11 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("src/lib.rs"), fixture).map_err(|error| error.to_string())?;
 
-        let stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+        let mut stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+        // The line also holds a return-value seam, which `--at` prefers.
+        if needle.starts_with("return Err(PairError::") {
+            stub.args(["--kind", "error_path"]);
+        }
         let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -639,7 +669,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
             Expect::Refused(kind) => {
                 assert_eq!(output.status.code(), Some(3), "{needle}: {stdout}{stderr}");
                 let (envelope, _) = split_refusal_envelope(&stdout, &stderr)?;
-                assert_eq!(envelope["schema_version"], "0.4");
+                assert_eq!(envelope["schema_version"], "0.5");
                 assert_eq!(envelope["state"], "refused");
                 assert!(
                     stdout.contains(&format!("\"kind\": \"{kind}\"")),
@@ -656,7 +686,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                 assert!(output.status.success(), "{needle}: {stdout}{stderr}");
                 let ready: serde_json::Value =
                     serde_json::from_str(&stdout).map_err(|error| error.to_string())?;
-                assert_eq!(ready["schema_version"], "0.4");
+                assert_eq!(ready["schema_version"], "0.5");
                 let document: serde_json::Value = serde_json::from_str(&stdout)
                     .map_err(|error| format!("{needle}: stub JSON: {error}: {stdout}"))?;
                 assert_eq!(document["written"], true, "{needle}");
@@ -1535,6 +1565,34 @@ fn a_stub_in_its_file_names_no_repair_start() -> Result<(), String> {
         // Control: before the write the start is named.
         let before = stub(&[])?;
         assert!(before.contains("Next repair: "), "{before}");
+        assert!(!before.contains("first: the repair starts"), "{before}");
+
+        // The start refuses uncommitted work in the code or in its test file,
+        // so the command comes with the files to commit.
+        for dirty in ["src/lib.rs", target] {
+            let text =
+                std::fs::read_to_string(root.join(dirty)).map_err(|error| error.to_string())?;
+            write(dirty, &format!("{text}\n// edited\n"))?;
+            let human = stub(&[])?;
+            let commit = format!(
+                "Commit `{dirty}` first: the repair starts only from committed files.\nNext repair: "
+            );
+            assert!(human.contains(&commit), "{human}");
+            let json: serde_json::Value =
+                serde_json::from_str(&stub(&["--json"])?).map_err(|error| error.to_string())?;
+            let next = &json["next_repair"];
+            assert_eq!(
+                next["uncommitted_files"],
+                serde_json::json!([dirty]),
+                "{json}"
+            );
+            let seam = json["seam_id"].as_str().ok_or("a seam id")?;
+            let start = run(&["repair", "--seam-id", seam, "--phase", "before"])?;
+            let refusal = String::from_utf8_lossy(&start.stderr).into_owned();
+            assert!(!start.status.success(), "{refusal}");
+            assert!(refusal.contains(dirty), "{refusal}");
+            git(&streams, &root, &["checkout", "-q", "--", dirty])?;
+        }
 
         for (pass, extra) in [("written", &["--write"][..]), ("already present", &[][..])] {
             let human = stub(extra)?;
@@ -1728,7 +1786,14 @@ fn bare_at_stubs_only_a_reported_gap() -> Result<(), String> {
         !pinned.status.success(),
         "a seam the tests pin is no gap to stub: {stdout}{stderr}"
     );
-    assert!(stderr.contains("no reported gap"), "{stderr}");
+    assert!(
+        stderr.contains("no gap ripr can stub is in the function at src/lib.rs:2"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`ripr check` can still report a changed line there"),
+        "{stderr}"
+    );
 
     let open = stub_at("src/lib.rs:6")?;
     let stdout = String::from_utf8_lossy(&open.stdout).to_string();
@@ -2127,7 +2192,7 @@ fn split_refusal_envelope<'a>(
 }
 
 fn assert_selector_refusal(envelope: &serde_json::Value, kind: &str) {
-    assert_eq!(envelope["schema_version"], "0.4");
+    assert_eq!(envelope["schema_version"], "0.5");
     assert_eq!(envelope["kind"], "rust_test_stub");
     assert_eq!(envelope["state"], "refused");
     assert_eq!(envelope["refusal"]["kind"], kind);
@@ -2207,7 +2272,7 @@ fn absent_selectors_keep_not_found_and_explicit_disclosures() -> Result<(), Stri
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let (envelope, prose) = split_refusal_envelope(&stdout, &stderr)?;
-        assert_eq!(envelope["schema_version"], "0.4");
+        assert_eq!(envelope["schema_version"], "0.5");
         assert_eq!(envelope["state"], "refused");
         assert_eq!(envelope["refusal"]["kind"], "seam_not_found");
         for field in ["owner", "grip_class", "classification"] {
@@ -2304,7 +2369,7 @@ fn ambiguous_at_files_refuse_with_disambiguation_and_no_write() -> Result<(), St
             );
             let ready: serde_json::Value =
                 serde_json::from_slice(&control.stdout).map_err(|error| error.to_string())?;
-            assert_eq!(ready["schema_version"], "0.4");
+            assert_eq!(ready["schema_version"], "0.5");
             assert_eq!(ready["state"], "ready");
             assert_eq!(
                 ready["owner"],
@@ -2865,7 +2930,7 @@ fn ambiguous_at_tied_seams_refuse_without_weakening_nested_selection() -> Result
         );
         let ready: serde_json::Value =
             serde_json::from_slice(&selected.stdout).map_err(|error| error.to_string())?;
-        assert_eq!(ready["schema_version"], "0.4");
+        assert_eq!(ready["schema_version"], "0.5");
         assert_eq!(ready["state"], "ready");
         assert_eq!(ready["seam_id"], id);
         assert_eq!(ready["written"], false);
@@ -2892,7 +2957,7 @@ fn ambiguous_at_tied_seams_refuse_without_weakening_nested_selection() -> Result
     );
     let ready: serde_json::Value =
         serde_json::from_slice(&nested.stdout).map_err(|error| error.to_string())?;
-    assert_eq!(ready["schema_version"], "0.4");
+    assert_eq!(ready["schema_version"], "0.5");
     assert_eq!(ready["state"], "ready");
     assert_eq!(ready["owner"], "src/lib.rs::fallible");
     scratch.cleanup()

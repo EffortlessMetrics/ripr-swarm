@@ -82,13 +82,20 @@ files such as `.ts`, `.js`, `.py`, and `.sh`:
 
 Today, retained programming surfaces are:
 
+- the sixteen literal Go source and test files in the #6373 receiver, return
+  slot, same-line predicate, skip, threshold, example and subtest fixtures,
+  which supply exact source spans and test identities for SPEC-0414;
 - VS Code extension TypeScript under `editors/vscode`, because that client
   runs inside the VS Code Extension Host and binds directly to VS Code's
   TypeScript API;
 - the stdlib Python portable native-ripr consumer under
   `tools/python/portable-ripr-consumer/` (#4713), because the consumer has
   to run in Python-capable agent environments that cannot compile RIPR or
-  search PATH for it. Packet staging and oracles stay in Rust/`xtask`.
+  search PATH for it. Packet staging and oracles stay in Rust/`xtask`;
+- the verbatim upstream Go files under
+  `fixtures/go-judged-corpus/upstream/<subject>/input/` (#6547). Each subject
+  keeps its upstream license and pins every file by digest; repository checks
+  never execute them.
 
 The exact `tools/activate-rust.sh` and `tools/test-activate-rust.sh` paths are also
 retained for #13123. Activation must source exports into its Bash caller before

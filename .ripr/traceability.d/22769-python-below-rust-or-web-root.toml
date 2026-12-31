@@ -1,0 +1,6 @@
+# Python packages below a Rust or web root turn Python on (#22769).
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr/tests/python_nested_packages_default_on.rs::packages_below_a_rust_or_web_root_are_read_too",
+]

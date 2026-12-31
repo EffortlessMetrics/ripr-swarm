@@ -252,6 +252,41 @@ fn unreached_assertion_lines(
         .collect()
 }
 
+/// #20277: whether the one owner call `assertion_text` compares is shown,
+/// by its literal arguments, to leave `owner` through an earlier return or
+/// an untaken branch before any code on `line` runs. Such a call returns a
+/// value the changed line never produced, so the assertion's pin cannot
+/// observe that line. `false` whenever the call, its arguments or the
+/// owner's control flow is not read.
+pub(in crate::analysis) fn assertion_call_leaves_before_line(
+    owner: &FunctionSummary,
+    line: usize,
+    test: &TestSummary,
+    assertion_text: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let qualified = super::own_crate_qualified_owner_path(index, test, owner);
+    let Some(arguments) = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
+        owner,
+        assertion_text,
+        qualified.as_deref(),
+        test,
+    ) else {
+        return false;
+    };
+    let owner_source = index
+        .files()
+        .get(&owner.file)
+        .map(|facts| &*facts.data().source);
+    earlier_exit::call_leaves_before_line(
+        owner,
+        owner_source,
+        line,
+        (&arguments, &test.file),
+        &index.member_crates,
+    )
+}
+
 /// `test` as [`reached_test_views`] read it: its view when it has one.
 pub(in crate::analysis) fn reached_view_of<'a>(
     tests: &[&'a TestSummary],
@@ -424,11 +459,13 @@ fn owner_name_call_text<'text>(
 /// so quoted or commented calls cannot contribute arguments; retain raw bytes
 /// for the existing argument reader. Nested calls are separate rows, not an
 /// evaluation of the outer argument. Identity remains the caller's authority.
-/// Associated owners keep their existing single-site reading: a repeated name
-/// alone does not establish that two receivers have the same type.
+/// A repeated name alone does not establish that two receivers have the same
+/// type, so a method's further calls count only on the same receiver (#22962).
 fn owner_call_argument_rows(text: &str, name: &str, free_owner: bool) -> Vec<Vec<String>> {
     if !free_owner {
-        return call_arguments(text, name).into_iter().collect();
+        let mut rows: Vec<_> = call_arguments(text, name).into_iter().collect();
+        rows.extend(further_method_call_rows(text, name));
+        return rows;
     }
     if name.is_empty() {
         return Vec::new();
@@ -827,9 +864,9 @@ fn receiver_constructor_boundary_facts(
             .strip_prefix("self.")
             .filter(|field| {
                 !field.is_empty()
-                    && field
-                        .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    && field.chars().all(|ch| {
+                        crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_'
+                    })
             })
             .map(str::to_string)
     };
@@ -1775,7 +1812,7 @@ fn comparison_integer_inputs<'a>(
         .collect();
     let masked_owner = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
     let literal_types = masked_read
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|token| token.starts_with(|ch: char| ch.is_ascii_digit()))
         .filter_map(|token| {
             // An unsuffixed hex number may itself end in f32/f64 digits.
@@ -1850,7 +1887,7 @@ fn methods_are_evaluated(text: &str) -> bool {
         let after = &rest[dot + 1..];
         let name: String = after
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .collect();
         if name.is_empty() && after.starts_with(|ch: char| ch.is_ascii_digit()) {
             // A decimal point, not a method call.
@@ -1927,7 +1964,7 @@ fn closed_form_text<'a>(
 
 /// Whether every token of each name in `text` is the receiver of `.len()`.
 fn reads_only_lengths(text: &str, names: &[&String]) -> bool {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     names.iter().all(|name| {
         text.match_indices(name.as_str())
             .filter(|(start, _)| {
@@ -2022,7 +2059,7 @@ fn as_ref_bytes_view(
         return false;
     }
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let tokens = |text: &str| {
         text.match_indices(name)
             .filter(|(start, _)| {
@@ -2603,6 +2640,21 @@ impl ExpectedOperand {
     }
 }
 
+/// Whether two texts are literals of one value, however each is spelled.
+pub(in crate::analysis) fn are_one_literal(left: &str, right: &str) -> bool {
+    ExpectedOperand::read(left).shown_equal_to(&ExpectedOperand::read(right))
+}
+
+/// Whether two texts are literals of one kind and of different values.
+pub(in crate::analysis) fn are_two_literals(left: &str, right: &str) -> bool {
+    match (ExpectedLiteral::parse(left), ExpectedLiteral::parse(right)) {
+        (Some(left), Some(right)) => {
+            std::mem::discriminant(&left) == std::mem::discriminant(&right) && left != right
+        }
+        _ => false,
+    }
+}
+
 /// A literal with one certain value, however it is spelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExpectedLiteral {
@@ -2851,7 +2903,7 @@ enum OwnerSpelling {
 /// type `self_ty` whose leading identifier is `head`.
 fn owner_spellings(text: &str, name: &str, self_ty: &str, head: &str) -> Vec<OwnerSpelling> {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let compact =
         |text: &str| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
     let trailing_word = |text: &str| -> String {
@@ -2934,7 +2986,11 @@ fn may_be_a_type_parameter(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
     let name = self_ty.trim();
-    if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
+    {
         return false;
     }
     index.files().get(file).is_none_or(|facts| {
@@ -2944,7 +3000,7 @@ fn may_be_a_type_parameter(
                 !masked[..at]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                     && masked[at + keyword.len()..]
                         .strip_prefix(char::is_whitespace)
                         .map(str::trim_start)
@@ -2953,7 +3009,7 @@ fn may_be_a_type_parameter(
                             !rest
                                 .chars()
                                 .next()
-                                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                         })
             })
         })
@@ -2987,7 +3043,7 @@ fn owner_spelled_rows(
     let head: String = self_ty
         .trim()
         .chars()
-        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect();
     let rest = self_ty.trim()[head.len()..].trim_start();
     if head.is_empty() || head == "Self" || !(rest.is_empty() || rest.starts_with('<')) {
@@ -2999,7 +3055,7 @@ fn owner_spelled_rows(
             !rest
                 .chars()
                 .next()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         })
     };
     let rival = index.functions().into_iter().any(|function| {
@@ -3083,7 +3139,12 @@ pub(super) fn initializer_constants(
                 && !name_imported_in_file(&facts.source, name)
         })
         .filter_map(|name| {
-            let constant = crate::analysis::value_resolution::named_constant(&facts.source, &name);
+            let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &facts.source,
+                &name,
+                owner.start_line,
+                crate::analysis::value_resolution::ConstantSpelling::of(&name, initializer),
+            );
             if !constant.is_declared_once() {
                 return None;
             }
@@ -3110,7 +3171,7 @@ pub(crate) fn resolve_direct_call(
             !name.is_empty()
                 && name
                     .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         })?
         .to_string();
     if !trimmed.contains('(') || !trimmed.ends_with(')') {
@@ -3359,10 +3420,10 @@ fn owner_declares_local(owner: &FunctionSummary, operand: &str, predicate_line: 
     let is_identifier = operand
         .chars()
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
         && operand
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     if !is_identifier {
         return false;
     }
@@ -3383,7 +3444,7 @@ fn owner_declares_local(owner: &FunctionSummary, operand: &str, predicate_line: 
                 !after
                     .chars()
                     .next()
-                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             })
         })
 }
@@ -3404,10 +3465,10 @@ fn owner_rebinds_operand(owner: &FunctionSummary, operand: &str, predicate_line:
     let is_identifier = operand
         .chars()
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
         && operand
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     if !is_identifier {
         return false;
     }
@@ -3422,7 +3483,7 @@ fn owner_rebinds_operand(owner: &FunctionSummary, operand: &str, predicate_line:
     let Some((signature, body)) = through_predicate.split_once('{') else {
         return false;
     };
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // Only a `mut` parameter can be changed in place by a receiver call
     // (`x.add_assign(5)`); an immutable one cannot, so `x.abs()` stays a read.
     let mut_parameter = signature.match_indices("mut").any(|(start, _)| {
@@ -3536,7 +3597,7 @@ fn owner_rebinds_operand(owner: &FunctionSummary, operand: &str, predicate_line:
 /// so guard operators (`==`, `>=`), `1..=5` ranges and struct braces after the
 /// name never hide the binding (#9197).
 fn in_match_arm_pattern(chars: &[char]) -> bool {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut i = chars.len();
     // After a `,` or a skipped `{}` block at this level the text read back is
     // the previous arm's result (or a tuple's earlier elements), which may be
@@ -3633,7 +3694,7 @@ fn statement_head_names_match(head: &[char]) -> bool {
         .rposition(|ch| matches!(ch, ';' | '{' | '}'))
         .map_or(0, |at| at + 1);
     head[boundary..]
-        .split(|ch| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+        .split(|ch| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
         .any(|token| token.iter().copied().eq("match".chars()))
 }
 
@@ -3770,7 +3831,7 @@ impl BracketClosers {
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|token| token == word)
 }
 
@@ -3974,7 +4035,7 @@ pub(in crate::analysis) fn guarded_boundary_row_reaches(
 
 fn parameter_may_be_rebound(owner: &FunctionSummary, name: &str, predicate_line: usize) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let tokens = |text: &str| {
         text.match_indices(name)
             .filter(|(start, _)| {
@@ -4055,7 +4116,7 @@ fn parameter_rebound_before(
     if pattern_position_binds_before(owner, &masked, name, initializer) {
         return true;
     }
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let is_token = |text: &str, start: usize| {
         !text[..start].chars().next_back().is_some_and(is_word)
             && !text[start + name.len()..]
@@ -4096,7 +4157,7 @@ fn parameter_rebound_before(
 
 /// Whether `text` holds `name` as a whole identifier token.
 fn has_name_token(text: &str, name: &str) -> bool {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).any(|(start, _)| {
         !text[..start].chars().next_back().is_some_and(is_word)
             && !text[start + name.len()..]
@@ -4173,7 +4234,7 @@ fn pattern_position_binds_before(
     if let Some(declaration) = prefix.rfind("let ") {
         prefix = &prefix[..declaration];
     }
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let keyword_at = |keyword: &str| {
         prefix
             .match_indices(keyword)
@@ -4255,7 +4316,7 @@ fn name_seen_before(owner: &FunctionSummary, name: &str, initializer: &str) -> b
     let Some(at) = owner.body.rfind(initializer.trim()) else {
         return true;
     };
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let before = &masked[open + 1..at.max(open + 1)];
     before.match_indices(name).any(|(start, _)| {
         !before[..start].chars().next_back().is_some_and(is_word)
@@ -4270,7 +4331,7 @@ fn name_seen_before(owner: &FunctionSummary, name: &str, initializer: &str) -> b
 /// that name declared elsewhere in the file is not the one the owner reads.
 pub(super) fn name_imported_in_file(source: &str, name: &str) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(source);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked
         .lines()
         .map(str::trim_start)
@@ -4295,7 +4356,7 @@ fn name_rebound_in_owner(owner: &FunctionSummary, name: &str) -> bool {
         return true;
     }
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let is_token = |text: &str, start: usize| {
         !text[..start].chars().next_back().is_some_and(is_word)
             && !text[start + name.len()..]
@@ -4475,6 +4536,20 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
     )
 }
 
+/// Whether related tests' owner-call rows separate the old comparison read
+/// with the old constant from the new comparison read with the new one
+/// (#20541, #20914).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum MovedConstantRows {
+    /// A related test names the constant, feeds the owner indirectly, or
+    /// leaves a call unread, so this reading declines.
+    Unreadable,
+    /// Every read row agrees across the two versions.
+    AllAgree,
+    /// Some read row in some related test disagrees across the versions.
+    Separates,
+}
+
 /// #20541: the constant one side of a changed comparison names, whose own
 /// declaration the same diff moves to another integer (`CAP` from 10 to 20
 /// beside `n > CAP` to `n >= CAP`). The source on hand holds only the new
@@ -4528,17 +4603,14 @@ impl MovedConstant {
         })
     }
 
-    /// Whether every owner call of the related tests is read and none of
-    /// them evaluates the old comparison at the old value and the new one at
-    /// the new value differently, although some integer would. A test that
-    /// names the constant may feed the moved value to the owner, so it leaves
-    /// the reading unchanged.
-    pub(in crate::analysis) fn no_row_separates(
+    /// Reads each related test's owner-call rows with the old comparison at
+    /// the old constant and the new comparison at the new constant.
+    pub(in crate::analysis) fn row_reading(
         &self,
         view: &Probe,
         owner: &FunctionSummary,
         related_tests: &[&TestSummary],
-    ) -> bool {
+    ) -> MovedConstantRows {
         let name = self.operand.rsplit("::").next().unwrap_or(&self.operand);
         let comparisons = || {
             Some((
@@ -4549,7 +4621,7 @@ impl MovedConstant {
         let Some(((old_operator, old_left, old_right), (new_operator, new_left, new_right))) =
             comparisons()
         else {
-            return false;
+            return MovedConstantRows::Unreadable;
         };
         if old_left != new_left
             || old_right != new_right
@@ -4560,7 +4632,7 @@ impl MovedConstant {
                     || words_named(&body, &owner.name) != owner_calls_written(&body, &owner.name)
             })
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
         let parameters = function_parameters(owner);
         let tested = if new_left == self.operand {
@@ -4571,7 +4643,7 @@ impl MovedConstant {
         if !parameters.iter().any(|parameter| parameter == tested)
             || parameter_may_be_rebound(owner, tested, view.location.line)
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
         let holds = |operator: &str, tested: i128, constant: i128| {
             if new_left == self.operand {
@@ -4597,35 +4669,46 @@ impl MovedConstant {
                 holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
             })
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
-        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
-        // counts as unread instead of vanishing.
+        let classify_integer = |value: &str| -> Option<bool> {
+            let value = plain_integer(value)?;
+            Some(holds(old_operator, value, self.before) == holds(new_operator, value, self.after))
+        };
+        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
+            return MovedConstantRows::Unreadable;
+        };
         let mut calls = related_tests
             .iter()
             .flat_map(|test| test.calls.iter())
             .filter(|call| call.name == owner.name)
             .peekable();
-        let agrees = |value: &str| {
-            plain_integer(value).is_some_and(|value| {
-                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
-            })
-        };
-        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
-            return false;
-        };
-        calls.peek().is_some()
-            && calls.all(|call| {
-                // The call facts of one line share its text, so each of its
-                // calls is read by itself and has to pass a plain integer.
-                let written = owner_calls_written(&call.text, &owner.name);
-                let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
-                if written > 1 {
-                    return read.len() == written
-                        && read
-                            .iter()
-                            .all(|row| row.get(position).is_some_and(|cell| agrees(cell)));
+        if calls.peek().is_none() {
+            return MovedConstantRows::Unreadable;
+        }
+        let mut separates = false;
+        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
+        // counts as unread instead of vanishing.
+        for call in calls {
+            // The call facts of one line share its text, so each of its
+            // calls is read by itself and has to pass a plain integer.
+            let written = owner_calls_written(&call.text, &owner.name);
+            let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
+            if written > 1 {
+                if read.len() != written {
+                    return MovedConstantRows::Unreadable;
                 }
+                for row in &read {
+                    let Some(cell) = row.get(position) else {
+                        return MovedConstantRows::Unreadable;
+                    };
+                    match classify_integer(cell) {
+                        None => return MovedConstantRows::Unreadable,
+                        Some(true) => {}
+                        Some(false) => separates = true,
+                    }
+                }
+            } else {
                 let rows = owner_call_parameter_values_where(
                     related_tests,
                     &owner.name,
@@ -4651,13 +4734,184 @@ impl MovedConstant {
                                 readable == 0 || readable == cases
                             })
                     });
-                !rows.is_empty()
-                    && reads_every_case
-                    && rows.iter().all(|row| {
-                        parameter_value(row, tested).is_some_and(|cell| agrees(&cell.value))
-                    })
+                if rows.is_empty() || !reads_every_case {
+                    return MovedConstantRows::Unreadable;
+                }
+                for row in &rows {
+                    let Some(cell) = parameter_value(row, tested) else {
+                        return MovedConstantRows::Unreadable;
+                    };
+                    match classify_integer(&cell.value) {
+                        None => return MovedConstantRows::Unreadable,
+                        Some(true) => {}
+                        Some(false) => separates = true,
+                    }
+                }
+            }
+        }
+        if separates {
+            MovedConstantRows::Separates
+        } else {
+            MovedConstantRows::AllAgree
+        }
+    }
+
+    /// Whether every owner call of the related tests is read and none of
+    /// them evaluates the old comparison at the old value and the new one at
+    /// the new value differently, although some integer would. A test that
+    /// names the constant may feed the moved value to the owner, so it leaves
+    /// the reading unchanged.
+    pub(in crate::analysis) fn no_row_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        related_tests: &[&TestSummary],
+    ) -> bool {
+        matches!(
+            self.row_reading(view, owner, related_tests),
+            MovedConstantRows::AllAgree
+        )
+    }
+
+    /// Whether an admitted assertion's owner call separates the old and new
+    /// comparisons, including `rstest` `#[case]` rows when plain literals are
+    /// not spelled in the call text (#20914).
+    /// rows for each owner call the admitted assertion executes (#20914).
+    pub(in crate::analysis) fn assertion_call_separates_in_test(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        test: &TestSummary,
+        call_text: &str,
+        line: usize,
+        restrict_call_line: bool,
+    ) -> bool {
+        let Some(context) = self.separator_context(view, owner) else {
+            return false;
+        };
+        if self.plain_owner_call_separates(view, owner, call_text) {
+            return true;
+        }
+        let parameters = function_parameters(owner);
+        let related = [test];
+        test.calls
+            .iter()
+            .filter(|call| {
+                call.name == owner.name
+                    && call_text.contains(call.text.as_ref())
+                    && (!restrict_call_line || call.line == line)
+            })
+            .any(|call| {
+                owner_call_parameter_values_where(
+                    &related,
+                    &owner.name,
+                    is_free(owner),
+                    &parameters,
+                    |_, seen| std::ptr::eq(seen, call),
+                    &ReceiverParameters::none(),
+                )
+                .iter()
+                .filter_map(|row| parameter_value(row, &context.tested))
+                .filter_map(|cell| plain_integer(&cell.value))
+                .any(|value| self.integer_input_separates(&context, value))
             })
     }
+
+    fn separator_context(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+    ) -> Option<MovedConstantSeparatorContext<'_>> {
+        let comparisons = || {
+            Some((
+                single_comparison(view.before.as_deref()?)?,
+                single_comparison(&view.expression)?,
+            ))
+        };
+        let ((old_operator, old_left, old_right), (new_operator, new_left, new_right)) =
+            comparisons()?;
+        if old_left != new_left || old_right != new_right {
+            return None;
+        }
+        let parameters = function_parameters(owner);
+        let tested = if new_left == self.operand {
+            new_right.clone()
+        } else {
+            new_left.clone()
+        };
+        if !parameters.iter().any(|parameter| parameter == &tested)
+            || parameter_may_be_rebound(owner, &tested, view.location.line)
+        {
+            return None;
+        }
+        Some(MovedConstantSeparatorContext {
+            old_operator,
+            new_operator,
+            new_left,
+            tested,
+            before: self.before,
+            after: self.after,
+        })
+    }
+
+    fn integer_input_separates(
+        &self,
+        context: &MovedConstantSeparatorContext<'_>,
+        value: i128,
+    ) -> bool {
+        let holds = |operator: &str, tested: i128, constant: i128| {
+            if context.new_left == self.operand {
+                comparison_holds(operator, constant, tested)
+            } else {
+                comparison_holds(operator, tested, constant)
+            }
+        };
+        holds(context.old_operator, value, context.before)
+            != holds(context.new_operator, value, context.after)
+    }
+
+    fn plain_owner_call_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        call_text: &str,
+    ) -> bool {
+        let Some(context) = self.separator_context(view, owner) else {
+            return false;
+        };
+        let Some(position) = function_parameters(owner)
+            .iter()
+            .position(|parameter| parameter == &context.tested)
+        else {
+            return false;
+        };
+        let masked = crate::analysis::extract::mask_comments_and_strings(call_text);
+        let needle = format!("{}(", owner.name);
+        let mut calls = masked.match_indices(&needle);
+        let (Some((start, _)), None) = (calls.next(), calls.next()) else {
+            return false;
+        };
+        if masked[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch == ':' || ch == '.' || ch == '_' || ch.is_alphanumeric())
+        {
+            return false;
+        }
+        call_arguments(call_text, &owner.name)
+            .and_then(|arguments| arguments.get(position).cloned())
+            .and_then(|text| plain_integer(&text))
+            .is_some_and(|value| self.integer_input_separates(&context, value))
+    }
+}
+
+struct MovedConstantSeparatorContext<'a> {
+    old_operator: &'a str,
+    new_operator: &'a str,
+    new_left: String,
+    tested: String,
+    before: i128,
+    after: i128,
 }
 
 /// How often the masked source `text` writes the word `name`.
@@ -4847,11 +5101,9 @@ pub(in crate::analysis) fn assertion_call_separates_threshold_move(
     let (Some((start, _)), None) = (calls.next(), calls.next()) else {
         return false;
     };
-    if masked[..start]
-        .chars()
-        .next_back()
-        .is_some_and(|ch| ch == ':' || ch == '.' || ch == '_' || ch.is_alphanumeric())
-    {
+    if masked[..start].chars().next_back().is_some_and(|ch| {
+        ch == ':' || ch == '.' || ch == '_' || crate::analysis::is_name_letter(ch)
+    }) {
         return false;
     }
     call_arguments(assertion_text, &owner.name)
@@ -4972,6 +5224,16 @@ pub(super) fn moved_limit_inputs(
     Some(inputs.iter().map(i128::to_string).collect())
 }
 
+/// What a moved threshold's boundary is read from.
+pub(in crate::analysis) enum MovedThreshold {
+    /// The comparison at an input where the two versions differ.
+    ReadAt(Box<Probe>),
+    /// The branches the comparison picks between return the same value at
+    /// every input it now decides differently (`if n >= 11 { return 10; } n`
+    /// moved from 10), so no input tells the versions apart (#20308).
+    NoInputDiffers,
+}
+
 /// The probe to read a moved threshold's boundary from (#19067): the new
 /// comparison with its threshold replaced by an input the old and the new
 /// line treat differently, so the equality reading asks for a row that
@@ -4996,7 +5258,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     related_tests: &[&TestSummary],
     old_line: &str,
     new_line: &str,
-) -> Option<Probe> {
+) -> Option<MovedThreshold> {
     if !matches!(probe.family, ProbeFamily::Predicate) {
         return None;
     }
@@ -5009,19 +5271,29 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
         return None;
     }
     let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
-    let named = moved.separating_input()?;
     if !function_parameters(owner).contains(&moved.left)
         || parameter_may_be_rebound(owner, &moved.left, probe.location.line)
     {
         return None;
     }
+    // #20308: an input where the two branches the comparison picks between
+    // return the same value does not tell the versions apart.
+    let agreement =
+        branch_agreement::BranchAgreement::read(owner, probe.location.line, &moved.left);
+    let differs = |value: i128| !agreement.as_ref().is_some_and(|read| read.agrees_at(value));
+    // An edit whose comparisons agree everywhere keeps the equality reading.
+    moved.separating_input()?;
+    let Some(named) = moved.separating_input_where(differs) else {
+        return Some(MovedThreshold::NoInputDiffers);
+    };
     let value = observed_separating_inputs(&moved, probe, owner, related_tests, false)
         .into_iter()
+        .filter(|value| differs(*value))
         .min()
         .unwrap_or(named);
     let mut stand_in = probe.clone();
     stand_in.expression = moved.comparison_at(value);
-    Some(stand_in)
+    Some(MovedThreshold::ReadAt(Box::new(stand_in)))
 }
 
 #[allow(
@@ -6933,7 +7205,7 @@ fn owner_takes_self_receiver(owner: &FunctionSummary) -> bool {
             // `&'a self` / `&'a mut self`: step past the lifetime.
             let first = match first.strip_prefix('\'') {
                 Some(rest) => rest
-                    .trim_start_matches(|ch: char| ch == '_' || ch.is_ascii_alphanumeric())
+                    .trim_start_matches(|ch: char| ch == '_' || crate::analysis::is_name_letter(ch))
                     .trim_start(),
                 None => first,
             };
@@ -7410,7 +7682,10 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
             {
                 continue;
             }
-            inputs.extend(guard.unentered_inputs(test)?);
+            // #22622: a call spelled through the package's own library path
+            // is read as the bare call.
+            let spelled = package_path_call::spelled_bare(index, owner, test);
+            inputs.extend(guard.unentered_inputs(spelled.as_ref().unwrap_or(test))?);
             read_any = true;
         }
         (read_any && !inputs.is_empty()).then_some(inputs)
@@ -7915,7 +8190,7 @@ fn source_mounts_path_module(source: &str) -> bool {
         || (source.contains("cfg_attr")
             && source.match_indices("path").any(|(at, _)| {
                 let before = source[..at].chars().next_back();
-                !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                     && assigns(&source[at + 4..])
             }))
 }
@@ -8247,7 +8522,7 @@ fn invokes_any_macro(body: &str) -> bool {
         let name_start = head
             .char_indices()
             .rev()
-            .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
             .map_or(0, |(index, ch)| index + ch.len_utf8());
         let name = &head[name_start..];
         // `if !(done)` is a negation after a keyword, not a macro.
@@ -8262,7 +8537,7 @@ fn invokes_any_macro(body: &str) -> bool {
 /// How many times `word` appears in `source` with no identifier character on
 /// either side, unmasked.
 fn whole_word_count(source: &str, word: &str) -> usize {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     source
         .match_indices(word)
         .filter(|(offset, _)| {
@@ -8312,7 +8587,7 @@ fn unread_mentions(source: &str, function: &str) -> usize {
         return 0;
     }
     let masked = crate::analysis::extract::mask_comments_and_strings(source);
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked
         .match_indices(function)
         .filter(|(offset, _)| {
@@ -8342,7 +8617,7 @@ fn unread_mentions(source: &str, function: &str) -> usize {
 /// Whether the text ending at `before` is inside a `use` item: the last
 /// whole-word `use` has no `;` after it.
 fn in_use_item(before: &str) -> bool {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     before
         .match_indices("use")
         .filter(|(offset, _)| {
@@ -8430,7 +8705,7 @@ pub(in crate::analysis) fn unread_expansion_looked_past(
     index: &crate::analysis::rust_index::RustIndex,
     tests: &[&TestSummary],
 ) -> bool {
-    let sites = names_rebound_sites(index, &["assert", "assert_eq", "assert_ne"], true);
+    let sites = names_rebound_sites(index, &ASSERTION_MACROS, true);
     !sites.is_empty() && !sites.reach_any(index, tests.iter().copied())
 }
 
@@ -8452,16 +8727,15 @@ pub(super) fn names_rebound_sites(
     names: &[&str],
     resolve: bool,
 ) -> std::sync::Arc<ReboundSites> {
-    let mut key: Vec<String> = names.iter().map(ToString::to_string).collect();
-    key.sort();
-    key.dedup();
-    index.call_identity_memos.macro_rebound((resolve, key), || {
-        if resolve {
-            super::owner_pin::rebound_scan_through_modules(index, names)
-        } else {
-            rebound_scan(index, names, &|_, _, _| false)
-        }
-    })
+    index
+        .call_identity_memos
+        .macro_rebound(rebound_key(names, resolve), || {
+            if resolve {
+                super::owner_pin::rebound_scan_through_modules(index, names)
+            } else {
+                rebound_scan(index, names, &|_, _, _| false)
+            }
+        })
 }
 
 /// The indexed sites that bind a requested macro name to something other
@@ -8498,44 +8772,226 @@ impl ReboundSites {
     }
 }
 
-/// The unmemoized whole-index rebound scan [`macro_names_rebound`]
-/// caches.
-pub(super) fn rebound_scan(
+/// Resolves an out-of-line module declaration (file, line, declaration text)
+/// to its indexed file, for [`rebound_scan`].
+pub(super) type ModuleResolved<'a> = &'a (dyn Fn(&std::path::Path, usize, &str) -> bool + Sync);
+
+/// The sites in one indexed file that bind one of `names`, or `None` for a
+/// file whose macro candidates can bind none of them (no parse). A pure
+/// reading of that file, so [`rebound_scan`] and [`prime_rebound_scans`] may
+/// read files in any order and on any thread.
+fn file_rebound_sites(
     index: &crate::analysis::rust_index::RustIndex,
+    path: &std::path::Path,
+    file: &crate::analysis::rust_index::FileFactsView<'_>,
     names: &[&str],
-    module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
-) -> ReboundSites {
-    let mut found = ReboundSites::default();
+    module_resolved: ModuleResolved<'_>,
+    reuse: Option<&crate::analysis::seam_cache::RepoMacroSiteScanCache>,
+) -> Option<Vec<crate::analysis::syntax::MacroBindingSite>> {
+    if file
+        .macro_candidates
+        .as_deref()
+        .is_some_and(|candidates| names.iter().all(|name| !candidates.may_bind(name)))
+    {
+        return None;
+    }
     // #11613: a file whose text a stored scan holds is not parsed again, so
     // a repeat check after an edit reads the edited files.
-    let reuse = super::owner_pin::stored_macro_scans(index);
-    for (path, file) in index.files().iter() {
-        if file
-            .macro_candidates
-            .as_deref()
-            .is_some_and(|candidates| names.iter().all(|name| !candidates.may_bind(name)))
-        {
-            continue;
-        }
-        for (_, site) in super::owner_pin::stored_macro_binding_sites(
-            reuse.as_deref(),
+    Some(
+        super::owner_pin::stored_macro_binding_sites(
+            reuse,
             &file.source,
             index.macro_scope_crates(),
             names,
             &|line, declaration| module_resolved(path, line, declaration),
             &|krate| index.drop_in_manifests.verified_root(path, krate),
-        ) {
-            if !super::owner_pin::binds_through_expansion(&site) {
-                found.anywhere = true;
-                return found;
+        )
+        .into_iter()
+        .map(|(_, site)| site)
+        .collect(),
+    )
+}
+
+impl ReboundSites {
+    /// Adds one file's sites, in source order. `true` once a site may rebind
+    /// the name anywhere: the scan's answer is settled and it reads no
+    /// further file.
+    fn absorb(
+        &mut self,
+        path: &std::path::Path,
+        sites: &[crate::analysis::syntax::MacroBindingSite],
+    ) -> bool {
+        for site in sites {
+            if !super::owner_pin::binds_through_expansion(site) {
+                self.anywhere = true;
+                return true;
             }
-            found.expansion.insert((
-                path.clone(),
-                super::owner_pin::expansion_reaches_own_file(&site),
+            self.expansion.insert((
+                path.to_path_buf(),
+                super::owner_pin::expansion_reaches_own_file(site),
             ));
+        }
+        false
+    }
+}
+
+/// The unmemoized whole-index rebound scan [`macro_names_rebound`]
+/// caches. Files are read in index order and the scan stops at the first
+/// site that rebinds a name anywhere.
+pub(super) fn rebound_scan(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+    module_resolved: ModuleResolved<'_>,
+) -> ReboundSites {
+    let mut found = ReboundSites::default();
+    let reuse = super::owner_pin::stored_macro_scans(index);
+    for (path, file) in index.files().iter() {
+        if let Some(sites) =
+            file_rebound_sites(index, path, &file, names, module_resolved, reuse.as_deref())
+            && found.absorb(path, &sites)
+        {
+            return found;
         }
     }
     found
+}
+
+/// The assertion macros whose rebinding the input-assertion reading asks
+/// about ([`super::owner_pin::OwnerPinSyntax::input_assertion_rebinding`]).
+pub(super) const INPUT_ASSERTION_MACROS: [&str; 5] = [
+    "assert",
+    "debug_assert",
+    "assert_eq",
+    "assert_ne",
+    "matches",
+];
+
+/// The three assertion macros most readings ask about.
+pub(super) const ASSERTION_MACROS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
+
+/// The rebound scans nearly every classified probe asks for first: the
+/// input-assertion reading, the looked-past expansion check and the two
+/// assertion-family refusals.
+const PRIMED_REBOUND_SCANS: [(bool, &[&str]); 4] = [
+    (false, &INPUT_ASSERTION_MACROS),
+    (true, &ASSERTION_MACROS),
+    (false, &ASSERTION_MACROS),
+    (false, &super::owner_pin::ADMITTED_ASSERTION_MACROS),
+];
+
+/// Fills the [`names_rebound_sites`] memo for [`PRIMED_REBOUND_SCANS`]
+/// before any probe is queued (#21592).
+///
+/// Each of those scans otherwise ran in line on the classify worker that
+/// asked first, and workers that miss the memo together each run it, so a
+/// four-worker run walked the corpus four times per name set. Here each
+/// file is read for every name set on one thread, so the sets share its
+/// memoized parse, and the files are read over the pool, as
+/// [`super::owner_pin::OwnerPinSyntax::prime_workspace_macro_scan`] reads
+/// its scan. Each memo entry is the ordered fold [`rebound_scan`] computes,
+/// so no answer changes.
+///
+/// The input-assertion reading asks its module-resolving scan only where
+/// the unresolved one found a site
+/// ([`super::owner_pin::OwnerPinSyntax::input_assertion_rebinding`]), so
+/// that scan is primed in a second pass under the same condition: a
+/// workspace with no such site never pays for it.
+pub(in crate::analysis) fn prime_rebound_scans(index: &crate::analysis::rust_index::RustIndex) {
+    super::owner_pin::with_primed_scan_fan_out(|| {
+        let through_modules = super::owner_pin::module_resolver(index);
+        let files: Vec<_> = index.files().iter().collect();
+        let unresolved_input =
+            prime_rebound_pass(index, &files, &through_modules, &PRIMED_REBOUND_SCANS)
+                .into_iter()
+                .next();
+        if unresolved_input.is_some_and(|sites| !sites.is_empty()) {
+            prime_rebound_pass(
+                index,
+                &files,
+                &through_modules,
+                &[(true, &INPUT_ASSERTION_MACROS)],
+            );
+        }
+    });
+}
+
+/// One priming pass: fills the memo for each of `scans` and returns the
+/// entries in the same order.
+fn prime_rebound_pass(
+    index: &crate::analysis::rust_index::RustIndex,
+    files: &[(
+        &std::path::PathBuf,
+        crate::analysis::rust_index::FileFactsView<'_>,
+    )],
+    through_modules: ModuleResolved<'_>,
+    scans: &[(bool, &[&str])],
+) -> Vec<std::sync::Arc<ReboundSites>> {
+    let unresolved: ModuleResolved<'_> = &|_, _, _| false;
+    let resolver = |resolve: bool| if resolve { through_modules } else { unresolved };
+    let mut found: Vec<ReboundSites> = scans.iter().map(|_| ReboundSites::default()).collect();
+    // A scan is settled once a site rebinds a name anywhere; the in-line
+    // scan reads no file past it. Reading a bounded batch at a time keeps
+    // that: a settled name set drops out of the later batches, and no batch
+    // is read once every set has settled.
+    let mut settled = vec![false; scans.len()];
+    let reuse = super::owner_pin::stored_macro_scans(index);
+    for batch in files.chunks(PRIMED_REBOUND_BATCH) {
+        if settled.iter().all(|settled| *settled) {
+            break;
+        }
+        let per_file = super::owner_pin::map_scans(batch, |(path, file)| {
+            scans
+                .iter()
+                .zip(&settled)
+                .map(|((resolve, names), settled)| {
+                    (!settled)
+                        .then(|| {
+                            file_rebound_sites(
+                                index,
+                                path,
+                                file,
+                                names,
+                                resolver(*resolve),
+                                reuse.as_deref(),
+                            )
+                        })
+                        .flatten()
+                })
+                .collect::<Vec<_>>()
+        });
+        for (slot, found) in found.iter_mut().enumerate() {
+            for ((path, _), scans) in batch.iter().zip(&per_file) {
+                if settled[slot] {
+                    break;
+                }
+                if let Some(sites) = &scans[slot] {
+                    settled[slot] = found.absorb(path, sites);
+                }
+            }
+        }
+    }
+    scans
+        .iter()
+        .zip(found)
+        .map(|((resolve, names), found)| {
+            index
+                .call_identity_memos
+                .macro_rebound(rebound_key(names, *resolve), || found)
+        })
+        .collect()
+}
+
+/// How many files [`prime_rebound_scans`] reads before it folds them and
+/// drops the name sets that have settled.
+const PRIMED_REBOUND_BATCH: usize = 256;
+
+/// The [`names_rebound_sites`] memo key: the module-edge reading and the
+/// sorted requested name set.
+fn rebound_key(names: &[&str], resolve: bool) -> (bool, Vec<String>) {
+    let mut key: Vec<String> = names.iter().map(ToString::to_string).collect();
+    key.sort();
+    key.dedup();
+    (resolve, key)
 }
 
 /// Whether `body` invokes a macro other than [`READ_MACROS`], whose
@@ -8580,7 +9036,7 @@ fn macro_invocations(body: &str) -> Vec<(String, bool)> {
             let name_start = masked[..name_end]
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+                .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
                 .map_or(0, |(index, ch)| index + ch.len_utf8());
             let name = &masked[name_start..name_end];
             // A path-qualified name (`util::println!`) is a read macro only
@@ -8592,7 +9048,7 @@ fn macro_invocations(body: &str) -> Vec<(String, bool)> {
                         !head
                             .chars()
                             .next_back()
-                            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                     })
                 });
             // `if !(done)` is a negation after a keyword, not a macro.
@@ -9159,7 +9615,7 @@ pub(in crate::analysis) fn owner_plain_written_value(body: &str, path: &str) -> 
             let raw_prefix = usize::from(rest.starts_with("r#")) * 2;
             let rest = &rest[raw_prefix..];
             let field = rest.strip_prefix(path)?;
-            if field.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
+            if field.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_') {
                 return None;
             }
             let assign = field.trim_start();
@@ -9202,7 +9658,7 @@ pub(in crate::analysis) fn owner_writes_field_only_at_probe(body: &str, path: &s
             // `self.r#n` is the field `n`.
             let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let field_len = rest
-                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .unwrap_or(rest.len());
             let (field, after) = rest.split_at(field_len);
             if field.is_empty() || after.trim_start().starts_with(['(', ':', '!']) {
@@ -9328,7 +9784,7 @@ fn binding_seeds_field(
         let before_ok = masked[..at]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'));
         let after = &masked[at + place.len()..];
         let rest = after.trim_start();
         let rhs_at = at + place.len() + (after.len() - rest.len()) + 1;
@@ -9587,7 +10043,7 @@ fn runs_owner_and_reads_nothing(test: &TestSummary, owner_name: &str, path: &str
     if names_field_access(&masked, path) {
         return false;
     }
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let needle = format!(".{owner_name}(");
     let mut sites = masked.match_indices(&needle).map(|(at, _)| at);
     let (Some(dot), None) = (sites.next(), sites.next()) else {
@@ -9702,7 +10158,7 @@ fn test_body_may_check_field_elsewhere(
                 let boundary = rest[end..]
                     .chars()
                     .next()
-                    .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+                    .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
                 if boundary {
                     rest.replace_range(at..end, " ");
                 } else {
@@ -9716,7 +10172,7 @@ fn test_body_may_check_field_elsewhere(
 
 /// Whether `masked` names `ident` as a whole identifier.
 fn names_whole_ident(masked: &str, ident: &str) -> bool {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked.match_indices(ident).any(|(at, name)| {
         !masked[..at].chars().next_back().is_some_and(is_ident)
             && !masked[at + name.len()..]
@@ -9729,7 +10185,7 @@ fn names_whole_ident(masked: &str, ident: &str) -> bool {
 /// Whether `masked` accesses a field named `path` (`<expr>.path`, not a
 /// longer name); whitespace after the dot (`c. count`, a line break) counts.
 fn names_field_access(masked: &str, path: &str) -> bool {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked.match_indices('.').any(|(at, _)| {
         let after = masked[at + 1..].trim_start();
         after
@@ -9749,7 +10205,7 @@ fn names_format_capture(raw: &str, ident: &str) -> bool {
         raw[at + name.len()..]
             .chars()
             .next()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'))
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
     })
 }
 
@@ -9819,7 +10275,7 @@ fn sibling_field_read(
     {
         return None;
     }
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut binding: Option<&str> = None;
     let mut accesses = 0usize;
     for (dot, _) in text.match_indices('.') {
@@ -9934,7 +10390,7 @@ fn getter_field(
     let at = body.rfind("self.")?;
     let rest = &body[at + "self.".len()..];
     let len = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(rest.len());
     let field = &rest[..len];
     (!field.is_empty()
@@ -9950,7 +10406,7 @@ fn weak_read_sides<'a>(masked: &'a str, path: &str) -> Option<(String, &'a str)>
         let bare = !binding.is_empty()
             && binding
                 .chars()
-                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+                .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
             && !binding.starts_with(|ch: char| ch.is_ascii_digit());
         (bare && field == path).then(|| binding.to_string())
     };
@@ -10056,7 +10512,7 @@ pub(in crate::analysis) fn owner_receiver_borrow(body: &str) -> Option<bool> {
         let after = first.trim_start_matches('&').trim_start();
         let after = after.strip_prefix('\'').map_or(after, |lifetime| {
             lifetime
-                .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .trim_start_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_')
                 .trim_start()
         });
         // `mut` is a token followed by any Rust whitespace, newlines included.
@@ -10170,8 +10626,9 @@ fn constructed_field_name(expression: &str) -> Option<&str> {
     let mut chars = name.chars();
     let starts_ident = chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
-    (starts_ident && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')).then_some(name)
+        .is_some_and(|first| first.is_alphabetic() || first == '_');
+    (starts_ident && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_'))
+        .then_some(name)
 }
 
 /// Whether `ch` continues a Rust identifier: Unicode `XID_Continue` (which
@@ -11021,7 +11478,9 @@ fn receiver_derived_bindings(body: &str, receiver: &str, owner_call: &str) -> Ve
                 for name in pattern.split(|ch: char| !is_ident(ch)) {
                     if !name.is_empty()
                         && name != "mut"
-                        && name.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+                        && name.starts_with(|ch: char| {
+                            crate::analysis::starts_value_name(ch) || ch == '_'
+                        })
                         && !tainted.iter().any(|known| known == name)
                     {
                         tainted.push(name.to_string());
@@ -11757,7 +12216,7 @@ fn argument_list_selects_a_part(original: &str, masked: &str, from: usize) -> bo
                 let word: String = before
                     .chars()
                     .rev()
-                    .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                    .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                     .collect();
                 let indexes = match before.chars().next_back() {
                     Some('"' | ')' | ']') => true,
@@ -11839,7 +12298,7 @@ fn argument_text_calls_nothing(call_text: &str, owner_name: &str) -> bool {
     !chars.iter().enumerate().skip(1).any(|(idx, ch)| {
         *ch == '('
             && chars.get(idx - 1).is_some_and(|prev| {
-                prev.is_alphanumeric() || matches!(prev, '_' | ']' | ')' | '>' | '!')
+                crate::analysis::is_name_letter(prev) || matches!(prev, '_' | ']' | ')' | '>' | '!')
             })
     })
 }
@@ -12057,15 +12516,19 @@ pub(super) fn free_identifiers(text: &str) -> Vec<String> {
             }
         }
         if ch.is_ascii_digit() {
-            while idx < chars.len() && (chars[idx].is_ascii_alphanumeric() || chars[idx] == '_') {
+            while idx < chars.len()
+                && (crate::analysis::is_name_letter(chars[idx]) || chars[idx] == '_')
+            {
                 idx += 1;
             }
             previous = Some('0');
             continue;
         }
-        if ch.is_ascii_alphabetic() || ch == '_' {
+        if ch.is_alphabetic() || ch == '_' {
             let start = idx;
-            while idx < chars.len() && (chars[idx].is_ascii_alphanumeric() || chars[idx] == '_') {
+            while idx < chars.len()
+                && (crate::analysis::is_name_letter(chars[idx]) || chars[idx] == '_')
+            {
                 idx += 1;
             }
             let name: String = chars[start..idx].iter().collect();
@@ -12204,7 +12667,7 @@ pub(in crate::analysis) fn computed_input_parameters(
 /// Capitalized identifiers in call text that are applied or path-qualified
 /// (`Size(..)`, `Size::new(..)`): the names a receiver argument may construct.
 fn constructor_names(text: &str) -> impl Iterator<Item = &str> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(|ch: char| ch.is_ascii_uppercase())
         .filter(move |(at, _)| !text[..*at].chars().next_back().is_some_and(is_word))
         .filter_map(move |(at, _)| {
@@ -12500,7 +12963,7 @@ fn chain_entry_rows(
 /// earlier use, does not bind a later use (it may name a constant instead).
 fn let_governs_every_use(body: &str, name: &str) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(body);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let Some(first) = masked.match_indices(name).map(|(at, _)| at).find(|at| {
         !masked[..*at].chars().next_back().is_some_and(is_word)
             && !masked[*at + name.len()..]
@@ -13205,7 +13668,7 @@ fn is_comment_line(line: &str) -> bool {
 fn starts_with_identifier_token(text: &str, token: &str) -> bool {
     let text = text.trim_start();
     let end = text
-        .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .find(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .unwrap_or(text.len());
     end > 0 && &text[..end] == token
 }
@@ -13235,7 +13698,7 @@ fn body_contains_guard_binding_alias(body: &str, operand: &str, parameter: &str)
         .iter()
         .map(|line| {
             line.replace("r#", "r_")
-                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .filter(|word| *word == "match")
                 .count()
         })
@@ -13306,7 +13769,7 @@ fn guard_reads_only_the_binding(line: &str, guard: &str, operand: &str) -> bool 
 }
 
 fn mentions_identifier(line: &str, name: &str) -> bool {
-    line.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    line.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| word == name)
 }
 
@@ -13344,6 +13807,8 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
         return None;
     }
     let (expression, _) = strip_explicit_return(&probe.expression);
+    // #19481: `10 < input` is read as `input > 10`, before and after alike.
+    let expression = mirrored_comparison::literal_on_the_right(&expression);
     // A genuine returned comparison only: the operator must sit at the top
     // level of both texts, explicit `return` or implicit tail alike. A
     // turbofish `sum::<u64>() + 25 * 2`, a call/index-nested comparison or
@@ -13354,7 +13819,10 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     }
     let before = probe.before.as_deref().map(|before| {
         let (before, before_explicit) = strip_explicit_return(before);
-        (before, before_explicit)
+        (
+            mirrored_comparison::literal_on_the_right(&before),
+            before_explicit,
+        )
     });
     if let Some((before, _)) = &before
         && !is_top_level_comparison(before)
@@ -13569,7 +14037,7 @@ pub(super) fn changed_line_is_first_decision(
     let Some((_, body)) = masked.split_once('{') else {
         return false;
     };
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     if body.contains('?') || body.contains("=>") {
         return false;
     }
@@ -13822,10 +14290,10 @@ fn added_equality_disjunct<'a>(
         segment
             .chars()
             .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            .is_some_and(|first| first.is_alphabetic() || first == '_')
             && segment
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
     });
     // An escape can spell one value two ways (`"A"` and `"\x41"`), which the
     // textual literal comparison would read as different values.
@@ -14022,7 +14490,14 @@ fn boundary_constant(
         .or_else(|| crate::analysis::value_resolution::constant_offset_operand(operand))?;
     let lookup = index.files().get(&owner.file).map_or(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
-        |facts| crate::analysis::value_resolution::named_constant(&facts.source, name),
+        |facts| {
+            crate::analysis::value_resolution::owner_scoped_constant(
+                &facts.source,
+                name,
+                owner.start_line,
+                crate::analysis::value_resolution::ConstantSpelling::of(name, operand),
+            )
+        },
     );
     Some(BoundaryConstant {
         name: name.to_string(),
@@ -14128,8 +14603,8 @@ fn scanner_state_path_operand(operand: &str, lefts: &[ExactOperand]) -> Option<E
         let mut chars = segment.chars();
         chars
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-            && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+            && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     };
     let is_path = |text: &str| {
         let mut segments = text.split("::");
@@ -14261,7 +14736,8 @@ pub(in crate::analysis) fn is_computed_value_expression(text: &str) -> bool {
         }
         let after = chars.get(idx + 1).copied();
         let operand_before = previous.is_some_and(|prev| {
-            prev.is_ascii_alphanumeric() || matches!(prev, '_' | ')' | ']' | '}' | '?' | '\'')
+            crate::analysis::is_name_letter(prev)
+                || matches!(prev, '_' | ')' | ']' | '}' | '?' | '\'')
         });
         match ch {
             '[' => bracket_depth += 1,
@@ -14303,7 +14779,8 @@ fn is_float_exponent_sign(chars: &[char], sign: usize) -> bool {
     }
     let mut start = exponent;
     while start > 0
-        && (chars[start - 1].is_ascii_alphanumeric() || matches!(chars[start - 1], '_' | '.'))
+        && (crate::analysis::is_name_letter(chars[start - 1])
+            || matches!(chars[start - 1], '_' | '.'))
     {
         start -= 1;
     }
@@ -14461,7 +14938,9 @@ fn owner_row_argument_values(
 /// Whether the `r` at `at` begins a literal prefix (`r`, `br`, `cr`) rather
 /// than ending an identifier.
 fn raw_prefix_starts_a_token(bytes: &[u8], at: usize) -> bool {
-    let word = |index: usize| bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_';
+    let word = |index: usize| {
+        bytes[index].is_ascii_alphanumeric() || !bytes[index].is_ascii() || bytes[index] == b'_'
+    };
     match at.checked_sub(1) {
         None => true,
         Some(prev) if !word(prev) => true,
@@ -14635,7 +15114,7 @@ fn is_plain_identifier(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 pub(in crate::analysis) fn has_observed_boundary_equality(activation: &ActivationEvidence) -> bool {
@@ -14684,7 +15163,11 @@ fn split_top_level_args(text: &str) -> Vec<String> {
     let mut depth = 0i32;
     let mut in_string = false;
     let mut escaped = false;
+    let mut resume = 0usize;
     for (idx, ch) in text.char_indices() {
+        if idx < resume {
+            continue;
+        }
         if in_string {
             if escaped {
                 escaped = false;
@@ -14696,7 +15179,20 @@ fn split_top_level_args(text: &str) -> Vec<String> {
             continue;
         }
         match ch {
-            '"' => in_string = true,
+            // A raw string (`r#"'"'"#`) is one unit, like a char literal.
+            '"' => match crate::analysis::extract::mask::raw_string_close(text.as_bytes(), idx) {
+                Some(close) => resume = close + 1,
+                None => in_string = true,
+            },
+            // A char or byte literal (`','`, `b')'`, `'"'`) is one unit,
+            // never a delimiter (#7990); a lifetime is not closed here.
+            '\'' => {
+                if let Some(close) =
+                    crate::analysis::extract::mask::char_literal_close(text.as_bytes(), idx)
+                {
+                    resume = close + 1;
+                }
+            }
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth -= 1,
             ',' if depth == 0 => {
@@ -14906,7 +15402,8 @@ fn builder_line_continues(line: &str) -> bool {
     }
     open.last().is_some_and(|&pos| {
         let prefix = line.get(..pos).unwrap_or_default().trim_end();
-        let name = prefix.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+        let name =
+            prefix.trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_');
         line.as_bytes().get(pos) == Some(&b'(')
             && name.len() < prefix.len()
             && name.trim_end().ends_with('.')
@@ -15032,14 +15529,14 @@ fn group_is_transparent(prefix: &str, opener: u8) -> bool {
     };
     if last == '!' {
         let name = prefix[..prefix.len() - 1]
-            .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .next()
             .unwrap_or_default();
         return name == "vec" && opener != b'{';
     }
     // Identifier characters are Unicode (`café(10)`): an ASCII-only test
     // sent a non-ASCII callee into the bare-tuple branch (#17997).
-    if !(last.is_alphanumeric() || last == '_') {
+    if !(crate::analysis::is_name_letter(last) || last == '_') {
         // `(`, `,`, `&`, `=` before the group: a bare tuple or array. A
         // call on a call (`f(x)(1)`, `rows[0](1)`), a generic call
         // (`f::<T>(1)`) or a bare block is not.
@@ -15048,7 +15545,7 @@ fn group_is_transparent(prefix: &str, opener: u8) -> bool {
     let ident_start = prefix
         .char_indices()
         .rev()
-        .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
+        .take_while(|(_, ch)| crate::analysis::is_name_letter(ch) || *ch == '_')
         .last()
         .map_or(prefix.len(), |(idx, _)| idx);
     let ident = &prefix[ident_start..];
@@ -15183,10 +15680,12 @@ fn scalar_values(text: &str) -> Vec<String> {
             if text[byte_idx..].starts_with(literal) {
                 let before = text[..byte_idx].chars().next_back();
                 let after = text[byte_idx + literal.len()..].chars().next();
-                let before_ok = !before
-                    .is_some_and(|prev_ch: char| prev_ch.is_ascii_alphanumeric() || prev_ch == '_');
-                let after_ok = !after
-                    .is_some_and(|next_ch: char| next_ch.is_ascii_alphanumeric() || next_ch == '_');
+                let before_ok = !before.is_some_and(|prev_ch: char| {
+                    crate::analysis::is_name_letter(prev_ch) || prev_ch == '_'
+                });
+                let after_ok = !after.is_some_and(|next_ch: char| {
+                    crate::analysis::is_name_letter(next_ch) || next_ch == '_'
+                });
                 if before_ok && after_ok {
                     values.push(literal.to_string());
                     idx += 1;
@@ -15200,7 +15699,9 @@ fn scalar_values(text: &str) -> Vec<String> {
         let in_identifier = idx
             .checked_sub(1)
             .and_then(|prev| chars.get(prev))
-            .is_some_and(|(_, prev_ch)| prev_ch.is_ascii_alphanumeric() || *prev_ch == '_');
+            .is_some_and(|(_, prev_ch)| {
+                crate::analysis::is_name_letter(prev_ch) || *prev_ch == '_'
+            });
         if ch.is_ascii_digit() && in_identifier {
             idx += 1;
             continue;
@@ -15315,9 +15816,9 @@ fn is_truncated_by_cast(literal: &str, rest: &str) -> bool {
     // parenthesis may also end a call (`f(300) as u8` casts the call), which
     // only makes this abstain more: the value is dropped, never kept.
     let mut remaining = rest;
-    if remaining.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_') {
+    if remaining.starts_with(|ch: char| ch.is_alphabetic() || ch == '_') {
         let suffix_len = remaining
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(remaining.len());
         remaining = &remaining[suffix_len..];
     }
@@ -15333,7 +15834,7 @@ fn is_truncated_by_cast(literal: &str, rest: &str) -> bool {
         }
         let after_as = after_as.trim_start();
         let target_len = after_as
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(after_as.len());
         if cast_changes_value(literal, &after_as[..target_len]) {
             return true;
@@ -15472,7 +15973,7 @@ fn is_collection_from(prefix: &str) -> bool {
         return false;
     };
     let ty = path
-        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .next()
         .unwrap_or_default();
     matches!(
@@ -15598,6 +16099,7 @@ fn looks_like_builder_method(line: &str) -> bool {
 
 mod earlier_exit;
 pub(in crate::analysis::classify) mod loop_operand;
+mod package_path_call;
 mod unread_argument;
 pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 
@@ -15607,6 +16109,11 @@ mod method_hop_rows;
 mod receiver_boundary;
 
 mod moved_threshold;
+
+mod branch_agreement;
+mod mirrored_comparison;
+mod repeated_method_call;
+pub(in crate::analysis) use repeated_method_call::further_method_call_rows;
 
 #[cfg(test)]
 mod moved_threshold_tests;

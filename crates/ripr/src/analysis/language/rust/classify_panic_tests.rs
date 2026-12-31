@@ -73,9 +73,11 @@ impl Fixture {
                 false,
                 &DiffCoverage::default(),
                 &|| Some(changed.clone()),
+                &[],
                 &[LanguageId::Rust],
                 &RustLanguageConfig::default(),
                 &LanguagesConfig::default(),
+                None,
             )
             .map_err(|error| error.to_string())
     }

@@ -110,6 +110,13 @@ constructor that is the single source of truth for that family:
   producer-owned recovery text, at most three limitations named and the rest
   counted), a static advisory and not runtime evidence; it never stacks on
   the empty-scope marker or on a stored per-file marker;
+  `ripr-diagnostic-untracked-file` (#20388) is the Information marker on an
+  open document Git reports as untracked and not ignored, when an enabled
+  adapter would analyze it (`data.kind` `untracked_file`, `data.path`): its own
+  lines are not in the working-tree diff. It is served, never stored, never
+  shares a document with a finding or a scope marker, and does not mark the
+  document as analyzed. A document paused only because it has no analyzed saved
+  content shows it instead of the pause marker;
   `ripr-diagnostic-preview-withheld` (#11296) is the Hint on a file whose
   preview-language findings the actionable profile withheld, or (#11798) any
   other gap-class finding it withheld, outside the
@@ -229,6 +236,7 @@ Named fixture families earn the following defaults:
 | wrong-root | same pending code | `inspect_only` | `select_workspace_root` is allowed, not invented |
 | unsupported | `ripr-diagnostic-language-not-analyzed` | `inspect_only` | typed `no_bounded_action` |
 | empty scope | `ripr-diagnostic-empty-scope` | `inspect_only` | `repair_configuration`, `refresh_analysis` |
+| open untracked file | `ripr-diagnostic-untracked-file` | `inspect_only` | `refresh_analysis` |
 | overflowed | `ripr-scope-diff-oversized`, `ripr-diagnostic-budget-omitted` | `inspect_only` | `retrieve_overflow` |
 
 The emitted diagnostic wire `code` strings stay byte-identical. This slice
@@ -287,6 +295,12 @@ carries it), and asks to fix that cause before saving or running
 the failure, so a different failure re-renders. Blocked states keep their own
 recovery routes. A pull client is
 asked to re-pull only when the served recovery route changes.
+
+When `ripr.toml` cannot be loaded, the marker names the error: the parse
+location, the source-free reason and a known "did you mean" hint, bounded and
+without the path or any line of the file (#21100). `failure.message` in
+`ripr/analysisStatus` carries the same text. Another load error is another
+marker payload, so a client that holds the earlier one is sent the new one.
 
 When a snapshot is committed and an attempt then fails because the requested
 base does not resolve (`failure_kind` `base_unresolvable`), the retained

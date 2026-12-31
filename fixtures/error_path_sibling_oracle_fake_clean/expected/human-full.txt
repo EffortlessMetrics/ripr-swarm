@@ -43,7 +43,7 @@ Weakness
   - No exact error variant discriminator was detected
   - missing discriminator ParseError::TooLong: No exact error variant assertion for ParseError::TooLong
 Next step
-  - Assert the exact error variant or payload instead of only is_err()
+  - Assert the exact error the change returns: its variant and any values it carries
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/error_path_sibling_oracle_fake_clean/input --diff <cwd>/fixtures/error_path_sibling_oracle_fake_clean/diff.patch --mode fast probe:src_lib.rs:error_path:162493bf

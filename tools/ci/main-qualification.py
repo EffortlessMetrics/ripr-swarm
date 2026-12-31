@@ -27,6 +27,7 @@ GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
 # #20606: PR evidence left the gates job for its own job in the same workflow.
 EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
 EVIDENCE_STEP = "PR evidence"
+PERL_STEP = "Perl adapter library tests (lang-perl)"
 TESTS = "Ripr Rust Small tests on GitHub Hosted"
 SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
 PACKED = f"{TESTS} / Rust tests packed workspace"
@@ -39,7 +40,6 @@ PACKED_STEPS = (
     "Required Rust tests (concurrent native partitions)",
     "Upload partition 1 results",
     "Upload partition 2 results",
-    "Perl adapter library tests (lang-perl)",
     "Strict Rust-only ripr library Clippy",
 )
 VERIFY = f"{TESTS} / Rust test shards verify"
@@ -294,6 +294,8 @@ def judge(run, jobs, result):
         require(not (SHARDS & jobs.keys()), "mixed_packed_and_parallel_layout")
         require_ordered_steps(jobs[PACKED], PACKED_STEPS)
         require_ordered_steps(jobs.get(VERIFY, {}), VERIFY_STEPS)
+        # #20418: the Perl library tests run in the evidence job, not beside the tests.
+        require_ordered_steps(jobs.get(EVIDENCE, {}), (PERL_STEP,))
         required = {GATES, VERIFY, PACKED}
         skipped = {DOCS}
     else:

@@ -205,7 +205,7 @@ fn split_call(line: &str) -> Option<(&str, &str, &str)> {
         || !prefix
             .chars()
             .next_back()
-            .is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+            .is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
     {
         return None;
     }

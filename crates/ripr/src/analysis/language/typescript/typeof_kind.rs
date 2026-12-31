@@ -85,7 +85,7 @@ fn is_function_expression(text: &str) -> bool {
     let bare_identifier = !params.is_empty()
         && params
             .chars()
-            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'));
+            .all(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$'));
     bare_identifier
         || (wraps_whole(params, '(', ')') && !text.get(arrow + 2..).unwrap_or("").trim().is_empty())
 }

@@ -1,0 +1,278 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! A check of the same-named method of another class earns no credit from a
+//! word it shares with the changed line (#23094).
+
+use super::super::classify::classify_change_with_source;
+use super::super::owners_tests::{extract_owners, extract_tests};
+use crate::domain::ExposureClass;
+use std::path::Path;
+
+const LINE: &str = "            return self.message";
+const OWNER: &str = r#"class UsageError(Exception):
+    def __init__(self, message):
+        self.message = message
+
+    def format_message(self):
+        return self.message
+
+
+class NoOption(UsageError):
+    def format_message(self):
+        if self.message:
+            return self.message
+        return ""
+
+
+class Child(NoOption):
+    pass
+
+
+class FileError(UsageError):
+    def format_message(self):
+        return f"Could not open {self.message}"
+
+
+class Loud(FileError):
+    def format_message(self):
+        return super().format_message().upper()
+
+
+class Plain(UsageError):
+    pass
+
+
+class Wrap(UsageError):
+    def format_message(self):
+        return self.inner.format_message()
+
+
+class Made(UsageError):
+    def format_message(self):
+        return make(self.message)
+
+
+class Given(UsageError):
+    def format_message(self, call):
+        return call(self.message)
+
+
+class Swapped(UsageError):
+    format_message = lookup("format_message")
+
+
+class Twice(UsageError):
+    def format_message(self):
+        return self.message
+
+
+if FLAG:
+
+    class Twice(UsageError):
+        def format_message(self):
+            return "twice"
+
+
+class Unread(base()):
+    def format_message(self):
+        return self.message
+
+
+def make(message):
+    return NoOption(message).format_message()
+"#;
+
+fn class_of(import: &str, test: &str) -> Result<ExposureClass, String> {
+    class_in("m.py", &[], import, test)
+}
+
+/// The class when the owner stands in `file` and `packages` re-export its class.
+fn class_in(
+    file: &str,
+    packages: &[&str],
+    import: &str,
+    test: &str,
+) -> Result<ExposureClass, String> {
+    let line = OWNER
+        .lines()
+        .position(|line| line == LINE)
+        .ok_or("the changed line stands in the source")?
+        + 1;
+    let mut owners = extract_owners(Path::new(file), OWNER);
+    for owner in &mut owners {
+        owner.class_reexport_modules = packages.iter().map(|name| name.to_string()).collect();
+    }
+    classify_change_with_source(
+        Path::new(file),
+        line,
+        LINE,
+        None,
+        &owners,
+        &extract_tests(
+            Path::new("tests/test_m.py"),
+            &format!("import pytest\n{import}\n\n\n{test}"),
+        ),
+        Some(OWNER),
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| format!("no finding: {test}"))
+}
+
+fn body(statements: &[&str]) -> String {
+    let mut test = String::from("def test_a():\n");
+    for statement in statements {
+        test.push_str(&format!("    {statement}\n"));
+    }
+    test
+}
+
+#[test]
+fn the_same_method_of_another_class_is_no_evidence() -> Result<(), String> {
+    let from = "from m import FileError, Loud, Plain";
+    for (import, test) in [
+        (
+            from,
+            body(&[
+                "message = FileError('q').format_message()",
+                "assert message == 'Could not open q'",
+            ]),
+        ),
+        (
+            "import m",
+            body(&[
+                "message = m.FileError('q').format_message()",
+                "assert message == 'Could not open q'",
+            ]),
+        ),
+        (
+            from,
+            body(&[
+                "error = FileError('q')",
+                "message = str(error.format_message())",
+                "expected = 'Could not open q'",
+                "assert message == expected",
+            ]),
+        ),
+        (
+            from,
+            body(&[
+                "message = FileError('q').format_message()",
+                "assert message.startswith('Could') is True",
+            ]),
+        ),
+        (
+            "from m import FileError as Failed",
+            body(&[
+                "message = Failed('q').format_message()",
+                "assert message == 'Could not open q'",
+            ]),
+        ),
+        // `super()` runs a base, and none of them is the changed class.
+        (
+            from,
+            body(&[
+                "message = Loud('q').format_message()",
+                "assert message == 'COULD NOT OPEN Q'",
+            ]),
+        ),
+        (
+            from,
+            body(&[
+                "message = Plain('q').format_message()",
+                "assert message == 'q'",
+            ]),
+        ),
+        (
+            from,
+            "@pytest.mark.parametrize('expected', ['Could not open q'])\ndef test_a(expected):\n    message = FileError('q').format_message()\n    assert message == expected\n".to_string(),
+        ),
+    ] {
+        assert_eq!(
+            class_of(import, &test)?,
+            ExposureClass::WeaklyExposed,
+            "{import}\n{test}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_value_the_changed_method_may_have_made_keeps_its_credit() -> Result<(), String> {
+    let all = "from m import Child, FileError, Given, Made, NoOption, Swapped, Twice, Unread, Wrap";
+    for (import, statements) in [
+        // The changed class and a subclass of it.
+        (all, vec!["message = NoOption('q').format_message()"]),
+        (all, vec!["message = Child('q').format_message()"]),
+        // The other class hands the call on.
+        (all, vec!["message = Wrap(NoOption('q')).format_message()"]),
+        (all, vec!["message = Wrap('q').format_message()"]),
+        (all, vec!["message = Made('q').format_message()"]),
+        (all, vec!["message = Given('q').format_message(str)"]),
+        // Which method runs is not known.
+        (all, vec!["message = Swapped('q').format_message()"]),
+        (all, vec!["message = Twice('q').format_message()"]),
+        (all, vec!["message = Unread('q').format_message()"]),
+        // The test uses the changed class too, also under another name.
+        (
+            all,
+            vec![
+                "FileError('q').format_message()",
+                "message = NoOption('q').format_message()",
+            ],
+        ),
+        (
+            "from m import FileError, NoOption as Other",
+            vec![
+                "other = Other('q')",
+                "message = FileError('q').format_message()",
+                "message = other.format_message()",
+            ],
+        ),
+        // The name is bound twice, or by something this reader does not follow.
+        (
+            all,
+            vec![
+                "message = FileError('q').format_message()",
+                "message = build()",
+            ],
+        ),
+        (
+            all,
+            vec![
+                "message = FileError('q').format_message()",
+                "for message in found():",
+                "    pass",
+            ],
+        ),
+    ] {
+        let mut statements = statements;
+        statements.push("assert message == 'q'");
+        let test = body(&statements);
+        assert_eq!(
+            class_of(import, &test)?,
+            ExposureClass::Exposed,
+            "{import}\n{test}"
+        );
+    }
+    Ok(())
+}
+
+/// `from click import FileError`, where `click/exceptions.py` defines it.
+#[test]
+fn a_class_that_the_package_hands_on_is_the_same_class() -> Result<(), String> {
+    for (import, call) in [
+        ("from pkg import FileError", "FileError"),
+        ("from pkg import FileError as Failed", "Failed"),
+        ("import pkg", "pkg.FileError"),
+    ] {
+        let test = body(&[
+            &format!("message = {call}('q').format_message()"),
+            "assert message == 'Could not open q'",
+        ]);
+        let handed_on = class_in("pkg/errors.py", &["pkg"], import, &test)?;
+        assert_eq!(handed_on, ExposureClass::WeaklyExposed, "{import}");
+        // Without the re-export this may be any other class.
+        let unknown = class_in("pkg/errors.py", &[], import, &test)?;
+        assert_eq!(unknown, ExposureClass::Exposed, "{import}");
+    }
+    Ok(())
+}

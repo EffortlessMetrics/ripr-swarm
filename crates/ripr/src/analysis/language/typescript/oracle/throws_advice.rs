@@ -68,13 +68,39 @@ fn assertion_form(
     })
 }
 
-/// The one family every related error assertion shares; `Jest` when the
-/// related tests hold none, and `Other` when they mix families.
+fn runner_form_from_imports(tests: &[&TypeScriptTest]) -> ThrowsAdviceForm {
+    let mut ava = false;
+    let mut node = false;
+    let mut jest = false;
+    for test in tests {
+        for import in &test.imports_in_file {
+            match import.source.as_str() {
+                "ava" => ava = true,
+                "vitest" | "@jest/globals" => jest = true,
+                "node:test" => node = true,
+                source if NODE_ASSERT_MODULES.contains(&source) => node = true,
+                _ => {}
+            }
+        }
+    }
+    let kinds = u8::from(ava) + u8::from(node) + u8::from(jest);
+    match kinds {
+        0 => ThrowsAdviceForm::Jest,
+        1 if ava => ThrowsAdviceForm::Ava,
+        1 if node => ThrowsAdviceForm::NodeAssert,
+        1 => ThrowsAdviceForm::Jest,
+        _ => ThrowsAdviceForm::Other,
+    }
+}
+
+/// The one family every related error assertion shares. When the related tests
+/// hold no error assertion, fall back to the runner those files import (#21337).
 pub(crate) fn throws_advice_form<'a>(
     tests: impl IntoIterator<Item = &'a TypeScriptTest>,
 ) -> ThrowsAdviceForm {
+    let tests: Vec<_> = tests.into_iter().collect();
     let mut found = None;
-    for test in tests {
+    for test in &tests {
         for form in test
             .assertions
             .iter()
@@ -87,7 +113,7 @@ pub(crate) fn throws_advice_form<'a>(
             }
         }
     }
-    found.unwrap_or(ThrowsAdviceForm::Jest)
+    found.unwrap_or_else(|| runner_form_from_imports(&tests))
 }
 
 /// Next step when the payload pins the change but its callback runs another
@@ -143,7 +169,7 @@ pub(crate) fn broad_error_recommendation(form: ThrowsAdviceForm, discriminator: 
 
 /// A handler can turn a throw or an awaited rejection into a normal result.
 /// This only selects wording. An unreadable owner gets conditional advice.
-fn may_handle_failure(owner: &TypeScriptOwner, line: usize) -> bool {
+pub(crate) fn may_handle_failure(owner: &TypeScriptOwner, line: usize) -> bool {
     let Some(source) = owner.source_text.as_deref() else {
         return true;
     };
@@ -340,13 +366,45 @@ impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'a> {
     }
 }
 
+/// Stage summary when no strong discriminator is tied on an error-path edit.
+pub(crate) fn error_path_discriminate_summary(
+    runner: ThrowsAdviceForm,
+    failure_may_be_handled: bool,
+) -> String {
+    if failure_may_be_handled {
+        return "TypeScript preview adapter found no strong discriminator; exercise the changed line and pin what the caller actually receives (a return value, rejection, or propagated error) instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).".to_string();
+    }
+    let runner_hint = match runner {
+        ThrowsAdviceForm::NodeAssert => "`assert.throws` / `assert.rejects`",
+        ThrowsAdviceForm::Ava => "`t.throws` / `t.throwsAsync`",
+        ThrowsAdviceForm::Jest => "`toThrow` / awaited `rejects`",
+        ThrowsAdviceForm::Other => "a runner-appropriate error assertion",
+    };
+    format!(
+        "TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with {runner_hint} instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."
+    )
+}
+
+/// Missing-evidence line for a weak error-path row with no tied assertion.
+pub(crate) fn error_path_missing_summary(owner_name: &str, failure_may_be_handled: bool) -> String {
+    if failure_may_be_handled {
+        return format!(
+            "Related test reaches `{owner_name}` without a tied observation of what the caller receives when the changed line runs; assert the return value, rejection, or error that reaches the caller rather than only a smoke truthiness check."
+        );
+    }
+    format!(
+        "Related test reaches `{owner_name}` without a tied error assertion on the changed throw or rejection; add a runner-appropriate throw/reject check rather than an exact-value equality assertion."
+    )
+}
+
 /// The next step for a changed error path with no named missing check.
 pub(crate) fn error_path_recommendation(
     owner: &TypeScriptOwner,
     line: usize,
-    checked: Option<ThrowsAdviceForm>,
+    runner: ThrowsAdviceForm,
+    related_checks_error: bool,
 ) -> String {
-    let review = if checked.is_some() {
+    let review = if related_checks_error {
         "a related test checks for an error, but ripr cannot tie it to this line. First check by hand whether that test already notices this change. If needed, "
     } else {
         ""
@@ -357,19 +415,16 @@ pub(crate) fn error_path_recommendation(
             "",
         )
     } else {
-        let form = match checked {
-            Some(ThrowsAdviceForm::NodeAssert) => {
+        let form = match runner {
+            ThrowsAdviceForm::NodeAssert => {
                 " Use a validation function with `assert.throws` or awaited `assert.rejects`."
             }
-            Some(ThrowsAdviceForm::Ava) => {
-                " Inspect the error returned by `t.throws` or awaited `t.throwsAsync`."
+            ThrowsAdviceForm::Ava => {
+                " Inspect the error returned by `t.throws` or awaited `t.throwsAsync`; for a primitive string rejection use `{ any: true }` and compare the reason or message for equality."
             }
-            Some(ThrowsAdviceForm::Other) => " Use the related test's assertion library.",
-            Some(ThrowsAdviceForm::Jest) => {
+            ThrowsAdviceForm::Other => " Use the related test's assertion library.",
+            ThrowsAdviceForm::Jest => {
                 " In Jest or Vitest, `toThrow('<message>')` matches a substring. Await `rejects` for a promise."
-            }
-            None => {
-                " A string matcher can match a substring. In Jest or Vitest, await `rejects` for a promise."
             }
         };
         (

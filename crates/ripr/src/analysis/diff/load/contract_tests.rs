@@ -229,7 +229,11 @@ fn loaders_ignore_external_diff_helper() -> io::Result<()> {
     repo.config("diff.external", "git --version")?;
     // The pre-repair worktree argv actually invokes this helper. Without
     // this control a broken helper fixture could let the regression pass.
-    let raw = git(&repo.root, &["diff", "--submodule=short", &repo.base])?;
+    // The wrapper turns the helper off, so the control asks for it.
+    let raw = git(
+        &repo.root,
+        &["diff", "--ext-diff", "--submodule=short", &repo.base],
+    )?;
     assert!(raw.contains("git version"));
     assert!(!raw.contains("VALUE_100"));
     let actual = repo.patches()?;
@@ -248,9 +252,10 @@ fn loaders_ignore_textconv_even_when_external_diff_is_disabled() -> io::Result<(
     // shell script, executable permission, or global environment mutation.
     repo.config("diff.audit.textconv", "git --version")?;
     let range = format!("{}...HEAD", repo.base);
+    // The wrapper turns text conversion off, so the control asks for it.
     let raw = git(
         &repo.root,
-        &["diff", "--no-ext-diff", "--unified=0", &range],
+        &["diff", "--no-ext-diff", "--textconv", "--unified=0", &range],
     )?;
     assert!(
         raw.is_empty(),

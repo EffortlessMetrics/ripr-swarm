@@ -1,4 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
+
+#[path = "diff_only_coverage_tests.rs"]
+mod diff_only_coverage_tests;
 use super::*;
 use crate::agent::loop_commands::check_repo_exposure_command;
 use crate::analysis::seams::SeamGripClass;
@@ -3292,6 +3295,7 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
     let no_change = PilotCurrentChange::NoChange {
         base: None,
         working_tree: false,
+        untracked_diff_only: Box::new([]),
     };
 
     let render = |render_root: &Path,
@@ -4606,6 +4610,7 @@ fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Resu
     let no_change = PilotCurrentChange::NoChange {
         base: None,
         working_tree: false,
+        untracked_diff_only: Box::new([]),
     };
     let with_routes = PilotSummaryContext {
         config: None,
@@ -7768,9 +7773,10 @@ fn rust_not_analyzed_needs_rust_on_no_production_file_and_no_seam() -> Result<()
         (true, 1, 0, false),
         (true, 0, 1, false),
     ] {
-        let language = if enabled { "rust" } else { "python" };
+        // Rust left out: every build reads an empty list (#20634).
+        let languages = if enabled { "\"rust\"" } else { "" };
         let config =
-            crate::config::tests_only_parse(&format!("[languages]\nenabled = [\"{language}\"]\n"))?;
+            crate::config::tests_only_parse(&format!("[languages]\nenabled = [{languages}]\n"))?;
         assert_eq!(
             RustNotAnalyzed::from_inventory(Path::new("."), &config, files, seams, 2, &[], &[])
                 .is_some(),

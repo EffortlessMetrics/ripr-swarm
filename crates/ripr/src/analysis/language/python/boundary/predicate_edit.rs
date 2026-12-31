@@ -6,7 +6,7 @@
 use super::{
     BoundaryActivation, CallRow, PythonAssertionFocus, PythonBoundaryEvidence, PythonOwner,
     PythonRelatedCandidate, PythonTest, ValueContext, ValueFact, candidate_call_rows,
-    literal_value, strong_owner_call_rows_with_gaps, unrebound_constants,
+    literal_value, strong_candidates, strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use crate::analysis::language::python::{
     connective_swap, expr_full_name, fixtures::is_literal_argument, guard_activation, guard_atoms,
@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 
 mod condition_truth;
 pub(super) mod equality_order;
+#[cfg(test)]
+mod observed_call_tests;
 pub(in crate::analysis::language::python) mod same_order;
 
 #[derive(Clone, Copy)]
@@ -222,6 +224,48 @@ fn same_result_gap(
     })
 }
 
+/// [`same_result_gap`] for a condition that became a comparison: `not n` to
+/// `n <= 0` (#23015). The boundary rules place the calls on the new bound
+/// only, and a call that sits there took the same branch before the edit.
+/// The strong calls alone earned the credit, so they alone are read.
+/// Where a test may also reach the owner another way (`paths_enumerated` is
+/// false), the credit still goes, but no missing input is named.
+pub(in crate::analysis::language::python) fn observed_call_gap(
+    change: (usize, &str, &str),
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    owner_source: Option<&str>,
+    paths_enumerated: impl FnOnce() -> bool,
+) -> Option<PythonBoundaryEvidence> {
+    let (_, new, old) = change;
+    let (old, new) = (branch_condition(old)?, branch_condition(new)?);
+    if Comparison::parse(old).is_some()
+        || truthiness_swap::reached_indirectly_by(
+            owner,
+            strong_candidates(candidates, focus).into_iter(),
+            &[],
+        )
+    {
+        return None;
+    }
+    let constants = unrebound_constants(owner, candidates);
+    let calls = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
+    let holds_call_value = holds_call_value(owner, owner_source);
+    let mut gap = agreeing_gap(change, owner, calls, "strong related", |rows| {
+        condition_truth::rows_agree(old, new, holds_call_value, rows)
+    })?;
+    if !paths_enumerated() {
+        gap.activation = BoundaryActivation::UnplacedOperand;
+        gap.discriminator = None;
+        gap.reason = format!(
+            "Every direct test call takes the same branch with `{old}` and `{new}`; a test that runs `{}` through other code may pass another value",
+            owner.name
+        );
+    }
+    Some(gap)
+}
+
 /// [`same_result_gap`] for a condition the comparison and boundary rules do
 /// not read: identity with `None`, truthiness, or several tests joined by
 /// `and`/`or`, evaluated whole for each call (`condition_truth.rs`, #20393).
@@ -230,6 +274,7 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     change: (usize, &str, &str),
     owner: &PythonOwner,
     candidates: &[PythonRelatedCandidate<'_>],
+    owner_source: Option<&str>,
 ) -> Option<PythonBoundaryEvidence> {
     let (_, new, old) = change;
     // The truthiness-swap rule read a plain swap already, and its refusals
@@ -245,13 +290,41 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     let constants = unrebound_constants(owner, candidates);
     let mut calls = (Vec::new(), false);
     for candidate in candidates {
-        let (rows, gaps, _) = candidate_call_rows(owner, &constants, candidate, false, 0, false);
+        let (rows, gaps, _) =
+            candidate_call_rows(owner, &constants, candidate, false, 0, false, None);
         calls.0.extend(rows);
         calls.1 |= gaps;
     }
+    let holds_call_value = holds_call_value(owner, owner_source);
     agreeing_gap(change, owner, calls, "related", |rows| {
-        condition_truth::rows_agree(branch_condition(old)?, branch_condition(new)?, owner, rows)
+        condition_truth::rows_agree(
+            branch_condition(old)?,
+            branch_condition(new)?,
+            holds_call_value,
+            rows,
+        )
     })
+}
+
+/// Whether a name still holds the value a call passed when the condition reads
+/// it. `is_stable_parameter` gives up on any `for` or comprehension in the
+/// body; neither changes the value unless a statement or a walrus binds the
+/// name (#23015).
+fn holds_call_value<'a>(
+    owner: &'a PythonOwner,
+    source: Option<&str>,
+) -> impl Fn(&str) -> bool + use<'a> {
+    let walrus = source.is_none_or(|source| {
+        source
+            .lines()
+            .skip(owner.start_line.saturating_sub(1))
+            .take(owner.end_line.saturating_sub(owner.start_line) + 1)
+            .any(|line| line.contains(":="))
+    });
+    move |name| {
+        owner.term_facts.is_stable_parameter(name)
+            || !walrus && owner.term_facts.body_binding_count(name) == Some(0)
+    }
 }
 
 /// The exclusion both readings share: a plain function, every one of `calls`
