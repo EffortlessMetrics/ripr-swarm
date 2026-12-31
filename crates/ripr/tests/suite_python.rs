@@ -64,8 +64,6 @@ mod python_installed_package_path_rival;
 mod python_length_repair_loop;
 #[path = "python_missing_branch_input.rs"]
 mod python_missing_branch_input;
-#[path = "python_module_name_taken.rs"]
-mod python_module_name_taken;
 #[path = "python_moved_bound.rs"]
 mod python_moved_bound;
 #[path = "python_multiline_def_boundary.rs"]
@@ -114,6 +112,8 @@ mod python_runpy_module_entry;
 mod python_src_layout_verify_confidence;
 #[path = "python_stale_raised_type_closure.rs"]
 mod python_stale_raised_type_closure;
+#[path = "python_taken_module_name.rs"]
+mod python_taken_module_name;
 #[path = "python_unread_boundary_input.rs"]
 mod python_unread_boundary_input;
 #[path = "python_unread_owner_result_field_repair_start.rs"]
