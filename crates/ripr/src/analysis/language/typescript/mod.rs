@@ -1767,6 +1767,26 @@ impl TypeScriptAdapter {
             &options.root,
         );
 
+        // #21707: tests of build output ripr could not tie to its source.
+        // Read from the imports as written: one that goes through a barrel of
+        // build output is made direct below.
+        let untied_build_loads = {
+            let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
+                .iter()
+                .map(|(file, source)| {
+                    let module = strip_typescript_module_extension(&normalized_path(file));
+                    (module, (file.as_path(), source.as_str()))
+                })
+                .collect();
+            build_output::UntiedBuildLoads::build(
+                &options.root,
+                all_tests
+                    .iter()
+                    .map(|test| (test.file.as_path(), &test.imports_in_file[..])),
+                |module| by_module.get(module).copied(),
+            )
+        };
+
         // A named import of `export * as ns from` reads as the namespace import
         // it binds (RIPR-SPEC-0095).
         reexport_index.rewrite_namespace_reexport_imports(
@@ -1828,23 +1848,6 @@ impl TypeScriptAdapter {
             sources.iter().copied(),
         );
         let skipping_tests = skipped_calls::SkippingTests::new(test_sources);
-        // #21707: tests of build output ripr could not tie to its source.
-        let untied_build_loads = {
-            let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
-                .iter()
-                .map(|(file, source)| {
-                    let module = strip_typescript_module_extension(&normalized_path(file));
-                    (module, (file.as_path(), source.as_str()))
-                })
-                .collect();
-            build_output::UntiedBuildLoads::build(
-                &options.root,
-                all_tests
-                    .iter()
-                    .map(|test| (test.file.as_path(), &test.imports_in_file[..])),
-                |module| by_module.get(module).copied(),
-            )
-        };
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
