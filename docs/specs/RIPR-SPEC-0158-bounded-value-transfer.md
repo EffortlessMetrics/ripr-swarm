@@ -607,7 +607,8 @@ the pre-edit comparison of the same two operands:
 The call may share its name with methods of other types (#23400): the receiver
 says which one runs. The owner must then be the one inherent method of the name
 on its type, and no trait may have a method of that name, neither in the index
-nor in a file that a narrowed index leaves out.
+nor in a file that a narrowed index leaves out. A glob import inside the test
+keeps the name unread too, because it may bring in another type of that name.
 
 A macro that declares an item under a name it is given (`struct $name`,
 `fn $name`) puts only the names that stand in a macro call in doubt (#23414).

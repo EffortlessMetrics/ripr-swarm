@@ -6,7 +6,8 @@
 //! trait with a method of the name keeps the call unread: one the index holds
 //! ([`inherent_entry_type_is_unambiguous`]) or one a file outside a narrowed
 //! index may declare, where the test's file can import it
-//! ([`imported_trait`]).
+//! ([`imported_trait`]). A glob import inside the test may bring in another type of
+//! the receiver's name, so it keeps the call unread as well.
 
 use std::collections::BTreeSet;
 
@@ -15,6 +16,8 @@ use super::{
     test_call_is_shadowed_ignoring_uniqueness,
 };
 use crate::analysis::facts::TestSummary;
+use crate::analysis::is_name_letter;
+use crate::analysis::language::mask_rust_comments_and_strings;
 
 mod imported_trait;
 
@@ -27,7 +30,8 @@ pub(in crate::analysis::classify) fn typed_method_call_is_shadowed(
     line: usize,
 ) -> bool {
     test_call_is_shadowed(index, test, &method.name, line)
-        && (!inherent_entry_type_is_unambiguous(index, method)
+        && (body_has_a_glob_import(&test.body)
+            || !inherent_entry_type_is_unambiguous(index, method)
             || index
                 .package_scope
                 .as_deref()
@@ -40,4 +44,19 @@ pub(in crate::analysis::classify) fn typed_method_call_is_shadowed(
                 line,
                 &BTreeSet::new(),
             ))
+}
+
+/// Whether `body` holds a `use` with a `*` in it.
+fn body_has_a_glob_import(body: &str) -> bool {
+    let is_word = |ch: char| ch == '_' || is_name_letter(ch);
+    let body = mask_rust_comments_and_strings(body);
+    body.match_indices("use").any(|(at, word)| {
+        let rest = &body[at + word.len()..];
+        !body[..at].ends_with(is_word)
+            && !rest.starts_with(is_word)
+            && rest
+                .split(';')
+                .next()
+                .is_some_and(|import| import.contains('*'))
+    })
 }
