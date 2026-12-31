@@ -176,28 +176,27 @@ fn values(signature: &Signature, arguments: &[String]) -> Option<Vec<Option<Stri
     if arguments.len() > signature.parameters {
         return None;
     }
-    signature
-        .bindings
-        .iter()
-        .map(|binding| {
-            let argument = arguments.get(binding.index);
-            let passed = match (&binding.field, argument) {
-                (None, argument) => argument.cloned(),
-                (Some(field), Some(argument)) => literal_field(argument, field)?,
-                (Some(_), None) if signature.empty_objects.contains(&binding.index) => None,
-                (Some(_), None) => return None,
-            };
-            let value = passed.or_else(|| binding.default.clone());
-            if value
-                .as_deref()
-                .map_or(binding.read, |value| !is_scalar_literal(value.trim()))
-            {
-                return None;
-            }
-            Some(binding.read.then_some(value))
-        })
-        .filter_map(Option::transpose)
-        .collect()
+    let mut values = Vec::new();
+    for binding in &signature.bindings {
+        let argument = arguments.get(binding.index);
+        let passed = match (&binding.field, argument) {
+            (None, argument) => argument.cloned(),
+            (Some(field), Some(argument)) => literal_field(argument, field)?,
+            (Some(_), None) if signature.empty_objects.contains(&binding.index) => None,
+            (Some(_), None) => return None,
+        };
+        let value = passed.or_else(|| binding.default.clone());
+        if value
+            .as_deref()
+            .map_or(binding.read, |value| !is_scalar_literal(value.trim()))
+        {
+            return None;
+        }
+        if binding.read {
+            values.push(value);
+        }
+    }
+    Some(values)
 }
 
 /// The text of `field` in an object literal of plain keys. The outer `None`
