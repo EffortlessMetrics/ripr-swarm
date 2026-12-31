@@ -9521,11 +9521,7 @@ pub(crate) fn owner_namespace_receivers(
     // default { owner }` object holds the owner is the receiver of
     // `local.owner(...)`, exactly as a namespace import is.
     // So is `import { api }` of `export const api = { owner }` (#22827).
-    if owner
-        .default_object_keys
-        .iter()
-        .any(|key| key.key == owner.name)
-    {
+    if owner.object_keys().any(|(_, key)| key == owner.name) {
         receivers.extend(
             test.imports_in_file
                 .iter()
@@ -13735,10 +13731,7 @@ fn classify_resolved_owner_once(
         workspace_root,
     ));
     if probe_shape.family == ProbeFamily::ReturnValue
-        && owner
-            .default_object_keys
-            .iter()
-            .any(|key| key.key != owner.name)
+        && owner.object_keys().any(|(_, key)| key != owner.name)
     {
         pin_facts.extend(ts_changed_return_separating_pins(
             &probe_shape.family,

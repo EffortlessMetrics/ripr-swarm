@@ -166,7 +166,7 @@ impl RelationIndex {
         }
         let mut set: BTreeSet<u32> = BTreeSet::new();
         for name in
-            std::iter::once(&owner.name).chain(owner.default_object_keys.iter().map(|key| &key.key))
+            std::iter::once(owner.name.as_str()).chain(owner.object_keys().map(|(_, key)| key))
         {
             if let Some(indices) = self.by_name.get(name) {
                 set.extend(indices.iter().copied());

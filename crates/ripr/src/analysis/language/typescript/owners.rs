@@ -1306,7 +1306,7 @@ fn mark_exported_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [Typ
     if let Some(object) = default_object::exported_literal(body)
         && let Some((entries, _)) = object_entries(object, false)
     {
-        mark_object_members(body, owners, ExportedObjectKey::DEFAULT, &entries, &[]);
+        mark_object_members(body, owners, DEFAULT_OBJECT, &entries, &[]);
     }
     for (name, object) in default_object::named_literals(body) {
         if let Some((entries, own_functions)) = object_entries(object, true) {
@@ -1411,15 +1411,12 @@ fn mark_object_members(
             _ => false,
         };
         if owner.class_name.is_none() && callable && members.contains(owner.name.as_str()) {
-            let named = |key: &str| ExportedObjectKey {
-                object: object.to_owned(),
-                key: key.to_owned(),
-            };
+            let named = |key: &str| exported_key(object, key);
             for (&key, &binding) in entries {
                 if binding == owner.name {
                     // A call through another name than the owner's is followed for
                     // the default object alone (`{ publicKey: name }`, #17493).
-                    if key == binding || object == ExportedObjectKey::DEFAULT {
+                    if key == binding || object == DEFAULT_OBJECT {
                         owner.default_object_keys.push(named(key));
                     }
                 } else if unsafe_names.contains(binding) {

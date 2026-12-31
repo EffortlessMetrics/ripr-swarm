@@ -55,14 +55,15 @@ pub(crate) struct TypeScriptOwner {
     pub(crate) class_default_export: bool,
     /// Statically bound property names through which a default import can call this owner
     /// (RIPR-SPEC-0243 rule 5). Empty when the export object or binding is unresolved.
-    /// Also holds the keys of an object exported under a name of its own (#22827).
-    pub(crate) default_object_keys: Vec<ExportedObjectKey>,
+    /// `api.run` is the key `run` of an object exported as `api` (#22827).
+    pub(crate) default_object_keys: Vec<String>,
     /// Other members of the same default object whose declaration could
     /// replace this owner before the test calls it (uses `this`, `require`,
     /// `exports`, a relative import, ...). A test that calls any of them as
-    /// `local.sibling(...)` gets no rule-5 credit for this owner.
+    /// `local.sibling(...)` gets no rule-5 credit for this owner. Written as
+    /// the keys are.
     #[serde(default)]
-    pub(crate) default_object_unsafe_siblings: Vec<ExportedObjectKey>,
+    pub(crate) default_object_unsafe_siblings: Vec<String>,
     /// `true` when the owner is the whole value of a CommonJS
     /// `module.exports = <function>` assignment (an anonymous or named
     /// function expression, an arrow, or a plain reference to a top-level
@@ -111,37 +112,42 @@ pub(crate) struct TypeScriptOwner {
     pub(crate) source_text: Option<String>,
 }
 
-/// A key of an object that a module exports, by the object it belongs to:
-/// `default` for the default export, else the constant's name in the module
-/// (`export const api = { run }`, #22827).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ExportedObjectKey {
-    pub(crate) object: String,
-    pub(crate) key: String,
+/// The object that `import x from` binds.
+pub(crate) const DEFAULT_OBJECT: &str = "default";
+
+/// How `default_object_keys` spells `key` of the exported `object`: no static
+/// key holds a dot.
+pub(crate) fn exported_key(object: &str, key: &str) -> String {
+    if object == DEFAULT_OBJECT {
+        key.to_owned()
+    } else {
+        format!("{object}.{key}")
+    }
 }
 
-impl ExportedObjectKey {
-    pub(crate) const DEFAULT: &str = "default";
-
-    pub(crate) fn is_default(&self) -> bool {
-        self.object == Self::DEFAULT
-    }
+/// The object and the key of one entry.
+fn object_and_key(entry: &String) -> (&str, &str) {
+    entry.split_once('.').unwrap_or((DEFAULT_OBJECT, entry))
 }
 
 impl TypeScriptOwner {
-    /// The keys through which a default import can call this owner.
-    pub(crate) fn default_keys(&self) -> impl Iterator<Item = &str> {
-        self.default_object_keys
-            .iter()
-            .filter(|key| key.is_default())
-            .map(|key| key.key.as_str())
+    /// The exported objects that hold this owner, each with its key.
+    pub(crate) fn object_keys(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.default_object_keys.iter().map(object_and_key)
     }
 
-    /// Whether a member of `object` that may replace this owner is `key`.
-    pub(crate) fn is_unsafe_sibling(&self, object: &str, key: &str) -> bool {
+    /// The keys through which a default import can call this owner.
+    pub(crate) fn default_keys(&self) -> impl Iterator<Item = &str> {
+        self.object_keys()
+            .filter(|(object, _)| *object == DEFAULT_OBJECT)
+            .map(|(_, key)| key)
+    }
+
+    /// The members of those objects that may replace this owner.
+    pub(crate) fn unsafe_siblings(&self) -> impl Iterator<Item = (&str, &str)> {
         self.default_object_unsafe_siblings
             .iter()
-            .any(|sibling| sibling.object == object && sibling.key == key)
+            .map(object_and_key)
     }
 
     /// The 1-indexed line `source_text` starts on. `start_line` is the

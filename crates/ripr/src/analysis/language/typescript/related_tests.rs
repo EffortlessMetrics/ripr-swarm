@@ -9656,11 +9656,18 @@ pub(crate) fn default_object_second_binding(
     if named_object_second_binding(import, test, owner, alias_map, workspace_root) {
         return true;
     }
+    // A module the test loads may have replaced the member.
+    if !import.namespace
+        && import.imported.as_deref().is_some_and(|object| {
+            super::loaded_module_prototype_writes::object_member_replaced(test, owner, object)
+        })
+    {
+        return true;
+    }
     owner.default_keys().next().is_some()
         && owner
-            .default_object_unsafe_siblings
-            .iter()
-            .any(ExportedObjectKey::is_default)
+            .unsafe_siblings()
+            .any(|(object, _)| object == DEFAULT_OBJECT)
         && import.imported.as_deref() == Some("default")
         && !import.namespace
         && (test.imports_in_file.iter().any(|other| {
@@ -9687,21 +9694,14 @@ fn named_object_second_binding(
     let Some(object) = import
         .imported
         .as_deref()
-        .filter(|object| !import.namespace && *object != ExportedObjectKey::DEFAULT)
+        .filter(|object| !import.namespace && *object != DEFAULT_OBJECT)
     else {
         return false;
     };
-    if !owner
-        .default_object_keys
-        .iter()
-        .any(|key| key.object == object)
-    {
+    if !owner.object_keys().any(|(holder, _)| holder == object) {
         return false;
     }
-    let is_open = owner
-        .default_object_unsafe_siblings
-        .iter()
-        .any(|sibling| sibling.object == object);
+    let is_open = owner.unsafe_siblings().any(|(holder, _)| holder == object);
     let owner_module = normalized_module_path(&owner.file);
     test.imports_in_file.iter().any(|other| {
         !std::ptr::eq(other, import)
@@ -9767,9 +9767,8 @@ fn unresolved_binding_may_be_owner_module(
         source.starts_with(['.', '/', '~', '#']) || source == "@" || source.starts_with("@/");
     let names_sibling = other.imported.as_deref().is_some_and(|imported| {
         owner
-            .default_object_unsafe_siblings
-            .iter()
-            .any(|sibling| sibling.key == imported)
+            .unsafe_siblings()
+            .any(|(_, sibling)| sibling == imported)
     });
     path_shaped || names_sibling || specifier_names_owner_module_file(source, owner)
 }
@@ -9908,9 +9907,8 @@ fn import_references_owner_call(
     // first (a body-local `const local = ...` is itself such a use).
     // `import { api }` of `export const api = { name }` is the same (#22827).
     if owner
-        .default_object_keys
-        .iter()
-        .any(|key| import.imported.as_deref() == Some(key.object.as_str()))
+        .object_keys()
+        .any(|(object, _)| import.imported.as_deref() == Some(object))
     {
         return default_object_call_keys(import, test, owner)
             .any(|key| contains_member_call_name(body_text, &import.local, key));
@@ -9942,14 +9940,15 @@ pub(crate) fn default_object_call_keys<'a>(
     let object = import.imported.as_deref().filter(|_| !import.namespace);
     let object = object.filter(|object| {
         !calls.iter().any(|(local, member)| {
-            *local == import.local && owner.is_unsafe_sibling(object, member)
+            *local == import.local
+                && owner
+                    .unsafe_siblings()
+                    .any(|sibling| sibling == (*object, member.as_str()))
         })
     });
     calls.iter().filter_map(move |(local, member)| {
-        let is_key =
-            |key: &ExportedObjectKey| Some(key.object.as_str()) == object && key.key == *member;
-        (*local == import.local && owner.default_object_keys.iter().any(is_key))
-            .then_some(member.as_str())
+        let is_key = |(holder, key): (&str, &str)| Some(holder) == object && key == member.as_str();
+        (*local == import.local && owner.object_keys().any(is_key)).then_some(member.as_str())
     })
 }
 
@@ -9962,11 +9961,7 @@ pub(crate) fn renamed_default_member_calls(
     workspace_root: Option<&Path>,
 ) -> Vec<String> {
     let mut default_member_calls = Vec::new();
-    if owner
-        .default_object_keys
-        .iter()
-        .any(|key| key.key != owner.name)
-    {
+    if owner.object_keys().any(|(_, key)| key != owner.name) {
         for import in &test.imports_in_file {
             if enclosing_scope_shadows(test, &import.local)
                 || !import_source_matches_owner(

@@ -109,10 +109,17 @@ fn a_static_write_keeps_the_exported_name_it_was_made_on() {
         assert_eq!(static_writes(source), [expected], "{source}");
         assert!(writes(source).is_empty(), "{source}");
     }
-    // A read, a local object and a computed key replace nothing named here.
-    assert!(
+    // A read and a local object replace nothing. A computed key, or the object
+    // handed to a call, may replace any member.
+    assert_eq!(
         static_writes(
             "import { Cart } from './cart';\nconst local = { total: 1 };\nlocal.total = Cart.total;\nCart[local.total] = 1;\nObject.assign({}, Cart);\n'a'.replace(Cart, 'total');\n"
+        ),
+        ["Cart.*"]
+    );
+    assert!(
+        static_writes(
+            "import { Cart } from './cart';\nimport api from './api';\nconst local = { total: 1 };\nlocal.total = Cart.total;\napi.run(local.total);\n"
         )
         .is_empty()
     );

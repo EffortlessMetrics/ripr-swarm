@@ -2795,6 +2795,10 @@ each reaches the object under another name. An object that comes through a
 re-export, one that is the default export too, one wrapped in a call such as
 `Object.freeze(..)`, and a key that differs from the function's name
 (`{ go: run }`) keep the reading above.
+A file that the test file loads, directly or through others, may replace the
+member (rule 29). For a named object and for a default object the relation is
+withheld when such a file writes, deletes or spies on the member, or uses the
+imported object for anything but `api.member`.
 
 Amended 2026-10-19 (decision 15): a default import is also the receiver of
 `local.name(...)` when the owner module's one `export default { ... }`
