@@ -19,6 +19,20 @@ fn braced(condition: &str, statement: &str) -> String {
     format!("if ({condition}) {{\n    {statement}\n  }}")
 }
 
+/// The report of `ripr check` on `root` against its `diff.patch`.
+fn check(root: &std::path::Path) -> Result<Value, Box<dyn Error>> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--root", ".", "--diff", "diff.patch", "--json"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 /// The findings for replacing `old` with `new` in `template` at `@G`.
 fn findings(
     template: &str,
@@ -82,16 +96,7 @@ fn findings_headed(
         }
     }
     fs::write(root.join("diff.patch"), patch)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(["check", "--root", ".", "--diff", "diff.patch", "--json"])
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout)?;
+    let report = check(root)?;
     Ok(report["findings"]
         .as_array()
         .ok_or("missing findings")?
@@ -839,7 +844,7 @@ fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Err
         format!("{RUNS} expect.assertions(5);"),
         // A local or a replacement stands where the runner's name did.
         format!("const expect = () => ({{ toThrow() {{}} }}); {RUNS}"),
-        format!("const assert = {{ throws() {{}} }}; assert.throws(() => guard('constructor'), /no/);"),
+        "const assert = { throws() {} }; assert.throws(() => guard('constructor'), /no/);".into(),
         format!("vi.spyOn(m, 'guard').mockReturnValue('a'); {RUNS}"),
         format!("vi.stubGlobal('expect', 1); {RUNS}"),
         format!("eval('1'); {RUNS}"),
@@ -978,11 +983,7 @@ fn reads_jest(manifest: &str, extra: Option<(&str, &str)>) -> Result<String, Box
         inline(CONDITION, NEW),
     );
     fs::write(root.join("diff.patch"), patch)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(["check", "--root", ".", "--diff", "diff.patch", "--json"])
-        .output()?;
-    let report: Value = serde_json::from_slice(&output.stdout)?;
+    let report = check(root)?;
     Ok(report["findings"][0]["classification"]
         .as_str()
         .ok_or("missing classification")?

@@ -1140,21 +1140,27 @@ pub(super) fn only_jest_runs(
     let other = discovery
         .workspace_root
         .map(|root| workspace_root.join(root));
-    let names_vitest = [Some(&package), other.as_ref(), Some(&workspace_root.to_path_buf())]
-        .into_iter()
-        .flatten()
-        .any(|directory| {
-            read_config_capped(workspace_root, &directory.join("package.json"))
-                .is_ok_and(|manifest| manifest.contains("vitest"))
-                || ["ts", "js", "mjs", "mts", "cjs", "cts", "json"]
-                    .iter()
-                    .any(|extension| {
-                        directory.join(format!("vitest.config.{extension}")).exists()
-                            || directory
-                                .join(format!("vitest.workspace.{extension}"))
-                                .exists()
-                    })
-        });
+    let names_vitest = [
+        Some(&package),
+        other.as_ref(),
+        Some(&workspace_root.to_path_buf()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|directory| {
+        read_config_capped(workspace_root, &directory.join("package.json"))
+            .is_ok_and(|manifest| manifest.contains("vitest"))
+            || ["ts", "js", "mjs", "mts", "cjs", "cts", "json"]
+                .iter()
+                .any(|extension| {
+                    directory
+                        .join(format!("vitest.config.{extension}"))
+                        .exists()
+                        || directory
+                            .join(format!("vitest.workspace.{extension}"))
+                            .exists()
+                })
+    });
     !names_vitest
         && (detect_config_file_framework(&package) == Some(TsFramework::Jest)
             || read_config_capped(workspace_root, &package.join("package.json"))

@@ -1107,7 +1107,7 @@ fn assertion_count_holds(body: &FunctionBody<'_>) -> bool {
     #[derive(Default)]
     struct Count {
         calls: usize,
-        declared: Vec<Option<f64>>,
+        declared: Vec<Option<String>>,
     }
     impl<'a> Visit<'a> for Count {
         fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -1118,7 +1118,9 @@ fn assertion_count_holds(body: &FunctionBody<'_>) -> bool {
                     _ if members == ["soft"] => self.calls += 1,
                     _ if members == ["assertions"] => {
                         self.declared.push(match call.arguments.as_slice() {
-                            [oxc_ast::ast::Argument::NumericLiteral(count)] => Some(count.value),
+                            [oxc_ast::ast::Argument::NumericLiteral(count)] => {
+                                Some(count.value.to_string())
+                            }
                             _ => None,
                         });
                     }
@@ -1133,7 +1135,7 @@ fn assertion_count_holds(body: &FunctionBody<'_>) -> bool {
     count
         .declared
         .iter()
-        .all(|declared| declared.is_some_and(|declared| declared == count.calls as f64))
+        .all(|declared| declared.as_deref() == Some(count.calls.to_string().as_str()))
 }
 
 /// What one test callback shows about the assertions in it.
