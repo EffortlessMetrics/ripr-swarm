@@ -48,6 +48,7 @@ fn bare_sibling_entry_call_beside_owner_assertion_is_not_unread() {
         text: "f(0)",
         start: source.find("f(0)"),
         line: 1,
+        held: false,
     };
     assert!(!owner_call_left_unread(source, "f", &["f", "g"], &[read]));
 }
