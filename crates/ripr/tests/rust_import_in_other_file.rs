@@ -239,6 +239,7 @@ const UNPLACED: [(&str, &str); 3] = [
 ];
 const OTHER: &str =
     "[package]\nname = \"other\"\nversion = \"0.1.0\"\n[dependencies]\nouter = \"1\"\n";
+const UNREAD: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n";
 const BODY_GLOB: &str = "#[macro_export]\nmacro_rules! bring {\n    () => {\n        use outer::prelude::*;\n    };\n}\n";
 
 #[test]
@@ -247,6 +248,7 @@ fn an_unread_module_path_does_not_wake_a_glob() -> Result<(), String> {
     for (case, source) in [
         ("a glob in another package", GLOB),
         ("a glob in a macro of another package", BODY_GLOB),
+        ("an unread include in another package", UNREAD),
     ] {
         for unplaced in [false, true] {
             let mut more = vec![
@@ -272,6 +274,7 @@ fn a_test_crate_without_std_keeps_the_doubt_of_an_unplaced_glob() -> Result<(), 
     for (case, source) in [
         ("a glob in another package", GLOB),
         ("a glob in a macro of another package", BODY_GLOB),
+        ("an unread include in another package", UNREAD),
     ] {
         let mut more = vec![
             ("crates/other/Cargo.toml", OTHER),

@@ -5322,7 +5322,7 @@ file has the same limit. This is a recorded limit. The rows are in
   the crate (#23502). Names no prelude holds keep the refusal
   (`a_glob_from_another_crate_leaves_the_credit`,
   `a_glob_keeps_its_doubt_without_the_standard_prelude`).
-  A glob in a macro's body counts the same. Where an unread `#[path]` or
+  A glob in a macro's body and an unread `include!` count the same. Where an unread `#[path]` or
   `include!` withholds the crates of every file, the target Cargo builds the test
   for by the module edges answers instead (#23583,
   `an_unread_module_path_does_not_wake_a_glob`,

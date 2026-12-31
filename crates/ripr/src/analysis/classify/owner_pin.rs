@@ -6356,7 +6356,7 @@ fn package_src_dirs(index: &RustIndex) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// #16197: whether `site` binds the core-prelude macro `name` only through
+/// #16197: whether `site` binds the prelude macro `name` only through
 /// a macro expansion ripr does not read: an unread item-position `include!`
 /// (the spliced text is an expansion of `include!`) or a macro whose
 /// arguments mention the name or carry an attribute that may bring it in. Such
@@ -6365,8 +6365,7 @@ fn package_src_dirs(index: &RustIndex) -> BTreeSet<PathBuf> {
 fn expansion_prelude_site(name: &str, site: &MacroBindingSite) -> bool {
     binds_through_expansion(site)
         && (crate::analysis::syntax::CORE_PRELUDE_MACROS.contains(&name)
-            || (site.call.is_some()
-                && crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name)))
+            || crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name))
 }
 
 /// Whether `site` is an import that names what it binds, not a glob.
