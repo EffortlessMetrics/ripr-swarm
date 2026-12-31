@@ -163,16 +163,22 @@ When it fires the finding gets `static_limit_kind = rust_transitive_reach_unreso
 
 ### When NOT found
 
-Leave the finding exactly as today (bare `no_static_path`, or a proximity-only
-`weakly_exposed` finding with its gap, and no `static_limit_kind`).
-Genuinely-untested stays genuinely-untested.
+After a completed search, retain the existing finding. A bounded search
+that leaves dependent files out cannot rule out a caller in those files.
+RIPR-SPEC-0171 (#21975) records that scope and withholds a bare no-path
+result as `static_unknown`. A witness found in the searched files keeps
+its evidence and the treatment above. A smoke test linked by file or name
+alone cannot establish reach either. When the primary index is incomplete
+and shows no entry to the owner, withhold an unwitnessed
+`reachable_unrevealed` as `static_unknown` with weak reach and the original
+test location. A direct call with no assertion keeps its original class.
 
 ### Fail-closed boundaries
 
-- NEVER change the classification from `no_static_path` (or from `weakly_exposed` on the
-  proximity-only path, #7071). No promotion of any kind. The one exception is
-  the non-actionable withhold to `static_unknown` for proc-macro library code
-  (below, #8999), which makes no claim stronger than before.
+- A witness never promotes reach or credits a test. Preserve the class,
+  including proximity-only `weakly_exposed` (#7071). Proc-macro library
+  code (#8999) and an incomplete search without a witness (#21975) can
+  withhold a bare no-path result as non-actionable `static_unknown`.
 - Walk is NAME matching over LEXICAL call facts only — no AST resolution, no visibility tracking.
 - The witness walk is bounded at MAX 5 hops. Past it, the walk only asks
   whether a test enters the chain at any depth, and names the same
@@ -246,6 +252,65 @@ A doc example is compiled as its own crate and cannot call a private owner
 (#20671). When the witness is a doc example in the owner's file, the route
 names the first ordinary test of that file instead, and is omitted when the
 file has none.
+
+### A test holds the value whose trait method changed (#21363)
+
+A loop, an adapter such as `rev()` or a helper that takes any iterator runs
+`next`, `size_hint` or `fold` without naming them, and `to_string()` runs
+`Display::fmt`. When no test is seen calling such a method and no traced
+witness exists, ripr names `rust_trait_dispatch_unresolved` if a test holds a
+value of the type:
+
+- the owner takes `self` and is in a production `impl Trait for Type`, where
+  `Trait` is `Iterator`, `DoubleEndedIterator`, `ExactSizeIterator` or
+  `Display`;
+- the test is not ignored and belongs to the owner's own known package;
+- the test names `Type` in code, or calls a function whose every production
+  definition in the index declares `Type` as its return type. A call bound
+  with `let _ =` drops the value at once and does not count;
+- the name is that type's own: written plainly or through `crate`, `self`,
+  `super` or the package's library name. `foreign::Type`, or a `Type` the test's
+  file imports from another crate or module, is another type;
+- for `Display`, the test also formats something: `to_string` or a formatting
+  macro.
+
+A test that is only named like the method, such as `mul_size_hints` for a
+`size_hint`, does not prevent this, unless that test itself holds a value of
+the type: then its own assertion is read and the gap stays.
+
+The finding keeps its class, no test is credited or related, and the next step
+names one test to read: first one that calls a method of the same name, then one
+that compares a value exactly, then file and line order. When it is the only
+one, the step asks for a new test if that one would not fail. When others fit
+too, the step says how many and asks to inspect them before adding a test. A `static_unknown` finding
+whose related tests are linked by a shared file, module or name only takes the
+same limits as the other classes.
+
+Where the implicit-call rule of RIPR-SPEC-0240 applies, that rule keeps the
+finding.
+
+### A trait method that only trait code runs (#21495)
+
+A framework or a function that takes `dyn Trait` runs the methods of a
+project's `impl Trait for Type`; no test names them. The rule above also
+applies to these traits:
+
+- `Trait` is declared in the workspace and code outside the tests takes any
+  value of it: `dyn Trait`, `impl Trait` or a generic bound. The test holds a
+  value of `Type`, read as above, and calls something besides the function that
+  made the value. The owner may have no `self`, because the value's type
+  selects it.
+- `Trait` is any trait outside the standard library, the owner takes `self`,
+  and a test calls `.method(` with the owner's name on a value whose type is
+  not read. The test's file names the trait, which Rust needs in scope for the
+  call, and the method is not one that standard types have too (`get`, `len`,
+  `insert`). A test that names another type with a method of that name, or calls
+  a function that returns one, is about that type and does not count. The next
+  step says that the type is not read.
+
+Traits of the standard library other than the four above stay out: a `.clone()`
+in a test is nearly always on another value. The finding keeps its class, and
+no test is credited or related.
 
 ### Advice for a line behind a caller (#21363)
 

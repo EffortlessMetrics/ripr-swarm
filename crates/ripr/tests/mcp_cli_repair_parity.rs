@@ -608,6 +608,70 @@ fn weak_test_repair_target_is_ready_with_one_fix_site_on_every_route() -> Result
     Ok(())
 }
 
+/// #21859: with a second condition in the same function, the check finding of
+/// the first names no missing discriminator while the seam packet does. The card
+/// said `repair_ready` and `unsupported` at once, and listed "no assertion" as a
+/// limit beside the assertion it suggested.
+#[test]
+fn a_ready_card_offers_a_next_action_and_no_limit_it_answers_itself() -> Result<(), String> {
+    let test = "\n#[cfg(test)]\nmod tests {\n    use super::rank;\n    #[test]\n    fn ranks() {\n        assert_eq!(rank(5), 0);\n        assert_eq!(rank(30), 1);\n        assert_eq!(rank(100), 2);\n    }\n}\n";
+    let rank = "pub fn rank(len: usize) -> u8 {\n    if len < 20 {\n        0\n    } else if len <= 60 {\n        1\n    } else {\n        2\n    }\n}\n";
+    let fixture = Fixture::create(
+        "two-conditions",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", "pub fn keep() {}\n".to_string()),
+            (".gitignore", "target/\n.ripr/\nCargo.lock\n".to_string()),
+        ],
+        &[("src/lib.rs", format!("pub fn keep() {{}}\n{rank}{test}"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh did not complete: {refresh}"));
+    }
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = gaps["items"].as_array().ok_or("gap list omitted items")?;
+    for value in ["len==20", "len==60"] {
+        let canonical_id = items
+            .iter()
+            .filter_map(|item| item["canonical_id"].as_str())
+            .find(|id| id.contains(value))
+            .ok_or_else(|| format!("no {value} item: {gaps}"))?;
+        let reply = mcp.tool(
+            "ripr_get_repair_card",
+            json!({ "canonical_id": canonical_id }),
+        )?;
+        let card = &reply["card"];
+        assert_eq!(card["readiness"]["repair_ready"], true, "{value}: {reply}");
+        assert_eq!(
+            card["instruction"]["state"], "fix_site_ready",
+            "{value}: {card}"
+        );
+        assert_eq!(
+            card["canonical_next_action"]["action_class"], "run_command",
+            "{value}: {card}"
+        );
+        assert!(
+            card["canonical_next_action"]["stop"].is_null(),
+            "{value}: {card}"
+        );
+        assert_eq!(
+            card["instruction"]["limitation_kinds"],
+            json!(["oracle_source_location_unavailable"]),
+            "{value}: {card}"
+        );
+        // The packet spells the value `20 (equality boundary)`, the check
+        // finding `len == 60`.
+        let blocker = card["exact_blocker"].as_str().unwrap_or_default();
+        let number = value.trim_start_matches("len==");
+        assert!(blocker.contains(number), "{value}: {card}");
+        let goal = card["assertion_goal_detail"].as_str().unwrap_or_default();
+        assert!(goal.starts_with("assert_eq!(rank("), "{value}: {card}");
+    }
+    Ok(())
+}
+
 /// #15910: a weak test in a `[[test]]` target the manifest declares outside
 /// `tests/` is the repair target on every route, including when its file name
 /// holds a literal `%` (spelled `%25` in stable path text): the MCP gate asks
@@ -810,13 +874,18 @@ fn async_owner_refusal_names_the_stub_refusal_on_both_surfaces() -> Result<(), S
 fn quoted_stub_command(text: &str) -> Option<Vec<String>> {
     text.split('`')
         .find(|part| part.starts_with("ripr agent stub "))
-        .map(|command| {
-            command
-                .split_whitespace()
-                .skip(1)
-                .map(str::to_string)
-                .collect()
-        })
+        .map(command_words)
+}
+
+/// The words after `ripr` of a printed command. A root such as
+/// `RUNNER~1` is printed in quotes, which the shell removes; the
+/// fixture paths hold no space.
+fn command_words(command: &str) -> Vec<String> {
+    command
+        .split_whitespace()
+        .skip(1)
+        .map(|word| word.trim_matches(['"', '\'']).to_string())
+        .collect()
 }
 
 /// Runs a printed stub command (from `root`, with `--json`) and returns the
@@ -937,13 +1006,7 @@ fn ambiguous_field_line_stub_commands_run_and_target_the_changed_field() -> Resu
             .ok_or_else(|| format!("prepare carried no stub command: {prepare}"))?;
         let mut commands = vec![cli.clone(), from_mcp.clone()];
         if let Some(route) = prepare["next"]["stub_route"]["command"].as_str() {
-            commands.push(
-                route
-                    .split_whitespace()
-                    .skip(1)
-                    .map(str::to_string)
-                    .collect(),
-            );
+            commands.push(command_words(route));
         }
         for words in &commands {
             let stubbed = replay_stub(root, words)?;

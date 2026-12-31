@@ -136,6 +136,219 @@ fn with_test(imports: &str) -> String {
     format!("{imports}{TEST}")
 }
 
+// RIPR-SPEC-0197 (#22022): the local callable always returns 10 for 2.
+// Only the library moves from 6 to 10. In 2015 the path starts at the crate root.
+#[test]
+fn absolute_imports_beside_a_local_module() -> Result<(), String> {
+    let local = format!("mod fx {{ {TWIN}}}\n");
+    for (edition, modern) in [
+        ("2015", false),
+        ("2018", true),
+        ("2021", true),
+        ("2024", true),
+    ] {
+        let manifest = CARGO_TOML.replace("2021", edition);
+        for (path, exposed) in [("::fx::scale", modern), ("fx::scale", false)] {
+            for test in [
+                format!("{local}use {path};\n{TEST}"),
+                format!(
+                    "{local}#[test]\nfn scales() {{ use {path}; assert_eq!(scale(2), 10); }}\n"
+                ),
+            ] {
+                let files = [("Cargo.toml", manifest.as_str()), ("tests/t.rs", &test)];
+                confirm(
+                    &format!("{edition} {test}"),
+                    exposed,
+                    reading(&files, "src/lib.rs")?,
+                )?;
+            }
+        }
+    }
+    let test = format!(
+        "mod common {{ pub mod fx {{ {TWIN}}} }}\nuse common::fx;\nuse ::fx::scale;\n{TEST}"
+    );
+    confirm(
+        "a module imported under the library name",
+        true,
+        reading(&[("tests/t.rs", &test)], "src/lib.rs")?,
+    )?;
+    // The issue's original non-callable twin is read on its own path.
+    let test = "mod fx { #[allow(non_upper_case_globals)] pub static scale: u32 = 5; }\n\
+        use ::fx::scale;\n#[test]\nfn scales() { let _ = fx::scale; assert_eq!(scale(2), 10); }\n";
+    confirm(
+        "non-callable twin",
+        true,
+        reading(&[("tests/t.rs", test)], "src/lib.rs")?,
+    )
+}
+
+#[test]
+fn an_absolute_import_needs_a_live_library_binding() -> Result<(), String> {
+    let local = format!("mod fx {{ {TWIN}}}\n");
+    let test = format!("{local}use ::fx::scale;\n{TEST}");
+    // Before an edition change the integration test can call the local
+    // static. Both calls then return 10. A version bump keeps the binding.
+    let inherited = CARGO_TOML.replace(
+        "edition = \"2021\"",
+        "edition.workspace = true\n\n[workspace]\n[workspace.package]\nedition = \"2021\"",
+    );
+    for (old, new, exposed) in [
+        (CARGO_TOML.replace("2021", "2015"), CARGO_TOML, false),
+        (CARGO_TOML.replace("0.1.0", "0.0.9"), CARGO_TOML, true),
+        (
+            inherited.replace("edition.workspace = true\n", ""),
+            inherited.as_str(),
+            false,
+        ),
+        (inherited.clone(), inherited.as_str(), true),
+    ] {
+        let repo = Repo::create(
+            &[
+                ("Cargo.toml", &old),
+                ("src/lib.rs", LIB),
+                ("tests/t.rs", &test),
+            ],
+            "src/lib.rs",
+        )?;
+        repo.write("Cargo.toml", new)?;
+        confirm(&old, exposed, repo.exposed("src/lib.rs")?)?;
+    }
+    let legacy = format!("{CARGO_TOML}\n[[test]]\nname = \"t\"\nedition = \"2015\"\n");
+    confirm(
+        "test target overrides the package edition",
+        false,
+        reading(
+            &[("Cargo.toml", &legacy), ("tests/t.rs", &test)],
+            "src/lib.rs",
+        )?,
+    )?;
+    let redirect = format!("extern crate helper as r#fx;\nmod cases {{ {test} }}\n");
+    confirm(
+        "an extern crate alias in the integration root redirects the path",
+        false,
+        reading(
+            &[
+                ("Cargo.toml", CARGO_TOML_WITH_HELPER),
+                ("helper/Cargo.toml", HELPER_TOML),
+                ("helper/src/lib.rs", TWIN),
+                ("tests/t.rs", &redirect),
+            ],
+            "src/lib.rs",
+        )?,
+    )?;
+    let test = format!("{local}use fx::*;\n#[/**/cfg(any())] use ::fx::scale;\n{TEST}");
+    confirm(
+        "a disabled absolute import leaves the callable from the glob",
+        false,
+        reading(&[("tests/t.rs", &test)], "src/lib.rs")?,
+    )?;
+    for body in [
+        "use{fx::scale};",
+        "{ use ::fx::scale; let _ = scale; } use fx::scale;",
+        "let scale = |n: u32| n * 5;",
+    ] {
+        let test = format!(
+            "{local}use ::fx::scale;\n#[test]\nfn scales() {{ {body} assert_eq!(scale(2), 10); }}\n"
+        );
+        confirm(
+            body,
+            false,
+            reading(&[("tests/t.rs", &test)], "src/lib.rs")?,
+        )?;
+    }
+    Ok(())
+}
+
+// RIPR-SPEC-0197 (#22022): a use declaration and a discarded path do
+// not run the function. Only scale(2) tells the two versions apart.
+#[test]
+fn an_absolute_import_is_not_a_second_call() -> Result<(), String> {
+    let local = "mod fx { #[allow(non_upper_case_globals)] pub static scale: u32 = 5; }\n";
+    for (outside, inside) in [
+        ("use ::fx::scale;", "let _ = fx::scale;"),
+        ("", "use ::fx::scale;"),
+        ("", "use ::fx::scale; let _ = fx::scale;"),
+        ("", "use ::fx::{scale};"),
+    ] {
+        for (other_call, exposed) in [("", false), ("assert_eq!(scale(2), 10);", true)] {
+            let test = format!(
+                "{local}{outside}\n#[test]\nfn scales() {{ {inside} assert_eq!(scale(0), 0); {other_call} }}\n"
+            );
+            confirm(
+                &test,
+                exposed,
+                reading(&[("tests/t.rs", &test)], "src/lib.rs")?,
+            )?;
+        }
+    }
+    // A mention whose role is unclear must not turn scale(0) into a
+    // distinguishing input. These all pass on both library revisions.
+    for other in [
+        "let _ = scale;",
+        "let _value = fx::scale;",
+        "let _ = self::fx::scale;",
+        "let spare = scale(2);",
+        "assert_eq!(fx::scale, 5);",
+        "let _ = fx::scale; assert!(true);",
+    ] {
+        let test = format!(
+            "{local}use ::fx::scale;\n#[test]\nfn scales() {{ {other} assert_eq!(scale(0), 0); }}\n"
+        );
+        confirm(
+            &test,
+            false,
+            reading(&[("tests/t.rs", &test)], "src/lib.rs")?,
+        )?;
+    }
+    Ok(())
+}
+
+// RIPR-SPEC-0197 (#22022): credit only the comparison that actually runs.
+// The distinguishing input can sit in a dead branch or another function.
+#[test]
+fn an_absolute_import_needs_a_distinguishing_assertion() -> Result<(), String> {
+    for (other, extra, exposed) in [
+        ("", "if false { assert_eq!(scale(2), 10); }", false),
+        ("", "assert_eq!(scale(2), 10);", true),
+        ("pub fn unused() -> u32 { scale(1) }", "", false),
+        (
+            "pub fn unused() -> u32 { scale(1) }",
+            "assert_eq!(scale(2), 10);",
+            true,
+        ),
+    ] {
+        let lib = format!("{LIB}{other}\n");
+        let test = format!(
+            "mod fx {{ {TWIN}}}\nuse ::fx::scale;\n#[test]\nfn scales() {{ assert_eq!(scale(0), 0); {extra} }}\n"
+        );
+        confirm(
+            &format!("{lib}{test}"),
+            exposed,
+            reading(&[("src/lib.rs", &lib), ("tests/t.rs", &test)], "src/lib.rs")?,
+        )?;
+    }
+    // An old value also distinguishes the versions. A literal that
+    // neither returns and an input the comparison cannot read do not.
+    for (assertion, exposed) in [
+        ("assert_eq!(6, scale(2));", true),
+        ("assert_eq!(11, scale(2));", false),
+        (
+            "let n = std::hint::black_box(2); assert_eq!(scale(n), 10);",
+            false,
+        ),
+    ] {
+        let test = format!(
+            "mod fx {{ {TWIN}}}\n#[test]\nfn scales() {{ use ::fx::scale; {assertion} }}\n"
+        );
+        confirm(
+            &test,
+            exposed,
+            reading(&[("tests/t.rs", &test)], "src/lib.rs")?,
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_library_name_bound_to_something_else_is_not_the_library() -> Result<(), String> {
     let helper_lib = format!("{TWIN}pub mod fx {{ {TWIN}}}\n");

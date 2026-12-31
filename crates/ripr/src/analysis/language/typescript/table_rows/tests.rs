@@ -95,6 +95,7 @@ fn reparse_row_assertions_fails_closed() -> Result<(), String> {
         original,
         start,
         "(a, b) => {\n  expect(f(1)).toBe(2);\n}",
+        "(a, b) => {\n  expect(f(a)).toBe(b);\n}",
         &bindings,
         true,
     );
@@ -111,13 +112,14 @@ fn reparse_row_assertions_fails_closed() -> Result<(), String> {
             original,
             start,
             "(a, b) => {\n  expect(f(1)).toBe(2;\n}",
+            "(a, b) => {\n  expect(f(a)).toBe(b);\n}",
             &bindings,
             true
         ),
         None
     );
     assert_eq!(
-        reparse_row_assertions("(a) => {}", 0, "(a) => {}", &bindings, true),
+        reparse_row_assertions("(a) => {}", 0, "(a) => {}", "(a) => {}", &bindings, true),
         None
     );
     Ok(())
@@ -159,6 +161,40 @@ fn substitute_row_replaces_plain_reads_only() {
         )
         .as_deref(),
         Some("{ expect(f(\"points\", 1000 == 1)).toBe(\"gold\"); // points\n}")
+    );
+}
+
+#[test]
+fn conditional_each_row_expects_are_not_substituted() {
+    for source in [
+        r#"test.each([10, 20])("p %s", (q) => { if (q > 10) { expect(price(q)).toBe(1); } });"#,
+        r#"test.each([[10, 1], [20, 1]])("p %s", (q) => { if (q > 10) { expect(price(q)).toBe(1); } });"#,
+    ] {
+        assert_eq!(super::each_row_bodies(source), None, "{source}");
+    }
+}
+
+#[test]
+fn expression_each_row_with_string_question_mark_still_substitutes() {
+    let source = r#"it.each([[10]])("%i", q => expect(status(q)).toBe("Ready?"))"#;
+    assert_eq!(
+        super::each_row_bodies(source).as_ref().map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn unconditional_each_rows_still_substitute() {
+    let source =
+        r#"it.each([[10, 1], [20, 1]])("%i", (q, want) => { expect(price(q)).toBe(want); })"#;
+    assert_eq!(
+        super::each_row_bodies(source).as_ref().map(Vec::len),
+        Some(2)
+    );
+    let scalar = r#"it.each([10, 20])("%i", (q) => { expect(price(q)).toBe(1); })"#;
+    assert_eq!(
+        super::each_row_bodies(scalar).as_ref().map(Vec::len),
+        Some(2)
     );
 }
 

@@ -85,9 +85,10 @@ pub(crate) fn load_call_specifiers(body: &str) -> Vec<(&'static str, String)> {
     let mut found = Vec::new();
     for call in ["require", "import"] {
         for (at, _) in body.match_indices(call) {
-            let before_ok = at == 0 || !is_name_byte(bytes[at - 1]) && bytes[at - 1] != b'.';
+            let before_ok =
+                at == 0 || !super::is_js_name_byte_at(bytes, at - 1) && bytes[at - 1] != b'.';
             let after = at + call.len();
-            if !before_ok || bytes.get(after).copied().is_some_and(is_name_byte) {
+            if !before_ok || super::is_js_name_byte_at(bytes, after) {
                 continue;
             }
             let Some(rest) = body.get(after..).map(str::trim_start) else {
@@ -119,8 +120,4 @@ pub(crate) fn load_call_specifiers(body: &str) -> Vec<(&'static str, String)> {
         }
     }
     found
-}
-
-fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
 }

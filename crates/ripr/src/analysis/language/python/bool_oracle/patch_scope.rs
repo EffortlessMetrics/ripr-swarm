@@ -90,7 +90,7 @@ fn string_names_patcher(text: &str) -> bool {
 /// Whether `text` holds `name` as a whole identifier.
 fn mentions_identifier(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(idx, _)| {
-        let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         text[..idx].chars().next_back().is_none_or(|ch| !word(ch))
             && text[idx + name.len()..]
                 .chars()

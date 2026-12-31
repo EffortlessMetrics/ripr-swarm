@@ -663,6 +663,22 @@ pub(crate) fn should_ignore_typescript_changed_line(line_text: &str) -> bool {
         })
 }
 
+/// A line that changes only block punctuation (`{`, `}`, `});`, …). Such a
+/// line is excluded from replacement counts but can still alter control flow
+/// (#22006 / throw-class repair admission). JSDoc/block comments can contain
+/// `{` / `}` without moving control flow, so ignore comment-only lines here.
+pub(crate) fn is_brace_structure_changed_line(line_text: &str) -> bool {
+    let text = line_text.trim();
+    !text.is_empty()
+        && !text.starts_with("//")
+        && !text.starts_with("/*")
+        && !text.starts_with("*/")
+        && text.chars().all(|ch| {
+            matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
+        })
+        && text.chars().any(|c| matches!(c, '{' | '}'))
+}
+
 #[cfg(test)]
 pub(crate) fn classify_probe_shape(line_text: &str) -> (ProbeFamily, DeltaKind) {
     let detail = classify_probe_shape_detail(line_text);
@@ -1268,7 +1284,14 @@ pub(crate) fn typescript_return_value_discriminator(line_text: &str) -> Option<S
 }
 
 fn typescript_error_path_discriminator(line_text: &str) -> Option<String> {
-    let text = line_text.trim().trim_end_matches(';').trim();
+    let text = one_line_function_first_statement(line_text)
+        .trim()
+        .trim_end_matches(';')
+        .trim();
+    if super::throw_boundary_guard::line_is_guarded_throw(text) {
+        let operand = super::throw_boundary_guard::guarded_throw_operand(text)?;
+        return typescript_error_value("throws", &operand);
+    }
     if text.starts_with("throw ") || text.starts_with("throw(") {
         let raised = text
             .strip_prefix("throw ")
@@ -1488,6 +1511,23 @@ fn leading_paren_group_before_statement(text: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// The condition of a one-line `if` / `else if` whose test sits in a leading
+/// `( … )` group followed by another statement on the same line, such as
+/// `if (!freezeShallow(obj) || !deep) return obj`.
+pub(crate) fn typescript_if_condition(line_text: &str) -> Option<String> {
+    let line_text = one_line_function_first_statement(line_text).trim();
+    let mut text = line_text.trim_start_matches('}').trim();
+    for prefix in ["else if", "if"] {
+        if let Some(stripped) = text.strip_prefix(prefix) {
+            text = stripped.trim_start();
+            break;
+        }
+    }
+    leading_paren_group_before_statement(text)
+        .map(str::trim)
+        .map(str::to_string)
 }
 
 /// The condition of a one-line guard (`if (total > 100) return total - 10;`),

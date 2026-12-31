@@ -1,0 +1,10 @@
+# A changed operator in a returned comparison (#22036), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_changed_operator_in_a_returned_comparison_needs_an_input_on_the_edge",
+  "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_changed_operator_reads_every_operand_of_the_chain",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/constant_arithmetic.rs",
+]

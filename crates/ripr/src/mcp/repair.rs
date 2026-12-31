@@ -1071,7 +1071,7 @@ pub(super) fn verify_after_editing_tests(base: Option<&str>) -> Value {
             "tool": "ripr_refresh",
             "arguments": arguments,
         },
-        "note": "run the project's tests yourself (ripr executes nothing); source worktree reads your saved test edit",
+        "note": "run the project's tests yourself (ripr executes nothing); the refresh is optional and reads your saved test edit",
     })
 }
 
@@ -1100,13 +1100,6 @@ fn ready_next(snapshot: &super::workspace::Snapshot, item: &GapItem) -> Value {
 /// the item's gap, not by preparing again (which only opens a new attempt).
 const SUPERSEDED_RECOVERY: &str = "if you refreshed after editing tests, read the item with ripr_get_gap on its canonical_id (data.next.close_out when present) to see whether the edit moved the gap; prepare a fresh transaction only to start another repair";
 
-/// True when `token` can be pasted into a shell command unquoted.
-fn shell_safe_token(token: &str) -> bool {
-    !token
-        .chars()
-        .any(|c| c.is_whitespace() || "'\"`$\\;&|<>()*?[]{}!#~".contains(c))
-}
-
 /// The one machine-readable next step for a refused `ripr_prepare_repair`,
 /// derived from the same typed reason the shared gate produced. It adds no
 /// verdict: a terminal refusal never becomes a route the gate refused.
@@ -1116,6 +1109,7 @@ fn refusal_next(
     canonical_id: &str,
     stub_route: Option<&(String, usize, &'static str)>,
     stub_seam_id: Option<&str>,
+    stub_route_was: Option<&str>,
     terminal_static_limit: Option<&Value>,
 ) -> Value {
     let gap_route = json!({
@@ -1131,7 +1125,7 @@ fn refusal_next(
         ),
         "seam_already_gripped" | "seam_gate_refused" | "seam_ambiguous" | "seam_not_found" => (
             "write_test_by_hand",
-            "ripr_prepare_repair has no repair route for this item; read `finding_guidance` (the item's `missing` and `recommended_next_step`), add or tighten the test yourself, then re-check",
+            "ripr_prepare_repair has no repair route for this item; read `finding_guidance` (the item's `missing` and `recommended_next_step`), add or tighten the test yourself, and confirm it fails when you break the changed line",
             gap_route,
             verify_after_editing_tests(None),
         ),
@@ -1198,21 +1192,19 @@ fn refusal_next(
     // that would need shell quoting names no command rather than a wrong one.
     // An unquotable seam id names no command either, never the `--at` form
     // that the id replaced because it refuses as ambiguous.
-    let command = match (stub_route, stub_seam_id) {
-        (Some(_), Some(id)) => {
-            shell_safe_token(id).then(|| format!("ripr agent stub --seam-id {id}"))
-        }
-        (Some((file, line, family)), None) => shell_safe_token(file)
-            .then(|| format!("ripr agent stub --at {file}:{line} --kind {family}")),
-        (None, _) => None,
-    };
-    if matches!(reason, "seam_not_found" | "seam_ambiguous")
+    let command = crate::app::FindingNavigation::legacy().agent_stub_refusal_command(
+        stub_route,
+        stub_seam_id,
+        stub_route_was,
+    );
+    if (matches!(reason, "seam_not_found" | "seam_ambiguous")
+        || reason == super::repair_admission::SEAM_GATE_REFUSED && stub_route_was.is_some())
         && let Some(command) = command
     {
         next["stub_route"] = json!({
             "command": command,
             "run_from": "the repository root",
-            "note": "writes nothing without --write; derives a test skeleton from the changed code. Fill its todo!() values by hand, then re-check with after_editing_tests. This route does not make the item repair-ready.",
+            "note": "writes nothing without --write; derives a test skeleton from the changed code. Fill its todo!() values by hand, then run the test. This route does not make the item repair-ready.",
         });
     }
     next
@@ -1617,6 +1609,7 @@ pub(super) fn verify_item_sources_unchanged(
     item: &GapItem,
     surface: &str,
 ) -> Result<(), AttemptFailure> {
+    super::repair_card::refuse_source_moved_during_refresh(snapshot, item, surface)?;
     let paths = item_edit_paths(item);
     let mut preview_paths = paths.clone();
     preview_paths.extend(related_test_paths(root, snapshot, item));
@@ -1774,7 +1767,7 @@ fn held_target_next(file: &str) -> Value {
     json!({
         "kind": "commit_then_refresh",
         "reason": super::repair_admission::SEAM_GATE_REFUSED,
-        "detail": format!("the repair start is held because `{file}` has uncommitted changes; commit or stash `{file}`, then run ripr_refresh again. Re-running ripr_refresh on the unchanged tree returns the same refusal"),
+        "detail": format!("the repair start is held because `{file}` has uncommitted changes; commit or stash `{file}`, then run ripr_refresh again. Re-running ripr_refresh on the unchanged tree returns the same refusal. A test written by hand from `finding_guidance` needs no commit"),
         "mcp": { "tool": "ripr_refresh", "arguments": {} },
         "after_editing_tests": Value::Null,
     })
@@ -1951,6 +1944,7 @@ impl WorkspaceSession {
                     item.address(),
                     item.stub_route.as_ref(),
                     item.stub_seam_id.as_deref(),
+                    item.stub_route_was.as_deref(),
                     item.terminal_static_limit().as_ref(),
                 )
             };

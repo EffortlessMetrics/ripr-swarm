@@ -378,11 +378,9 @@ export async function resolveServer(
     version = requestedServerVersion(context, config);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    const message =
-      config.serverVersion.trim().length > 0
-        ? 'ripr.server.version is invalid.'
-        : 'The matching ripr server version is unknown.';
-    return { message, detail, kind: 'other' };
+    return config.serverVersion.trim().length > 0
+      ? { message: 'ripr.server.version is invalid.', detail, kind: 'other', remedy: INVALID_VERSION_REMEDY }
+      : { message: 'The matching ripr server version is unknown.', detail, kind: 'other' };
   }
   let downloadFailure: string | undefined;
   let downloadRemedy: string | undefined;
@@ -749,6 +747,9 @@ export function classifyDownloadFailureKind(message: string): ResolveFailureKind
   }
   return 'download';
 }
+
+const INVALID_VERSION_REMEDY =
+  'Set ripr.server.version to a full version such as 1.2.3, or clear it to match the extension version.';
 
 export function requestedServerVersion(context: vscode.ExtensionContext, config: RiprConfig): string {
   const configured = config.serverVersion.trim();

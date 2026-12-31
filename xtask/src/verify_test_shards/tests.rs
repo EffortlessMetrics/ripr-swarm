@@ -19,6 +19,8 @@ fn context_assignments_are_singletons_even_when_values_agree() -> Result<(), Str
         out: PathBuf::new(),
         all_features: false,
         require_native_list_supervision: false,
+        by_target_kind: false,
+        check_covered_by: false,
         producer_id: None,
         plan_digest: None,
     };
@@ -277,6 +279,8 @@ fn attempt_options(root: &Path, attempt: u32) -> Options {
         out: root.join("out"),
         all_features: false,
         require_native_list_supervision: false,
+        by_target_kind: false,
+        check_covered_by: false,
         producer_id: None,
         plan_digest: None,
     }
@@ -1300,6 +1304,8 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
     let options = Options {
         dir: root.clone(),
         require_native_list_supervision: true,
+        by_target_kind: false,
+        check_covered_by: false,
         producer_id: Some("a".repeat(64)),
         plan_digest: Some("e".repeat(64)),
         ..attempt_options(&root, 2)

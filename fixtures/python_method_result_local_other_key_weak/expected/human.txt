@@ -21,9 +21,9 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:python:app/view.py:View.headers_for:predicate_boundary:predicate:headers[cache-control]=no-cache
   Changed behavior: headers["Cache-Control"] = "no-cache"
-  Missing check: A strong Python oracle reaches `headers_for`, but its assertion does not observe
-    the changed owner's output; static evidence cannot confirm the changed behavior is
-    discriminated. Add an assertion on the changed owner's output
+  Missing check: A strong Python oracle reaches `headers_for`, but its assertion does not read
+    `["Cache-Control"]`, the part of the result the changed line stores. Add an assertion on
+    `["Cache-Control"]` of the result
   Related test: tests/test_view.py:4 test_headers_for
   Suggested test file: tests/test_view.py
   Suggested test: test_headers_for

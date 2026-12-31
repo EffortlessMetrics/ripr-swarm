@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a trailing comment on a changed `vec!` element, or an unrelated later `std::assert_eq!` beside a glob import, no longer downgrades an exact pin from `exposed` to `weakly_exposed` or `reachable_unrevealed`. Foreign `assert_eq!` macros still earn no credit (#21935).

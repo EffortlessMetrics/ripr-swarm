@@ -476,9 +476,15 @@ fn load_review_comments_analysis_outcome(
 }
 
 /// Findings a validated `ripr check --json` document marks suppressed (#13895).
-fn load_check_output_suppressed_findings(
+fn load_check_output_findings(
     path: &Path,
-) -> Result<Vec<output::review_comments::CheckOutputSuppressedFinding>, String> {
+) -> Result<
+    (
+        Vec<output::review_comments::CheckOutputSuppressedFinding>,
+        Vec<output::review_comments::CheckOutputOpenFinding>,
+    ),
+    String,
+> {
     let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|error| {
         format!(
             "review-comments --check-output {} {}",
@@ -495,27 +501,26 @@ fn load_check_output_suppressed_findings(
             path.display()
         )
     })?;
-    Ok(output::review_comments::check_output_suppressed_findings(
-        &document,
+    Ok((
+        output::review_comments::check_output_suppressed_findings(&document),
+        output::review_comments::check_output_open_findings(&document),
     ))
 }
 
 /// Records on the receipt what the working-tree comparison found (#19023) and
-/// returns the warning for stderr and the guidance document. A revision that
-/// never resolved to a commit id has no commit to compare with, and the
-/// receipt already shows it unresolved, so that case adds nothing.
+/// returns the warning for stderr and the guidance document. A `--head` that
+/// never resolved to a commit id has no commit to compare with, so nothing
+/// showed that the files read are that revision: it is recorded as not
+/// verified like any other comparison without an answer (#19107).
 fn disclose_worktree_head_state(
     receipt: &mut ReviewCommentsReceiptRun,
     state: analysis::WorktreeCommitMatch,
 ) -> Option<String> {
-    let head_is_resolved = matches!(receipt.head_sha.len(), 40 | 64)
-        && receipt
-            .head_sha
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit());
     match state {
-        analysis::WorktreeCommitMatch::Matches => None,
-        analysis::WorktreeCommitMatch::Unverified(_) if !head_is_resolved => None,
+        analysis::WorktreeCommitMatch::Matches => {
+            receipt.worktree_matches_head();
+            None
+        }
         analysis::WorktreeCommitMatch::Differs => {
             receipt.worktree_differs_from_head();
             Some(format!(
@@ -639,6 +644,20 @@ fn review_comments_with_admission(
     // `started` is observed immediately before admission, making the run's
     // full budget the remaining budget at this point.
     let revision_budget = Some(Duration::from_millis(options.timeout_ms));
+    // #21186: Git reads a name that is both a tag and a branch as the tag. The
+    // names are looked at before the receipt pins their commits (#18667).
+    let ambiguous_name_warnings = [("--base", &options.base), ("--head", &options.head)]
+        .into_iter()
+        .filter(|_| options.gap_ledger.is_none())
+        .filter_map(|(flag, revision)| {
+            crate::app::ambiguous_revision::ambiguous_name_warning(
+                &input.root,
+                flag,
+                revision,
+                Duration::from_millis(options.timeout_ms),
+            )
+        })
+        .collect::<Vec<_>>();
     let mut receipt = ReviewCommentsReceiptRun::new(
         &input.root,
         &options.base,
@@ -742,6 +761,7 @@ fn review_comments_with_admission(
             mode: &input.mode,
             config: &config,
             suppression: None,
+            check_findings: &[],
         };
         let rendered_json =
             output::review_comments::render_gap_record_review_comments_json_for_subject(
@@ -869,14 +889,42 @@ fn review_comments_with_admission(
             }
         }
     })?;
+    for warning in &ambiguous_name_warnings {
+        eprintln!("ripr: warning: {warning}");
+    }
     // #19023: the diff is the committed range, but owners, tests and evidence
     // are read from the files on disk. When those are not the head commit the
     // run goes on, and every surface says the guidance is not bound to it.
-    let worktree_head_state =
-        analysis::worktree_tracked_content_matches_commit(&input.root, &receipt.head_sha, None);
+    // #19107: the comparison waits no longer than what is left of this run's
+    // `--timeout-ms`. With nothing left it does not answer, which reads as
+    // not verified, never as a match.
+    let worktree_head_state = analysis::worktree_tracked_content_matches_commit(
+        &input.root,
+        &receipt.head_sha,
+        cancellation.remaining_budget(),
+    );
     let worktree_head_warning = disclose_worktree_head_state(&mut receipt, worktree_head_state);
     if let Some(warning) = &worktree_head_warning {
         eprintln!("ripr: warning: {warning}");
+    }
+    // #21182: a root inside a Cargo project (`repo/src`, `repo/docs`, or a
+    // run from there) reads that project's changed Rust files as loose files
+    // no package owns, or does not see them at all, so a gate over the
+    // guidance would read `pass` for a change that blocks from the project
+    // root. The project's own diff decides, and a diff that cannot be read
+    // refuses the run too.
+    let root_refusal = analysis::cancellation::with_token(&cancellation, || {
+        root_inside_changed_project_refusal(&input.root, |project| {
+            load_diff(project, &options.base, &options.head).map_err(|error| error.to_string())
+        })
+    });
+    if let Some(refusal) = root_refusal {
+        return Err(record_review_comments_error(
+            &mut receipt,
+            &receipt_path,
+            "diff_discovery",
+            refusal,
+        ));
     }
     enforce_review_comments_deadline(
         &mut receipt,
@@ -1160,6 +1208,7 @@ fn review_comments_with_admission(
         record_review_comments_error(&mut receipt, &receipt_path, "route_construction", error)
     })?;
     selection.warnings.extend(worktree_head_warning);
+    selection.warnings.extend(ambiguous_name_warnings);
     if !scoped_inventory.absent_changed_files.is_empty() {
         let listed = scoped_inventory
             .absent_changed_files
@@ -1265,11 +1314,11 @@ fn review_comments_with_admission(
     // The `--check-output` document was validated above as a consumable
     // producer envelope; honor the suppressions its run recorded. With an
     // explicit policy as well, the union applies.
-    let check_output_suppressed = match options.check_output.as_deref() {
-        Some(path) => load_check_output_suppressed_findings(path).map_err(|error| {
+    let (check_output_suppressed, check_findings) = match options.check_output.as_deref() {
+        Some(path) => load_check_output_findings(path).map_err(|error| {
             record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
         })?,
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     // Uniqueness of a finding id is judged over every seam the streamed
     // inventory observed, never over the capped selection (#13895).
@@ -1297,6 +1346,7 @@ fn review_comments_with_admission(
         mode: &input.mode,
         config: &config,
         suppression: suppression.as_ref(),
+        check_findings: &check_findings,
     };
     let rendered_json = output::review_comments::render_review_comments_json_for_subject(
         &render_context,
@@ -1382,6 +1432,93 @@ fn preview_language_changed_files(
         })
         .map(|path| path.display().to_string().replace('\\', "/"))
         .collect()
+}
+
+/// Changed or deleted Rust paths of a diff, relative to the root the diff
+/// was loaded for. A deleted path counts only while its directory still
+/// exists: a wholly removed crate takes its manifest with it, and reading
+/// its files as another package's would refuse a legitimate root.
+fn changed_rust_paths(root: &Path, diff_text: &str) -> Vec<PathBuf> {
+    let parsed = analysis::parse_unified_diff_with_metadata(diff_text);
+    let is_rust = |path: &PathBuf| path.extension().is_some_and(|extension| extension == "rs");
+    let deleted = parsed
+        .deleted_paths
+        .into_iter()
+        .filter(|path| root.join(path).parent().is_some_and(Path::is_dir));
+    parsed
+        .changed_files
+        .into_iter()
+        .map(|file| file.path)
+        .chain(deleted)
+        .filter(is_rust)
+        .collect()
+}
+
+/// Manifests that make a directory a project root of its own. A root that
+/// holds one is the scope its caller chose (a Python or TypeScript project
+/// inside a Rust repository), not a stray directory of the Cargo project.
+const OWN_PROJECT_MANIFESTS: [&str; 11] = [
+    "ripr.toml",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "pytest.ini",
+    "package.json",
+    "tsconfig.json",
+    "pnpm-workspace.yaml",
+    "nx.json",
+    "deno.json",
+    "deno.jsonc",
+];
+
+/// The refusal for a root that sits inside the Cargo project owning the
+/// change's Rust files (#21182), or `None` when the root reads them all.
+///
+/// The rule applies when the root holds no `Cargo.toml` and a directory above
+/// it, up to the Git top level, does (the enclosing project). That project's
+/// own diff is read, and the root is refused when it changes a Rust file the
+/// root does not read as package code: a file outside the root (`--root
+/// docs`, `--root tests`), or a file under it that no manifest at or below
+/// the root owns (`--root src`). A root with another project manifest of its
+/// own is refused only for the second kind: Rust changed outside a Python
+/// project is not its concern, but a `ripr.toml` written into `src` does not
+/// make the loose reading of `src/lib.rs` sound.
+/// A project diff that cannot be read refuses the run with its own error.
+///
+/// A root that holds packages below it (`--root crates`) keeps working while
+/// every changed Rust file of the project belongs to one of those packages.
+fn root_inside_changed_project_refusal(
+    root: &Path,
+    load_project_diff: impl FnOnce(&Path) -> Result<String, String>,
+) -> Option<String> {
+    let project = crate::analysis::enclosing_cargo_package_above(root)?;
+    let own_project = OWN_PROJECT_MANIFESTS
+        .iter()
+        .any(|manifest| root.join(manifest).is_file());
+    let root_abs = std::fs::canonicalize(root).ok()?;
+    let project_diff = match load_project_diff(&project) {
+        Ok(diff) => diff,
+        Err(error) => return Some(error),
+    };
+    let read_as_package_code = |file: &Path| {
+        file.starts_with(&root_abs)
+            && file.parent().is_some_and(|dir| {
+                crate::analysis::owning_manifest_dir(dir, &project).starts_with(&root_abs)
+            })
+    };
+    let unread = changed_rust_paths(&project, &project_diff)
+        .into_iter()
+        .find(|path| {
+            let file = project.join(path);
+            !read_as_package_code(&file) && (!own_project || file.starts_with(&root_abs))
+        })?;
+    let project_text = crate::output::path::human_path(&project);
+    Some(format!(
+        "review-comments root {} holds no Cargo.toml and sits inside the Cargo project at {project_text}, where this change touches the Rust file {}; from this root that file is not read as a package's code, so the gate would not see it: re-run with `--root {}`, or from that directory",
+        crate::output::path::human_path(root),
+        crate::output::path::human_path(&unread),
+        crate::agent::loop_commands::shell_arg(&project_text),
+    ))
 }
 
 fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOptions, String> {
