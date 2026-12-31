@@ -472,6 +472,7 @@ test = [
   { name = "python_diff_parse_failure", path = "tests/python_diff_parse_failure.rs", test = false },
   { name = "python_django_manage_test_route", path = "tests/python_django_manage_test_route.rs", test = false },
   { name = "python_django_unittest", path = "tests/python_django_unittest.rs", test = false },
+  { name = "python_dunder_names_class", path = "tests/python_dunder_names_class.rs", test = false },
   { name = "python_effect_only_edit_result_credit", path = "tests/python_effect_only_edit_result_credit.rs", test = false },
   { name = "python_environment_default_cli", path = "tests/python_environment_default_cli.rs", test = false },
   { name = "python_example_files", path = "tests/python_example_files.rs", test = false },

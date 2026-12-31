@@ -1037,9 +1037,21 @@ impl PythonOwner {
         }
     }
 
+    /// The class whose dunder method this is, without the classes around it.
+    fn dunder_class(&self) -> Option<&str> {
+        let dunder =
+            self.name.len() > 4 && self.name.starts_with("__") && self.name.ends_with("__");
+        let class = self.class_path.rsplit('.').next()?;
+        (dunder && !class.is_empty()).then_some(class)
+    }
+
     fn missing_test_reference(&self) -> String {
         if self.is_module_owner() {
             format!("module-level behavior in `{}`", normalized_path(&self.file))
+        } else if let Some(class) = self.dunder_class() {
+            // Python runs `Box.__init__` for `Box(..)`; no test spells the
+            // method's name (#23374).
+            format!("`{class}`")
         } else {
             format!("`{}(`", self.name)
         }
