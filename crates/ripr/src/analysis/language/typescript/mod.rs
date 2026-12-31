@@ -1804,7 +1804,10 @@ impl TypeScriptAdapter {
         // module that component imports.
         let unread_components = unread_components::UnreadComponents::new(
             &module_graph,
-            all_tests.iter().map(|test| test.file.as_path()),
+            all_tests.iter().map(|test| {
+                let mocks = test.mocks_in_file.iter().map(|mock| mock.specifier());
+                (test.file.as_path(), mocks.collect())
+            }),
         );
 
         // #15924: a changed ordinary method or getter is also reached on an

@@ -26,7 +26,10 @@ types only, a comment, a plain string and a type test (`*.test-d.ts`) do not.
 The finding stays `static_unknown` and its next step names the test's path. The
 component is still unread, so its route stays in `missing` and the run keeps
 its `typescript_unread_component_route` limitation. Without such a test the
-component route is named as before. Package means the nearest `package.json`.
+component route is named as before. Package means the nearest `package.json`; a
+test file below none is in no package and is not named. A module the test file
+mocks (`vi.mock`, `jest.mock`) does not run there, so neither it nor what only
+it loads counts as loaded.
 
 ## Implementation Mapping
 

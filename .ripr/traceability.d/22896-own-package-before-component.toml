@@ -2,6 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/tests/typescript_unread_component_route.rs::a_test_outside_every_package_is_no_test_of_this_package",
+  "crates/ripr/tests/typescript_unread_component_route.rs::a_test_with_a_mock_is_named_when_it_still_runs_the_file",
   "crates/ripr/tests/typescript_unread_component_route.rs::a_test_of_the_owners_package_is_named_before_another_packages_component",
   "crates/ripr/tests/typescript_unread_component_route.rs::the_component_is_named_when_no_own_test_loads_the_file",
 ]

@@ -69,6 +69,8 @@ pub(crate) struct ComponentReach {
 pub(crate) struct UnreadComponents<'a> {
     inputs: &'a ModuleGraphInputs<'a>,
     test_files: Vec<&'a Path>,
+    /// The specifiers each test file mocks.
+    mocks: BTreeMap<&'a Path, Vec<&'a str>>,
     graph: OnceCell<ModuleGraph<'a>>,
     importers: OnceCell<Vec<Importer>>,
     /// The modules each walked file loads when it runs.
@@ -81,14 +83,14 @@ pub(crate) struct UnreadComponents<'a> {
 impl<'a> UnreadComponents<'a> {
     pub(crate) fn new(
         inputs: &'a ModuleGraphInputs<'a>,
-        test_files: impl IntoIterator<Item = &'a Path>,
+        tests: impl IntoIterator<Item = (&'a Path, Vec<&'a str>)>,
     ) -> Self {
-        let mut test_files: Vec<&Path> = test_files.into_iter().collect();
-        test_files.sort_unstable();
-        test_files.dedup();
+        let mocks: BTreeMap<&Path, Vec<&str>> = tests.into_iter().collect();
+        let test_files: Vec<&Path> = mocks.keys().copied().collect();
         Self {
             inputs,
             test_files,
+            mocks,
             graph: OnceCell::new(),
             importers: OnceCell::new(),
             loads: RefCell::default(),
@@ -183,28 +185,61 @@ impl<'a> UnreadComponents<'a> {
             .iter()
             .copied()
             // A type test is compiled and never run.
-            .filter(|test| !is_type_test_file(test) && scope.contains(test))
+            .filter(|test| !is_type_test_file(test) && scope.known_to_contain(test))
             .partition(|test| tested_name(test) == name);
         self.first_to_load(&named, owner_module)
             .or_else(|| self.first_to_load(&others, owner_module))
     }
 
-    /// The first of `tests` that runs `module`, nearest first.
+    /// The first of `tests` that runs `module`, nearest first. What a test
+    /// mocks does not run there, nor does what only that loads.
     fn first_to_load(&self, tests: &[&'a Path], module: &str) -> Option<&'a Path> {
-        let mut seen: HashSet<PathBuf> = tests.iter().map(|test| test.to_path_buf()).collect();
-        let mut queue: VecDeque<(PathBuf, &'a Path)> = tests
+        let (mocking, plain): (Vec<&Path>, Vec<&Path>) = tests
             .iter()
-            .map(|test| (test.to_path_buf(), *test))
+            .copied()
+            .partition(|test| self.mocks.get(test).is_some_and(|mocks| !mocks.is_empty()));
+        let mut nearest = self.steps_to(&plain, module, &HashSet::new());
+        for test in mocking {
+            let mocks = self.mocks.get(test).into_iter().flatten();
+            let mocked: HashSet<String> = mocks
+                .filter_map(|mock| match self.graph().resolve(test, mock) {
+                    Edge::Module(mocked) => Some(mocked),
+                    _ => None,
+                })
+                .collect();
+            nearest = [nearest, self.steps_to(&[test], module, &mocked)]
+                .into_iter()
+                .flatten()
+                .min();
+        }
+        nearest.map(|(_, test)| test)
+    }
+
+    /// The fewest imports from one of `tests` to `module` past the `mocked`
+    /// modules, and that test.
+    fn steps_to(
+        &self,
+        tests: &[&'a Path],
+        module: &str,
+        mocked: &HashSet<String>,
+    ) -> Option<(usize, &'a Path)> {
+        let mut seen: HashSet<PathBuf> = tests.iter().map(|test| test.to_path_buf()).collect();
+        let mut queue: VecDeque<(PathBuf, usize, &'a Path)> = tests
+            .iter()
+            .map(|test| (test.to_path_buf(), 1, *test))
             .collect();
-        while let Some((file, test)) = queue.pop_front() {
+        while let Some((file, steps, test)) = queue.pop_front() {
             for next in self.modules_loaded_by(&file) {
+                if mocked.contains(&next) {
+                    continue;
+                }
                 if next == module {
-                    return Some(test);
+                    return Some((steps, test));
                 }
                 if let Some((next, _)) = self.graph().module(&next)
                     && seen.insert(next.to_path_buf())
                 {
-                    queue.push_back((next.to_path_buf(), test));
+                    queue.push_back((next.to_path_buf(), steps + 1, test));
                 }
             }
         }

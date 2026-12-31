@@ -28,7 +28,8 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 }
 
 /// The JSON report for a one-line edit (`from` to `to`) of the owner file
-/// `src/label.ts`, with `files` as the rest of the project.
+/// `src/label.ts`, with `files` as the rest of the project. An empty
+/// `package.json` in `files` leaves the root without one.
 fn report(files: &[(&str, &str)], label: &str, from: &str, to: &str) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let at = label
@@ -53,6 +54,9 @@ fn report(files: &[(&str, &str)], label: &str, from: &str, to: &str) -> Result<V
     )?;
     for (path, contents) in files {
         write_file(root, path, contents)?;
+    }
+    if files.contains(&("package.json", "")) {
+        fs::remove_file(root.join("package.json")).map_err(|error| error.to_string())?;
     }
     write_file(
         root,
@@ -377,8 +381,16 @@ fn the_component_is_named_when_no_own_test_loads_the_file() -> Result<(), String
         "expect(1 + 1).toBe(2)",
         "expect('../src/label').toBeTruthy()",
     );
+    let mocks_the_file =
+        format!("vi.mock('../src/label', () => ({{ Cache: class {{}} }}));\n{CLIENT_TEST}");
+    let mocks_on_the_way = format!(
+        "vi.mock('../src/client', () => ({{ makeClient: () => () => [true] }}));\n{CLIENT_TEST}"
+    );
     for (path, own) in [
         ("test/label.test.ts", adds),
+        // A mocked module does not run, nor does what only it loads.
+        ("test/label.test.ts", &mocks_the_file),
+        ("test/label.test.ts", &mocks_on_the_way),
         ("test/label.test.ts", TYPE_ONLY_TEST),
         ("test/label.test.ts", &inline_type),
         ("test/label.test.ts", &commented),
@@ -401,5 +413,46 @@ fn the_component_is_named_when_no_own_test_loads_the_file() -> Result<(), String
         );
         assert!(!finding.to_string().contains(path), "{finding}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_test_outside_every_package_is_no_test_of_this_package() -> Result<(), String> {
+    let own = [
+        ("package.json", ""),
+        ("src/package.json", r#"{"name":"core"}"#),
+        ("test/label.test.ts", CLIENT_TEST),
+    ];
+    let report = report(&with_an_adapter_package(&own), CACHE, "> 0", ">= 0")?;
+    assert_unknown_through(&report, "packages/vue/Badge.vue");
+    let finding = &report["findings"][0];
+    assert!(
+        finding["missing"][0]
+            .to_string()
+            .contains("`packages/vue/Badge.test.ts` loads `packages/vue/Badge.vue`"),
+        "{finding}"
+    );
+    assert!(
+        !finding.to_string().contains("test/label.test.ts"),
+        "{finding}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_test_with_a_mock_is_named_when_it_still_runs_the_file() -> Result<(), String> {
+    let elsewhere = format!("vi.mock('../src/other', () => ({{}}));\n{CLIENT_TEST}");
+    let own = [
+        ("src/other.ts", "export const other = 1;\n"),
+        ("test/label.test.ts", elsewhere.as_str()),
+    ];
+    let report = report(&with_an_adapter_package(&own), CACHE, "> 0", ">= 0")?;
+    let finding = &report["findings"][0];
+    assert!(
+        finding["missing"][0]
+            .to_string()
+            .contains("`test/label.test.ts` loads `src/label.ts`"),
+        "{finding}"
+    );
     Ok(())
 }
