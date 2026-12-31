@@ -38,6 +38,9 @@ use super::{PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
+#[cfg(test)]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1959,7 +1962,40 @@ fn contains_nested_scope(statements: &[Stmt]) -> bool {
 /// a comment about `--reload`) is not a writer (#10979); an f-string can run
 /// code, so its text still counts, and a module the lexer rejects falls back
 /// to the whole-text scan. A false match only leaves constants unresolved.
+///
+/// Reading one module's facts asks this of its whole text about ten times, a
+/// sixth of a first check of Django, so the last answer is kept with its text
+/// (#20592).
 fn writes_namespace_dynamically(source: &str) -> bool {
+    /// Below this the scan costs no more than the copy.
+    const SHORT_TEXT_BYTES: usize = 256;
+    thread_local! {
+        static LAST: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
+    }
+    if source.len() < SHORT_TEXT_BYTES {
+        return text_writes_namespace(source);
+    }
+    if let Some(answer) = LAST.with_borrow(|(text, answer)| (text == source).then_some(*answer)) {
+        return answer;
+    }
+    let answer = text_writes_namespace(source);
+    LAST.with_borrow_mut(|(text, last)| {
+        text.clear();
+        text.push_str(source);
+        *last = answer;
+    });
+    answer
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many texts this thread scanned for a namespace writer.
+    static WRITER_SCANS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn text_writes_namespace(source: &str) -> bool {
+    #[cfg(test)]
+    WRITER_SCANS.with(|count| count.set(count.get() + 1));
     // In unescaped ASCII, a writer name in an identifier, string, f-string
     // or the lexer-error fallback must be present verbatim. A spaced
     // sys . modules access still contains sys. Keep the lexer authoritative

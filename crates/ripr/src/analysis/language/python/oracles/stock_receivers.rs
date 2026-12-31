@@ -33,6 +33,10 @@ use super::super::expr_full_name;
 use super::super::related_tests::PythonHiddenCode;
 use super::super::source_facts::parse_module_result;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+#[cfg(test)]
+use std::cell::Cell;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Names whose definition or assignment anywhere in the file may replace or
@@ -261,21 +265,101 @@ fn rebinds_guarded_name(text: &str) -> bool {
     })
 }
 
+/// Whether code outside comments and strings reaches a class object
+/// through its own instance (`type(self)`, `self.__class__`, `__class__`),
+/// which a class name does not show. File-wide and conservative.
+fn reaches_class_without_name(text: &str) -> bool {
+    let mut hidden = PythonHiddenCode::new(text);
+    let mut spots: Vec<usize> = Vec::new();
+    for (at, _) in text.match_indices("__class__") {
+        spots.push(at);
+    }
+    // `type(self)`, with any whitespace around the parenthesis, including
+    // line breaks inside brackets (`type(\n    self\n)`).
+    for (at, _) in text.match_indices("type") {
+        let rest = text[at + "type".len()..].trim_start();
+        let Some(inner) = rest.strip_prefix('(') else {
+            continue;
+        };
+        let inner = inner.trim_start();
+        if inner.starts_with("self")
+            && !inner["self".len()..].chars().next().is_some_and(is_word)
+            && !text[..at].chars().next_back().is_some_and(is_word)
+        {
+            spots.push(at);
+        }
+    }
+    spots.sort_unstable();
+    spots.into_iter().any(|at| !hidden.hides(at))
+}
+
 struct Scope<'m> {
     module: &'m [Stmt],
     text: &'m str,
     /// Byte spans of every class statement's base expressions.
-    base_spans: Vec<(usize, usize)>,
+    base_spans: HashSet<(usize, usize)>,
     /// Every binding of `TestCase` in the file is `from unittest import
     /// TestCase`, and there is at least one.
     stock_test_case_name: bool,
     /// The file never binds `object`.
     stock_object_name: bool,
+    /// Where code outside comments and strings spells the name of some class
+    /// of the file, and whether any class object may be reached unnamed; read
+    /// once, on the first class that asks (#20592).
+    mentions: OnceCell<ClassMentions<'m>>,
+}
+
+/// What one pass over the file's text finds about its class names. Asking per
+/// class read the text again for each, a fifth of a first check of Django.
+struct ClassMentions<'m> {
+    /// Byte offsets of each class name, whole words only.
+    at: HashMap<&'m str, Vec<usize>>,
+    /// Text the lexer could not follow to the end may hide a mention, and
+    /// `type(self)` / `__class__` reach the class object without naming it.
+    unnamed: bool,
+}
+
+impl<'m> ClassMentions<'m> {
+    fn read(module: &[Stmt], text: &'m str) -> Self {
+        #[cfg(test)]
+        MENTION_READS.with(|count| count.set(count.get() + 1));
+        let mut names: HashSet<String> = HashSet::new();
+        for_each_nested_body(module, &mut |stmt| {
+            if let Stmt::ClassDef(class) = stmt {
+                names.insert(class.name.to_string());
+            }
+        });
+        let mut hidden = PythonHiddenCode::new(text);
+        let mut at: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut start = 0;
+        for piece in text.split_inclusive(|ch: char| !is_word(ch)) {
+            let word = piece.trim_end_matches(|ch: char| !is_word(ch));
+            if names.contains(word) && !hidden.hides(start) {
+                at.entry(word).or_default().push(start);
+            }
+            start += piece.len();
+        }
+        Self {
+            at,
+            unnamed: hidden.hides_unproven_rest() || reaches_class_without_name(text),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many texts this thread read for mentions of their classes.
+    pub(in crate::analysis::language::python) static MENTION_READS: Cell<usize> =
+        const { Cell::new(0) };
+}
+
+fn is_word(ch: char) -> bool {
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 impl<'m> Scope<'m> {
     fn new(module: &'m [Stmt], text: &'m str) -> Self {
-        let mut base_spans = Vec::new();
+        let mut base_spans = HashSet::new();
         for_each_nested_body(module, &mut |stmt| {
             if let Stmt::ClassDef(class) = stmt {
                 base_spans.extend(class.bases.iter().map(|base| {
@@ -315,6 +399,7 @@ impl<'m> Scope<'m> {
             stock_test_case_name: unittest_imports > 0
                 && count_bindings(module, "TestCase") == unittest_imports,
             stock_object_name: count_bindings(module, "object") == 0,
+            mentions: OnceCell::new(),
         }
     }
 
@@ -336,64 +421,33 @@ impl<'m> Scope<'m> {
     /// class base, a call of the class, a plain attribute read or the first
     /// argument of `super(`.
     fn name_handed_on(&self, name: &str) -> bool {
-        let text = self.text;
-        let mut hidden = PythonHiddenCode::new(text);
-        let mentioned = text.match_indices(name).any(|(at, _)| {
-            let end = at + name.len();
-            let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
-            if text[..at].chars().next_back().is_some_and(is_word)
-                || text[end..].chars().next().is_some_and(is_word)
-                || hidden.hides(at)
-            {
-                return false;
-            }
-            let line_start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
-            let before = text[line_start..at].trim_end();
-            let after = text[end..].trim_start_matches([' ', '\t']);
-            let defines = before == "class" || before.ends_with(" class");
-            let is_base = self
-                .base_spans
-                .iter()
-                .any(|(start, stop)| *start == at && end == *stop);
-            let plain_attribute = after
-                .strip_prefix('.')
-                .is_some_and(|member| !member.trim_start().starts_with("__"));
-            let super_argument = before.ends_with("super(");
-            !(defines || is_base || after.starts_with('(') || plain_attribute || super_argument)
-        });
-        // Text the lexer could not follow to the end may hide a mention, and
-        // `type(self)` / `__class__` reach the class object without naming it.
-        mentioned || hidden.hides_unproven_rest() || self.reaches_class_without_name()
+        let mentions = self
+            .mentions
+            .get_or_init(|| ClassMentions::read(self.module, self.text));
+        // An identifier Python allows and `is_word` splits is no whole word
+        // of that pass, so its mentions are not known.
+        mentions.unnamed
+            || !name.chars().all(is_word)
+            || mentions.at.get(name).is_some_and(|spots| {
+                spots
+                    .iter()
+                    .any(|&at| self.mention_hands_on(at, at + name.len()))
+            })
     }
 
-    /// Whether code outside comments and strings reaches a class object
-    /// through its own instance (`type(self)`, `self.__class__`, `__class__`),
-    /// which `name_handed_on` cannot see. File-wide and conservative.
-    fn reaches_class_without_name(&self) -> bool {
+    /// Whether the class name at `at..end` is used as a value.
+    fn mention_hands_on(&self, at: usize, end: usize) -> bool {
         let text = self.text;
-        let mut hidden = PythonHiddenCode::new(text);
-        let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
-        let mut spots: Vec<usize> = Vec::new();
-        for (at, _) in text.match_indices("__class__") {
-            spots.push(at);
-        }
-        // `type(self)`, with any whitespace around the parenthesis, including
-        // line breaks inside brackets (`type(\n    self\n)`).
-        for (at, _) in text.match_indices("type") {
-            let rest = text[at + "type".len()..].trim_start();
-            let Some(inner) = rest.strip_prefix('(') else {
-                continue;
-            };
-            let inner = inner.trim_start();
-            if inner.starts_with("self")
-                && !inner["self".len()..].chars().next().is_some_and(is_word)
-                && !text[..at].chars().next_back().is_some_and(is_word)
-            {
-                spots.push(at);
-            }
-        }
-        spots.sort_unstable();
-        spots.into_iter().any(|at| !hidden.hides(at))
+        let line_start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+        let before = text[line_start..at].trim_end();
+        let after = text[end..].trim_start_matches([' ', '\t']);
+        let defines = before == "class" || before.ends_with(" class");
+        let is_base = self.base_spans.contains(&(at, end));
+        let plain_attribute = after
+            .strip_prefix('.')
+            .is_some_and(|member| !member.trim_start().starts_with("__"));
+        let super_argument = before.ends_with("super(");
+        !(defines || is_base || after.starts_with('(') || plain_attribute || super_argument)
     }
 
     fn class_is_stock(&self, class: &ast::StmtClassDef, depth: usize) -> bool {
