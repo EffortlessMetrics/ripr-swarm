@@ -139,9 +139,9 @@ use crate::analysis::syntax::{
     attribute_settles_test_outcome, cfg_if_module_name, claims_macro_names, claims_payload_variant,
     drop_in_assertion_leaf, eager_doctest_let_macros, empty_macro_binding_ambiguities,
     err_return_guard_key, generated_test_pins, is_test_scoped_trusted_macro,
-    local_empty_macro_names, macro_binding_scan, module_path_targets, owner_pin_assertions,
-    owner_pin_assertions_with_default_features, parse_clean_source_file, pattern_pins,
-    qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
+    local_empty_macro_names, macro_binding_scan, module_path_targets, nested_module_path_literals,
+    owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
+    pattern_pins, qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
     source_declares_value_name, source_imported_claims_macros, trusted_macro_binding_site_sets,
     trusted_macro_binding_sites,
 };
