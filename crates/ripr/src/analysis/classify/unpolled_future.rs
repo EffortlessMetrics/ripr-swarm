@@ -526,7 +526,7 @@ fn future_is_dropped(call: &SyntaxNode, body_code: &str, bare_drop_ok: bool) -> 
 }
 
 fn is_ident_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// How often `name` appears as a whole identifier in `code`.

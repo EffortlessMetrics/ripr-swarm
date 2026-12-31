@@ -9,6 +9,8 @@ use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, PropertyKind, StaticMemberExpression,
 };
 
+mod whole_export_const;
+
 #[cfg_attr(
     not(test),
     allow(
@@ -49,6 +51,7 @@ pub(crate) fn owners_from_program(
     source: &str,
 ) -> (Vec<TypeScriptOwner>, Vec<OutboundImportCall>) {
     let imports = extract_imports_from_statements(&program.body);
+    let file_imports: Shared<TypeScriptImport> = imports.into();
     // One line index per source; every owner line below is a binary
     // search against it rather than a rescan from byte 0.
     let source = &SourceText::new(source);
@@ -65,7 +68,7 @@ pub(crate) fn owners_from_program(
         let commonjs = matches!(stmt, Statement::ExpressionStatement(_));
         let declared_class = super::overwritten_methods::declared_class_name(stmt);
         owners.extend(
-            owners_from_statement(stmt, file, source, &imports)
+            owners_from_statement(stmt, file, source, &file_imports)
                 .into_iter()
                 .map(|mut owner| {
                     mark_replaced_by_assignment(&mut owner, declared_class, &replaced);
@@ -101,7 +104,10 @@ pub(crate) fn owners_from_program(
     let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
     // `Ctor.prototype.name = function ...` instance methods (#17565).
     owners.extend(super::prototype_methods::prototype_method_owners(
-        program, file, source, &imports,
+        program,
+        file,
+        source,
+        &file_imports,
     ));
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
@@ -140,7 +146,7 @@ pub(crate) fn owners_from_program(
                     function,
                     OwnerKind::Function,
                     false,
-                    &imports,
+                    &file_imports,
                 ));
             }
         }
@@ -159,6 +165,12 @@ pub(crate) fn owners_from_program(
         })
         .map(|owner| owner.name.clone())
         .collect();
+    // The same holds for the entries of its calls into other modules (#20609).
+    for call in &mut outbound {
+        call.entries
+            .retain(|entry| !entry.commonjs_whole || whole_exports.contains(&entry.name));
+    }
+    outbound.retain(|call| !call.entries.is_empty());
     let entries: std::collections::BTreeMap<String, Vec<TypeScriptModuleEntry>> = entries
         .into_iter()
         .map(|(name, owner_entries)| {
@@ -236,7 +248,7 @@ pub(crate) fn owners_from_statement(
     stmt: &Statement<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     if let Statement::FunctionDeclaration(func) = stmt
         && let Some(id) = &func.id
@@ -289,7 +301,7 @@ fn owners_from_commonjs_export(
     expression: &Expression<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     let Expression::AssignmentExpression(assign) = expression else {
         return Vec::new();
@@ -1055,16 +1067,24 @@ fn mark_commonjs_default_binding(
             })
             .count()
     });
+    // `const name = (x) => ...` or `const name = function ...` is the same
+    // function under a binding nothing can rewrite (#20609).
+    let const_bound =
+        target.is_some_and(|name| whole_export_const::binds_one_function(program, name));
     // `module.exports = name;` of one declared function makes the whole export
     // that function whether or not the gate below holds; a named import or
     // member of it is then a property of the function, never the owner.
-    let declared = target.filter(|_| declarations == 1);
+    let declared = target.filter(|_| declarations + usize::from(const_bound) == 1);
+    let is_declared_owner = |owner: &TypeScriptOwner, name: &str| {
+        owner.class_name.is_none()
+            && owner.name == name
+            && (owner.owner_kind == OwnerKind::Function
+                || (const_bound && owner.owner_kind == OwnerKind::ArrowFunction))
+    };
+    // A `const`-bound function takes the marker only with the gate below
+    // (#20649): where the gate refuses, its named bindings read as before.
     for owner in owners.iter_mut() {
-        if declared.is_some_and(|name| {
-            owner.class_name.is_none()
-                && owner.owner_kind == OwnerKind::Function
-                && owner.name == name
-        }) {
+        if !const_bound && declared.is_some_and(|name| is_declared_owner(owner, name)) {
             owner.commonjs_whole_function = true;
         }
     }
@@ -1134,20 +1154,30 @@ fn mark_commonjs_default_binding(
             .filter(|(declared, _)| declared == name)
             .count()
     };
-    if spellings(&code) != 1
-        || spellings(&division_code) != 1
-        || super::tests_extract::identifier_written_strictly(&code, name)
-        || super::tests_extract::identifier_written_strictly(&division_code, name)
+    // A `const` binding has no `function name` declaration to count, a
+    // block-level one cannot rebind it, and nothing can assign it again. It
+    // is read only where the file never hands the function on as a value and
+    // gives the function no property of its own name.
+    if const_bound
+        && (whole_export_const::has_property_of_its_own_name(&visible, name)
+            || !whole_export_const::named_only_as_callee_or_object(&code, name)
+            || !whole_export_const::named_only_as_callee_or_object(&division_code, name))
+    {
+        return;
+    }
+    if !const_bound
+        && (spellings(&code) != 1
+            || spellings(&division_code) != 1
+            || super::tests_extract::identifier_written_strictly(&code, name)
+            || super::tests_extract::identifier_written_strictly(&division_code, name))
     {
         return;
     }
     for owner in owners.iter_mut() {
-        if owner.class_name.is_none()
-            && owner.owner_kind == OwnerKind::Function
-            && owner.name == name
-        {
+        if is_declared_owner(owner, name) {
             owner.exported_as_default = true;
             owner.commonjs_default_export = true;
+            owner.commonjs_whole_function = true;
         } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
         {
             // A prototype method of the whole-export constructor (#17565):
@@ -1575,7 +1605,7 @@ fn commonjs_function_owner(
     owner_start: u32,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Option<TypeScriptOwner> {
     match value {
         Expression::FunctionExpression(func) => Some(owner_from_function(
@@ -1604,7 +1634,7 @@ pub(crate) fn owners_from_statement_declaration(
     stmt: &Statement<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     match stmt {
         Statement::VariableDeclaration(decl) => {
@@ -1619,7 +1649,7 @@ pub(crate) fn owners_from_declaration(
     decl: &Declaration<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     match decl {
         Declaration::FunctionDeclaration(func) => func
@@ -1655,7 +1685,7 @@ pub(crate) fn owners_from_default_export(
     decl: &ExportDefaultDeclarationKind<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     let mut owners = match decl {
         ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
@@ -1718,7 +1748,7 @@ pub(crate) fn owners_from_variable_declaration(
     decl: &VariableDeclaration<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     decl.declarations
         .iter()
@@ -1730,7 +1760,7 @@ pub(crate) fn owner_from_variable_declarator(
     declarator: &VariableDeclarator<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Option<TypeScriptOwner> {
     let name = binding_identifier_name(&declarator.id)?;
     let init = declarator.init.as_ref()?;
@@ -1762,7 +1792,7 @@ pub(crate) fn owner_from_variable_declarator(
             class_name: None,
             decorated: false,
             exported_as_default: false,
-            imports: imports.to_vec().into(),
+            imports: imports.clone(),
             method_kind: TypeScriptMethodKind::Ordinary,
             class_default_export: false,
             default_object_keys: Vec::new(),
@@ -1868,7 +1898,7 @@ pub(crate) fn owner_from_function(
     func: &Function<'_>,
     owner_kind: OwnerKind,
     decorated: bool,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> TypeScriptOwner {
     let (arity, params) = parameter_facts(&func.params);
     TypeScriptOwner {
@@ -1880,7 +1910,7 @@ pub(crate) fn owner_from_function(
         class_name: None,
         decorated,
         exported_as_default: false,
-        imports: imports.to_vec().into(),
+        imports: imports.clone(),
         method_kind: TypeScriptMethodKind::Ordinary,
         class_default_export: false,
         default_object_keys: Vec::new(),
@@ -1903,7 +1933,7 @@ pub(crate) fn owner_from_arrow(
     arrow: &ArrowFunctionExpression<'_>,
     owner_start: u32,
     decorated: bool,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> TypeScriptOwner {
     let (arity, params) = parameter_facts(&arrow.params);
     TypeScriptOwner {
@@ -1915,7 +1945,7 @@ pub(crate) fn owner_from_arrow(
         class_name: None,
         decorated,
         exported_as_default: false,
-        imports: imports.to_vec().into(),
+        imports: imports.clone(),
         method_kind: TypeScriptMethodKind::Ordinary,
         class_default_export: false,
         default_object_keys: Vec::new(),
@@ -2023,7 +2053,7 @@ pub(crate) fn owners_from_class(
     class: &Class<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     let mut owners = Vec::new();
     let class_decorated = !class.decorators.is_empty();
@@ -2069,7 +2099,7 @@ pub(crate) fn owner_from_method(
     source: &SourceText<'_>,
     class_decorated: bool,
     class_name: Option<&str>,
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Option<TypeScriptOwner> {
     let name = method_key_name(method)?;
     let (arity, params) = parameter_facts(&method.value.params);
@@ -2086,7 +2116,7 @@ pub(crate) fn owner_from_method(
         class_name: class_name.map(str::to_string),
         decorated: class_decorated || !method.decorators.is_empty(),
         exported_as_default: false,
-        imports: imports.to_vec().into(),
+        imports: imports.clone(),
         method_kind: match method.kind {
             oxc_ast::ast::MethodDefinitionKind::Constructor => TypeScriptMethodKind::Constructor,
             oxc_ast::ast::MethodDefinitionKind::Get => TypeScriptMethodKind::Getter,

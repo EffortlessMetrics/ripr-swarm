@@ -274,18 +274,19 @@ fn boundary(label: &str, head: &str, expression: &str, body: &str) -> Result<boo
 
 #[test]
 fn an_input_on_the_boundary_of_a_computed_comparison_witnesses_it() -> Result<(), String> {
-    for (expression, input) in [
-        ("(x) @ 100", "100, 1"),
-        ("x + 1 @ 100", "99, 1"),
-        ("100 @ 2 * x", "50, 1"),
-        ("x * x @ 100", "10, 1"),
-        ("x - y @ 100", "103, 3"),
-        ("Math.floor(x / 2) @ 100", "201, 1"),
-        ("x + 1 @ -5", "-6, 1"),
+    // The label names the fixture directory, and Windows allows no `*` there.
+    for (label, expression, input) in [
+        ("grouped", "(x) @ 100", "100, 1"),
+        ("sum", "x + 1 @ 100", "99, 1"),
+        ("bound first", "100 @ 2 * x", "50, 1"),
+        ("square", "x * x @ 100", "10, 1"),
+        ("difference", "x - y @ 100", "103, 3"),
+        ("rounded", "Math.floor(x / 2) @ 100", "201, 1"),
+        ("negative", "x + 1 @ -5", "-6, 1"),
     ] {
         let expected = "  expect(discount(3, 1)).toBeDefined();\n";
         let body = format!("{expected}  expect(discount({input})).toBe(false);");
-        assert!(boundary(expression, "", expression, &body)?, "{expression}");
+        assert!(boundary(label, "", expression, &body)?, "{expression}");
     }
     let body = "  expect(discount(5, 1)).toBe('small');";
     assert!(boundary("arms", "", "x * 2 @ 10 ? 'big' : 'small'", body)?);

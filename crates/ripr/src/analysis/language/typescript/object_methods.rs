@@ -68,7 +68,7 @@ pub(crate) fn object_method_owners(
     uses.visit_program(program);
     let defaults = default_exported_locals(&program.body);
     let named = exported_by_name(program);
-    let imports = extract_imports_from_statements(&program.body);
+    let imports: Shared<TypeScriptImport> = extract_imports_from_statements(&program.body).into();
     let text = &SourceText::new(source);
     let mut owners = Vec::new();
     for (constant, methods) in constants {

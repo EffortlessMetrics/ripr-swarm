@@ -132,7 +132,10 @@ feature outside the default closure, a negation, a target or custom atom, a
 `cfg_attr` and an unreadable manifest resolve nothing and keep the readings
 above. One negation resolves (#17399): `not(P)` where `P` is false on every
 native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
-`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. A plain
+`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. One target
+gate resolves (#22552): an `any(..)` that names both `unix` and `windows`, bare or
+as `target_family` values, since every native host is one of the two; a gate on
+one family alone resolves nothing. A plain
 `cargo test` builds for the host unless Cargo is told otherwise, so the test
 is compiled. The rule applies only when nothing visible to the analysis may
 select another target: `CARGO_BUILD_TARGET` is unset, and no
@@ -143,6 +146,12 @@ read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
+Under the same condition an outer `#[cfg_attr(P, ..)]` on a test, with `P`
+false on every native host, is dropped by the host build, so it is no refusal
+either (#20686): `#[test] #[cfg_attr(target_family = "wasm",
+wasm_bindgen_test)]` is read as a plain `#[test]`. It stays a refusal when it
+would apply `test` or a path ending in `::test`, since that function is no test
+on the host.
 Under the same native-host condition the positive form is read too
 (#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
 native host as above, is not compiled, so it is treated as absent in two
@@ -754,11 +763,26 @@ test that may notice the change (#9440):
   has no other exit. Only the part-by-part pin below withholds it.
 - **returned receiver**: a `call_deletion` or `side_effect` probe whose
   changed statement is a method call on `x`, in an owner whose tail is exactly
-  `x` (`v.sort_by_key(..); v.truncate(2); v`).
+  `x` (`v.sort_by_key(..); v.truncate(2); v`). A `write!` or `writeln!` whose
+  first operand is `x` or `&mut x` is the same effect (#20889), bare, under
+  `.unwrap()` or `.expect(..)`, or bound to `_`
+  (`write!(out, "{}", line.trim()).unwrap(); out`). One followed by `?` is
+  not, because it may leave, and neither is one inside a branch.
 - **let-else exit**: a `return_value` probe whose changed line is inside the
   `else` block of a `let ... else` (not its initializer), in an owner whose
   every other `return`, `?`, `break` or `continue` outside closures is inside
   an `else` block too.
+- **propagated error** (#20932): an `error_path` or `return_value` probe whose
+  changed line is in the arguments of `callee(..)?`, where `callee` is a free
+  function and that `?` is the only one in the owner. The pin is an exact
+  `assert_eq!` of the owner's whole call with an `Err(..)` whose variant the
+  one indexed `callee` names and the owner does not. No other call in the owner
+  may produce the error: not a second call of `callee` (`parse(a)?` before the
+  changed `parse(b)?` can return first), not a workspace function that names
+  the variant or returns a `Result`, and not a macro ripr does not know. ripr
+  does not follow the changed arguments into that error. An edit beside the call
+  (`Ok(check(x)? / 2)` to `Ok(check(x)? >> 1)`) runs only after a success, so
+  the gap stays. An `Ok(..)` pin, an error the owner builds itself, and an empty or zero input keep the gap.
 
 `pinned_shape::withhold_pinned_shape_gap` withholds a `weakly_exposed` finding
 with no `static_limit_kind` under `rust_pinned_shape_unresolved` when the
@@ -1498,8 +1522,8 @@ the partial file set even when the walk stopped before reaching it. Without
 that, a cut-short walk leaves the change with no owner and no finding at all.
 
 This does not make the cut-short run complete: the limitation still marks the
-outcome partial. Reference-tree pruning and walk order by changed paths are
-separate work. Byte-read limits follow the rule below.
+outcome partial. Reference-tree pruning is separate work. Byte-read limits
+follow the rule below.
 
 ### TypeScript workspace sources refused by a byte limit (#11985)
 
@@ -1509,6 +1533,21 @@ when the workspace reader refused discovered sources under
 source may contain the test itself or an import/call path connecting a test
 to the changed owner. The refusal list from the bounded reader, before its
 path samples are capped for display, is the evidence that the index is partial.
+
+The total budget is spent on the files nearest the change (#21307). When it
+cannot cover every discovered source, the TypeScript and Python adapters read
+the changed files first, then the tests named after a changed file, then each
+`conftest.py` above one of those files, then the remaining files by how deep a
+directory they share with a changed one. A test below an unread `conftest.py`
+is unknown, so that file comes before other neighbours. Path order could leave
+the changed file itself unread and report nothing about the change. A workspace
+that fits the budget is read in its discovery order, and its output
+does not change.
+
+A changed file that is still refused, for example because it is larger than the
+per-file cap, is named before any other refused file, and its entry says that
+its changes were not checked. When the changed files outnumber the sample, the
+summary entry counts them.
 
 When at least one workspace source was refused by either byte cap, every
 TypeScript or JavaScript finding classed `no_static_path` with no earlier
@@ -1705,7 +1744,9 @@ test is not read as an oracle.
 - A paired fixture: a `cfg(feature)` test whose feature is off by default is
   withheld (`gap_withheld_feature_gated_test`); an `#[ignore]` test keeps the
   gap (`gap_kept_ignored_test`).
-- `native_host_test_gate.rs` pins the native-host negation (#17399): a
+- `native_host_test_gate.rs` pins `any(unix, windows)` as an ungated test and
+  `unix`, `windows` and `not(any(unix, windows))` as refused (#22552), and the
+  native-host negation (#17399): a
   test under `not(target_family = "wasm")`, a `wasm32` arch negation or
   their `any`/`all` forms reads `exposed` like the ungated control, while a
   positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
@@ -1769,8 +1810,8 @@ a credited weak oracle) and semver `op()` (reach with no retained test, #5344).
 
 - Crediting any assertion, or changing equality admission.
 - Evaluating Cargo features or `cfg` predicates, beyond a plain gate that the
-  package's default features prove true (#8780) or a negated WebAssembly
-  target on a native host build (#17399).
+  package's default features prove true (#8780), or a negated WebAssembly
+  target (#17399) or `any(unix, windows)` (#22552) on a native host build.
 - A population claim. The rates describe the corpus only.
 
 ## Acceptance Examples

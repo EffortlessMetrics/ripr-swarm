@@ -29,10 +29,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text};
 
+pub(super) mod seen;
+
 mod budget;
 mod facts;
 mod interpreter;
-pub(super) mod seen;
 mod test_scope;
 #[cfg(test)]
 mod tests;

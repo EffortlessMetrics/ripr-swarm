@@ -103,9 +103,61 @@ pub(crate) fn rendered_call_is_jest_rejection(rendered: &str) -> bool {
 /// chai and AVA assertions render their own call and are not (#17786).
 pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
     match &assertion.rendered_call {
-        Some(rendered) => rendered_call_is_jest_rejection(rendered),
+        Some(rendered) => {
+            rendered_call_is_jest_rejection(rendered)
+                // `expect(x).not.toBeTruthy()`, or a truthiness check read as `toBe`.
+                || assertion.matcher.starts_with("toBe") && rendered.starts_with("expect(...).")
+        }
         None => !is_execution_context_assertion_matcher(&assertion.matcher),
     }
+}
+
+/// The built-in cleanup function a changed line calls as a statement:
+/// `clearInterval(id)`, `window.removeEventListener("x", f)`.
+fn cleanup_call(line: &str) -> Option<&'static str> {
+    const CLEANUPS: [&str; 5] = [
+        "cancelAnimationFrame",
+        "clearInterval",
+        "clearTimeout",
+        "clearImmediate",
+        "removeEventListener",
+    ];
+    let callee = line.trim().split('(').next()?;
+    let is_path = callee
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.' | '?'));
+    let called = callee.rsplit('.').next()?;
+    CLEANUPS
+        .into_iter()
+        .find(|name| is_path && line.contains('(') && *name == called)
+}
+
+/// The missing-evidence line for a changed cleanup call whose strongest
+/// related check is a spy on something else (#20706). `None` for any other
+/// change or check, and when a test names the call, since it may spy on it.
+pub(crate) fn cleanup_missing_summary(
+    owner_name: &str,
+    oracle_kind: &OracleKind,
+    probe_family: &ProbeFamily,
+    mock_payload_oracle: Option<&str>,
+    changed_lines: [Option<&str>; 2],
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+) -> Option<String> {
+    if !matches!(oracle_kind, OracleKind::MockExpectation)
+        || !matches!(probe_family, ProbeFamily::SideEffect)
+    {
+        return None;
+    }
+    let oracle = mock_payload_oracle?;
+    let call = changed_lines.into_iter().flatten().find_map(cleanup_call)?;
+    let named = candidates
+        .iter()
+        .any(|candidate| candidate.test.body_text.contains(call));
+    (!named).then(|| {
+        format!(
+            "Related test reaches `{owner_name}`, but `{oracle}` does not name the changed `{call}(...)` call. Check that a test fails when `{call}` is not called, for example by running the cleanup and asserting that nothing fires afterwards."
+        )
+    })
 }
 
 pub(crate) fn weak_oracle_missing_summary(
@@ -115,7 +167,22 @@ pub(crate) fn weak_oracle_missing_summary(
     mock_payload_oracle: Option<&str>,
     jest_matcher_form: bool,
     error_payload_callback_mismatch: bool,
+    error_path_failure_may_be_handled: Option<bool>,
 ) -> String {
+    // A test that already checks for an error, or a mock, keeps the advice
+    // that names what its own check lacks (#17576).
+    if matches!(probe_family, ProbeFamily::ErrorPath)
+        && !error_payload_callback_mismatch
+        && !matches!(
+            oracle_kind,
+            OracleKind::BroadError | OracleKind::ExactErrorVariant | OracleKind::MockExpectation
+        )
+    {
+        return super::throws_advice::error_path_missing_summary(
+            owner_name,
+            error_path_failure_may_be_handled.unwrap_or(true),
+        );
+    }
     match oracle_kind {
         OracleKind::Snapshot => format!(
             "Related test reaches `{owner_name}` with snapshot evidence; keep the snapshot as weak preview evidence and add an exact-value assertion for the changed behavior before routing a repair packet."
@@ -329,6 +396,8 @@ pub(crate) fn collect_callback_assertions(
 /// withholds it, fail closed like a constant-falsy branch (#8714). Conditional
 /// exits (`if (x) return;`) are not decidable and keep the later credit.
 pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
+    #[cfg(test)]
+    COMPLETION_READS.with(|reads| reads.set(reads.get() + 1));
     match stmt {
         Statement::ReturnStatement(_)
         | Statement::ThrowStatement(_)
@@ -343,13 +412,12 @@ pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
                 .alternate
                 .as_ref()
                 .is_some_and(statement_completes_abruptly),
-            None => {
-                statement_completes_abruptly(&if_stmt.consequent)
-                    && if_stmt
-                        .alternate
-                        .as_ref()
-                        .is_some_and(statement_completes_abruptly)
-            }
+            // Read the `else` first: without one the answer is no, and callers
+            // ask again at every nesting level.
+            None => if_stmt.alternate.as_ref().is_some_and(|alternate| {
+                statement_completes_abruptly(alternate)
+                    && statement_completes_abruptly(&if_stmt.consequent)
+            }),
         },
         // A finalizer that exits replaces the try completion. Otherwise the
         // block must exit and so must any catch (the catch is the only other
@@ -369,6 +437,14 @@ pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
         }
         _ => false,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test witness: statements [`statement_completes_abruptly`] has read on
+    /// this thread.
+    pub(super) static COMPLETION_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// `true` when the handler is `catch (e) { throw e; }`: its one statement
@@ -967,6 +1043,32 @@ fn collect_nested_callback_assertions(
     };
     if !awaited && !returned {
         collect_done_callback_assertions(call, source, context, out);
+    }
+    if (awaited || returned)
+        && let Some(polled) = super::wait_for::polled_callback(call, &context.bindings.wait_for)
+    {
+        // `waitFor` awaits a promise its callback returns, so a returned
+        // assertion is not floating here.
+        let body = AssertionContext {
+            returns_to_runner: true,
+            expression_body: polled.expression,
+            ..context.nested()
+        };
+        let mut polled_assertions = Vec::new();
+        for statement in polled.settled_statements() {
+            collect_expect_assertions_in_statement(
+                statement,
+                source,
+                &body,
+                &mut polled_assertions,
+            );
+        }
+        out.extend(
+            polled_assertions
+                .into_iter()
+                .filter(|assertion| context.bindings.wait_for.settles(assertion)),
+        );
+        return;
     }
     let Some(member) = call.callee.as_member_expression() else {
         return;
@@ -1819,6 +1921,10 @@ pub(crate) fn expect_assertion_from_expression(
         // synchronous throw form, and the packet projection cannot tell that
         // the test waits for a promise (#20219).
         Some(format!("await expect(...).rejects.{matcher}()"))
+    } else if negated && async_modifier.is_none() && matches!(matcher, "toBeTruthy" | "toBeFalsy") {
+        // `not` turns the answer around, and on a `boolean` function the
+        // answer is the whole value (`asked_answer`, #21991).
+        Some(format!("expect(...).not.{matcher}()"))
     } else {
         None
     };
@@ -2231,6 +2337,9 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// `test.step(name, body)` runs `body` inside the test (RIPR-SPEC-0243
     /// rule 16).
     playwright_tests: Vec<String>,
+    /// Names that reach a `waitFor` that polls until its callback passes
+    /// (RIPR-SPEC-0243 rule 31).
+    wait_for: super::wait_for::WaitForBindings,
     /// Whether the test being read was registered through one of
     /// `node_test_locals`; set only by `for_registration`, so any other
     /// path reads no context assert.
@@ -2311,6 +2420,24 @@ const RUNNER_EXPECT_MODULES: [&str; 4] =
     ["vitest", "@jest/globals", "@playwright/test", "bun:test"];
 
 impl TypeScriptAssertionBindings {
+    /// The file's own names for assertion APIs, beyond the usual ones.
+    pub(crate) fn assertion_names(&self) -> Vec<&str> {
+        self.assert_objects
+            .iter()
+            .map(|(name, _, _)| name)
+            .chain(self.assert_methods.iter().map(|(name, _, _)| name))
+            .chain(&self.chai_expects)
+            .chain(&self.chai_modules)
+            .chain(&self.runner_expects)
+            .chain(&self.vitest_expects)
+            .chain(&self.vitest_for_context)
+            .chain(&self.ava_like_receiver)
+            .chain(&self.fast_check_namespace)
+            .chain(&self.fast_check_assert_locals)
+            .map(String::as_str)
+            .collect()
+    }
+
     /// Collect the assertion-library bindings of a file from its extracted
     /// `imports` plus top-level `require('<module>').<member>` declarations
     /// (`const expect = require('chai').expect`), which the import extractor
@@ -2466,6 +2593,11 @@ impl TypeScriptAssertionBindings {
         bindings
             .node_test_locals
             .retain(|local| !reexported.iter().any(|name| name == local));
+        // `export { waitFor } from "@testing-library/react"` binds none either.
+        let reexported = super::wait_for::reexported_names(statements);
+        bindings.wait_for = bindings
+            .wait_for
+            .without_shadowed(|local| reexported.iter().any(|name| name == local));
         // `expect.extend({ equal() { ... } })` can replace a chai terminal
         // on the shared assertion object, so a file that extends its Vitest
         // `expect` keeps only the Jest-matcher reading.
@@ -2499,6 +2631,9 @@ impl TypeScriptAssertionBindings {
         }
         if module == "@playwright/test" && imported == Some("test") && !namespace {
             self.playwright_tests.push(local.clone());
+        }
+        if !namespace {
+            self.wait_for.bind(module, imported, &local);
         }
         if NODE_ASSERT_MODULES.contains(&module) {
             let flavor = if module.ends_with("/strict") {
@@ -2637,6 +2772,7 @@ impl TypeScriptAssertionBindings {
                 .filter(|local| !is_shadowed(local))
                 .cloned()
                 .collect(),
+            wait_for: self.wait_for.without_shadowed(&is_shadowed),
             node_test_runner: self.node_test_runner,
             tap_runner: self.tap_runner,
             ava_tests: self
@@ -4751,7 +4887,7 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
     // Keep ordinary calls and local or member reads off the parser path.
     let actual = actual.trim();
     if !matches!(actual, "true" | "false" | "null")
-        && !actual.starts_with(['{', '[', '\'', '"', '+', '-', '.'])
+        && !actual.starts_with(['{', '[', '(', '\'', '"', '+', '-', '.'])
         && !actual.starts_with(|c: char| c.is_ascii_digit())
     {
         return false;
@@ -4766,9 +4902,31 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
         };
         array.span.end as usize == text.len()
             && array.elements.len() == 2
-            && literal_container_array(&array)
+            && array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|value| literal_container_value(value) || literal_sum(value, 0))
+            })
     })
     .unwrap_or(false)
+}
+
+/// `1 + 1` or `'a' + 'b'`: arithmetic over primitive literals only, so the value
+/// is fixed too (#20694). The depth limit keeps a very long chain off the stack.
+fn literal_sum(value: &Expression<'_>, depth: usize) -> bool {
+    match value.without_parentheses() {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::BinaryExpression(binary) => {
+            depth < 16
+                && binary.operator.is_arithmetic()
+                && literal_sum(&binary.left, depth + 1)
+                && literal_sum(&binary.right, depth + 1)
+        }
+        _ => false,
+    }
 }
 
 fn literal_container_array(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
@@ -5482,8 +5640,8 @@ fn selected_repair_call(
                     _ => None,
                 }
             }
-            Expression::ArrowFunctionExpression(arrow) if arrow.expression => {
-                arrow.get_expression().and_then(direct_operand)
+            Expression::ArrowFunctionExpression(arrow) => {
+                arrow_body_call(arrow).and_then(direct_operand)
             }
             Expression::CallExpression(call) => site(call).filter(|call| call.candidate),
             _ => None,
@@ -5513,6 +5671,28 @@ fn selected_repair_call(
     }
     // A different bare call is also a candidate: its binding must be refused.
     outer_site.bare.then_some(outer_site)
+}
+
+/// The one call inside a parameterless arrow, whether `() => call()` or
+/// `() => { call(); }` / `() => { return call(); }`.
+pub(crate) fn arrow_body_call<'a>(
+    arrow: &'a oxc_ast::ast::ArrowFunctionExpression<'a>,
+) -> Option<&'a Expression<'a>> {
+    if !arrow.params.items.is_empty() {
+        return None;
+    }
+    if arrow.expression {
+        return arrow.get_expression();
+    }
+    let [only] = arrow.body.statements.as_slice() else {
+        return None;
+    };
+    use oxc_ast::ast::Statement;
+    match only {
+        Statement::ExpressionStatement(statement) => Some(&statement.expression),
+        Statement::ReturnStatement(statement) => statement.argument.as_ref(),
+        _ => None,
+    }
 }
 
 /// The syntax admitted for both selection and declaration resolution.

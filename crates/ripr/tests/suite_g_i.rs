@@ -12,6 +12,14 @@
 mod gap_decision_ledger_json_schema;
 #[path = "gap_ledger_summary_buckets.rs"]
 mod gap_ledger_summary_buckets;
+#[path = "gate_guidance_coverage_warnings.rs"]
+mod gate_guidance_coverage_warnings;
+#[path = "gate_history_shapes.rs"]
+mod gate_history_shapes;
+#[path = "gate_names_config_withheld.rs"]
+mod gate_names_config_withheld;
+#[path = "gate_repeated_input_flags.rs"]
+mod gate_repeated_input_flags;
 #[path = "gate_visible_only_warning.rs"]
 mod gate_visible_only_warning;
 #[path = "gated_doctest_unread.rs"]
@@ -82,6 +90,10 @@ mod inherent_receiver_parsing_cost;
 mod inherited_config_reduced_build;
 #[path = "init_agents_block_smoke.rs"]
 mod init_agents_block_smoke;
+#[path = "init_preview_only_languages.rs"]
+mod init_preview_only_languages;
+#[path = "init_template_examples_parse.rs"]
+mod init_template_examples_parse;
 #[path = "inline_const_assertion_probe_family.rs"]
 mod inline_const_assertion_probe_family;
 #[path = "inline_receiver_bool_pin.rs"]
