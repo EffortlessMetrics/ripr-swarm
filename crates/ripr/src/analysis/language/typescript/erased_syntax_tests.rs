@@ -268,6 +268,9 @@ fn comparison_and_arrow_operators_do_not_pass_the_first_look() {
         "const f = (x) => x",
         "if (a >= 1 && b <= 2) return",
         "return a != b || c !== d",
+        "return age > 18;",
+        "  if (v < lo) { return lo; }\r",
+        "return n >= 10 ? 5 : 0;",
         "const assigned = asValue",
     ] {
         assert!(!may_hold_erased_syntax(text), "{text}");
@@ -282,7 +285,7 @@ fn comparison_and_arrow_operators_do_not_pass_the_first_look() {
         "(x) => x!",
         "x as T",
         "x satisfies T",
-        "    number>",
+        "return new Map<\r",
     ] {
         assert!(may_hold_erased_syntax(text), "{text}");
     }

@@ -272,19 +272,19 @@ fn joined(lines: &[&str]) -> String {
     lines.join("\n")
 }
 
-/// A cheap first look; the parse decides. `=>`, `>=`, `<=`, `!=` and `!==`
-/// are operators, not erased syntax. Saying no keeps every finding.
+/// A cheap first look; the parse decides. Saying no keeps every finding and
+/// posts no parse, so an ordinary edit of a comparison must not pass: `!=`,
+/// `!==`, `>`, `<=` and a `<` with a space after it are operators, while type
+/// arguments and casts are written `<T`.
 pub(super) fn may_hold_erased_syntax(text: &str) -> bool {
-    let holds_mark = |text: &str| text.contains(['!', '<', '>']);
-    // Longest first, so that `!==` leaves no `=` behind for the next one.
-    let without_operators = || {
-        ["!==", "!=", ">=", "<=", "=>"]
-            .iter()
-            .fold(text.to_string(), |rest, operator| {
-                rest.replace(operator, " ")
-            })
-    };
-    holds_mark(text) && holds_mark(&without_operators())
+    let text = text.trim_end();
+    let non_null_or_not =
+        text.contains('!') && text.replace("!==", " ").replace("!=", " ").contains('!');
+    let opens_type = text.match_indices('<').any(|(at, _)| {
+        !text[at + 1..].starts_with(|next: char| next.is_whitespace() || next == '=')
+    });
+    non_null_or_not
+        || opens_type
         || text
             .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
             .any(|word| matches!(word, "as" | "satisfies"))
