@@ -9356,8 +9356,9 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 continue;
             }
             let rest = &source[idx + word.len()..];
-            // `import { spyOn } from "ubqtest"` calls nothing.
-            if word == "spyOn" && is_plain_import_specifier(rest) {
+            // `import { spyOn } from "ubqtest"` calls nothing, and neither does
+            // `import { mock } from "node:test"`: each use is read by itself.
+            if matches!(word, "spyOn" | "mock") && is_plain_import_specifier(rest) {
                 continue;
             }
             if word == "mock" && mock_mention_replaces_nothing(source, idx, rest, local_mock) {
@@ -9553,12 +9554,29 @@ fn declares_local_mock_binding(source: &str) -> bool {
     !imports_mock && !bare_member
 }
 
+/// Whether `rest`, the text after `mock`, calls node:test's fake timers
+/// (`t.mock.timers.tick(100)`, #23465). They stand in for the clock functions
+/// (`Date`, `setTimeout`) and for no member of a tested class.
+fn drives_the_fake_clock(rest: &str) -> bool {
+    rest.strip_prefix(".timers.").is_some_and(|call| {
+        ["enable", "tick", "runAll", "setTime", "reset"]
+            .iter()
+            .any(|name| {
+                call.strip_prefix(name)
+                    .is_some_and(|arguments| arguments.starts_with('('))
+            })
+    })
+}
+
 /// Whether the `mock` mention at `idx` (with `rest` after it) cannot replace
-/// a member: a mock-function state read (`fn.mock.calls`), or a non-call,
+/// a member: a call of the fake clock ([`drives_the_fake_clock`]), a mock-function state read (`fn.mock.calls`), or a non-call,
 /// non-member mention of the file's own local `mock` binding
 /// ([`declares_local_mock_binding`]). A call (`mock(...)`) is scanned as
 /// before either way.
 fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_mock: bool) -> bool {
+    if drives_the_fake_clock(rest) {
+        return true;
+    }
     let member = source[..idx].ends_with('.');
     if member {
         return rest.strip_prefix('.').is_some_and(|after| {

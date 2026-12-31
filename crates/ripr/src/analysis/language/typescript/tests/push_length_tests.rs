@@ -474,6 +474,35 @@ fn array_types_do_not_masquerade_as_index_writes() {
     }
 }
 
+/// #23465: node:test's fake timers stand in for the clock and nothing else.
+#[test]
+fn the_fake_clock_of_node_test_replaces_no_member() {
+    let replaces_any = |source: &str| {
+        super::super::tests_extract::member_replacement_names(source)
+            .iter()
+            .any(|name| name == "*")
+    };
+    for source in [
+        "t.mock.timers.enable({ apis: ['Date'] });",
+        "t.mock.timers.tick(100);",
+        "import { mock } from 'node:test';\nmock.timers.enable();\nmock.timers.runAll();",
+        "context.mock.timers.setTime(5);\ncontext.mock.timers.reset();",
+    ] {
+        assert!(!replaces_any(source), "{source}");
+    }
+    for source in [
+        "t.mock.method(cart, 'total', () => 1);\nt.mock.timers.tick(100);",
+        "const clock = t.mock.timers;",
+        "const api = t.mock;\nt.mock.timers.tick(100);",
+        "t.mock.timers[name](1);",
+        "t.mock.getter(cart, 'size', () => 1);",
+        "import { mock } from 'node:test';\nmock.method(cart, 'total', () => 1);",
+        "import { mock as fake } from 'node:test';\nfake.method(cart, 'total', () => 1);",
+    ] {
+        assert!(replaces_any(source), "{source}");
+    }
+}
+
 #[test]
 fn confidence_does_not_borrow_a_rejected_owner_path() -> Result<(), String> {
     let source = "export function logLine(buf: string[], msg: string): void {\n  buf.push(msg.toUpperCase());\n}\n";
