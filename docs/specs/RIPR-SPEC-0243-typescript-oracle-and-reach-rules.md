@@ -7899,6 +7899,14 @@ keys); do not take the next number.
   The finding is `weakly_exposed` and asks for a call that omits the field. A
   spread, a computed key, a shorthand, a variable, or a test that may call the
   owner in a way this reader does not see keeps the verdict.
+- #23557: when that edit leaves the finding `weakly_exposed`, a related test is
+  credited if it compares the owner's whole result with a literal, every name
+  the parameters bind is a literal or its default for that call, and the one
+  returned expression evaluates to the literal with only one of the two
+  defaults. This reads `function f({ size = 12 }: Props) {` on one line. A
+  spread, a rest element, a nested pattern, an argument that is no literal or a
+  body with another statement adds no credit. When every related call passes the
+  field, the finding asks for a call that omits it.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
   or barrel-followed related test omits that argument (no argument reaches its

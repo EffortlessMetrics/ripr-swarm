@@ -15890,7 +15890,7 @@ fn classify_resolved_owner_once(
         } else if weak
             && unmodeled_shape
                 .as_ref()
-                .is_some_and(|shape| shape.shape == "default_parameter")
+                .is_none_or(|shape| shape.shape == "default_parameter")
             && let Some(field) = ts_filled_field_default(&post_ladder_context)
         {
             // #23496: a one-line arrow reads weak before the ladder's end, so
@@ -16003,6 +16003,31 @@ fn classify_resolved_owner_once(
         verdict.observe_state = StageState::Yes;
         verdict.discriminate_state = StageState::Yes;
         verdict.missing = vec![witness];
+    }
+    // #23557: the same for the default of one destructured field.
+    if static_limit.is_none()
+        && context.single_line_replacement
+        && verdict.class == ExposureClass::WeaklyExposed
+        && strongest_strength >= OracleStrength::Strong.rank()
+        && let Some(old) = old_line_text
+        && let Some(witness) = super::field_default_witness::ts_changed_field_default_witness(
+            owner,
+            line,
+            (old, line_text),
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    {
+        verdict.class = ExposureClass::Exposed;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = StageState::Yes;
+        verdict.missing = vec![witness];
+        infection = Some(TsInfectionVerdict {
+            state: StageState::Yes,
+            shape: "default_applied",
+            summary: "A related test call omits the changed destructured default, so the new default applies on that call.".to_string(),
+        });
     }
     // A statement inside a hook callback can look like an immediate
     // effect of the owner. Rendering alone does not tie the assertion to
