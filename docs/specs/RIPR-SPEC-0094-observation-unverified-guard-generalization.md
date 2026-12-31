@@ -632,9 +632,10 @@ when all of these hold:
   have one. The function is run with and without it, as RIPR-SPEC-0197 does for
   a changed value. An exact assertion that calls the function and that ripr
   cannot run keeps the credit, and so does one on a result taken out by a
-  pattern (`let Some(got) = f(5) else { .. }`) and a test that runs the
-  function through another one. An assertion that never reaches it does not,
-  whatever names it shares with the changed line.
+  pattern (`let Some(got) = f(5) else { .. }`) unless that call gives one value
+  both times. An assertion that never reaches it does not, whatever names it
+  shares with the changed line, and neither does one that reaches it only
+  through a function that ripr cannot run.
 
 `list.reserve(9);`, `reserve_exact`, `shrink_to_fit` and `shrink_to` follow the
 same rule when `list` is a standard collection the function itself made
@@ -649,7 +650,17 @@ On any other receiver, where `reserve` may book a seat, Part C stands.
 A local that also reaches the returned value (`S { a: max }`) keeps the Part C
 reading. The same `let` on one line reads `infection_unknown` (#3294).
 
-The tests are `crates/ripr/tests/limit_call_21263.rs`.
+A test that runs the function only through another one is read the same way: a
+free function of the function's own file that calls it is run with and without
+the added call. When the call only gives a value (`.min(1000)`), wherever that
+value goes, the finding reads `weakly_exposed` if every related test sees one
+value both times. An assertion that is not read as a whole
+(`assert_eq!(got.map(spans), ..)`, `assert_eq!(vec![got], ..)`) agrees when each
+call of the function in its test gives one value, and keeps the credit when one
+of these calls gives two. A call that is not read leaves the finding as it was.
+
+The tests are `crates/ripr/tests/limit_call_21263.rs` and
+`crates/ripr/tests/limit_call_callers_21263.rs`.
 
 ### A change that only moves a capacity (#21272)
 

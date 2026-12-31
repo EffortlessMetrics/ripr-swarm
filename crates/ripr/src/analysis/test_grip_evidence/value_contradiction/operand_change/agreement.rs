@@ -38,6 +38,9 @@ const MAX_SEEDS: usize = 48;
 pub(in crate::analysis) struct RelatedTests<'a> {
     pub(in crate::analysis) owner: &'a FunctionSummary,
     pub(in crate::analysis) forwarders: &'a [&'a FunctionSummary],
+    /// How many of the last `forwarders` only name the owner somewhere: they are
+    /// run, but may do more than hand on its result.
+    pub(in crate::analysis) carriers: usize,
     pub(in crate::analysis) tests: &'a [&'a TestSummary],
     /// A test and a check it calls, for each check that is written out in
     /// `tests` ([`super::TestCases`]).
@@ -87,14 +90,13 @@ impl<'a> RelatedTests<'a> {
     }
 
     /// Hand `judge` what each assertion on the owner sees of the change, until
-    /// `judge` returns `false`. An assertion that is `aside` comes without its
-    /// reading. `both` is `None` when the owner's body is not
+    /// `judge` returns `false`. `both` is `None` when the owner's body is not
     /// read, and then no assertion is.
     fn each_assertion(
         &self,
         baseline: &str,
         both: Option<&(Option<Rc<Receiver>>, Rc<BodyOwner>)>,
-        mut judge: impl FnMut(Seen, Option<Reading<'a>>) -> bool,
+        mut judge: impl FnMut(Seen, Option<Reading<'a>>, &'a TestSummary) -> bool,
     ) {
         for test in self.tests {
             // Read with the first assertion that needs them.
@@ -122,11 +124,18 @@ impl<'a> RelatedTests<'a> {
                     || captured_names(&assertion.text).any(|name| reading.may_hold_call(name, 0));
                 let Some((receiver, body)) = both else {
                     if (holds_call || reading.call_tokens(&test.body) > 0)
-                        && !judge(Seen::unread(strong, false), Some(reading))
+                        && !judge(Seen::unread(strong, false), Some(reading), test)
                     {
                         return;
                     }
                     continue;
+                };
+                let read_with_the_body = |reading: &mut Reading<'a>| {
+                    reading.body_owner = Some(Rc::clone(body));
+                    reading.receiver = receiver.clone();
+                    reading.constants = Rc::clone(constants.get_or_init(|| {
+                        Rc::new(Constants::read(self.owner, baseline, test, self.files))
+                    }));
                 };
                 // #20986: an assertion after the call reads what the owner wrote.
                 if !holds_call && (!body.writes_any() || reading.call_tokens(&test.body) == 0) {
@@ -134,16 +143,15 @@ impl<'a> RelatedTests<'a> {
                         .get_or_init(|| names_of_results(&test.body, &reading.names))
                         .iter()
                         .any(|name| count_name_tokens(&assertion.text, name) > 0);
-                    if aside && !judge(Seen::unread(strong, true), None) {
-                        return;
+                    if aside {
+                        read_with_the_body(&mut reading);
+                        if !judge(Seen::unread(strong, true), Some(reading), test) {
+                            return;
+                        }
                     }
                     continue;
                 }
-                reading.body_owner = Some(Rc::clone(body));
-                reading.receiver = receiver.clone();
-                reading.constants = Rc::clone(constants.get_or_init(|| {
-                    Rc::new(Constants::read(self.owner, baseline, test, self.files))
-                }));
+                read_with_the_body(&mut reading);
                 let seen = if holds_call {
                     Seen {
                         agrees: reading.agree(&operands).filter(|_| !operands.is_empty()),
@@ -160,7 +168,7 @@ impl<'a> RelatedTests<'a> {
                         aside: false,
                     }
                 };
-                if !judge(seen, Some(reading)) {
+                if !judge(seen, Some(reading), test) {
                     return;
                 }
             }
@@ -194,26 +202,43 @@ impl<'a> RelatedTests<'a> {
     }
 }
 
-/// #21263: whether some assertion on the owner has another value with
-/// `baseline` as the owner's text. A strong one that is not read may have, and
-/// so may a test that runs the owner through another function.
+/// #21263: whether an assertion of a test that calls the owner has another
+/// value with `baseline` as the owner's text. A strong one that is not read may
+/// have, unless each call in its test gives one value with both texts. A test
+/// that runs the owner only through a function that is not read shows nothing
+/// of a limit, whatever it compares.
 pub(in crate::analysis) fn a_test_may_tell_apart(
     baseline: &str,
     related: &RelatedTests<'_>,
 ) -> bool {
     let both = related.versions(baseline);
+    let direct = related.forwarders.len() - related.carriers;
+    let calls_the_owner = |test: &TestSummary| {
+        std::iter::once(related.owner)
+            .chain(related.forwarders.iter().copied().take(direct))
+            .any(|function| count_name_tokens(&test.body, &function.name) > 0)
+    };
     let mut apart = false;
-    related.each_assertion(baseline, both.as_ref(), |seen, _| {
-        apart = seen.apart || (seen.strong && seen.agrees != Some(true));
+    related.each_assertion(baseline, both.as_ref(), |seen, reading, test| {
+        apart = seen.apart
+            || (seen.strong
+                && seen.agrees != Some(true)
+                && match reading.and_then(|reading| reading.its_calls()) {
+                    Some(agree) => !agree,
+                    None => calls_the_owner(test),
+                });
         !apart
     });
-    apart || run_by_another_name(related)
+    apart
 }
 
 /// Whether some assertion of the tests calls the owner or a forwarder, none of
-/// them tells the versions apart or may do so, and another input does.
+/// them tells the versions apart or may do so, and another input does. When a
+/// `call_is_gone` in the old text, no such input is asked for: the question is
+/// whether a test notices the call gone, and none that agrees does.
 pub(in crate::analysis) fn tests_agree_on_the_change(
     change: Option<(&str, &str)>,
+    call_is_gone: bool,
     related: &RelatedTests<'_>,
 ) -> bool {
     let RelatedTests {
@@ -242,12 +267,18 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
         return false;
     }
     let mut all_agree = true;
-    related.each_assertion(&baseline, Some(&both), |seen, reading| {
-        // Another assertion still has to be read and to agree.
-        if seen.aside {
+    related.each_assertion(&baseline, Some(&both), |seen, reading, _| {
+        // What is made of a result that is the same on both versions is too.
+        let calls = match seen.agrees {
+            None => reading.as_ref().and_then(Reading::its_calls),
+            Some(_) => None,
+        };
+        // Another assertion still has to be read and to agree, unless this one
+        // is made of a result that differs: `assert_eq!(vec![got], ..)`.
+        if seen.aside && calls.is_none() {
             return true;
         }
-        all_agree = seen.agrees == Some(true);
+        all_agree = seen.agrees == Some(true) || calls == Some(true);
         if all_agree {
             agreeing = reading;
         }
@@ -269,6 +300,9 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
         return false;
     }
     agreeing.is_some_and(|reading| {
+        if call_is_gone {
+            return true;
+        }
         let texts = tests.iter().map(|test| test.body.as_str());
         let seeds = Seeds::read([current, baseline.as_str()].into_iter().chain(texts));
         body.separates(&reading, &seeds)
@@ -365,6 +399,33 @@ fn names_of_results(body: &str, names: &[&str]) -> Vec<String> {
 }
 
 impl Reading<'_> {
+    /// Whether each call of the functions in the test has one value on both
+    /// versions, so that nothing made of it differs, or some call has two.
+    /// `None` when the test makes no such call or one is not read. A name
+    /// outside a parsed call may be another call.
+    fn its_calls(&self) -> Option<bool> {
+        self.body_owner.as_ref().filter(|body| !body.writes_any())?;
+        let calls: Vec<ast::Expr> = parse_clean_source_file_memoized(self.test_body)
+            .into_iter()
+            .flat_map(|parse| parse.tree().syntax().descendants())
+            .filter_map(ast::CallExpr::cast)
+            .filter(|call| self.callee(call).is_some())
+            .map(ast::Expr::CallExpr)
+            .collect();
+        let mut unread = calls.is_empty() || calls.len() != self.call_tokens(self.test_body);
+        for call in &calls {
+            match self.on_both(call) {
+                Some((changed, unchanged)) if changed.is_read() && unchanged.is_read() => {
+                    if !changed.same(&unchanged) {
+                        return Some(false);
+                    }
+                }
+                _ => unread = true,
+            }
+        }
+        (!unread).then_some(true)
+    }
+
     /// Whether every call whose result the test drops (`let _ = owner(5);`) has
     /// a value on both versions.
     fn dropped_calls_return(&self) -> bool {

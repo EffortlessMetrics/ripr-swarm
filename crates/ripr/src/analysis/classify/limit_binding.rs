@@ -84,11 +84,8 @@ pub(in crate::analysis) fn limit_call(probe: &Probe, owner: &FunctionSummary) ->
         return None;
     }
     let body = owner.body.as_str();
-    let line = probe.location.line.checked_sub(owner.start_line)?;
-    let start: usize = body.split_inclusive('\n').take(line).map(str::len).sum();
-    let text = body.get(start..)?.lines().next()?;
-    let link = text.trim_start();
-    let at = TextSize::try_from(start + text.len() - link.len()).ok()?;
+    let at = first_on_the_line(probe, owner)?;
+    let is_link = body.get(usize::from(at)..)?.starts_with('.');
     let parse = parse_clean_source_file_memoized(body)?;
     let function = parse
         .tree()
@@ -96,7 +93,7 @@ pub(in crate::analysis) fn limit_call(probe: &Probe, owner: &FunctionSummary) ->
         .descendants()
         .find_map(ast::Fn::cast)?;
     let block = function.body()?;
-    let (taken, room_only) = if link.starts_with('.') {
+    let (taken, room_only) = if is_link {
         limit_link(&function, &block, at)?
     } else {
         (reserving_statement(&block, at)?, true)
@@ -104,6 +101,58 @@ pub(in crate::analysis) fn limit_call(probe: &Probe, owner: &FunctionSummary) ->
     let mut without = body.to_string();
     without.replace_range(usize::from(taken.start())..usize::from(taken.end()), "");
     Some(LimitCall { without, room_only })
+}
+
+/// The owner's text without the call that `probe` asks about, when that call is
+/// a link of a chain on its own line (`.min(1000)`) and one of the methods that
+/// give a value and leave nothing behind.
+pub(in crate::analysis) fn without_value_link(
+    probe: &Probe,
+    owner: &FunctionSummary,
+) -> Option<String> {
+    if probe.family != ProbeFamily::CallDeletion {
+        return None;
+    }
+    let body = owner.body.as_str();
+    let at = first_on_the_line(probe, owner)?;
+    let parse = parse_clean_source_file_memoized(body)?;
+    let taken = link_text(&value_link(parse.tree().syntax(), at)?)?;
+    let mut without = body.to_string();
+    without.replace_range(usize::from(taken.start())..usize::from(taken.end()), "");
+    Some(without)
+}
+
+/// Where the first letter of the probe's line stands in the owner's text.
+fn first_on_the_line(probe: &Probe, owner: &FunctionSummary) -> Option<TextSize> {
+    let body = owner.body.as_str();
+    let line = probe.location.line.checked_sub(owner.start_line)?;
+    let start: usize = body.split_inclusive('\n').take(line).map(str::len).sum();
+    let text = body.get(start..)?.lines().next()?;
+    TextSize::try_from(start + text.len() - text.trim_start().len()).ok()
+}
+
+/// The call of a method that only gives a value whose dot stands at `at`.
+fn value_link(inside: &SyntaxNode, at: TextSize) -> Option<ast::MethodCallExpr> {
+    inside
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .find(|call| {
+            call.dot_token()
+                .is_some_and(|token| token.text_range().start() == at)
+        })
+        .filter(|call| {
+            call.name_ref()
+                .is_some_and(|name| VALUE_METHODS.contains(&&*name.text()))
+        })
+}
+
+/// From the end of the receiver to the end of the call.
+fn link_text(call: &ast::MethodCallExpr) -> Option<TextRange> {
+    let receiver = call.receiver()?.syntax().text_range();
+    Some(TextRange::new(
+        receiver.end(),
+        call.syntax().text_range().end(),
+    ))
 }
 
 /// Whether some call in `expression` is spelled less often in `current` than in
@@ -170,17 +219,7 @@ fn limit_link(
     block: &ast::BlockExpr,
     at: TextSize,
 ) -> Option<(TextRange, bool)> {
-    let call = block
-        .syntax()
-        .descendants()
-        .filter_map(ast::MethodCallExpr::cast)
-        .find(|call| {
-            call.dot_token()
-                .is_some_and(|token| token.text_range().start() == at)
-        })?;
-    if !VALUE_METHODS.contains(&call.name_ref()?.text()) {
-        return None;
-    }
+    let call = value_link(block.syntax(), at)?;
     let binding = bound_by(&call)?;
     let ast::Pat::IdentPat(pattern) = binding.pat()? else {
         return None;
@@ -193,11 +232,7 @@ fn limit_link(
         return None;
     }
     let room_only = only_sets_a_limit(function, &pattern)?;
-    let receiver = call.receiver()?.syntax().text_range();
-    Some((
-        TextRange::new(receiver.end(), call.syntax().text_range().end()),
-        room_only,
-    ))
+    Some((link_text(&call)?, room_only))
 }
 
 /// Where the statement `list.reserve(9);` at `at` stands, when `list` is a

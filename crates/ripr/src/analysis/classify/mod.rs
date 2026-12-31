@@ -85,7 +85,7 @@ mod infection;
 mod limit_binding;
 pub(in crate::analysis) use limit_binding::{
     adds_a_call, declares_a_collection, imports_every_name, limit_call, loses_a_call,
-    only_a_capacity_changes, spells_a_collection_type,
+    only_a_capacity_changes, spells_a_collection_type, without_value_link,
 };
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{

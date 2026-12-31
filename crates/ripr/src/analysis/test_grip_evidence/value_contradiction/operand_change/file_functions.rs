@@ -75,6 +75,17 @@ impl FileFunctions {
     }
 
     fn find(&self, path: &str) -> Option<Body> {
+        // `Self { cents }` of `Money::of` is a `Money`.
+        let of = path.rsplit_once("::").map_or(path, |(of, _)| of);
+        self.body(&self.declared(path)?, of)
+    }
+
+    /// Whether `path` names a function of the file and nothing else.
+    fn declares(&self, path: &str) -> bool {
+        self.declared(path).is_some()
+    }
+
+    fn declared(&self, path: &str) -> Option<ast::Fn> {
         let parse = parse_clean_source_file_memoized(&self.source)?;
         let tree = parse.tree();
         let file = tree.syntax();
@@ -85,11 +96,7 @@ impl FileFunctions {
             .find(|function| function.name().is_some_and(|of| of.text() == name))?;
         (path_of(function.syntax(), name, file).as_deref() == Some(path)
             && has_one_meaning(file, name))
-        .then(|| {
-            // `Self { cents }` of `Money::of` is a `Money`.
-            let of = path.rsplit_once("::").map_or(path, |(of, _)| of);
-            self.body(&function, of)
-        })?
+        .then_some(function)
     }
 
     /// The body of a function that no attribute, type parameter or line of the
@@ -262,11 +269,38 @@ impl Reading<'_> {
         {
             return None;
         }
-        let body = match inner {
-            Some(inner) => inner,
-            None => self.calls.file.as_ref()?.named(&path)?,
+        let Some(inner) = inner else {
+            let file = self.calls.file.as_ref()?;
+            // #21263: the owner itself, which has a body for each version.
+            if self.names.first().is_some_and(|owner| **owner == path)
+                && self.receiver.is_none()
+                && file.declares(&path)
+            {
+                return Some(self.nested(|| {
+                    let owner = self.body_owner.as_ref()?;
+                    owner.at(self, version, None, arguments.to_vec())
+                }));
+            }
+            let body = file.named(&path)?;
+            return Some(self.nested_run(&body, version, None, arguments));
         };
-        Some(self.nested_run(&body, version, None, arguments))
+        Some(self.nested_run(&inner, version, None, arguments))
+    }
+
+    /// What the function `name` of the owner's file returns, for a test that
+    /// stands in that file.
+    pub(super) fn run_of_file(
+        &self,
+        name: &str,
+        version: Version,
+        arguments: &[Operand],
+    ) -> Option<Operand> {
+        self.body_owner.as_ref()?;
+        if self.calls.other_test.is_some() {
+            return None;
+        }
+        let body = self.calls.file.as_ref()?.named(name)?;
+        self.nested_run(&body, version, None, arguments)
     }
 
     /// What the method `name` returns for `receiver`, where the owner's file
@@ -298,13 +332,18 @@ impl Reading<'_> {
         receiver: Option<Operand>,
         arguments: &[Operand],
     ) -> Option<Operand> {
+        self.nested(|| body.at(self, version, receiver, arguments.to_vec()))
+    }
+
+    /// `run`, unless too many runs stand inside each other or were made.
+    fn nested(&self, run: impl FnOnce() -> Option<Operand>) -> Option<Operand> {
         let (nested, made) = (self.calls.nested.get(), self.calls.made.get());
         if nested >= MAX_NESTED || made >= MAX_CALLS {
             return None;
         }
         self.calls.nested.set(nested + 1);
         self.calls.made.set(made + 1);
-        let value = body.at(self, version, receiver, arguments.to_vec());
+        let value = run();
         self.calls.nested.set(nested);
         value
     }
