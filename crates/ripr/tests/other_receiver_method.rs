@@ -367,9 +367,8 @@ fn an_assertion_on_another_receiver_raises_nothing_without_an_owner_observer() -
     Ok(())
 }
 
-/// A method of the owner's type that takes the other one.
-const BESIDE: &str =
-    "\nimpl Meta {\n    pub fn beside(&self, _: &Flag) -> &Self {\n        self\n    }\n}\n";
+/// A method and an operator of the owner's type that take the other one.
+const BESIDE: &str = "\nimpl Meta {\n    pub fn beside(&self, _: &Flag) -> &Self {\n        self\n    }\n}\nimpl std::ops::Add<Flag> for Meta {\n    type Output = Meta;\n    fn add(self, _: Flag) -> Meta {\n        self\n    }\n}\n";
 
 /// #21739: the other receiver in brackets, and methods whose name the check
 /// itself once used, read as the plain spelling does.
@@ -405,6 +404,8 @@ fn a_bracketed_receiver_and_any_method_name_lend_no_boundary_input() -> Result<(
             "    assert_eq!((&m).NAME(100), (&f).NAME(100));\n",
             // Brackets of a call hold its argument, not the receiver.
             "    assert_eq!(m.beside(&f).NAME(100), 91);\n",
+            // A sum in brackets is not the operand it ends with.
+            "    assert_eq!(((m) + f).NAME(100), 91);\n",
         ] {
             assert_eq!(class(name, body)?, ExposureClass::Exposed, "{name}: {body}");
         }

@@ -674,15 +674,7 @@ fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
         return Some(receiver);
     }
     let before = masked[..dot].trim_end().strip_suffix(')')?;
-    let mut depth = 1usize;
-    let open = before.char_indices().rev().find_map(|(at, ch)| {
-        match ch {
-            ')' => depth += 1,
-            '(' => depth -= 1,
-            _ => {}
-        }
-        (depth == 0).then_some(at)
-    })?;
+    let open = opening_bracket(before)?;
     // Brackets that follow a name or a value hold arguments, not a receiver.
     if before[..open]
         .trim_end()
@@ -690,19 +682,39 @@ fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
     {
         return None;
     }
-    let inside = before[open + 1..].trim();
-    let borrowed = inside.trim_start_matches('&').trim_start();
+    whole_receiver(&before[open + 1..])
+}
+
+/// The one receiver that all of `text` is, a borrow and brackets around it
+/// aside: `f` for `&(f)`, nothing for `(m) + f`.
+fn whole_receiver(text: &str) -> Option<String> {
+    let text = text.trim();
+    let borrowed = text.trim_start_matches('&').trim_start();
     let borrowed = borrowed
         .strip_prefix("mut ")
-        .filter(|_| borrowed.len() < inside.len())
+        .filter(|_| borrowed.len() < text.len())
         .unwrap_or(borrowed)
         .trim();
-    if borrowed.starts_with('(') {
-        return receiver_expression(borrowed, borrowed.len());
+    if let Some(before) = borrowed.strip_suffix(')')
+        && opening_bracket(before) == Some(0)
+    {
+        return whole_receiver(&before[1..]);
     }
-    // The whole of the brackets has to be that one receiver.
     helper_transfer::receiver_expression(borrowed, borrowed.len())
         .filter(|receiver| receiver.trim() == borrowed)
+}
+
+/// Where the bracket opens that a `)` right after `before` closes.
+fn opening_bracket(before: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    before.char_indices().rev().find_map(|(at, ch)| {
+        match ch {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })
 }
 
 /// Whether `candidate` is the only function named like it in an `impl` of
