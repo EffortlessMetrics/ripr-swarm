@@ -342,11 +342,11 @@ fn an_in_loop_if_enumerated_reversed_and_equality_read_the_same() -> Result<(), 
 
 #[test]
 fn an_in_loop_if_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
-    // A statement before the `if` may rebind the element first.
+    // A statement before the `if` rebinds the element first.
     let rebound_first = "def count(xs):
     c = 0
     for x in xs:
-        y = x
+        x = -x
         if x < 0:
             c += 11
         c += 1
@@ -356,9 +356,17 @@ fn an_in_loop_if_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
         rebound_first,
         6,
         COUNT_IN_LOOP_OLD,
-        &test_of("count", "assert count([1, 2]) == 2"),
+        &test_of("count", "assert count([1, 2]) == 24"),
     )?;
     assert_eq!(class, ExposureClass::Exposed);
+    // One that only copies the element leaves the guard readable (#11739).
+    let class = classify_at(
+        &rebound_first.replace("x = -x", "y = x"),
+        6,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([1, 2]) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
     // The loop body changes the sequence it iterates.
     let mutated = "def count(xs):
     c = 0

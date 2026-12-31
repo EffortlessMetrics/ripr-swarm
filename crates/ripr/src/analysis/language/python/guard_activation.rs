@@ -56,6 +56,9 @@ pub(super) struct GuardedArmGap {
     /// The changed line sits in a clause no input can run (an `else` behind
     /// a `try` body that always returns), so no test input is missing.
     pub(super) no_input_runs: bool,
+    /// The changed line opens an arm the edit inserted: it runs, and the arm
+    /// below it does not (`inserted_guard.rs`, #11739).
+    pub(super) inserted_header: bool,
     /// A related call was set aside because it raises before the changed line
     /// (`raising_calls.rs`, #21846).
     pub(super) some_call_raises: bool,
@@ -110,7 +113,31 @@ pub(super) fn arm_gap_beside_raising_calls(
         related_candidates,
         focus,
         every_path_is_read,
-        None,
+        ArmReading::Current,
+    )
+}
+
+/// [`python_guarded_arm_gap`] for the body of an arm the edit inserted, whose
+/// header is on the 0-based line `header` (#11739). The header itself is new,
+/// so an operand it evaluates before the false one must be readable: the edit
+/// adds a `KeyError` when `if d["k"] and not s:` runs on an empty `d`, and
+/// the test notices it although no call enters the arm.
+pub(super) fn python_inserted_arm_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    body: usize,
+    header: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<GuardedArmGap> {
+    guarded_arm_gap(
+        owner,
+        owner_source,
+        body,
+        related_candidates,
+        focus,
+        &|| false,
+        ArmReading::InsertedHeader(header),
     )
 }
 
@@ -280,7 +307,7 @@ pub(super) fn python_old_side_guarded_arm_gap(
         related_candidates,
         focus,
         every_path_is_read,
-        Some(parameters),
+        ArmReading::OldSide(parameters),
     )
 }
 
@@ -314,6 +341,18 @@ pub(super) fn parameter_only_guard(condition: &str, parameters: &[String]) -> Op
         .filter(|conjunct| guard_names_only_parameters(conjunct, parameters))
         .collect();
     (!kept.is_empty()).then(|| kept.join(" and "))
+}
+
+/// Which version of the owner, and which part of it, an arm is read for.
+#[derive(Clone, Copy)]
+enum ArmReading<'a> {
+    /// The changed line in the new version.
+    Current,
+    /// A line of the old version, whose conditions count only when they name
+    /// nothing but these parameters.
+    OldSide(&'a [String]),
+    /// The body under an `if` or `while` line the change adds.
+    InsertedHeader(usize),
 }
 
 fn raises_at_a_condition_row(
@@ -407,8 +446,13 @@ fn guarded_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     every_path_is_read: &dyn Fn() -> bool,
-    old_side_parameters: Option<&[String]>,
+    reading: ArmReading<'_>,
 ) -> Option<GuardedArmGap> {
+    let (old_side_parameters, inserted_header) = match reading {
+        ArmReading::Current => (None, None),
+        ArmReading::OldSide(parameters) => (Some(parameters), None),
+        ArmReading::InsertedHeader(header) => (None, Some(header)),
+    };
     let GuardWalk {
         conditions,
         else_chains,
@@ -426,6 +470,7 @@ fn guarded_arm_gap(
             chained_receiver: false,
             no_input_runs: true,
             some_call_raises: false,
+            inserted_header: false,
         });
     }
     let mut exits: Vec<EarlierExit> = exits
@@ -510,7 +555,7 @@ fn guarded_arm_gap(
     // provably excluded when ANY guard is provably false. A row with an
     // unevaluable guard is never excluded, so one unreadable input keeps
     // the verdict.
-    let holds = |(condition_line, condition): &(usize, String), row: &CallRow| {
+    let reads = |condition_line: &usize, condition: &str, row: &CallRow| {
         super::guard_atoms::guard_condition_holds(
             owner,
             condition,
@@ -519,6 +564,25 @@ fn guarded_arm_gap(
             &constants,
             owner_source,
         )
+        .or_else(|| {
+            super::loop_element_guard::element_condition_holds(
+                owner,
+                condition,
+                *condition_line,
+                row,
+                &constants,
+                owner_source,
+            )
+        })
+    };
+    let holds = |(condition_line, condition): &(usize, String), row: &CallRow| {
+        if inserted_header == Some(*condition_line) {
+            super::guard_atoms::holds_in_order(condition, &|operand| {
+                reads(condition_line, operand, row)
+            })
+        } else {
+            reads(condition_line, condition, row)
+        }
     };
     let fails_a_guard = |row: &CallRow| {
         readable_guards
@@ -665,6 +729,7 @@ fn guarded_arm_gap(
                 chained_receiver: false,
                 no_input_runs: false,
                 some_call_raises: false,
+                inserted_header: false,
             });
         }
         if !rows
@@ -842,6 +907,7 @@ fn guarded_arm_gap(
         reason,
         chained_receiver: false,
         no_input_runs: false,
+        inserted_header: false,
         some_call_raises: !raising_sites.is_empty(),
     })
 }
@@ -1187,6 +1253,8 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
             // question lives further up.
             continue;
         }
+        // A trailing comment on a header (`if n > 5:  # big`) is not part of it.
+        let trimmed = super::arm_activation::strip_comment(trimmed).trim_end();
         if let Some(condition) = trimmed
             .strip_prefix("if ")
             .or_else(|| trimmed.strip_prefix("elif "))
@@ -1285,6 +1353,7 @@ fn else_chain_conditions(
         if indent < else_indent {
             return None;
         }
+        let trimmed = super::arm_activation::strip_comment(trimmed).trim_end();
         let (condition, is_head) =
             match (trimmed.strip_prefix("elif "), trimmed.strip_prefix("if ")) {
                 (Some(rest), _) => (rest, false),
@@ -1524,6 +1593,8 @@ fn callee_precedes(before: &str) -> bool {
 /// literals.
 pub(super) fn conjunct_can_rebind(conjunct: &str) -> bool {
     let conjunct = conjunct.trim();
+    // `not` over one of the atoms calls nothing the atom does not.
+    let conjunct = conjunct.strip_prefix("not ").unwrap_or(conjunct).trim();
     // `NAME.startswith("lit")` calls a builtin `str` method on literals, or
     // is left unread (`str_affix_guard.rs`).
     if super::str_affix_guard::is_affix_conjunct(conjunct) {
@@ -1651,7 +1722,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         // `as name:` target (`with .. as name`, `except .. as name`) ends
         // the same way. A subscript slice (`x[name:]`) over-refuses, which
         // is the safe fail-open direction.
-        if rest.starts_with(':') {
+        if rest.starts_with(':') && !(rest_is_header_end(rest) && tests_a_condition(line)) {
             return true;
         }
         // Destructuring targets later in the target list: `(total, other) =
@@ -1678,6 +1749,21 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether `rest` is the `:` that closes a block header, not the one of an
+/// annotation or a walrus.
+fn rest_is_header_end(rest: &str) -> bool {
+    super::arm_activation::strip_comment(rest).trim_end() == ":"
+}
+
+/// Whether `line` opens with a header whose last name is read, not bound:
+/// `if name:`, `while name:`, `for x in name:`. A `with .. as name:` or
+/// `except .. as name:` header binds it.
+fn tests_a_condition(line: &str) -> bool {
+    ["if ", "elif ", "while ", "for "]
+        .iter()
+        .any(|keyword| line.trim_start().starts_with(keyword))
 }
 
 /// Whether any of the zero-based `lines` of `source` holds a character in code

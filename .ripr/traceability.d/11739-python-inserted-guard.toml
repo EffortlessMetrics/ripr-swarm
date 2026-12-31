@@ -1,0 +1,16 @@
+# RIPR-SPEC-0260: the header of an inserted `if` arm no observed input enters (#11739).
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/inserted_guard.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/inserted_guard_tests.rs::a_whole_inserted_arm_names_its_first_body_line",
+  "crates/ripr/src/analysis/language/python/inserted_guard_tests.rs::an_arm_that_held_old_code_or_has_another_arm_is_not_an_insertion",
+  "crates/ripr/src/analysis/language/python/inserted_guard_tests.rs::a_header_with_a_comment_an_earlier_test_or_a_not_atom_is_read",
+  "crates/ripr/src/analysis/language/python/inserted_guard_tests.rs::an_entered_or_rebound_guard_keeps_exposed",
+]
+fixtures = [
+  "fixtures/python_inserted_guard_unentered_weakly_exposed",
+  "fixtures/python_inserted_guard_entered_control",
+]

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit under a guard on a loop element (`for arg in args: if not arg: ...`) no longer reads `exposed` when no word any observed test passes enters the guard, for example `expand(["a", "b"])`. The finding reads `weakly_exposed`. The rule needs a list, tuple or set of plain literals written in the call and a loop that leaves the argument alone; any other loop keeps its previous reading (#11739).

@@ -1,0 +1,300 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_inserted_guard_unentered_weakly_exposed/input",
+  "config_path": "<cwd>/fixtures/python_inserted_guard_unentered_weakly_exposed/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":2,"findings":2,"exposed":0,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:316a9d4d598a9cc852d0427efb725b56f988f85d168bfaea12aa0c51ea91a1c2","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":2,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.py:python_preview:2996628a",
+      "canonical_gap_id": "gap:python:src/lib.py:expand:predicate_boundary:predicate:not_arg",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:expand:predicate_boundary:predicate:not_arg",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "expand",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "not_arg"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:2996628a",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/lib.py",
+        "line": 4,
+        "expression": "        if not arg:",
+        "owner": "python:src/lib.py::expand"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `expand`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the inserted condition, but every strong related test call provably skips the arm it opens, so the arm never runs under an observed input."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `expand`", "infection weak: Related tests reach the inserted condition, but every strong related test call provably skips the arm it opens, so the arm never runs under an observed input.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if not arg: (line 4)", "related test tests/test_lib.py:4 test_expand uses strong exact value oracle: assert expand([\"a\", \"b\"]) == [\"A\", \"B\"]", "missing discriminator len(args) > 0 and not arg: no strong related test input satisfies `not arg`; the inserted arm never runs under an observed input, so no observed call can notice it"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if not arg:","line":4}
+      ],
+      "evidence": ["owner: expand", "owner_kind: function", "missing_discriminator: len(args) > 0 and not arg", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_expand", "suggested_test_node_id: tests/test_lib.py::test_expand", "suggested_verify_command: python -m pytest tests/test_lib.py::test_expand", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_expand)", "test_verify_command: python -m pytest tests/test_lib.py::test_expand (test_expand)", "related_test_relation: syntactic_call (test_expand)", "test_oracle: exact_value strong (test_expand)"],
+      "missing": ["A strong Python oracle reaches `expand`, but static evidence does not place a related test input inside the inserted arm `len(args) > 0 and not arg`; no observed input runs its body (observation_unverified). Add a test input that satisfies the guarding condition."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "len(args) > 0 and not arg",
+            "reason": "no strong related test input satisfies `not arg`; the inserted arm never runs under an observed input, so no observed call can notice it",
+            "flow_sink": {"kind":"unknown","text":"if not arg:","line":4}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "len(args) > 0 and not arg",
+          "reason": "no strong related test input satisfies `not arg`; the inserted arm never runs under an observed input, so no observed call can notice it",
+          "flow_sink": {"kind":"unknown","text":"if not arg:","line":4}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_expand",
+          "file": "tests/test_lib.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert expand([\"a\", \"b\"]) == [\"A\", \"B\"]"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_lib.py",
+        "suggested_test_name": "test_expand",
+        "suggested_test_node_id": "tests/test_lib.py::test_expand",
+        "verify_command": "python -m pytest tests/test_lib.py::test_expand",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/lib.py:expand:predicate_boundary:predicate:not_arg",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "expand",
+        "changed_behavior": "predicate_boundary changed at src/lib.py:4: `if not arg:`",
+        "current_test_evidence": "tests/test_lib.py:4 test_expand currently has oracle_strength=strong, oracle_kind=exact_value: assert expand([\"a\", \"b\"]) == [\"A\", \"B\"]",
+        "missing_discriminator": "len(args) > 0 and not arg",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `len(args) > 0 and not arg`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `len(args) > 0 and not arg`.",
+        "suggested_location": {
+          "test_file": "tests/test_lib.py",
+          "test_name": "test_expand",
+          "pytest_node_id": "tests/test_lib.py::test_expand"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_lib.py::test_expand",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `len(args) > 0 and not arg`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `len(args) > 0 and not arg`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "arg",
+      "observed_sink": "assert expand([\"a\", \"b\"]) == [\"A\", \"B\"]",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.py:python_preview:43fc959d",
+      "canonical_gap_id": "gap:python:src/lib.py:expand:predicate_boundary:predicate:continue",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:expand:predicate_boundary:predicate:continue",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "expand",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "continue"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:43fc959d",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/lib.py",
+        "line": 5,
+        "expression": "            continue",
+        "owner": "python:src/lib.py::expand"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `expand`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `expand`", "infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: continue (line 5)", "related test tests/test_lib.py:4 test_expand uses strong exact value oracle: assert expand([\"a\", \"b\"]) == [\"A\", \"B\"]", "missing discriminator len(args) > 0 and not arg: no strong related test input satisfies `not arg`; the changed line never executes under an observed input"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"continue","line":5}
+      ],
+      "evidence": ["owner: expand", "owner_kind: function", "missing_discriminator: len(args) > 0 and not arg", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_expand", "suggested_test_node_id: tests/test_lib.py::test_expand", "suggested_verify_command: python -m pytest tests/test_lib.py::test_expand", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_expand)", "test_verify_command: python -m pytest tests/test_lib.py::test_expand (test_expand)", "related_test_relation: syntactic_call (test_expand)", "test_oracle: exact_value strong (test_expand)"],
+      "missing": ["A strong Python oracle reaches `expand`, but static evidence does not place a related test input inside the guarding arm `len(args) > 0 and not arg`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "len(args) > 0 and not arg",
+            "reason": "no strong related test input satisfies `not arg`; the changed line never executes under an observed input",
+            "flow_sink": {"kind":"unknown","text":"continue","line":5}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "len(args) > 0 and not arg",
+          "reason": "no strong related test input satisfies `not arg`; the changed line never executes under an observed input",
+          "flow_sink": {"kind":"unknown","text":"continue","line":5}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_expand",
+          "file": "tests/test_lib.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert expand([\"a\", \"b\"]) == [\"A\", \"B\"]"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_lib.py",
+        "suggested_test_name": "test_expand",
+        "suggested_test_node_id": "tests/test_lib.py::test_expand",
+        "verify_command": "python -m pytest tests/test_lib.py::test_expand",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/lib.py:expand:predicate_boundary:predicate:continue",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "expand",
+        "changed_behavior": "predicate_boundary changed at src/lib.py:5: `continue`",
+        "current_test_evidence": "tests/test_lib.py:4 test_expand currently has oracle_strength=strong, oracle_kind=exact_value: assert expand([\"a\", \"b\"]) == [\"A\", \"B\"]",
+        "missing_discriminator": "len(args) > 0 and not arg",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `len(args) > 0 and not arg`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `len(args) > 0 and not arg`.",
+        "suggested_location": {
+          "test_file": "tests/test_lib.py",
+          "test_name": "test_expand",
+          "pytest_node_id": "tests/test_lib.py::test_expand"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_lib.py::test_expand",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `len(args) > 0 and not arg`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `len(args) > 0 and not arg`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "continue",
+      "observed_sink": "assert expand([\"a\", \"b\"]) == [\"A\", \"B\"]",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:49788d02be6309018d216ab8367a4eb9aee040d463768bc3c57f11f1f57b9af1"},{"path":"tests/test_lib.py","digest":"sha256:d5a994578a0da1d33fe634d876d82b9d7054b964cdc7ac130996e4a3f2fd7b3b"}]}
+}

@@ -507,5 +507,6 @@ pub(super) fn python_added_condition_gap(
         chained_receiver: false,
         no_input_runs: false,
         some_call_raises: false,
+        inserted_header: false,
     })
 }

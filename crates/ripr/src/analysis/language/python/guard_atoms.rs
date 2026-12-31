@@ -21,6 +21,9 @@
 //!   when every operand is provably false, true at the first provably true
 //!   operand when every operand before it was readable.
 //!
+//! `loop_element_guard.rs` reads the same forms on the element of a loop over
+//! a literal argument (#11739).
+//!
 //! Like the comparison reader it only ever EXCLUDES a row, so everything it
 //! cannot read (a computed operand, a non-literal binding, a rebound
 //! name, a container the owner may have changed, any other shape) answers
@@ -103,6 +106,38 @@ pub(super) fn guard_condition_holds(
             constants,
             owner_source,
         )? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// The truth value of `condition` when every operand Python evaluates on the
+/// way to it has one. An operand `reads` cannot read may raise, so it settles
+/// nothing unless an operand before it already did.
+pub(super) fn holds_in_order(
+    condition: &str,
+    reads: &dyn Fn(&str) -> Option<bool>,
+) -> Option<bool> {
+    let operand_holds = |operand: &str| {
+        let (negated, inner) = match operand.strip_prefix("not ") {
+            Some(rest) => (true, rest.trim()),
+            None => (false, operand),
+        };
+        match whole_group(inner) {
+            Some(group) => holds_in_order(group, reads).map(|holds| holds != negated),
+            None => reads(operand),
+        }
+    };
+    for disjunct in split_top_level(condition, " or ") {
+        let mut every = true;
+        for conjunct in split_top_level(disjunct, " and ") {
+            if !operand_holds(conjunct.trim())? {
+                every = false;
+                break;
+            }
+        }
+        if every {
             return Some(true);
         }
     }
