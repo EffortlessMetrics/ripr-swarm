@@ -1,0 +1,9 @@
+# Names outside `__all__` are answered ahead, and a changed line reads its own file's functions (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/reexports/primed_tests.rs::primed_star_answers_match_the_lazy_reader",
+  "crates/ripr/src/analysis/language/python/reexports/scan_count_tests.rs::names_outside_all_are_answered_before_the_owner_loop",
+  "crates/ripr/src/analysis/language/python/python_tests.rs::a_files_run_of_owners_gives_every_line_the_same_owner",
+  "crates/ripr/src/analysis/language/python/python_tests.rs::changed_lines_of_a_file_find_its_owners_once",
+]
