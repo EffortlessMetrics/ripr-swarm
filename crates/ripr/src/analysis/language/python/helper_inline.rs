@@ -217,6 +217,15 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
         .collect();
     spans.sort_by_key(|(span, _)| span.start);
     let holder = |place: usize| {
+        // A doctest example runs under `--doctest-modules`, whatever function
+        // holds the docstring.
+        let line = source
+            .get(..place)
+            .and_then(|before| before.rsplit('\n').next())
+            .map_or("", str::trim_start);
+        if line.starts_with(">>>") || line.starts_with("...") {
+            return None;
+        }
         let next = spans.partition_point(|(span, _)| span.start <= place);
         next.checked_sub(1)
             .and_then(|at| spans.get(at))
@@ -263,8 +272,9 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
 }
 
 /// Whether `source` holds `needle` as a lookup. A needle that starts a name
-/// (`dir(`) counts only where no name runs into it, so `os.mkdir(` is not a
-/// call of `dir`.
+/// (`dir(`) counts only where no letter or digit runs into it, so `os.mkdir(`
+/// is not a call of `dir`. An underscore before it still counts: `_vars` is a
+/// common name for an imported `vars`.
 fn spells_lookup(source: &str, needle: &str) -> bool {
     let starts_name = needle.chars().next().is_some_and(word_char);
     source.match_indices(needle).any(|(at, _)| {
@@ -272,7 +282,7 @@ fn spells_lookup(source: &str, needle: &str) -> bool {
             || !source
                 .get(..at)
                 .and_then(|before| before.chars().next_back())
-                .is_some_and(word_char)
+                .is_some_and(char::is_alphanumeric)
     })
 }
 
