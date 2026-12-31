@@ -102,7 +102,7 @@ fn changed_config_files(
     // usually live above it.
     let directories = enclosing_config_directories(root);
     for (index, directory) in directories.iter().enumerate() {
-        if range_changes_config(directory, base, head) {
+        if range_changes_file(directory, CONFIG_FILE_NAME, base, head) {
             let up = "../".repeat(index + 1);
             changed.push(normalize_path_text(Path::new(&format!(
                 "{up}{CONFIG_FILE_NAME}"
@@ -112,10 +112,35 @@ fn changed_config_files(
     changed
 }
 
-/// Whether `base...head` changes the `ripr.toml` directly in `directory`. A
+/// The policy files of a gate run that `base...head` changes, each spelled as
+/// its flag and the path the caller typed. A relative path is read from `root`.
+pub(crate) fn changed_policy_files(
+    root: &Path,
+    policies: &[(&str, Option<&Path>)],
+    base: &str,
+    head: &str,
+) -> Vec<String> {
+    policies
+        .iter()
+        .filter_map(|(flag, path)| Some((flag, (*path)?)))
+        .filter(|(_, path)| {
+            let path = root.join(path);
+            match (
+                path.parent(),
+                path.file_name().and_then(|name| name.to_str()),
+            ) {
+                (Some(directory), Some(name)) => range_changes_file(directory, name, base, head),
+                _ => false,
+            }
+        })
+        .map(|(flag, path)| format!("{flag} {}", path.display()))
+        .collect()
+}
+
+/// Whether `base...head` changes the file `name` directly in `directory`. A
 /// Git failure reads as unchanged: the review diff over the same range has
 /// already succeeded, and a guess here would name a change nobody made.
-fn range_changes_config(directory: &Path, base: &str, head: &str) -> bool {
+fn range_changes_file(directory: &Path, name: &str, base: &str, head: &str) -> bool {
     let range = format!("{base}...{head}");
     crate::git::run_git_output_with_deadline(
         directory,
@@ -127,7 +152,7 @@ fn range_changes_config(directory: &Path, base: &str, head: &str) -> bool {
             "-z",
             &range,
             "--",
-            CONFIG_FILE_NAME,
+            &format!(":(literal){name}"),
         ],
         Some(CONFIG_QUERY_TIMEOUT),
     )

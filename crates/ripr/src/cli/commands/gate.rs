@@ -361,6 +361,9 @@ struct GateCheckPlan {
     /// against the invoking directory, takes the cwd containment checks.
     guidance_explicit: bool,
     gate: GateOptions,
+    base: String,
+    head: String,
+    suppression_policy: Option<PathBuf>,
 }
 
 /// `ripr gate check`: run `review-comments`, then `gate evaluate` over the
@@ -414,7 +417,24 @@ fn gate_check_with_producer(
             other => other,
         });
     }
-    evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun)
+    let input = &plan.gate.input;
+    let changed_policy_files = crate::app::review_config_scope::changed_policy_files(
+        &input.root,
+        &[
+            ("--suppression-policy", plan.suppression_policy.as_deref()),
+            ("--baseline", input.baseline.as_deref()),
+            ("--exception-policy", input.exception_policy.as_deref()),
+            ("--acknowledgements", input.acknowledgements.as_deref()),
+        ],
+        &plan.base,
+        &plan.head,
+    );
+    evaluate_and_write(
+        &plan.gate,
+        &GuidanceOrigin::ThisRun {
+            changed_policy_files,
+        },
+    )
 }
 
 /// Refuse destinations that would overwrite each other. review-comments
@@ -614,9 +634,9 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
         .unwrap_or_else(|| default_output_under_root(&root, DEFAULT_GATE_CHECK_GUIDANCE));
     review_args.extend([
         "--base".to_string(),
-        base,
+        base.clone(),
         "--head".to_string(),
-        head,
+        head.clone(),
         "--out".to_string(),
         guidance_out.display().to_string(),
     ]);
@@ -644,6 +664,9 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
         guidance_out,
         guidance_explicit,
         gate,
+        base,
+        head,
+        suppression_policy: suppression_policy.map(PathBuf::from),
     })
 }
 

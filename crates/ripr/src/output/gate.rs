@@ -81,6 +81,18 @@ pub(crate) fn build_gate_decision_report(
     build_gate_decision_report_for(input, &GuidanceOrigin::EarlierCommand)
 }
 
+/// Says that the judged change also changes a policy file the gate reads.
+fn changed_policy_files_warning(files: &[String]) -> String {
+    let files = files
+        .iter()
+        .map(|file| crate::output::markdown::code_span(file))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "the evaluated range changes a policy file this gate reads: {files}; review that file, because it can accept or suppress gaps of the same change"
+    )
+}
+
 pub(crate) fn build_gate_decision_report_for(
     input: &GateEvaluateInput,
     guidance_origin: &GuidanceOrigin,
@@ -103,7 +115,7 @@ pub(crate) fn build_gate_decision_report_for(
             ));
             Value::Null
         }
-        (Some(path), GuidanceOrigin::EarlierCommand | GuidanceOrigin::ThisRun) => {
+        (Some(path), GuidanceOrigin::EarlierCommand | GuidanceOrigin::ThisRun { .. }) => {
             // Read once: the bytes parsed here are the bytes the subject
             // hashes, so the receipt cannot bind the decision to contents
             // it never evaluated (review round 1, #5263).
@@ -217,8 +229,16 @@ pub(crate) fn build_gate_decision_report_for(
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
     let mutation_calibration = read_mutation_calibration(input, &mut warnings, &mut consumed);
     let baseline = read_baseline(input, &mut warnings, &mut config_errors, &mut consumed);
-    if *guidance_origin == GuidanceOrigin::EarlierCommand {
-        warnings.extend(other_commit_guidance_warning(input, &pr_guidance));
+    match guidance_origin {
+        GuidanceOrigin::EarlierCommand => {
+            warnings.extend(other_commit_guidance_warning(input, &pr_guidance));
+        }
+        GuidanceOrigin::ThisRun {
+            changed_policy_files,
+        } if !changed_policy_files.is_empty() => {
+            warnings.push(changed_policy_files_warning(changed_policy_files))
+        }
+        GuidanceOrigin::ThisRun { .. } | GuidanceOrigin::ThisRunFailed(_) => {}
     }
     // #18061: the workspace canonical delta applies only to the run it
     // describes. The PR guidance receipt names this run's resolved base and

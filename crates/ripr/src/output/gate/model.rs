@@ -75,8 +75,9 @@ pub(crate) struct GateEvaluateInput {
 pub(crate) enum GuidanceOrigin {
     /// An earlier command, so the file may describe another commit.
     EarlierCommand,
-    /// This `gate check` run, for the head the caller named.
-    ThisRun,
+    /// This `gate check` run, for the head the caller named. Lists the policy
+    /// files it reads that the judged range itself changes.
+    ThisRun { changed_policy_files: Vec<String> },
     /// This `gate check` run, which failed for the given reason and left no
     /// document.
     ThisRunFailed(String),
