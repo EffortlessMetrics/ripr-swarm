@@ -71,10 +71,12 @@ pub(in crate::analysis::classify) use receiver_value::{
     project_receiver_field, receiver_cell_value,
 };
 mod selected_inherent_call;
+mod shared_method_name;
 pub(in crate::analysis) use field_projection::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use selected_inherent_call::{
     SelectedInherentCall, selected_inherent_calls,
 };
+pub(in crate::analysis::classify) use shared_method_name::typed_method_call_is_shadowed;
 #[cfg(test)]
 mod rival_method_tests;
 mod type_name;

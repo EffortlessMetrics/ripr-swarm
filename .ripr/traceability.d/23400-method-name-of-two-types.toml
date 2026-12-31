@@ -1,0 +1,10 @@
+# A method name that two types share does not cost the credit (#23400), RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/rust_method_name_of_two_types.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer/shared_method_name.rs",
+  "crates/ripr/src/analysis/facts/package_scope.rs",
+]
