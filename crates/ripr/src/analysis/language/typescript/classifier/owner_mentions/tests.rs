@@ -652,6 +652,7 @@ fn a_printed_value_is_left_to_no_check() {
         };
         owner_call_left_unread(
             &source,
+            "f",
             &["f"],
             &[read("f(1)", true), read("t).toBe", false)],
         )
