@@ -2510,16 +2510,16 @@ fn a_check_helper_beside_a_test_that_tells_nothing_is_read_the_same() -> Result<
             ("alone", ""),
             (
                 "a weak check",
-                "test(\"u\", () => {\n  expect(tidy(\"a \")).toBeDefined();\n});",
+                "it(\"u\", () => {\n  expect(tidy(\"a \")).toBeDefined();\n});",
             ),
             (
                 "a skipped test",
-                "test.skip(\"u\", () => {\n  check(\"a \", \"a \");\n});",
+                "it.skip(\"u\", () => {\n  check(\"a \", \"a \");\n});",
             ),
         ] {
             let test = |input: &str, want: &str| {
                 file(&format!(
-                    "import {{ tidy }} from \"./m\";\n\n{helper}\n\ntest(\"t\", () => {{\n  check(\"{input}\", \"{want}\");\n}});\n{beside}\n"
+                    "import {{ tidy }} from \"./m\";\n\n{helper}\n\nit(\"t\", () => {{\n  check(\"{input}\", \"{want}\");\n}});\n{beside}\n"
                 ))
             };
             assert_class(&[(label, &edit, test("a", "a"))], "weakly_exposed")?;
