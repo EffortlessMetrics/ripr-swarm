@@ -263,7 +263,12 @@ pub(in crate::analysis) fn may_be_compiled_unseen(index: &RustIndex, file: &Path
     let mut spelled = false;
     for (path, facts) in index.files().iter() {
         let source: &str = &facts.source;
-        if path == file || !spells_a_module_file(&source.to_ascii_lowercase(), &stem) {
+        if path == file {
+            continue;
+        }
+        let source_text = source.to_ascii_lowercase();
+        let beside = may_declare_modules_in(path, &source_text, file.parent());
+        if !spells_a_module_file(&source_text, &stem, beside) {
             continue;
         }
         spelled = true;
@@ -280,21 +285,34 @@ pub(in crate::analysis) fn may_be_compiled_unseen(index: &RustIndex, file: &Path
             .any(|(_, facts)| may_build_mount_operands(&facts.source))
 }
 
+/// Whether a `mod name;` that a macro builds in `path` may load a file of
+/// `directory`: `path` lies there, is `directory.rs`, or spells the last name
+/// of `directory` in its lower-case `source`, for a module inside another.
+fn may_declare_modules_in(path: &Path, source: &str, directory: Option<&Path>) -> bool {
+    let Some(directory) = directory else {
+        return true;
+    };
+    path.parent() == Some(directory)
+        || path.with_extension("") == directory
+        || directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| source.contains(&name.to_ascii_lowercase()))
+}
+
 /// Whether `source` holds `stem`, both in lower case, in a way that may name
-/// the module file `stem.rs`: as a word of its own, at the end of a string when
-/// no module can have that name (`"my-case"`), or before `.rs`. A `crate::`
-/// spells no `ui-tests/crate.rs` (#23307).
-fn spells_a_module_file(source: &str, stem: &str) -> bool {
+/// the module file `stem.rs`: before `.rs`, at the end of a string, or, when
+/// `beside` says a module declared there lies in the file's directory, as a word
+/// of its own. A `crate::` spells no `ui-tests/crate.rs`, and an `#[ignore]`
+/// elsewhere no `ui-tests/ignore.rs` (#23307).
+fn spells_a_module_file(source: &str, stem: &str, beside: bool) -> bool {
     let part_of_a_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     let keyword = ["crate", "self", "super"].contains(&stem);
-    let names_a_module = !keyword
-        && stem.chars().all(part_of_a_word)
-        && !stem.starts_with(|ch: char| ch.is_ascii_digit());
     source.match_indices(stem).any(|(at, _)| {
         let after = &source[at + stem.len()..];
         !source[..at].ends_with(part_of_a_word)
             && !after.starts_with(part_of_a_word)
-            && (names_a_module || after.starts_with(".rs") || !keyword && after.starts_with('"'))
+            && (after.starts_with(".rs") || !keyword && (beside || after.starts_with('"')))
     })
 }
 
