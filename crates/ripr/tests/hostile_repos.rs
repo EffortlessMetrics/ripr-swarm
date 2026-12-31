@@ -4399,7 +4399,7 @@ mod line_break_names {
         };
         let module = |bound: &str| {
             format!(
-                "pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 3 }} else {{ a }}\n}}\n\
+                "pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 0 }} else {{ a }}\n}}\n\
                  #[cfg(test)]\nmod tests {{\n    #[test]\n    fn t_other() {{ assert!(true); }}\n}}\n"
             )
         };

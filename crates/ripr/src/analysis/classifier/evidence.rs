@@ -1233,7 +1233,13 @@ impl ClassifiedProbeEvidence {
                             &infect,
                         ) || (infect.state == StageState::Unknown
                             // #21839: the exact reading says more than that
-                            // the limit is no useful input.
+                            // the limit is no useful input. Tests at which the
+                            // two conditions agree say less: they leave an
+                            // input to look for.
+                            && !matches!(
+                                baseline,
+                                crate::analysis::classify::OwnerBaseline::AgreeingCondition(_)
+                            )
                             && infect
                                 .summary
                                 .contains(crate::analysis::classify::SIDES_AGREE_AT_THE_LIMIT)))) =>
