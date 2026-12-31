@@ -8124,6 +8124,16 @@ keys); do not take the next number.
   line before the parameters are compared.
   `a_one_line_arrow_default_every_call_fills_is_not_exposed` pins it with an
   omitting control.
+- #23496: an edit that changes only the default of one field an argument is
+  destructured into (`{ size = 'lg', label }` in the parameter list, or
+  `const { size = 'lg' } = options;` as the body's first statement), on one
+  line or several, is not observed when every call the related tests make
+  passes an object literal whose value for that field cannot be `undefined`.
+  The finding is `weakly_exposed` and asks for a call that omits the field. A
+  spread, a computed key, a shorthand, a variable, or a test that may call the
+  owner in a way this reader does not see keeps the verdict. So does another call in
+  the owner's file or in the test file, `const z = () => f({ label: 'b' })`,
+  that may leave the field out: a test can reach the default through it.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
   or barrel-followed related test omits that argument (no argument reaches its
