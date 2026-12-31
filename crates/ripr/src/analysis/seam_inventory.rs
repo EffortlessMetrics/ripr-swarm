@@ -2953,6 +2953,12 @@ pub(crate) trait ScopedEvidenceConsumer {
     /// would still have evaluated. The consumer must not present anything it
     /// observed in the second stage as part of a complete selection.
     fn second_stage_stopped(&mut self, _pending: usize) {}
+    /// The diff this consumer's changed-line seams are read against
+    /// (#20561). `None` (the default) reads every seam from the head source
+    /// alone.
+    fn changed_line_reading(&self) -> Option<Arc<test_grip_evidence::ChangedLineReading>> {
+        None
+    }
 }
 
 const DEFAULT_REVIEW_EVIDENCE_WINDOW: usize = 32;
@@ -3045,7 +3051,10 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
     }
     #[cfg(test)]
     source_lifetime_probe::observe_evidence_boundary();
-    let pass = test_grip_evidence::EvidencePass::with_shared_context(index, shared_context);
+    let mut pass = test_grip_evidence::EvidencePass::with_shared_context(index, shared_context);
+    if let Some(reading) = consumer.changed_line_reading() {
+        pass.read_changed_lines(reading);
+    }
     cancellation::checkpoint()?;
     let mut first = Vec::new();
     let mut rest = Vec::new();
@@ -3308,13 +3317,26 @@ fn classify_evidence_windows(
     let mut consumer = LivePayloadMeter::begin(pass, consumer);
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
+        // #20561: a seam the review's diff reads at another boundary than
+        // the head source spells is evaluated as read, so its evidence, its
+        // class and its required boundary come from that one reading. The
+        // entry keeps the changed line's own text.
         let window_seams = window
             .iter()
-            .map(|ordinal| seams[*ordinal].clone())
+            .map(|ordinal| {
+                let seam = &seams[*ordinal];
+                pass.seam_read_against_diff(seam)
+                    .unwrap_or_else(|| seam.clone())
+            })
             .collect::<Vec<_>>();
         let evidence = pass.evidence_for(&window_seams);
         pass.clear_window_memos();
         cancellation::checkpoint()?;
+        let window_seams = window_seams
+            .into_iter()
+            .zip(window)
+            .map(|(seam, ordinal)| seam.spelled_as(&seams[*ordinal]))
+            .collect();
         let classified = seam_classification::classify_seams_owned(window_seams, evidence);
         if classified.len() != window.len() {
             return Err(
