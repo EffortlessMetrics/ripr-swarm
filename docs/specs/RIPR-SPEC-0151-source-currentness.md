@@ -89,8 +89,14 @@ the pairing and `base_line` is absent, never guessed. Python and TypeScript dele
 records set it from the removed line they were built from. A
 `candidate_current` finding never carries it. `base_line` counts lines in the
 base revision of the file. The finding's path is always the candidate path,
-so in a renamed file the base revision lived at the old path, which the
-finding does not carry. Check JSON emits it as an
+so in a renamed file the base revision lived at the old path. When the diff
+states the rename (`rename from`/`rename to` lines that agree with the section
+header), a finding that carries `base_line` also carries that old path as
+`base_file`, and every prose surface below prints
+``(old line N of `old/path`)`` (#18014). Without a stated rename `base_file` is
+absent, never guessed, and the text stays `(old line N)`. Check JSON, the
+context packet and the MCP gap document emit `base_file` directly beside
+`base_line`. Check JSON emits `base_line` as an
 optional integer directly before `source_currentness`; the removal-only rows
 of the human check output print it as `(old line N)` (RIPR-SPEC-0122). The
 shared source sentence (`Finding::source_currentness_disclosure`) ends with
@@ -161,6 +167,10 @@ the location coordinate, which names a line that exists in the candidate.
   matches each take their own `base_line` by position (#18014). Python and
   TypeScript build one record per removed line, so identical removed lines
   there each keep their own `base_line`.
+- Accept: a removed line in a file the diff states as renamed carries
+  `base_file`, the old path (#18014).
+- Reject: a `base_file` without `base_line`, for a file that kept its path, or
+  for a diff that names two paths without stating a rename.
 
 ## Test Mapping
 
@@ -191,6 +201,9 @@ TypeScript and reads `base_line` from check JSON, the human rows and the
 `rust_context_packet_carries_the_old_line_of_removed_code` and
 `rust_context_packet_of_added_code_has_no_base_line` in the same file pin the
 context packet's `base_line` and its absence on a candidate-current finding.
+`rust_removed_statement_in_a_renamed_file_names_the_old_file` in the same file
+pins `base_file` through check JSON, human, human-full and the context packet,
+with the same diff stating no rename as its control.
 `only_a_candidate_current_finding_is_actionable_and_others_disclose_why`
 (`crates/ripr-contract/src/domain/probe/decision_helper_tests.rs`) pins the
 shared sentence with and without an old line,

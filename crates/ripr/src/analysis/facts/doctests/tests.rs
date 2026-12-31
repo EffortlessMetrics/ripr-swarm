@@ -832,6 +832,58 @@ fn a_test_gate_resolves_with_test_as_the_build_flag() {
 }
 
 #[test]
+fn cargo_target_cfg_does_not_treat_bare_linux_as_target_os() {
+    use super::cargo_target_cfg_predicate_is_active;
+    use std::collections::BTreeSet;
+    let defaults = BTreeSet::new();
+    assert!(
+        !cargo_target_cfg_predicate_is_active("unix", &defaults, false),
+        "host cfg atoms are inactive when the workspace may select another target"
+    );
+    assert!(
+        !cargo_target_cfg_predicate_is_active("test", &defaults, true),
+        "`test` is not in rustc cfg for target dependency tables"
+    );
+    assert!(
+        !cargo_target_cfg_predicate_is_active("feature = \"on\"", &defaults, true),
+        "`feature` predicates are invalid in target dependency tables"
+    );
+    if cfg!(target_os = "linux") {
+        assert!(
+            !cargo_target_cfg_predicate_is_active("linux", &defaults, true),
+            "bare `linux` is not a rustc cfg option"
+        );
+        assert!(
+            !cargo_target_cfg_predicate_is_active("not(linux)", &defaults, true),
+            "`not(linux)` is unsettled without a `linux` atom"
+        );
+        assert!(cargo_target_cfg_predicate_is_active(
+            "target_os = \"linux\"",
+            &defaults,
+            true,
+        ));
+        for predicate in [
+            "any(linux, target_os = \"linux\")",
+            "any(target_os = \"linux\", linux)",
+        ] {
+            assert!(
+                cargo_target_cfg_predicate_is_active(predicate, &defaults, true),
+                "operand order must not hide a decisive `any` arm: {predicate}"
+            );
+        }
+        for predicate in [
+            "all(target_os = \"windows\", linux)",
+            "all(linux, target_os = \"windows\")",
+        ] {
+            assert!(
+                !cargo_target_cfg_predicate_is_active(predicate, &defaults, true),
+                "operand order must not hide a decisive `all` arm: {predicate}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
     use super::{NATIVE_HOST_TEST_BUILD, test_gate_is_default_enabled};
     use std::collections::BTreeSet;
@@ -1319,5 +1371,37 @@ fn a_gate_on_a_declaring_file_or_a_chained_declaration_gates_the_example()
         fs::write(dir.0.join("src/outer.rs"), outer)?;
         assert_eq!(doctests(&dir.0, &files)?.len(), expected, "{outer}");
     }
+    Ok(())
+}
+
+/// The files are read on the worker pool; the registered examples must
+/// still come out in file order and then line order, as a serial walk of
+/// the index gives them.
+#[test]
+fn examples_of_many_files_register_in_file_then_line_order() -> Result<(), Box<dyn Error>> {
+    let dir = temp_dir("doctest-many-files")?;
+    let modules: Vec<String> = (0..24).map(|at| format!("m{at:02}")).collect();
+    let lib: String = modules
+        .iter()
+        .map(|name| format!("pub mod {name};\n"))
+        .collect();
+    package(&dir.0, "", &lib)?;
+    let mut files = vec!["src/lib.rs".to_string()];
+    let mut expected: Doctests = Vec::new();
+    for name in &modules {
+        let example = |function: &str| {
+            format!(
+                "/// ```\n/// assert_eq!(wire::{name}::{function}(&[0, 1]), 1);\n/// ```\npub fn {function}(bytes: &[u8]) -> u16 {{\n    u16::from(bytes[1])\n}}\n"
+            )
+        };
+        let source = format!("{}\n{}", example("read_u16"), example("read_low"));
+        let path = format!("src/{name}.rs");
+        fs::write(dir.0.join(&path), source)?;
+        expected.push((format!("{path} - read_u16 (line 1)"), 1, true));
+        expected.push((format!("{path} - read_low (line 8)"), 8, false));
+        files.push(path);
+    }
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    assert_eq!(doctests(&dir.0, &files)?, expected);
     Ok(())
 }

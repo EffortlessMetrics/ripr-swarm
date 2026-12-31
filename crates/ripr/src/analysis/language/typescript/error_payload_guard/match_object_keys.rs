@@ -13,16 +13,20 @@
 //! the owner may catch again: the test then sees whatever the handler throws.
 
 mod argument_reads;
+mod error_class_use;
+mod throwing_call;
 
 use super::*;
 use argument_reads::{Condition, Proof, Reads};
+use error_class_use::ErrorClassUse;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentTarget, CallExpression, Class, ClassElement, Function,
-    MethodDefinitionKind, NewExpression, TryStatement,
+    MethodDefinitionKind, NewExpression, Program, TryStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::BTreeSet;
+use throwing_call::{CalledFunction, calls_a_throwing_function};
 
 /// The error properties the edit of one thrown expression can change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -92,12 +96,32 @@ pub(super) fn moved_error_keys(
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
+        // The old argument is seen to throw an error of its own (#21589).
+        if edit
+            .old_calls
+            .iter()
+            .any(|call| calls_a_throwing_function(&parsed.program, call))
+        {
+            return None;
+        }
+        // Building the error is seen to throw another one, or a listed
+        // property comes from outside the constructor (#21589).
+        let built = ErrorClassUse::read(&parsed.program, &edit.class);
+        if built.writes_prototype
+            || built
+                .stored_calls
+                .iter()
+                .any(|call| calls_a_throwing_function(&parsed.program, call))
+        {
+            return None;
+        }
         let mut finder = ClassFinder {
             name: &edit.class,
             positions: &edit.positions,
             site,
             aside: false,
             found: Vec::new(),
+            program: &parsed.program,
         };
         finder.visit_program(&parsed.program);
         match finder.found.as_mut_slice() {
@@ -273,6 +297,8 @@ struct ArgumentEdit {
     class: String,
     /// The positions of the arguments the edit changed.
     positions: Vec<usize>,
+    /// The functions whose result was a whole changed argument before the edit.
+    old_calls: Vec<CalledFunction>,
 }
 
 /// `None` unless both sides construct the same class with the same number
@@ -302,6 +328,7 @@ fn argument_edit(
     };
     let mut positions = Vec::new();
     let mut edited = Vec::new();
+    let mut old_calls = Vec::new();
     for (position, (old, new)) in old.arguments.iter().zip(&new.arguments).enumerate() {
         let (old, new) = (old.as_expression()?, new.as_expression()?);
         let (old_text, new_text) = (written(old.span())?, written(new.span())?);
@@ -311,10 +338,7 @@ fn argument_edit(
             continue;
         }
         let before = Reads::of(old, text);
-        // The old argument can throw an error ripr does not model (#21589).
-        if before.may_invoke_throw(old) {
-            return None;
-        }
+        old_calls.extend(CalledFunction::of(old));
         let after = Reads::of(new, text);
         proof.new_reads |= !after.reads_only_from(old_text);
         proof.new_in |= after.asks_new_in(&before);
@@ -330,6 +354,7 @@ fn argument_edit(
     (!positions.is_empty()).then(|| ArgumentEdit {
         class: new_class.name.to_string(),
         positions,
+        old_calls,
     })
 }
 
@@ -351,7 +376,7 @@ fn constructed<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e NewExpressi
 }
 
 /// Finds the class that a name means at the throw.
-struct ClassFinder<'e> {
+struct ClassFinder<'e, 'p> {
     name: &'e str,
     positions: &'e [usize],
     /// The offset of the throw. A binding in a scope that does not hold it
@@ -361,9 +386,10 @@ struct ClassFinder<'e> {
     aside: bool,
     /// One entry per declaration of the name.
     found: Vec<Option<BTreeSet<String>>>,
+    program: &'p Program<'p>,
 }
 
-impl ClassFinder<'_> {
+impl<'e, 'p> ClassFinder<'e, 'p> {
     fn holds_throw(&self, span: oxc_span::Span) -> bool {
         span.start <= self.site && self.site < span.end
     }
@@ -375,9 +401,24 @@ impl ClassFinder<'_> {
         walk(self);
         self.aside = outer;
     }
+
+    /// Whether the file value-binds `name` at `site` (imports, locals, and
+    /// the other cases this finder already treats as shadowing a built-in).
+    fn name_bound_at_site(program: &'p Program<'p>, name: &str, site: u32) -> bool {
+        let mut finder = ClassFinder {
+            name,
+            positions: &[],
+            site,
+            aside: false,
+            found: Vec::new(),
+            program,
+        };
+        finder.visit_program(program);
+        !finder.found.is_empty()
+    }
 }
 
-impl<'a> Visit<'a> for ClassFinder<'_> {
+impl<'a, 'p> Visit<'a> for ClassFinder<'_, 'p> {
     fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
         // An import, a parameter or a variable of the same name.
         if !self.aside && identifier.name == self.name {
@@ -490,7 +531,24 @@ impl<'a> Visit<'a> for ClassFinder<'_> {
             && !self.aside
             && class.id.as_ref().is_some_and(|id| id.name == self.name)
         {
-            self.found.push(class_keys(class, self.positions));
+            if self.positions.is_empty() {
+                self.found.push(None);
+            } else {
+                let keys = match &class.super_class {
+                    Some(Expression::Identifier(parent))
+                        if BUILTIN_ERROR_CLASSES.contains(&parent.name.as_str())
+                            && Self::name_bound_at_site(
+                                self.program,
+                                parent.name.as_str(),
+                                class.span.start,
+                            ) =>
+                    {
+                        None
+                    }
+                    _ => class_keys(class, self.positions),
+                };
+                self.found.push(keys);
+            }
             walk::walk_class_body(self, &class.body);
             return;
         }
@@ -696,3 +754,6 @@ fn names_any(expression: &Expression<'_>, names: &[&str]) -> bool {
     reader.visit_expression(expression);
     reader.found
 }
+
+#[cfg(test)]
+mod tests;

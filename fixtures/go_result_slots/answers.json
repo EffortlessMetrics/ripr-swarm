@@ -1,0 +1,100 @@
+{
+  "base_sha256": "b7f7e1abb5db0cc1502d29ddfbd6a0e5bd8605c876819038bce820b98f709c42",
+  "source_sha256": "7565b64b82f743edad459b318190785c5f01a5bdee19e332fe53c0a249790614",
+  "tests_sha256": "b1e941906c637145492a29b3511a1d42e6a2a062719c35010bfcb32a89322dd3",
+  "module_sha256": "46db7efe46b56ef7a9e8f60a1652f3b224fd014f5b164cdbff19b5c377301f98",
+  "patch_sha256": "f999c9966a97a2f3b6a9cc77800475b1e1724e176981d79858267f6e4df48fab",
+  "owner": "Resolve",
+  "base_probe": [
+    183,
+    186
+  ],
+  "head_probe": [
+    183,
+    191
+  ],
+  "slots": [
+    {
+      "declaration": [
+        93,
+        103
+      ],
+      "role": "return_value"
+    },
+    {
+      "declaration": [
+        105,
+        114
+      ],
+      "role": "error_path"
+    }
+  ],
+  "arms": [
+    {
+      "clause": [
+        134,
+        141
+      ],
+      "values": [
+        [
+          151,
+          154
+        ],
+        [
+          156,
+          159
+        ]
+      ],
+      "test": "TestEmpty",
+      "call": [
+        95,
+        105
+      ],
+      "distinguishes": false
+    },
+    {
+      "clause": [
+        161,
+        168
+      ],
+      "values": [
+        [
+          178,
+          181
+        ],
+        [
+          183,
+          191
+        ]
+      ],
+      "test": "TestLimit",
+      "call": [
+        213,
+        223
+      ],
+      "distinguishes": true
+    },
+    {
+      "clause": [
+        193,
+        201
+      ],
+      "values": [
+        [
+          211,
+          216
+        ],
+        [
+          218,
+          221
+        ]
+      ],
+      "test": "TestOther",
+      "call": [
+        346,
+        356
+      ],
+      "distinguishes": false
+    }
+  ]
+}

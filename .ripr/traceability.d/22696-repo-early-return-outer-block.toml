@@ -1,0 +1,10 @@
+# The repo view's early-return reading (#18657) finds a guard in a block
+# around the seam's own (#22696).
+[[extend]]
+id = "RIPR-SPEC-0443"
+tests = [
+  "crates/ripr/tests/early_return_outer_block_22696.rs::a_branch_after_an_early_return_is_gripped_only_by_a_call_that_reaches_it",
+]
+code = [
+  "crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs",
+]
