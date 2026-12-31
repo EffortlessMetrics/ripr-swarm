@@ -2,37 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/return_value_helper_guard_unentered/input
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 partly noticed
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/lib.rs:7
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change, but no assertion tells the old and new behavior apart
-  Gap ID (for scripts): gap:rust:src/lib.rs:owner:return_value:return_value:x*11
-  Changed behavior: x * 11
-  Related test: src/lib.rs:22 large_input_skips_the_scaled_branch
-  Next step: The related test `large_input_skips_the_scaled_branch` already has an exact assertion;
-    this does not establish observation of the returned value. Check whether the change can affect
-    the returned value. If it can, add a separating input and assert the exact returned value. If it
-    cannot, test the changed effect separately; another input cannot distinguish unchanged returns
-  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach owner: large_input_skips_the_scaled_branch
-    - infection weak: Every related test calls `api`, which passes its arguments straight to the owner, with literal inputs at which the changed expression and its baseline evaluate to…
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/return_value_helper_guard_unentered/input --diff <cwd>/fixtures/return_value_helper_guard_unentered/diff.patch --mode fast probe:src_lib.rs:return_value:42583827
-  ripr context --root <cwd>/fixtures/return_value_helper_guard_unentered/input --diff <cwd>/fixtures/return_value_helper_guard_unentered/diff.patch --mode fast --at probe:src_lib.rs:return_value:42583827
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed return value; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/return_value_helper_guard_unentered/input --at src/lib.rs:7 --kind return_value
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -46,6 +19,31 @@ Write a test for it:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
-More:
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+Start here:
+  State: a test gap to inspect or repair
+  Next step: The related test `large_input_skips_the_scaled_branch` already has an exact assertion;
+    this does not establish observation of the returned value. Check whether the change can affect
+    the returned value. If it can, add a separating input and assert the exact returned value. If it
+    cannot, test the changed effect separately; another input cannot distinguish unchanged returns
+  File: ./src/lib.rs:7
+  Static exposure: weak (severity: warning, confidence 0.84)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:owner:return_value:return_value:x*11
+  Changed behavior: x * 11
+  Missing check: No assertion was tied to the changed value
+  Related test: src/lib.rs:22 large_input_skips_the_scaled_branch (ripr could not confirm that this assertion observes the changed behavior)
+  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach owner: large_input_skips_the_scaled_branch
+    - infection weak: Every related test calls `api`, which passes its arguments straight to the owner, with literal inputs at which the changed expression and its baseline evaluate to…
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/return_value_helper_guard_unentered/input --diff <cwd>/fixtures/return_value_helper_guard_unentered/diff.patch --mode fast probe:src_lib.rs:return_value:42583827
+  ripr context --root <cwd>/fixtures/return_value_helper_guard_unentered/input --diff <cwd>/fixtures/return_value_helper_guard_unentered/diff.patch --mode fast --at probe:src_lib.rs:return_value:42583827
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed return value; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/return_value_helper_guard_unentered/input --at src/lib.rs:7 --kind return_value
+
+More: rerun with --format human-full (full evidence) or --format json (machine data)
