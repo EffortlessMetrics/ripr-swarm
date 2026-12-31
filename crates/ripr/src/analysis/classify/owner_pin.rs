@@ -4232,7 +4232,7 @@ struct TargetRoots {
     /// #14116: integration test, bench and example roots holding an
     /// `include!` whose inert fragment may bind an assertion macro, and every
     /// root of a package that includes its build output
-    /// ([`build_output_roots`]). The binding lands there only, so files
+    /// ([`build_output::build_output_roots`]). The binding lands there only, so files
     /// under these roots are unplaced while every other crate keeps
     /// placement.
     tainted: BTreeSet<PathBuf>,
@@ -4408,34 +4408,6 @@ fn include_limitation_reach(
     IncludeReach::Roots(reach)
 }
 
-/// #14116: every crate root of the package whose file `parent` includes its
-/// build output, or `None` when a crate of another package compiles `parent`,
-/// no known crate does, or a source of the package may write a mount. The
-/// output may define any macro for its own crate, so the whole package loses
-/// placement and no other does.
-fn build_output_roots(index: &RustIndex, parent: &Path) -> Option<BTreeSet<PathBuf>> {
-    use crate::analysis::workspace::package_root;
-    let package = package_root(parent)?;
-    let in_package = |path: &Path| package_root(path).as_ref() == Some(&package);
-    let compiled_by = index.execution_context(parent)?.roots;
-    if compiled_by.is_empty() || !compiled_by.iter().all(|root| in_package(root)) {
-        return None;
-    }
-    let workspace = &index.workspace_authority.as_ref()?.root;
-    if unseen_member::package_may_write_mounts(&workspace.join(&package)) {
-        return None;
-    }
-    Some(
-        index
-            .files()
-            .iter()
-            .filter(|(path, _)| in_package(path))
-            .filter_map(|(path, _)| index.execution_context(path))
-            .flat_map(|context| context.roots)
-            .collect(),
-    )
-}
-
 /// The text of a fragment the index does not hold, when it resolves inside
 /// the repository and is readable, bounded, UTF-8 and mounts nothing.
 fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String> {
@@ -4580,7 +4552,7 @@ impl TargetRoots {
         for limitation in &index.include_limitations {
             if output_confined
                 && own_output(limitation)
-                && let Some(roots) = build_output_roots(index, &limitation.parent)
+                && let Some(roots) = build_output::build_output_roots(index, &limitation.parent)
             {
                 built.extend(roots);
                 continue;
