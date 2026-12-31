@@ -551,6 +551,17 @@ fn an_arm_body_that_gives_one_number_on_both_versions_is_not_credited() -> Resul
         (&by_value, "assert_eq!(f(Some(2)), 14);"),
         (&by_reference, "assert_eq!(f(&Some(2)), 14);"),
         (&argument, "assert_eq!(f(&Kind::Beta, 2), 14);"),
+        // A local of the test named like the name the arm reads is another
+        // value. Reading it for itself overflowed the stack.
+        (
+            &argument,
+            "let n = 2;\n    assert_eq!(f(&Kind::Beta, n), 14);",
+        ),
+        (
+            &argument,
+            "let n = 1;\n    assert_eq!(f(&Kind::Beta, n + 1), 14);",
+        ),
+        (&by_value, "let a = 2;\n    assert_eq!(f(Some(a)), 14);"),
     ] {
         expect_exposed(&arm_classes(owner, "", body)?, body)?;
     }

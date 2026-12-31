@@ -103,6 +103,41 @@ fn both_bodies_are_evaluated_for_the_spelled_input() -> Result<(), String> {
             vec!["Kind::B", "zero"],
             false,
         ),
+        // The test's own `k`, which is not the owner's.
+        (
+            "v: Kind, k: u32",
+            "Kind::B => k * 6,",
+            "Kind::B => k * 5,",
+            "Kind::B",
+            vec!["Kind::B", "k"],
+            false,
+        ),
+        (
+            "v: Option<u32>",
+            "Some(a) => a * 2,",
+            "Some(a) => a + 2,",
+            "Some(a + 1)",
+            vec![],
+            false,
+        ),
+        // Names of the test that are swapped names of the arm.
+        (
+            "v: Pair",
+            "Pair(a, b) => a * b,",
+            "Pair(a, b) => a + b,",
+            "Pair(b, a)",
+            vec![],
+            false,
+        ),
+        // The type written on the literal.
+        (
+            "v: Option<u32>",
+            "Some(a) => a * 2,",
+            "Some(a) => a + 2,",
+            "Some(2u32)",
+            vec![],
+            true,
+        ),
     ] {
         let change = read(signature, current, before)
             .ok_or_else(|| format!("premise: `{before}` to `{current}` reads"))?;

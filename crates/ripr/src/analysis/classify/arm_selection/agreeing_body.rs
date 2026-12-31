@@ -17,6 +17,7 @@ use super::{
 use crate::analysis::classify::value_transfer::{
     EvalOutcome, ExactInputs, TypedValue, evaluate_initializer,
 };
+use crate::analysis::extract::integer_element;
 
 /// Both versions of a changed one-line arm body, and where the names they
 /// read come from.
@@ -138,10 +139,23 @@ impl ArmBodyChange {
                 return false;
             };
             let value = reference_scrutinee::borrowed_argument(value).unwrap_or(value);
-            inputs.insert(name.clone(), value.trim().to_string());
+            // The call's text is in the test's scope: `n` there is a local of
+            // the test, not the arm's `n`, and it is not read.
+            let Some(value) = plain_number(value.trim()) else {
+                return false;
+            };
+            inputs.insert(name.clone(), value.to_string());
         }
         number(&self.current, &inputs)
             .is_some_and(|value| number(&self.before, &inputs) == Some(value))
+    }
+}
+
+/// The number an argument spells, with no name in it: `2`, `2u32` or `(1 + 1)`.
+fn plain_number(argument: &str) -> Option<usize> {
+    match integer_element(argument) {
+        Some(value) => usize::try_from(value).ok(),
+        None => number(argument, &ExactInputs::new()),
     }
 }
 
