@@ -150,6 +150,36 @@ fn cargo_lib_root_moved_beside_changed_scale_is_not_exposed() -> Result<(), Stri
     Ok(())
 }
 
+/// #23661: the file the library started at before holds a function of the same
+/// name. The test passed before the diff on that one.
+#[test]
+fn a_function_of_the_first_library_root_earns_the_new_root_no_credit() -> Result<(), String> {
+    let root = temp_root("cargo-lib-same-name")?;
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"src/new.rs\"\n",
+    )?;
+    write(&root, "src/old.rs", &rates_body(5))?;
+    write(&root, "src/new.rs", &rates_body(5))?;
+    write(
+        &root,
+        "tests/t.rs",
+        "#[test]\nfn scales() {\n    assert_eq!(fx::scale(2), 10);\n}\n",
+    )?;
+    let edit = "diff --git a/src/new.rs b/src/new.rs\n--- a/src/new.rs\n+++ b/src/new.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let moved = "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -4,3 +4,3 @@\n edition = \"2024\"\n \n [lib]\n-path = \"src/old.rs\"\n+path = \"src/new.rs\"\n\n";
+    for (diff, credited) in [(edit.to_string(), true), (format!("{moved}{edit}"), false)] {
+        let class = findings(&root, &diff)?
+            .into_iter()
+            .find(|finding| finding.probe.location.file.ends_with("src/new.rs"))
+            .map(|finding| finding.class)
+            .ok_or_else(|| "expected a finding on src/new.rs line 2".to_string())?;
+        assert_eq!(class == ExposureClass::Exposed, credited, "{diff}");
+    }
+    Ok(())
+}
+
 #[test]
 fn deleted_src_module_beside_redirect_and_scale_change_is_not_exposed() -> Result<(), String> {
     let root = temp_root("deleted-mod")?;
