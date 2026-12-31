@@ -121,6 +121,7 @@ fn an_assertion_on_fields_apart_reads_nothing_of_the_change() {
     let apart = FieldsApart {
         owner: "make".into(),
         fields: ["size".into(), "check_name".into()].into(),
+        numeric: Vec::new(),
     };
     let body = |after: &str| format!("def test_make():\n    ctx = make()\n{after}");
     for assertion in [
