@@ -79,7 +79,8 @@ pub(crate) fn deleted_files_scope_fact(
     let count = 1 + names.count();
     Some(format!(
         "the diff deleted {count} file(s), first `{}`; deleted files are not analyzed",
-        terminal_safe(first.to_string())
+        // One line: the name is quoted inside a sentence of the report.
+        terminal_safe(crate::terminal_text::prose_path_text(first))
     ))
 }
 

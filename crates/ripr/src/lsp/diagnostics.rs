@@ -540,6 +540,10 @@ pub(super) struct FindingDiagnosticProjection<'a> {
     /// source instead of the domain's portable `--root .` (#3948): a client
     /// runs it from wherever the editor's terminal happens to be.
     pub navigation: Option<&'a crate::app::FindingNavigation>,
+    /// Findings whose Python repair record `ripr check` would start from
+    /// (#21064). Only these publish `python_repair_card`; without the set no
+    /// finding does.
+    pub startable_python_findings: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 impl<'a> FindingDiagnosticProjection<'a> {
@@ -555,7 +559,16 @@ impl<'a> FindingDiagnosticProjection<'a> {
             origins,
             causal_projection: None,
             navigation: None,
+            startable_python_findings: None,
         }
+    }
+
+    pub(super) fn with_startable_python_findings(
+        mut self,
+        ids: &'a std::collections::BTreeSet<String>,
+    ) -> Self {
+        self.startable_python_findings = Some(ids);
+        self
     }
 
     pub(super) fn with_analysis_outcome(mut self, outcome: Option<&'a AnalysisOutcome>) -> Self {
@@ -633,6 +646,23 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
         );
         if let Some(navigation) = projection.navigation {
             bind_witness_explain_command(&mut diagnostic, navigation, &primary.id);
+        }
+        // #21064: the repair-instructions code action is built from this card.
+        // The shared validator decided readiness on the whole run, so a card
+        // on a finding it refuses stays out of the diagnostic.
+        if projection
+            .startable_python_findings
+            .is_some_and(|ids| ids.contains(&primary.id))
+            && let Some(card) = crate::output::python_repair_card::python_repair_card(&primary)
+            && let Some(data) = diagnostic
+                .data
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            data.insert(
+                "python_repair_card".to_string(),
+                crate::output::python_repair_card::python_repair_card_json_value(&card),
+            );
         }
         // Producer authority: reaching this point means the finding passed
         // `finding_is_visible_in_profile`. The delivery budget consumes this
@@ -929,6 +959,10 @@ pub(super) fn delivered_diagnostics_for_uri(
         diagnostics.push(delivery_omission_diagnostic(omission));
     }
     push_unlisted_language_not_analyzed(snapshot, uri, &mut diagnostics);
+    // A document that has a row was in the diff, so it is never marked.
+    if diagnostics.is_empty() {
+        diagnostics.extend(open_untracked_marker(snapshot, uri));
+    }
     push_empty_scope_marker(snapshot, uri, &mut diagnostics);
     diagnostics
 }
@@ -957,6 +991,99 @@ fn push_empty_scope_marker(
     }
 }
 
+/// The root-relative, `/`-separated name Git uses for `uri`, or `None` for a
+/// document outside `root` or with a name that is not UTF-8.
+pub(super) fn git_path_for_uri(root: &Path, uri: &Uri) -> Option<String> {
+    let relative = super::uri::file_uri_relative_to_root(root, uri)?;
+    let parts = relative
+        .components()
+        .map(|component| component.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// `uri`'s entry in the snapshot's open untracked documents (#20388).
+pub(super) fn open_untracked_path<'a>(
+    snapshot: &'a AnalysisSnapshot,
+    uri: &Uri,
+) -> Option<&'a str> {
+    if snapshot.open_untracked_paths.is_empty() {
+        return None;
+    }
+    let path = git_path_for_uri(&snapshot.root, uri)?;
+    snapshot.open_untracked_paths.get(&path).map(String::as_str)
+}
+
+/// The marker on an open untracked document (#20388): its lines are in no
+/// working-tree diff, so an empty list for it is not a clean result. Served
+/// like the scope markers and never stored; it follows the snapshot's list.
+pub(super) fn open_untracked_marker(snapshot: &AnalysisSnapshot, uri: &Uri) -> Option<Diagnostic> {
+    let path = open_untracked_path(snapshot, uri)?;
+    Some(Diagnostic {
+        range: Range::default(),
+        severity: Some(DiagnosticSeverity::INFORMATION),
+        code: Some(NumberOrString::String(
+            super::diagnostic_catalog::DIAGNOSTIC_UNTRACKED_FILE_CODE.to_string(),
+        )),
+        source: Some("ripr".to_string()),
+        message: format!(
+            "ripr: {} This is a static advisory, not runtime evidence.",
+            crate::output::analyzed_revisions::open_untracked_file_message(path)
+        ),
+        data: Some(serde_json::json!({
+            "delivery_eligible": true,
+            "kind": "untracked_file",
+            "not_analyzed_reason": "untracked_file",
+            "path": path,
+            "recovery": crate::output::analyzed_revisions::open_untracked_file_recovery(path),
+        })),
+        ..Default::default()
+    })
+}
+
+/// The items for a paused document. A document paused only because it has no
+/// analyzed saved content says it is untracked when Git reported it so
+/// (#20388): saving, the generic route, cannot bring it into the diff. Every
+/// other reason keeps its own marker.
+pub(super) fn paused_document_diagnostics(
+    snapshot: Option<&AnalysisSnapshot>,
+    uri: &Uri,
+    reason: DocumentStalenessReason,
+) -> Vec<Diagnostic> {
+    if reason == DocumentStalenessReason::NoAnalyzedSavedContent
+        && let Some(marker) = snapshot.and_then(|snapshot| open_untracked_marker(snapshot, uri))
+    {
+        return vec![marker];
+    }
+    withdrawn_quarantine_diagnostics(reason)
+}
+
+/// The open documents Git reports as untracked, from one bounded read that
+/// names only documents an enabled adapter would analyze (#20388). No such
+/// document means no Git process. A failed read answers `None`: unknown is
+/// not untracked.
+pub(super) fn read_open_untracked_paths(
+    root: &Path,
+    config: &LspAnalysisConfig,
+    uris: &[Uri],
+) -> Option<std::collections::BTreeSet<String>> {
+    let languages = config.repo_config().languages();
+    let paths = uris
+        .iter()
+        .filter_map(|uri| git_path_for_uri(root, uri))
+        .filter(|path| {
+            let path = Path::new(path);
+            crate::analysis::route(path).is_some_and(|language| {
+                languages.enabled().contains(&language)
+                    && !crate::analysis::is_excluded_from_diff_and_workspace_index(
+                        language, path, languages,
+                    )
+            })
+        })
+        .collect();
+    crate::analysis::committed_source::untracked_among(root, &paths, Some(config.git_timeout)).ok()
+}
+
 /// True when the snapshot's outcome is an empty scope (#13441) or incomplete
 /// (#13562) and the snapshot holds no row of any kind, the one state in which
 /// its documents carry a scope marker. A complete outcome, a snapshot with a
@@ -972,8 +1099,9 @@ pub(super) fn snapshot_serves_empty_scope_marker(snapshot: &AnalysisSnapshot) ->
             .is_some_and(|outcome| outcome.kind.is_empty_scope() || !outcome.kind.is_complete())
 }
 
-/// True for a served-not-stored scope marker: the empty-scope marker (#13441)
-/// or the incomplete-analysis marker (#13562, `data.kind` `incomplete_analysis`).
+/// True for a served-not-stored scope marker: the empty-scope marker (#13441),
+/// the incomplete-analysis marker (#13562, `data.kind` `incomplete_analysis`)
+/// or the open-untracked-file marker (#20388, `data.kind` `untracked_file`).
 /// It is never line-local evidence and never part of the committed baseline.
 pub(super) fn is_empty_scope_marker(diagnostic: &Diagnostic) -> bool {
     let Some(kind) = diagnostic.data.as_ref().map(|data| &data["kind"]) else {
@@ -983,6 +1111,8 @@ pub(super) fn is_empty_scope_marker(diagnostic: &Diagnostic) -> bool {
         super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE
     } else if kind == "incomplete_analysis" {
         super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
+    } else if kind == "untracked_file" {
+        super::diagnostic_catalog::DIAGNOSTIC_UNTRACKED_FILE_CODE
     } else {
         return false;
     };
@@ -1554,6 +1684,11 @@ pub(super) fn workspace_diagnostic_result_id(snapshot: &AnalysisSnapshot) -> Str
             std::slice::from_ref(&marker),
         ));
     }
+    // #20388: the untracked markers are served, not stored, too.
+    for path in &snapshot.open_untracked_paths {
+        parts.push("open-untracked-file".to_string());
+        parts.push(path.clone());
+    }
     for uri in snapshot.diagnostics_by_uri.keys() {
         parts.push(normalized_document_uri(&snapshot.root, uri));
         parts.push(document_diagnostic_result_id_with_omissions(
@@ -1888,6 +2023,10 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     // (#14610). Withheld findings are removed before the out-of-scope
     // partition below, so the partition cannot reduce the count.
     let owner_opt_out_findings = output.owner_opt_outs.len();
+    // Read from the whole run, before the findings are split up, because a gap
+    // two findings share is no start (#21064).
+    let startable_python_findings =
+        crate::app::gap_bound_repair::startable_python_finding_ids(&output, config.repo_config());
     // A withheld finding that carries a static limit still limits the run: the
     // analysis was incomplete for that owner, so the status stays `limited`
     // rather than reading `full` just because the finding is not shown.
@@ -2122,7 +2261,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         )
         .with_causal(causal_projection.as_ref())
         .with_analysis_outcome(analysis_outcome.as_ref())
-        .with_navigation(Some(&navigation)),
+        .with_navigation(Some(&navigation))
+        .with_startable_python_findings(&startable_python_findings),
     )?;
 
     let classified_seams = raw_seams
@@ -2244,6 +2384,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         owner_opt_out_findings,
         unavailable_adapter,
         untracked_routed_paths,
+        // Filled by the refresh, which knows the open documents (#20388).
+        open_untracked_paths: Default::default(),
         language_view,
         rust_diagnostic_origins: origins,
         start_here,
@@ -3219,6 +3361,7 @@ fn git_timeout_limited_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -3330,6 +3473,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,

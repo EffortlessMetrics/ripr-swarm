@@ -48,7 +48,7 @@ fn blank_plain_strings(text: &str) -> String {
                     quote = Some((ch, formatted));
                     escaped = false;
                     prefix.clear();
-                } else if ch.is_alphanumeric() || ch == '_' {
+                } else if crate::analysis::is_name_letter(ch) || ch == '_' {
                     prefix.push(ch);
                 } else {
                     prefix.clear();

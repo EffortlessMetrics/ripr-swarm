@@ -427,8 +427,17 @@ constant in another file, a second declaration of the name in the owner's file,
 a constant declared in another module of the file or on another type than the
 owner's `Self`, a `use` in the owner's body and a receiver field keep the reading they had. The
 rule only withholds credit; the same edit written with number literals is a
-separate reading and does not change. Proof:
-`crates/ripr/tests/moved_constant_boundary_20541.rs`.
+separate reading and does not change.
+
+When the two comparisons differ somewhere but not on every integer, a related
+test row that separates them still earns `exposed` only when that row is read
+and asserted in the same test: each version is evaluated with its own constant
+value at the row's input (`CAP` from 10 to 12 beside `n > CAP` to `n >= CAP`;
+`assert!(!over(11))` fails on the old source and passes on the new, while
+`assert!(over(12))` alone passes on both and does not read `exposed`). Rows are
+not merged across tests, ignored tests, or unread calls. Proof:
+`crates/ripr/tests/moved_constant_boundary_20541.rs`,
+`crates/ripr/tests/moved_constant_boundary_20914.rs`.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`

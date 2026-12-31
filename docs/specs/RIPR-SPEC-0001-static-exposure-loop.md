@@ -1620,6 +1620,11 @@ appended item's identical closer as context. All of the following must hold:
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
 
+`ripr pilot` and `ripr agent brief` read the changed lines of a Rust file the
+same way as the next paragraph says for `check` (#16230), from the file in the
+tree, and keep the diff as Git wrote it when that file is not the diff's new
+side.
+
 Before probes are seeded, `check` also re-pairs the unchanged end of an edited
 function (#21997). When code is appended after the function, Git may match the
 function's old last lines (`}`, or `Ok(())` and `}`) with the same text at the
