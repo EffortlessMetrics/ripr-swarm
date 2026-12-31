@@ -193,31 +193,56 @@ pub(super) fn passes_library_render_hook(
         let path = slashed(path);
         path.contains("__mocks__/") && path.contains(&word)
     });
-    let replaced_elsewhere = sources
-        .iter()
-        .any(|(path, source)| slashed(path) != helper && names_in_mock_or_mapping(source, &word));
+    let replaced_elsewhere = sources.iter().any(|(path, source)| {
+        slashed(path) != helper && names_in_mock_or_mapping(source, &[&word, specifier])
+    });
     !stand_in && !replaced_elsewhere && !config_maps(root, test_file, &word)
 }
 
-/// `true` when `source` spells `word` on a line that says `mock`, or on the
+/// `true` when `source` spells one of `words` on a line that says `mock`, or on the
 /// line after one (a mock call split before its module name), or anywhere in
 /// a file that also sets a module mapping.
-fn names_in_mock_or_mapping(source: &str, word: &str) -> bool {
-    // A mock call whose module is not a string on its own line or the next
-    // cannot be compared with the helper.
-    let opaque_mock = source.match_indices("mock").any(|(at, _)| {
-        let rest = source[at + 4..].trim_start();
-        let rest = rest
+/// `true` when `source` calls a module-mocking member (`jest.mock`,
+/// `vi.doMock`, `jest['mock']`, ..) with a first argument that is not a
+/// string literal, so the module it replaces cannot be compared.
+fn has_opaque_mock_call(source: &str) -> bool {
+    const MEMBERS: &[&str] = &["mock", "doMock", "unmock", "setMock", "unstable_mockModule"];
+    let lower = source.to_ascii_lowercase();
+    lower.match_indices("mock").any(|(at, _)| {
+        let start = source[..at]
+            .rfind(|c: char| !is_ident_char(c))
+            .map_or(0, |before| before + 1);
+        let end = source[at..]
+            .find(|c: char| !is_ident_char(c))
+            .map_or(source.len(), |after| at + after);
+        if !MEMBERS.contains(&&source[start..end]) {
+            return false;
+        }
+        let before = source[..start]
+            .trim_end_matches(['\'', '"', '`'])
+            .trim_end();
+        if !before.ends_with(['.', '[']) {
+            return false;
+        }
+        let mut rest = source[end..].trim_start_matches(['\'', '"', '`', ']', '?', '.', ' ']);
+        if let Some((_, after)) = rest
             .strip_prefix('<')
             .and_then(|generic| generic.split_once('>'))
-            .map_or(rest, |(_, after)| after.trim_start());
+        {
+            rest = after.trim_start();
+        }
         rest.strip_prefix('(')
             .is_some_and(|argument| !argument.trim_start().starts_with(['\'', '"']))
-    });
-    if opaque_mock {
+    })
+}
+
+fn names_in_mock_or_mapping(source: &str, words: &[&str]) -> bool {
+    // A mock call whose module is not a string on its own line or the next
+    // cannot be compared with the helper.
+    if has_opaque_mock_call(source) {
         return true;
     }
-    if !source.contains(word) {
+    if !words.iter().any(|word| source.contains(word)) {
         return false;
     }
     if ["moduleNameMapper", "alias"]
@@ -233,11 +258,12 @@ fn names_in_mock_or_mapping(source: &str, word: &str) -> bool {
     let mut previous_says_mock = false;
     for line in source.lines() {
         let this_says_mock = says_mock(line);
-        if line.contains(word) && (this_says_mock || previous_says_mock) {
+        if words.iter().any(|word| line.contains(word)) && (this_says_mock || previous_says_mock) {
             return true;
         }
         if !line.trim().is_empty() {
-            previous_says_mock = this_says_mock;
+            // Only a call left open carries over to the next line.
+            previous_says_mock = this_says_mock && line.trim_end().ends_with(['(', ',']);
         }
     }
     false

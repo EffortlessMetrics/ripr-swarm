@@ -787,6 +787,15 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             &[],
             true,
         ),
+        // A typed mock object and a comment that says mock.
+        (
+            star,
+            &[(
+                "test/other.test.ts",
+                "import { mock } from 'jest-mock-extended';\n// a mock (fake) server\nconst server = mock<any>();\ntest('other', () => {});\n",
+            )],
+            true,
+        ),
         // Another test file that mocks an unrelated module.
         (
             star,
@@ -908,6 +917,26 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
     )?;
     assert_eq!(aliased.class(MEMBER)?, "exposed", "paths alias");
+    // A mock that names the helper by its alias, whose text the file name
+    // is not part of.
+    let renamed = Workspace::new(
+        MEMBER,
+        "import './mocks';\nimport { renderHook } from 'kit';",
+        &body,
+    )?;
+    write_file(&renamed.0, "src/testing/helpers.ts", star)?;
+    write_file(
+        &renamed.0,
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"paths\": { \"kit\": [\"./src/testing/helpers\"] } } }\n",
+    )?;
+    assert_eq!(renamed.class(MEMBER)?, "exposed", "paths key");
+    write_file(
+        &renamed.0,
+        "test/mocks.ts",
+        "jest.mock('kit', () => ({ renderHook: () => ({ result: { current: { label: 'yes' } } }) }));\n",
+    )?;
+    assert_ne!(renamed.class(MEMBER)?, "exposed", "mocked by its alias");
     // A package's own config maps the alias to its own helper.
     write_file(
         &aliased.0,

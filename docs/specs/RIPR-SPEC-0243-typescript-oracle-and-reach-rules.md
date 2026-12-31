@@ -3425,9 +3425,10 @@ read the call's arguments see them. The test must establish the reading:
   may be starred beside it), and spells `renderHook` nowhere, or spells it
   once, in an `export { .. } from` the package. The module must not mock,
   spy, `require` or write `exports`, no `__mocks__` file may carry its
-  name, and no analyzed source may name it on or right after a line that
-  says `mock`, pass a mock call a module that is not a string, or name it
-  in a file or config that sets `moduleNameMapper` or `alias`. Any other project module that exports a
+  name, and no analyzed source may name it (by its file name or by the
+  imported specifier) on a line that says `mock`, `actual` or `stub`, or on
+  the line after one that leaves a call open, pass a mock call a module that is not a string, or name it in
+  a file or config that sets `moduleNameMapper` or `alias`. Any other project module that exports a
   `renderHook`, a renamed or namespace import, and a declaration in the
   test file or in an enclosing `describe` promise no such contract and keep
   the assertion's own spelling.
