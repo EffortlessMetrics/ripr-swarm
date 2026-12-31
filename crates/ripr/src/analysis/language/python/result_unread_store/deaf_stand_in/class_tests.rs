@@ -106,7 +106,7 @@ fn an_argument_read_in_a_corner_of_the_stub_keeps_the_credit() -> Result<(), Str
         "match 2:\n    case x.real:\n        return 5\nreturn 6",
         "match [2]:\n    case [x.real]:\n        return 5\nreturn 6",
         "def q(a: x): ...\nreturn q.__annotations__[\"a\"]",
-        "try:\n    raise KeyError\nexcept x:\n    return 5",
+        "try:\n    raise KeyError\nexcept x as error:\n    return 5",
     ] {
         let stub = format!(
             "class Stub:\n    def get(self, x):\n        {}",
