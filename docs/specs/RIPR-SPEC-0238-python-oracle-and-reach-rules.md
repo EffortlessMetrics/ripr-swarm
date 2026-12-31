@@ -2393,7 +2393,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     exception (#9542, RIPR-SPEC-0028): a bare `assert f(lit, ..)` or
     `assert not f(lit, ..)` whose single resolved workspace function owner
     provably returns `bool` is an exact pin, read as `f(lit, ..) == True` /
-    `== False`. A plain-name argument counts as such a literal only when it
+    `== False`. Without a `-> bool` it does so when every `return` in it gives a
+    `bool` and every path ends in a `return` or a `raise`; a path that runs off
+    the end gives `None`, which `assert not` accepts as well, and refuses the
+    function (#21717). A plain-name argument counts as such a literal only when it
     is a direct, settled pytest parametrize argname of the test with
     recorded cases, rebound nowhere in the test body (no statement binding
     and no `:=`) and not a Hypothesis input (#15310); every other name keeps

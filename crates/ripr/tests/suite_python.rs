@@ -48,6 +48,8 @@ mod python_django_unittest;
 mod python_effect_only_edit_result_credit;
 #[path = "python_environment_default_cli.rs"]
 mod python_environment_default_cli;
+#[path = "python_every_return_is_bool.rs"]
+mod python_every_return_is_bool;
 #[path = "python_example_files.rs"]
 mod python_example_files;
 #[path = "python_export_list.rs"]

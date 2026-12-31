@@ -15,8 +15,8 @@
 //! function with no `*args` / `**kwargs`, and either
 //!
 //! - declare `-> bool`, or
-//! - have a body of one `return <expr>` (after an optional docstring) where
-//!   `<expr>` is a comparison, a `not`, a `True`/`False` literal, or an
+//! - leave by `return <expr>` or `raise` on every path ([`every_return`]) where
+//!   each `<expr>` is a comparison, a `not`, a `True`/`False` literal, or an
 //!   `and` / `or` whose every operand is one of those or a parameter that the
 //!   assertion binds to a `True`/`False` literal.
 //!
@@ -51,6 +51,7 @@
 //! receiver, a decorated or re-exported-under-another-name owner, two
 //! candidate owners, a `bool` operand the assertion does not pin — stays smoke.
 
+mod every_return;
 mod method;
 mod patch_scope;
 #[cfg(test)]
@@ -62,6 +63,7 @@ pub(super) use method::{
     mark_repair_blocked_by_runtime_rewrite, mark_replaced_method_owners, settle_method_receivers,
 };
 
+use self::every_return::every_return_is_bool;
 use super::import_source_module_matches_owner;
 use super::module_constants::walk_expr;
 use super::module_value::assertion_expression;
@@ -417,21 +419,16 @@ fn function_returns_bool(
         }
         parameters.remove(0);
     }
-    let body = match function.body.as_slice() {
-        [Stmt::Expr(docstring), rest @ ..]
-            if matches!(docstring.value.as_ref(), Expr::Constant(_)) && !rest.is_empty() =>
-        {
-            rest
-        }
-        all => all,
-    };
-    let [Stmt::Return(ret)] = body else {
-        return false;
-    };
-    let Some(value) = ret.value.as_deref() else {
-        return false;
-    };
-    bool_valued(value, &parameters, bool_arguments, builtins_kept)
+    // A literal the assertion passes says nothing about a parameter the body
+    // binds again.
+    let rebound = body_text.contains(":=")
+        || parameters
+            .iter()
+            .any(|parameter| count_bindings(&function.body, parameter) != 0);
+    let bool_arguments = if rebound { &[] } else { bool_arguments };
+    every_return_is_bool(&function.body, &|value| {
+        bool_valued(value, &parameters, bool_arguments, builtins_kept)
+    })
 }
 
 /// How many statements, at any depth including function and class bodies,

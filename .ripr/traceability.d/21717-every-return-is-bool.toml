@@ -1,0 +1,10 @@
+# Every return of the owner is a bool (#21717), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_every_return_is_bool.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bool_oracle.rs",
+  "crates/ripr/src/analysis/language/python/bool_oracle/every_return.rs",
+]
