@@ -7,8 +7,12 @@
 //! those words from a string. When no source does, the paste is charged to
 //! the package that holds it, and every other package keeps its placement.
 
-use super::{mask_comments_and_strings, whole_word_offsets};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use super::{RustIndex, mask_comments_and_strings, unseen_member, whole_word_offsets};
 use crate::analysis::extract::string_literal_spans;
+use crate::analysis::workspace::package_root;
 
 /// What the sources read so far say about build output.
 #[derive(Default)]
@@ -108,6 +112,33 @@ pub(super) fn may_write_mounts(source: &str) -> bool {
                     .any(|word| compact.contains(word))
             })
     }
+}
+
+/// #14116: every crate root of the package whose file `parent` includes its
+/// build output, or `None` when a crate of another package compiles `parent`,
+/// no known crate does, or a source of the package may write a mount. The
+/// output may define any macro for its own crate, so the whole package loses
+/// placement and no other does.
+pub(super) fn build_output_roots(index: &RustIndex, parent: &Path) -> Option<BTreeSet<PathBuf>> {
+    let package = package_root(parent)?;
+    let in_package = |path: &Path| package_root(path).as_ref() == Some(&package);
+    let compiled_by = index.execution_context(parent)?.roots;
+    if compiled_by.is_empty() || !compiled_by.iter().all(|root| in_package(root)) {
+        return None;
+    }
+    let workspace = &index.workspace_authority.as_ref()?.root;
+    if unseen_member::package_may_write_mounts(&workspace.join(&package)) {
+        return None;
+    }
+    Some(
+        index
+            .files()
+            .iter()
+            .filter(|(path, _)| in_package(path))
+            .filter_map(|(path, _)| index.execution_context(path))
+            .flat_map(|context| context.roots)
+            .collect(),
+    )
 }
 
 #[cfg(test)]
