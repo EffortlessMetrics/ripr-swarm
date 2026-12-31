@@ -72,6 +72,7 @@ export interface AgentHandoffHost {
   warnWithOutput(message: string): void;
   setupRepairBlocker(): string | undefined;
   isRiprFileDocument(document: vscode.TextDocument): boolean;
+  openRelatedTest(target?: RiprRelatedTestTarget): Promise<boolean>;
   tryStartSharedRepairBefore(
     editor: vscode.TextEditor,
     actions: Array<vscode.CodeAction | vscode.Command>
@@ -1429,10 +1430,14 @@ export class AgentHandoffController {
     if (!selected) {
       return;
     }
-    const result = await vscode.commands.executeCommand<unknown>(
-      selected.command.command,
-      ...(selected.command.arguments ?? [])
-    );
+    // Opened by this controller, not through the global command, so the
+    // status that allowed this start also decides the open.
+    const result = selected.command.command === 'ripr.openRelatedTest'
+      ? await this.host.openRelatedTest(selected.command.arguments?.[0] as RiprRelatedTestTarget | undefined)
+      : await vscode.commands.executeCommand<unknown>(
+        selected.command.command,
+        ...(selected.command.arguments ?? [])
+      );
     if (candidates.length === 1 && selected.command.command === 'ripr.openRelatedTest' && result === true) {
       // #18817: with no repair packet here the only candidate is the related
       // test. Opening it without a word read as a jump to an unrelated file
@@ -1477,8 +1482,7 @@ export class AgentHandoffController {
         this.host.output.appendLine(`ripr start current repair could not read the finding's actions: ${message}`);
       }
     }
-    const opened = await vscode.commands.executeCommand<unknown>('ripr.openRelatedTest', target);
-    if (opened !== true) {
+    if (!await this.host.openRelatedTest(target)) {
       return false;
     }
     // After the open, so a refused open leaves the clipboard alone. The
