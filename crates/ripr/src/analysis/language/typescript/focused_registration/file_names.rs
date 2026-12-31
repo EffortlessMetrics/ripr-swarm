@@ -77,14 +77,15 @@ impl FileNames {
 
     /// Whether `name` at `at` is a runner's test or suite function.
     pub(super) fn is_runner(&self, name: &str, at: u32) -> bool {
-        if self.reads_own(name, at) {
+        // The name test first: most references are to neither.
+        if !(ROOTS.contains(&name) || self.runners.contains(name)) || self.reads_own(name, at) {
             return false;
         }
         // `context` and `suite` are common names for other things.
         if matches!(name, "context" | "suite") && self.kind(name, at) == Some(Kind::Imported) {
             return false;
         }
-        ROOTS.contains(&name) || self.runners.contains(name)
+        true
     }
 
     pub(super) fn runner_is_passed_around(&self) -> bool {
@@ -96,7 +97,10 @@ impl FileNames {
     pub(super) fn is_inert(&self, value: &Expression<'_>) -> bool {
         match value.get_inner_expression() {
             Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
-                matches!(property, oxc_ast::ast::ObjectPropertyKind::ObjectProperty(_))
+                matches!(
+                    property,
+                    oxc_ast::ast::ObjectPropertyKind::ObjectProperty(_)
+                )
             }),
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
@@ -394,8 +398,7 @@ impl<'a> Visit<'a> for Scan {
             self.head(&assignment.right);
             let name = target.name.to_string();
             self.names.not_inert.insert(name.clone());
-            if chain(&assignment.right)
-                .is_some_and(|(root, at, _)| self.names.is_runner(root, at))
+            if chain(&assignment.right).is_some_and(|(root, at, _)| self.names.is_runner(root, at))
             {
                 self.names.runners.insert(name.clone());
                 self.names.assigned.insert(name);

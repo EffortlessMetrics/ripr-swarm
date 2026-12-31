@@ -511,20 +511,33 @@ runners disagree. A file that imports `node:test` keeps its reading: that
 runner honours `only` just under `--test-only`. A member named `only` on
 any other object is not a focus, except as in the next paragraph.
 
-Amended 2026-12-30 (#23031, other spellings of a focus): a file also holds a
+Amended 2026-12-31 (#23031, other spellings of a focus): a file also holds a
 focused registration when it (a) reads `.only`, `["only"]` or a literal
 template key off a test or suite root, a runner-module import or a local
 bound from one (`const o = test.only`, `test["only"](..)`,
-`(test.only)(..)`, `const t = test.extend({}); t.only(..)`), or destructures
-`only` from one; (b) calls `<name>.only("title", fn)` on any name; (c) gives
-a registration an options object with an `only` key whose value is not
-written `false`, inline, spread or held in a local; or (d) refers to Jest's
-`fit` / `fdescribe` without declaring or importing that name itself
-(`@jest/globals` excepted). A registration is itself focused by an `only`
-member, `fit` / `fdescribe` or a literal `{ only: true }`; one focused only
-through a local or a computed value is read as unfocused. Not read: options
-imported from another module, a key built at run time, and `.only` read off
-an imported test under another name without a call.
+`(test.only)(..)`, `const t = test.extend({}); t.only(..)`,
+`globalThis.test.only(..)`), or destructures `only` from one; (b) calls
+`<name>.only("title", fn)`; (c) gives a registration an options object with an
+`only` key whose value is not written `false`, inline, spread, chosen by a
+condition or held in a local; or (d) refers to Jest's `fit` / `fdescribe`
+without declaring or importing that name itself (`@jest/globals` excepted).
+
+Which names are runners is read from the file's bindings. A root name the file
+builds itself (from literals, objects, arrays, functions or classes holding no
+runner) is not a root, and neither is a parameter, catch binding or `let`
+without a value where only a member is read. (b) and (c) never apply to a
+value the file builds. On an imported or unknown name that is no runner, (c)
+also needs the title and callback of a registration and ignores an `only`
+value written as an array, object, string, number or `null`. A file that
+passes a runner around as a value (`[test]`, `{ t: test }`, `reg(test)`) has
+no such values: every name may then hold the runner.
+
+A registration is itself focused by an `only` member, `fit` / `fdescribe` or a
+literal `{ only: true }`; one focused only through a local or a computed value
+is read as unfocused. Not read: options imported from another module, returned
+by a call, held in a member or written by assignment, a key built at run time,
+`.only` read off an imported test under another name without a call, and
+`.only` called with a title that is not written as a literal.
 
 Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
 the files its `test.include` patterns match (by default
@@ -5908,8 +5921,13 @@ its code:
 - names `only`, `fit` or `fdescribe` as an identifier, property, object key or
   literal computed key, other than as a direct `test.only(..)` /
   `describe.only(..)` chain, an `only` key written in a registration's own
-  options or a direct `fit(..)` / `fdescribe(..)` call, which the focused
-  registration rule reads (#23031);
+  options or a direct `fit(..)` / `fdescribe(..)` call, while a focus could
+  hide from the focused registration rule: the file passes a runner around,
+  gives a registration an argument other than a literal, function, inline
+  object without a spread or constant of those, reads `.only` / `.fit` off a
+  name that is neither a runner nor a value the file builds, or hands an
+  `only` options object to a call of such a name other than `expect` /
+  `assert` (#23031);
 - uses `expect` other than as a call or `expect.<helper>` (`any`, `anything`,
   `arrayContaining`, `objectContaining`, `stringContaining`, `stringMatching`,
   `closeTo`, `assertions`, `hasAssertions`, `soft`, `not`), or imports it under

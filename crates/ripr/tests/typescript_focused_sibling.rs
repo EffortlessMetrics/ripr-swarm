@@ -119,6 +119,14 @@ fn a_focused_sibling_in_any_spelling_skips_the_asserting_test() -> Result<(), St
         "const mine = test.extend({});\nmine.only('o', () => {});",
         "fit('o', () => {});",
         "fdescribe('o', () => { test('z', () => {}); });",
+        "test('o', { ...{ only: true } }, () => {});",
+        "test('o', true ? { only: true } : {}, () => {});",
+        "[test].forEach((t) => { t.only('o', () => {}); });",
+        "const h = { t: test };\nh.t.only('o', () => {});",
+        "let t;\nt = test;\nt.only('o', () => {});",
+        "let t = {};\nt = test;\nt('o', { only: true }, () => {});",
+        "const { test: t2 } = require('vitest');\nt2.only('o', () => {});",
+        "const { test: t2 } = await import('vitest');\nconst noop = () => {};\nt2.only('o', noop);",
     ] {
         for owner in [RETURNED, PUSHED] {
             let read = classification(owner, &format!("{test}\n{sibling}"))?;
@@ -142,16 +150,40 @@ fn a_focused_asserting_test_and_unrelated_names_keep_credit() -> Result<(), Stri
             assert_eq!(classification(owner, &tests)?, "exposed", "{tests}");
         }
     }
-    // `only` and `fit` on the file's own values focus nothing. The push
-    // evaluator still withholds on these names.
+    Ok(())
+}
+
+#[test]
+fn only_on_the_files_own_values_focuses_nothing() -> Result<(), String> {
+    let test = asserting();
     for other in [
+        "const context = { only: 1 };\ntest('u', () => { expect(context.only).toBe(1); });",
+        "const context = { only: 1 };\nconst { only } = context;\ntest('u', () => { expect(only).toBe(1); });",
+        "const context = { make: () => ({ only: 2 }) };\nconst c = context.make();\ntest('u', () => { expect(c.only).toBe(2); });",
+        "const suite = { run: (_n, o) => o };\ntest('u', () => { expect(suite.run('a', { only: ['a'] })).toBeTruthy(); });",
+        "const bus = { on: (_n, _o, f) => f };\ntest('u', () => { bus.on('e', { only: 'a' }, () => {}); });",
+        "const app = { get: (_n, _o, f) => f };\nconst schema = { only: ['id'] };\napp.get('/x', schema, () => {});",
+        "const render = (_n, _o, f) => f();\ntest('u', () => { render('tpl', { only: ['a'] }, () => {}); });",
+        "const q = { only: (_a, f) => f };\ntest('u', () => { q.only('id', () => {}); });",
         "const model = { fit: () => 1 };\ntest('u', () => { expect(model.fit()).toBe(1); });",
-        "const fit = (x: number) => x;\ntest('u', () => { expect(fit(1)).toBe(1); });",
+        "const fit = (x) => x;\ntest('u', () => { expect(fit(1)).toBe(1); });",
+        "const { fit } = { fit: (x) => x };\ntest('u', () => { expect(fit(1)).toBe(1); });",
+        "test('u', () => { [(x) => x].forEach((fit) => expect(fit(1)).toBe(1)); });",
         "test('u', () => { expect({ only: true }).toEqual({ only: true }); });",
+        "const f = (_n, o) => o;\ntest('u', () => { expect(f('a', { only: true })).toBeTruthy(); });",
+        "const opts = { only: 3 };\ntest('u', () => { expect(opts.only).toBe(3); });",
+        "interface R { only: boolean; fit(): void }",
     ] {
-        let read = classification(RETURNED, &format!("{test}\n{other}"))?;
-        assert_eq!(read, "exposed", "{other}");
+        for owner in [RETURNED, PUSHED] {
+            let read = classification(owner, &format!("{test}\n{other}"))?;
+            assert_eq!(read, "exposed", "{other}");
+        }
     }
+    // A parameter named `it` is no runner. The push evaluator refuses any
+    // file that binds a runner's name, as it did before #23031.
+    let other = "test('u', () => { expect([{ only: 1 }].map((it) => it.only)).toEqual([1]); });";
+    let read = classification(RETURNED, &format!("{test}\n{other}"))?;
+    assert_eq!(read, "exposed", "{other}");
     Ok(())
 }
 

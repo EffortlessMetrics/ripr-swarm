@@ -64,7 +64,8 @@ fn chain<'e>(mut current: &'e Expression<'_>) -> Option<(&'e str, u32, bool)> {
                 let at = root.span.start;
                 return match last {
                     Some(name)
-                        if GLOBAL_OBJECTS.contains(&root.name.as_str()) && ROOTS.contains(&name) =>
+                        if GLOBAL_OBJECTS.contains(&root.name.as_str())
+                            && ROOTS.contains(&name) =>
                     {
                         Some((name, at, only))
                     }
@@ -127,11 +128,7 @@ fn focusing_options(
 
 /// Options written inline, held in a local of `focusing`, or chosen between
 /// two such by a condition.
-fn focusing_value(
-    value: &Expression<'_>,
-    reading: Reading,
-    focusing: &HashSet<String>,
-) -> bool {
+fn focusing_value(value: &Expression<'_>, reading: Reading, focusing: &HashSet<String>) -> bool {
     match value.get_inner_expression() {
         Expression::ObjectExpression(object) => focusing_options(object, reading, focusing),
         Expression::Identifier(id) => focusing.contains(id.name.as_str()),
