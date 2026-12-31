@@ -610,6 +610,7 @@ test = [
   { name = "rust_macro_crate_scope", path = "tests/rust_macro_crate_scope.rs", test = false },
   { name = "rust_macro_use_audited_crate", path = "tests/rust_macro_use_audited_crate.rs", test = false },
   { name = "rust_moved_item", path = "tests/rust_moved_item.rs", test = false },
+  { name = "rust_moved_module", path = "tests/rust_moved_module.rs", test = false },
   { name = "rust_named_scope_literal_mount", path = "tests/rust_named_scope_literal_mount.rs", test = false },
   { name = "rust_only_pipeline_outcome", path = "tests/rust_only_pipeline_outcome.rs", test = false },
   { name = "rust_owner_named_like_its_method", path = "tests/rust_owner_named_like_its_method.rs", test = false },
