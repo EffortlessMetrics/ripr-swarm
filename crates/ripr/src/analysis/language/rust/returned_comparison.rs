@@ -7,7 +7,7 @@
 //! or a field there the returned value lost its sink and read "cannot tell",
 //! which is the finding shown first (RIPR-SPEC-0186).
 
-use crate::analysis::classify::returned_comparison_view;
+use crate::analysis::classify::is_bare_returned_comparison;
 use crate::domain::{ExposureClass, Finding, ProbeFamily};
 
 /// Gives a returned value the reading of the comparison it consists of, when
@@ -19,7 +19,7 @@ pub(super) fn read_value_as_its_comparison(findings: &mut [Finding]) {
         let value = &findings[index];
         if value.class != ExposureClass::PropagationUnknown
             || value.static_limit_kind.is_some()
-            || returned_comparison_view(&value.probe).is_none()
+            || !consists_of_a_comparison(value)
         {
             continue;
         }
@@ -42,6 +42,17 @@ pub(super) fn read_value_as_its_comparison(findings: &mut [Finding]) {
         };
         findings[index] = read;
     }
+}
+
+/// Whether the value was one comparison before the edit and is one after it.
+fn consists_of_a_comparison(value: &Finding) -> bool {
+    value.probe.family == ProbeFamily::ReturnValue
+        && is_bare_returned_comparison(&value.probe.expression)
+        && value
+            .probe
+            .before
+            .as_deref()
+            .is_some_and(is_bare_returned_comparison)
 }
 
 fn is_the_same_edit(comparison: &Finding, value: &Finding) -> bool {
