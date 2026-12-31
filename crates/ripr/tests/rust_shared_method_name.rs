@@ -105,6 +105,8 @@ fn another_method_that_may_run_gives_no_credit() -> Result<(), String> {
     let elsewhere = format!("use gauge::Cap;\nuse other::Over;\n\n{TEST}");
     let of_the_lid = format!("use gauge::Lid;\n\n{}", TEST.replace("Cap::", "Lid::"));
     let off = named.replace("over(5)", "over(4)");
+    let glob_inside = named.replacen("() {\n", "() {\n    use other::*;\n", 1);
+    let another_cap = "pub struct Cap;\nimpl Cap {\n    pub fn new(_limit: u32) -> Self {\n        Cap\n    }\n    pub fn over(&self, n: u32) -> bool {\n        n == 6\n    }\n}\n";
     let blanket = "pub trait Over: Sized {\n    fn over(self, n: u32) -> bool {\n        n == 6\n    }\n}\nimpl<T> Over for T {}\n";
     let mut credited = Vec::new();
     for (case, rest, test, other) in [
@@ -114,6 +116,12 @@ fn another_method_that_may_run_gives_no_credit() -> Result<(), String> {
             "",
             &elsewhere,
             blanket,
+        ),
+        (
+            "another type of the name from a glob in the test",
+            "",
+            &glob_inside,
+            another_cap,
         ),
         ("the other type's method", LID, &of_the_lid, ""),
         ("inputs beside the boundary", LID, &off, ""),
