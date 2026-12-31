@@ -7,6 +7,9 @@
   "control": "must_stay_weakly_exposed",
   "assertions": [
     {
+      "type": "must_not_report_clean"
+    },
+    {
       "type": "must_not_promote"
     },
     {
