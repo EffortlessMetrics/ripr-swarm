@@ -685,7 +685,10 @@ directory prints its `ripr pilot` commands (when no repair gap is known, after
 a pilot that analyzed nothing, and in the routed-to-check warning) and the
 commands under `missing_commands` in `ripr status --json` for the root plain
 `ripr check` resolves. The no-gap reason and each missing command's reason
-name the `ripr status --root` that reads what they write. Commands status repeats from a recorded pilot or repair attempt, and
+name the `ripr status --root` that reads what they write. With a seam known
+from artifacts left under such a directory, status offers no next command and
+warns `selected_root_inside_cargo_package` with that same status command.
+Commands status repeats from a recorded pilot or repair attempt, and
 other commands, are not covered yet.
 
 ### Doctor enable tip produces a loadable configuration

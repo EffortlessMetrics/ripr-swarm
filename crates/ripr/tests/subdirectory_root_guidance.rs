@@ -431,6 +431,26 @@ fn status_from_a_subdirectory_names_the_root_pilot_analyzes() -> Result<(), Stri
             .map_err(|error| format!("remove pilot output: {error}"))?;
     }
 
+    // A seam recovered from an artifact left under the subdirectory: no
+    // missing command is offered as the next step, since each writes under
+    // the package root, where this read does not look.
+    let packet = source.join("target/ripr/workflow/agent-packet.json");
+    write(
+        &packet,
+        "{\"packets\": [{\"seam_id\": \"0123456789abcdef\"}]}\n",
+    )?;
+    let seamed = run(RIPR, &source, &["status", "--root", ".", "--json"])?;
+    let (report, _) = json_run(&seamed)?;
+    if !report["seam"].is_null() {
+        assert!(report["next_command"].is_null(), "{seamed}");
+        assert_contains(&seamed, "selected_root_inside_cargo_package")?;
+        assert_contains(&seamed, &format!("`ripr status --root {expected}`"))?;
+    } else {
+        return Err(format!("the fixture packet names no seam:\n{seamed}"));
+    }
+    std::fs::remove_dir_all(source.join("target"))
+        .map_err(|error| format!("remove leftover artifacts: {error}"))?;
+
     // A pilot already run at the subdirectory of a package with no change
     // and no code outside it analyzed nothing; the rerun status prints must
     // not go back there.
