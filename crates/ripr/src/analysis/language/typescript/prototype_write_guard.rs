@@ -648,7 +648,9 @@ fn prototype_passed_to_call(
         }
         let args = &source[idx + 1..];
         let Some(end) = call_close_offset(args) else {
-            dynamic = true;
+            // A call around a large body, such as a module wrapper, writes
+            // to a prototype only where the file hands one over.
+            dynamic |= hands_over_a_prototype(source, aliases);
             continue;
         };
         let args = &args[..end];
@@ -664,6 +666,45 @@ fn prototype_passed_to_call(
         }
     }
     dynamic
+}
+
+/// Whether a prototype of `source` may reach other code. One that is only
+/// read (`Object.prototype.hasOwnProperty`), compared or quoted does not.
+fn hands_over_a_prototype(source: &str, aliases: &[String]) -> bool {
+    if !aliases.is_empty() || source.contains("etPrototypeOf") {
+        return true;
+    }
+    ["prototype", "__proto__"].iter().any(|word| {
+        source.match_indices(word).any(|(idx, _)| {
+            let before = &source[..idx];
+            let after = &source[idx + word.len()..];
+            let quoted = before.ends_with(['"', '\'', '`'])
+                && after.starts_with(['"', '\'', '`'])
+                && !before[..before.len() - 1].trim_end().ends_with('[');
+            let base = before.trim_end_matches(|ch| ch == '.' || is_javascript_identifier_char(ch));
+            let base = base.trim_end();
+            let next = after.trim_start();
+            let compared = base.ends_with("==") || next.starts_with("==") || next.starts_with("!=");
+            let read = after.strip_prefix('.').is_some_and(|member| {
+                let name = member.trim_start_matches(is_javascript_identifier_char);
+                name.len() < member.len() && !assignment_follows(name)
+            });
+            !(quoted || compared || read)
+        })
+    })
+}
+
+/// The regular expressions of `program`.
+pub(super) fn regex_ranges(program: &oxc_ast::ast::Program<'_>) -> Vec<std::ops::Range<usize>> {
+    struct Found(Vec<std::ops::Range<usize>>);
+    impl<'a> oxc_ast_visit::Visit<'a> for Found {
+        fn visit_reg_exp_literal(&mut self, it: &oxc_ast::ast::RegExpLiteral<'a>) {
+            self.0.push(it.span.start as usize..it.span.end as usize);
+        }
+    }
+    let mut found = Found(Vec::new());
+    oxc_ast_visit::Visit::visit_program(&mut found, program);
+    found.0
 }
 
 /// Byte offset in `args` (the text after a call's `(`) of the parenthesis

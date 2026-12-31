@@ -2070,12 +2070,11 @@ fn source_prototype_member_writes(
     if !source.contains("rototype") && !source.contains("__proto__") {
         return super::prototype_write_guard::PrototypeWrites::default();
     }
-    let comments: Vec<std::ops::Range<usize>> = program
-        .comments
-        .iter()
-        .map(|comment| comment.span.start as usize..comment.span.end as usize)
-        .collect();
-    let visible = super::tests_extract::blank_ranges(source, &comments);
+    // A bracket in a regular expression closes no call.
+    let mut unread = super::prototype_write_guard::regex_ranges(program);
+    let comments = program.comments.iter();
+    unread.extend(comments.map(|it| it.span.start as usize..it.span.end as usize));
+    let visible = super::tests_extract::blank_ranges(source, &unread);
     super::prototype_write_guard::source_prototype_member_writes(&visible)
 }
 
