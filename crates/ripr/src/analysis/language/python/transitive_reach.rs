@@ -499,7 +499,7 @@ fn find_python_transitive_witness(
         }
     }
     if witnesses.is_empty() {
-        return None;
+        return related_entry::related_entry_witness(owner, class, &methods, &graph, tests);
     }
     witnesses.sort();
     let other_test_count = witnesses.len() - 1;
@@ -711,6 +711,9 @@ fn limitation_detail_lines(
         ),
     ]
 }
+
+#[path = "transitive_reach/related_entry.rs"]
+mod related_entry;
 
 #[cfg(test)]
 mod tests;
