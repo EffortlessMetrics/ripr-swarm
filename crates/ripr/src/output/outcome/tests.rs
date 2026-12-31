@@ -133,6 +133,7 @@ fn targeted_test_outcome_report_buckets_seam_movement() -> Result<(), String> {
         "before.json".to_string(),
         "after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     )?;
     assert_eq!(report.moved.len(), 1);
     assert_eq!(report.moved[0].seam_id, "seam-moved");
@@ -183,6 +184,7 @@ fn targeted_test_outcome_markdown_collapses_many_quiet_unchanged_spots() -> Resu
         "before.json".to_string(),
         "after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     )?;
     assert_eq!(report.unchanged.len(), 13);
 
@@ -226,6 +228,7 @@ fn targeted_test_outcome_markdown_collapses_many_quiet_unchanged_spots() -> Resu
         "before.json".to_string(),
         "after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     )?;
     let small_markdown = render_targeted_test_outcome_md(&small);
     assert!(
@@ -257,6 +260,7 @@ fn targeted_test_outcome_json_and_markdown_are_structured() -> Result<(), String
         "target/ripr/before.json".to_string(),
         "target/ripr/after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     )?;
 
     let json = render_targeted_test_outcome_json(&report)?;
@@ -337,6 +341,7 @@ fn agent_verify_json_maps_outcome_to_agent_status_buckets() -> Result<(), String
         "before.json".to_string(),
         "after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     )?;
 
     let json = render_json::render_agent_verify_json_with_currentness(
@@ -418,6 +423,7 @@ fn targeted_test_outcome_from_repo_exposure_json_parses_static_evidence() -> Res
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert_eq!(report.moved.len(), 1);
     assert_eq!(report.moved[0].file, "src/pricing.rs");
@@ -483,6 +489,7 @@ fn contradicted_related_test_keeps_gap_open_and_names_the_contradiction() -> Res
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert_eq!(report.moved.len(), 1);
     let movement = &report.moved[0];
@@ -577,6 +584,7 @@ fn prose_that_mentions_contradiction_without_the_disclosure_does_not_block_closu
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert_eq!(report.moved.len(), 1);
     assert_eq!(
@@ -642,6 +650,7 @@ fn producer_contradiction_count_holds_the_gap_open_without_a_named_entry() -> Re
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert_eq!(report.moved.len(), 1);
     let movement = &report.moved[0];
@@ -703,6 +712,7 @@ fn a_new_seam_with_a_contradicted_test_surfaces_in_the_weak_section() -> Result<
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert!(report.moved.is_empty());
     assert_eq!(report.new.len(), 1);
@@ -803,6 +813,7 @@ fn targeted_test_outcome_from_python_check_json_matches_canonical_gap_ids() -> R
         after,
         "before-check.json".to_string(),
         "after-check.json".to_string(),
+        None,
     )?;
 
     assert_eq!(report.moved.len(), 1);
@@ -910,6 +921,7 @@ fn targeted_test_outcome_reports_no_value_delta_across_a_capped_value_list() -> 
         &after,
         "before-check.json".to_string(),
         "after-check.json".to_string(),
+        None,
     )?;
     assert_eq!(report.moved.len(), 1);
     assert!(report.moved[0].observed_values_added.is_empty());
@@ -922,6 +934,7 @@ fn targeted_test_outcome_reports_no_value_delta_across_a_capped_value_list() -> 
         &after,
         "before-check.json".to_string(),
         "after-check.json".to_string(),
+        None,
     )?;
     assert!(report.moved[0].observed_values_added.is_empty());
     assert!(report.moved[0].observed_values_removed.is_empty());
@@ -933,6 +946,7 @@ fn targeted_test_outcome_reports_no_value_delta_across_a_capped_value_list() -> 
         &uncapped_after,
         "before-check.json".to_string(),
         "after-check.json".to_string(),
+        None,
     )?;
     assert_eq!(report.moved[0].observed_values_added, vec!["c".to_string()]);
     assert_eq!(
@@ -947,6 +961,7 @@ fn targeted_test_outcome_reports_no_value_delta_across_a_capped_value_list() -> 
         &capped,
         "before-check.json".to_string(),
         "after-check.json".to_string(),
+        None,
     )?;
     assert_eq!(report.unchanged.len(), 1);
     assert!(
@@ -973,6 +988,7 @@ fn targeted_test_outcome_does_not_compare_unrestored_observed_value_indexes() ->
         &after,
         "before-check.json".to_string(),
         "after-check.json".to_string(),
+        None,
     )?;
     assert_eq!(report.moved.len(), 1);
     assert!(report.moved[0].observed_values_added.is_empty());
@@ -986,6 +1002,7 @@ fn targeted_test_outcome_does_not_compare_unrestored_observed_value_indexes() ->
         &after,
         "before-check.json".to_string(),
         "after-check.json".to_string(),
+        None,
     )?;
     assert_eq!(report.moved[0].observed_values_added, vec!["1".to_string()]);
     assert_eq!(
@@ -1006,6 +1023,7 @@ fn targeted_test_outcome_refuses_check_json_without_canonical_gap_ids() {
         &after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     );
     assert!(
         matches!(&result, Err(message) if message.contains("none carries a canonical gap id")
@@ -1022,6 +1040,7 @@ fn targeted_test_outcome_refuses_check_json_without_canonical_gap_ids() {
         python,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     );
     assert!(
         matches!(&result, Err(message) if message.contains("preview-language findings (Python, TypeScript)")
@@ -1036,6 +1055,7 @@ fn targeted_test_outcome_refuses_check_json_without_canonical_gap_ids() {
             empty,
             "before.json".to_string(),
             "after.json".to_string(),
+            None,
         )
         .is_ok(),
         "a snapshot with no findings is still a valid empty comparison"
@@ -1125,6 +1145,7 @@ fn targeted_test_outcome_from_typescript_packet_json_matches_canonical_gap_ids()
         after,
         "before-check.json".to_string(),
         "after-check.json".to_string(),
+        None,
     )?;
 
     assert_eq!(report.moved.len(), 1);
@@ -1173,6 +1194,7 @@ fn typescript_gap_closed_without_a_packet_reads_as_moved_not_removed() -> Result
             &typescript_check_json("exposed", false),
             "before-check.json".to_string(),
             "after-check.json".to_string(),
+            None,
         )?;
         assert!(
             report.removed.is_empty() && report.new.is_empty(),
@@ -1390,6 +1412,7 @@ fn assert_preview_outcome_fixture(fixture: PreviewOutcomeFixture<'_>) -> Result<
         fixture.after,
         fixture.before_path.to_string(),
         fixture.after_path.to_string(),
+        None,
     )?;
     let value: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
         .map_err(|err| format!("targeted-test outcome JSON should parse: {err}"))?;
@@ -1535,6 +1558,7 @@ fn targeted_test_outcome_prefers_evidence_record_movement() -> Result<(), String
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
 
     assert_eq!(report.moved.len(), 1);
@@ -1707,6 +1731,7 @@ fn targeted_test_outcome_movement_marks_an_unrecorded_missing_list_unknown() -> 
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
 
     assert_eq!(report.unchanged.len(), 1);
@@ -1762,6 +1787,7 @@ fn targeted_test_outcome_movement_marks_malformed_after_missing_list_unknown() -
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
 
     assert_eq!(report.unchanged.len(), 1);
@@ -1838,7 +1864,7 @@ fn missing_discriminators_well_formed_requires_a_renderable_string_array() {
 }
 
 #[test]
-fn targeted_test_outcome_rejects_duplicate_seam_ids() {
+fn targeted_test_outcome_refuses_duplicate_seam_ids_when_unbound() {
     let seam = targeted_static_seam("same", "weakly_gripped");
     let result = build_targeted_test_outcome_report(
         &[seam.clone(), seam],
@@ -1846,8 +1872,257 @@ fn targeted_test_outcome_rejects_duplicate_seam_ids() {
         "before.json".to_string(),
         "after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     );
     assert!(matches!(result, Err(message) if message.contains("duplicate seam_id `same`")));
+}
+
+#[test]
+fn targeted_test_outcome_excludes_one_sided_non_focus_duplicate_from_movement() -> Result<(), String>
+{
+    let duplicate_id = "gap:python:shop/core.py:share:return_value:return_value:none";
+    let before = [
+        targeted_static_seam("gap-under-repair", "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "exposed"),
+    ];
+    let after = [
+        targeted_static_seam("gap-under-repair", "strongly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+    ];
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    assert_eq!(report.moved.len(), 1);
+    assert_eq!(report.moved[0].seam_id, "gap-under-repair");
+    let mentions_duplicate = report
+        .moved
+        .iter()
+        .chain(report.unchanged.iter())
+        .chain(report.regressed.iter())
+        .any(|movement| movement.seam_id == duplicate_id)
+        || report
+            .new
+            .iter()
+            .chain(report.removed.iter())
+            .any(|seam| seam.seam_id == duplicate_id);
+    assert!(
+        !mentions_duplicate,
+        "ambiguous duplicate seam must not appear in movement ({duplicate_id})"
+    );
+    Ok(())
+}
+
+#[test]
+fn targeted_test_outcome_allows_unrelated_duplicate_seam_ids_under_focus() -> Result<(), String> {
+    let focus = targeted_static_seam("gap-under-repair", "weakly_gripped");
+    let duplicate = targeted_static_seam(
+        "gap:python:shop/core.py:share:return_value:return_value:none",
+        "weakly_gripped",
+    );
+    let after_focus = targeted_static_seam("gap-under-repair", "strongly_gripped");
+    let report = build_targeted_test_outcome_report(
+        &[focus, duplicate.clone(), duplicate],
+        &[after_focus],
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    assert_eq!(report.moved.len(), 1);
+    assert_eq!(report.moved[0].seam_id, "gap-under-repair");
+    // The duplicated id is excluded from movement and named as before-side.
+    assert_eq!(
+        report.duplicate_excluded_seam_ids,
+        vec!["gap:python:shop/core.py:share:return_value:return_value:none".to_string()]
+    );
+    assert_eq!(
+        report
+            .duplicate_excluded_sides
+            .get("gap:python:shop/core.py:share:return_value:return_value:none"),
+        Some(&vec!["before"])
+    );
+    Ok(())
+}
+
+#[test]
+fn targeted_test_outcome_rejects_duplicate_focus_seam_ids() {
+    let seam = targeted_static_seam("same", "weakly_gripped");
+    let result = build_targeted_test_outcome_report(
+        &[seam.clone(), seam],
+        &[],
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("same"),
+    );
+    assert!(matches!(result, Err(message) if message.contains("duplicate seam_id `same`")));
+}
+
+// --- #22429: duplicate exclusions are disclosed, not silently unaccounted ---
+
+#[test]
+fn targeted_test_outcome_discloses_excluded_duplicate_seams() -> Result<(), String> {
+    let duplicate_id = "gap:python:shop/core.py:share:return_value:return_value:none";
+    let before = [
+        targeted_static_seam("gap-under-repair", "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "exposed"),
+    ];
+    let after = [
+        targeted_static_seam("gap-under-repair", "strongly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+    ];
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    // The counts still cover the excluded twin, so they reconcile with the
+    // movement buckets only through the disclosure.
+    assert_eq!(report.before_counts.get("seams_total"), Some(&3));
+    assert_eq!(report.after_counts.get("seams_total"), Some(&2));
+    assert_eq!(
+        report.duplicate_excluded_seam_ids,
+        vec![duplicate_id.to_string()]
+    );
+
+    let outcome: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+        .map_err(|err| err.to_string())?;
+    assert_eq!(
+        outcome["duplicate_seams_excluded_from_movement"],
+        serde_json::json!({
+            "excluded": 1,
+            "seam_ids": [duplicate_id],
+            "repeated_on": {duplicate_id: ["before"]},
+            "excluded_from": "movement_comparison",
+        })
+    );
+    let verify: Value = serde_json::from_str(&render_agent_verify_json_with_currentness(
+        &report,
+        None,
+        &test_agent_verify_binding(),
+    )?)
+    .map_err(|err| err.to_string())?;
+    assert_eq!(
+        verify["duplicate_seams_excluded_from_movement"],
+        serde_json::json!({
+            "excluded": 1,
+            "seam_ids": [duplicate_id],
+            "repeated_on": {duplicate_id: ["before"]},
+            "excluded_from": "movement_comparison",
+        })
+    );
+    let markdown = render_targeted_test_outcome_md(&report);
+    assert!(
+        markdown.contains("excluded from movement comparison and not compared"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!(
+            "{} (repeated on before)",
+            crate::output::markdown::code_span(duplicate_id)
+        )),
+        "{markdown}"
+    );
+    let what_changed = outcome["review_receipt"]["what_changed"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .filter(|item| item.contains(duplicate_id))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    assert!(
+        what_changed
+            .iter()
+            .any(|item| item.contains("excluded from movement comparison")),
+        "review receipt must name the exclusion: {what_changed:?}"
+    );
+
+    // Control: a bound comparison without duplicate ids carries no member and
+    // no disclosure line, so existing documents keep their shape.
+    let plain = build_targeted_test_outcome_report(
+        &[targeted_static_seam("gap-under-repair", "weakly_gripped")],
+        &[targeted_static_seam("gap-under-repair", "strongly_gripped")],
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    let outcome: Value = serde_json::from_str(&render_targeted_test_outcome_json(&plain)?)
+        .map_err(|err| err.to_string())?;
+    assert!(
+        outcome
+            .get("duplicate_seams_excluded_from_movement")
+            .is_none()
+    );
+    let verify: Value = serde_json::from_str(&render_agent_verify_json_with_currentness(
+        &plain,
+        None,
+        &test_agent_verify_binding(),
+    )?)
+    .map_err(|err| err.to_string())?;
+    assert!(
+        verify
+            .get("duplicate_seams_excluded_from_movement")
+            .is_none()
+    );
+    assert!(!render_targeted_test_outcome_md(&plain).contains("excluded from movement comparison"),);
+    Ok(())
+}
+
+#[test]
+fn targeted_test_outcome_discloses_both_sides_of_a_duplicated_id() -> Result<(), String> {
+    let duplicate_id = "gap:python:shop/core.py:share:return_value:return_value:none";
+    let before = [
+        targeted_static_seam("gap-under-repair", "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "exposed"),
+    ];
+    let after = [
+        targeted_static_seam("gap-under-repair", "strongly_gripped"),
+        targeted_static_seam(duplicate_id, "ungripped"),
+        targeted_static_seam(duplicate_id, "exposed"),
+    ];
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    assert_eq!(
+        report.duplicate_excluded_sides.get(duplicate_id),
+        Some(&vec!["before", "after"])
+    );
+    let outcome: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+        .map_err(|err| err.to_string())?;
+    assert_eq!(
+        outcome["duplicate_seams_excluded_from_movement"]["repeated_on"],
+        serde_json::json!({duplicate_id: ["before", "after"]})
+    );
+    let markdown = render_targeted_test_outcome_md(&report);
+    assert!(
+        markdown.contains(&format!(
+            "{} (repeated on before and after)",
+            crate::output::markdown::code_span(duplicate_id)
+        )),
+        "{markdown}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -1907,6 +2182,7 @@ fn targeted_test_outcome_json_and_markdown_render_new_and_removed() -> Result<()
         "before.json".to_string(),
         "after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     )?;
 
     let json = render_targeted_test_outcome_json(&report)?;
@@ -1953,6 +2229,7 @@ fn targeted_test_outcome_parser_handles_scalar_fallbacks_and_empty_inputs() -> R
         after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert_eq!(report.removed.len(), 1);
     assert_eq!(report.removed[0].seam_id, "7");
@@ -1967,6 +2244,7 @@ fn targeted_test_outcome_rejects_missing_required_fields() {
         r#"{"seams":[]}"#,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     );
     assert!(matches!(result, Err(message) if message.contains("missing string field `kind`")));
 }
@@ -2022,6 +2300,7 @@ fn outcome_both_cuts_refusal_names_every_control() -> Result<(), String> {
             json,
             "before.json".to_string(),
             "after.json".to_string(),
+            None,
         )
         .err()
         .ok_or_else(|| "a cut snapshot must not be compared".to_string())
@@ -2060,6 +2339,7 @@ fn outcome_three_cuts_refusal_names_every_control() -> Result<(), String> {
         &json,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     ) else {
         return Err("a three-cut snapshot must not be compared".to_string());
     };
@@ -2102,6 +2382,7 @@ fn outcome_refuses_a_byte_bounded_repo_exposure_snapshot() -> Result<(), String>
             after,
             "before.json".to_string(),
             "after.json".to_string(),
+            None,
         ) else {
             return Err("a byte-bounded snapshot must not be compared".to_string());
         };
@@ -2128,6 +2409,7 @@ fn outcome_refuses_a_byte_bounded_repo_exposure_snapshot() -> Result<(), String>
             after,
             "before.json".to_string(),
             "after.json".to_string(),
+            None,
         );
         assert!(
             refused.is_err_and(|error| error.contains("byte-bounded")),
@@ -2152,6 +2434,7 @@ fn outcome_refuses_a_byte_bounded_repo_exposure_snapshot() -> Result<(), String>
                 after,
                 "before.json".to_string(),
                 "after.json".to_string(),
+                None,
             ) else {
                 return Err(format!("a {category} snapshot must not be compared"));
             };
@@ -2173,6 +2456,7 @@ fn outcome_refuses_a_byte_bounded_repo_exposure_snapshot() -> Result<(), String>
         &complete,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     // Discriminating negative: the same documents with a complete status
     // compare, so the refusal is the status, not the shape.
@@ -2181,6 +2465,7 @@ fn outcome_refuses_a_byte_bounded_repo_exposure_snapshot() -> Result<(), String>
         &complete,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     Ok(())
 }
@@ -2259,6 +2544,7 @@ fn agent_verify_json_discloses_produced_from_dirty_only_when_set() -> Result<(),
         "before.json".to_string(),
         "after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     )?;
     let render = |before: bool, after: bool| -> Result<Value, String> {
         let mut binding = test_agent_verify_binding();
@@ -2290,6 +2576,7 @@ fn agent_verify_json_discloses_after_produced_from_dirty_independently() -> Resu
         "before.json".to_string(),
         "after.json".to_string(),
         OutcomeHeadIdentity::default(),
+        None,
     )?;
     let render = |before: bool, after: bool| -> Result<Value, String> {
         let mut binding = test_agent_verify_binding();
@@ -2347,6 +2634,7 @@ fn outcome_receipt_carries_head_identity_and_names_the_cross_head_mismatch() -> 
         &snapshot_json_with_head(Some(after)),
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
         .map_err(|err| format!("outcome JSON should parse: {err}"))?;
@@ -2381,6 +2669,7 @@ fn outcome_receipt_reports_matching_heads_as_agreement() -> Result<(), String> {
         &snapshot_json_with_head(Some(head)),
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
         .map_err(|err| format!("outcome JSON should parse: {err}"))?;
@@ -2402,6 +2691,7 @@ fn outcome_receipt_treats_a_headless_pair_as_unconfirmed() -> Result<(), String>
         &snapshot_json_with_head(None),
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
         .map_err(|err| format!("outcome JSON should parse: {err}"))?;
@@ -2447,6 +2737,7 @@ fn outcome_names_snapshots_from_different_ripr_releases() -> Result<(), String> 
             &release_snapshot(after.0, after.1),
             "before.json".to_string(),
             "after.json".to_string(),
+            None,
         )?;
         let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
             .map_err(|err| format!("outcome JSON should parse: {err}"))?;
@@ -2479,6 +2770,7 @@ fn outcome_does_not_repeat_a_release_that_is_not_version_shaped() -> Result<(), 
             &release_snapshot(format, Some(version)),
             "before.json".to_string(),
             "after.json".to_string(),
+            None,
         )?;
         for text in [
             report.head_provenance_disclosure(),
@@ -2507,6 +2799,7 @@ fn outcome_stays_quiet_about_releases_it_cannot_tell_apart() -> Result<(), Strin
             &release_snapshot(after.0, after.1),
             "before.json".to_string(),
             "after.json".to_string(),
+            None,
         )?;
         assert!(!render_targeted_test_outcome_md(&report).contains("different ripr releases"));
         assert!(!render_targeted_test_outcome_json(&report)?.contains("different ripr releases"));
@@ -2551,6 +2844,7 @@ fn owner_opt_out_withheld_seams_are_excluded_not_resolved() -> Result<(), String
         &after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert!(report.removed.is_empty(), "{:?}", report.removed);
     assert!(report.new.is_empty(), "{:?}", report.new);
@@ -2593,6 +2887,7 @@ fn owner_opt_out_withheld_seams_are_excluded_not_resolved() -> Result<(), String
         &undisclosed,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert_eq!(report.removed.len(), 1);
     let outcome: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
@@ -2625,6 +2920,7 @@ fn owner_opt_out_owner_match_excludes_seams_whose_ids_moved() -> Result<(), Stri
         &after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert!(report.removed.is_empty(), "{:?}", report.removed);
     assert!(report.new.is_empty(), "{:?}", report.new);
@@ -2669,6 +2965,7 @@ fn owner_opt_out_suffixed_owner_excludes_its_base_key_on_both_sides() -> Result<
         &after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert!(report.removed.is_empty(), "{:?}", report.removed);
     assert!(report.new.is_empty(), "{:?}", report.new);
@@ -2726,6 +3023,7 @@ fn owner_opt_out_unsuffixed_owner_reaches_the_suffixed_keys_of_the_other_side() 
         &after,
         "before.json".to_string(),
         "after.json".to_string(),
+        None,
     )?;
     assert!(report.removed.is_empty(), "{:?}", report.removed);
     assert!(report.new.is_empty(), "{:?}", report.new);
@@ -2758,6 +3056,7 @@ fn owner_opt_out_count_without_ids_refuses_the_comparison() {
                 after,
                 "before.json".to_string(),
                 "after.json".to_string(),
+                None,
             )
             .err()
             .unwrap_or_default();

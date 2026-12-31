@@ -498,7 +498,7 @@ fn check_findings_gaps_read_the_missing_discriminator_the_artifact_states() -> R
         "analysis_outcome": { "analysis_complete": true },
         "findings": [finding]
     }))?;
-    let gaps = check_findings_gaps("after", outcome, &findings)?;
+    let gaps = check_findings_gaps("after", outcome, &findings, None)?;
     assert_eq!(
         gaps.first()
             .and_then(|gap| gap.missing_discriminator.as_deref()),
@@ -513,7 +513,7 @@ fn check_findings_gaps_key_typescript_findings_by_derived_gap_id() -> Result<(),
         "analysis_outcome": { "analysis_complete": true },
         "findings": [ts_finding("1a2b3c4d", "weakly_exposed")]
     }))?;
-    let gaps = check_findings_gaps("before", outcome, &findings)?;
+    let gaps = check_findings_gaps("before", outcome, &findings, None)?;
     assert_eq!(gaps.len(), 1);
     assert_eq!(gaps[0].gap_id, "gap:typescript:typescript_preview:1a2b3c4d");
     assert_eq!(gaps[0].classification, "weakly_exposed");
@@ -533,7 +533,7 @@ fn check_findings_gaps_refuse_a_missing_or_incomplete_analysis() -> Result<(), S
             document["analysis_outcome"] = outcome;
         }
         let (outcome, findings) = findings_fixture(document)?;
-        if check_findings_gaps("after", outcome, &findings).is_ok() {
+        if check_findings_gaps("after", outcome, &findings, None).is_ok() {
             return Err("an unproven-complete findings document was accepted".to_string());
         }
     }
@@ -554,7 +554,7 @@ fn check_findings_incomplete_refusal_names_the_limitation_not_regenerate() -> Re
         "findings": []
     });
     let (outcome, findings) = findings_fixture(document)?;
-    let Err(message) = check_findings_gaps("before", outcome, &findings) else {
+    let Err(message) = check_findings_gaps("before", outcome, &findings, None) else {
         return Err("an incomplete analysis was accepted".to_string());
     };
     for needle in [
@@ -574,7 +574,7 @@ fn check_findings_incomplete_refusal_names_the_limitation_not_regenerate() -> Re
         "analysis_outcome": { "analysis_complete": true, "document_complete": false },
         "findings": []
     }))?;
-    let Err(bounded) = check_findings_gaps("before", bounded, &findings) else {
+    let Err(bounded) = check_findings_gaps("before", bounded, &findings, None) else {
         return Err("a bounded findings document was accepted".to_string());
     };
     if !bounded.contains("RIPR_CHECK_FINDINGS_BYTES=0") {
@@ -608,15 +608,48 @@ fn check_findings_refuse_a_partial_scope_or_any_run_limitation() -> Result<(), S
 }
 
 #[test]
-fn check_findings_gaps_refuse_duplicate_and_malformed_findings() -> Result<(), String> {
+fn check_findings_gaps_refuse_unrelated_duplicate_gap_ids_when_unbound() -> Result<(), String> {
     let complete = serde_json::json!({ "analysis_complete": true });
     let (outcome, findings) = findings_fixture(serde_json::json!({
         "analysis_outcome": complete,
         "findings": [ts_finding("1a2b3c4d", "exposed"), ts_finding("1a2b3c4d", "exposed")]
     }))?;
-    let error = check_findings_gaps("after", outcome, &findings)
+    let error = check_findings_gaps("after", outcome, &findings, None)
         .err()
-        .ok_or("duplicate gap id accepted")?;
+        .ok_or("unbound duplicate gap id accepted")?;
+    assert!(error.contains("more than once"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn check_findings_gaps_allow_unrelated_duplicate_gap_ids() -> Result<(), String> {
+    let complete = serde_json::json!({ "analysis_complete": true });
+    let focus = "gap:typescript:typescript_preview:aa11bb22";
+    let duplicate_unrelated = "gap:python:shop/core.py:share:return_value:return_value:none";
+    let (outcome, findings) = findings_fixture(serde_json::json!({
+        "analysis_outcome": complete,
+        "findings": [
+            ts_finding("aa11bb22", "weakly_exposed"),
+            {"canonical_gap_id": duplicate_unrelated, "id": "a", "classification": "weakly_exposed", "probe": {"file": "shop/core.py", "line": 1}, "missing_discriminators": [{"value": "x"}]},
+            {"canonical_gap_id": duplicate_unrelated, "id": "b", "classification": "weakly_exposed", "probe": {"file": "shop/core.py", "line": 2}, "missing_discriminators": [{"value": "y"}]}
+        ]
+    }))?;
+    let gaps = check_findings_gaps("after", outcome, &findings, Some(focus))?;
+    assert_eq!(gaps.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn check_findings_gaps_refuse_focus_gap_duplicated_and_malformed_findings() -> Result<(), String> {
+    let complete = serde_json::json!({ "analysis_complete": true });
+    let focus = "gap:typescript:typescript_preview:1a2b3c4d";
+    let (outcome, findings) = findings_fixture(serde_json::json!({
+        "analysis_outcome": complete,
+        "findings": [ts_finding("1a2b3c4d", "exposed"), ts_finding("1a2b3c4d", "exposed")]
+    }))?;
+    let error = check_findings_gaps("after", outcome, &findings, Some(focus))
+        .err()
+        .ok_or("duplicate focus gap id accepted")?;
     assert!(error.contains("more than once"), "{error}");
 
     let mut no_line = ts_finding("1a2b3c4d", "exposed");
@@ -625,7 +658,7 @@ fn check_findings_gaps_refuse_duplicate_and_malformed_findings() -> Result<(), S
         "analysis_outcome": complete,
         "findings": [no_line]
     }))?;
-    let error = check_findings_gaps("after", outcome, &findings)
+    let error = check_findings_gaps("after", outcome, &findings, None)
         .err()
         .ok_or("zero line accepted")?;
     assert!(error.contains("invalid finding"), "{error}");
@@ -817,7 +850,7 @@ fn matching_producer_stamp_keeps_canonical_shape_errors() -> Result<(), String> 
 fn check_findings_older_producer_stamp_names_substitution_not_missing_field() -> Result<(), String>
 {
     let raw = r#"{"schema_version":"0.2","findings":[],"artifact":{"kind":"check_findings","producer":{"tool":"ripr","version":"0.10.0"}}}"#;
-    let error = validate_check_findings_artifact(Path::new("."), raw, "before")
+    let error = validate_check_findings_artifact(Path::new("."), raw, "before", None)
         .err()
         .ok_or("older check-findings producer stamp was accepted")?;
     if !error.contains("produced by RIPR 0.10.0") {
@@ -830,7 +863,7 @@ fn check_findings_older_producer_stamp_names_substitution_not_missing_field() ->
 #[test]
 fn legacy_check_findings_without_envelope_names_substitution() -> Result<(), String> {
     let raw = r#"{"schema_version":"0.2","findings":[]}"#;
-    let error = validate_check_findings_artifact(Path::new("."), raw, "before")
+    let error = validate_check_findings_artifact(Path::new("."), raw, "before", None)
         .err()
         .ok_or("legacy check-findings artifact was accepted")?;
     if !error.contains("check-findings artifact") {
@@ -846,7 +879,7 @@ fn check_findings_matching_producer_stamp_keeps_canonical_shape_errors() -> Resu
     let raw = format!(
         r#"{{"schema_version":"0.2","findings":[],"artifact":{{"kind":"check_findings","producer":{{"tool":"ripr","version":"{version}"}}}}}}"#
     );
-    let error = validate_check_findings_artifact(Path::new("."), &raw, "before")
+    let error = validate_check_findings_artifact(Path::new("."), &raw, "before", None)
         .err()
         .ok_or("incomplete matching check-findings stamp was accepted")?;
     if !error.contains("missing field") {

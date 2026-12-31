@@ -4924,6 +4924,21 @@ snapshot withheld a seam. A snapshot whose `owner_opt_outs` does not name every
 withheld seam in `seam_ids` and at least one owner in `owners` is refused, as
 byte-bounded and seam-limited snapshots are.
 
+A bound comparison (an `agent verify --gap-id` run, or any comparison given a
+focus seam) that finds a non-focus seam id repeated on either snapshot refuses
+a repeated focus id and excludes every other repeated id from the movement
+comparison on both sides (no first-wins pairing), so a dropped twin cannot be
+paired with a different finding. Because the `before`/`after` counts still
+cover those seams, the documents disclose them instead of leaving the totals
+irreconcilable with the movement buckets: a top-level
+`duplicate_seams_excluded_from_movement` member (`excluded` count, sorted
+`seam_ids`, `repeated_on` naming the snapshot side(s) that repeated each id,
+and `"excluded_from": "movement_comparison"`), plus the Markdown summary line
+and the review receipt's `what_changed` item naming each id, its side, and that
+those seams are not compared (they are not counted as removed, resolved or
+new). The member is additive like `owner_opt_outs`: a comparison without
+duplicate ids keeps byte-identical output and no schema version changes.
+
 Baselines reconcile the same disclosure (#14898). `ripr reports gap-ledger
 --repo-exposure` copies `owner_opt_outs` verbatim into the ledger (a
 `--records` ledger keeps its source's), `ripr gate` carries it into the

@@ -138,12 +138,26 @@ pub(crate) fn default_check_output(
     base: Option<&str>,
     config: &crate::config::RiprConfig,
 ) -> Result<super::CheckOutput, String> {
+    default_check_output_with_perl_facts(root, base, config, None)
+}
+
+/// Like [`default_check_output`], but honors an explicit Perl facts packet so
+/// managed exporters are not started when the operator selected one (#22168).
+pub(crate) fn default_check_output_with_perl_facts(
+    root: &std::path::Path,
+    base: Option<&str>,
+    config: &crate::config::RiprConfig,
+    perl_facts_path: Option<&std::path::Path>,
+) -> Result<super::CheckOutput, String> {
     let mut input = super::CheckInput {
         root: root.to_path_buf(),
         base: base.map(str::to_string),
         git_timeout: Some(super::default_cli_git_timeout()),
         ..super::CheckInput::default()
     };
+    if let Some(path) = perl_facts_path {
+        input.perl_facts_path = Some(path.to_path_buf());
+    }
     crate::config::apply_to_check_input(
         &mut input,
         config,
