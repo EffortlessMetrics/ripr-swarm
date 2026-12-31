@@ -322,6 +322,9 @@ mod nested_callback;
 mod parse;
 mod paths;
 mod plain_blanks;
+
+mod context_expect;
+
 mod probe_shape;
 mod pure_reads;
 mod rebound_export_names;
@@ -438,8 +441,6 @@ mod vitest_context;
 mod workspace_packages;
 mod wrapped_identifier_write;
 mod zone_callbacks;
-
-mod context_expect;
 
 mod vitest_reexport;
 
