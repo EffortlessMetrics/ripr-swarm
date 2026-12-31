@@ -154,3 +154,85 @@ fn a_supplied_rust_ledger_is_stale_without_a_command_that_overwrites_it() -> Res
     assert!(stale.get("repair_command").is_none(), "{stale}");
     cleanup(&repo)
 }
+
+/// #22826: a named file the ledger read and that is gone now makes the repair
+/// stale; a named file the ledger never read may still have to be written.
+#[test]
+fn a_ledger_is_stale_when_a_file_it_read_is_gone() -> Result<(), String> {
+    let repo = repo_with_sources("first-pr-rust-removed-source")?;
+    let exposure = repo.join(DEFAULT_REPO_EXPOSURE);
+    write_json(&exposure, json!({}))?;
+    let ledger = repo.join(DEFAULT_GAP_LEDGER);
+    let mut contents = ledger_with_repairable_gap();
+    contents["inputs"] = json!({"source_kind": "repo_exposure", "records": DEFAULT_REPO_EXPOSURE});
+    let recorded = |file: &str| json!({"path": file, "digest": "sha256:00"});
+    let options = FirstPrOptions::default();
+
+    for removed in ["src/pricing.rs", TEST_FILE] {
+        let path = repo.join(removed);
+        let kept = fs::read(&path).map_err(|err| format!("read {removed}: {err}"))?;
+        contents["source_subject"] = json!({"digest_algorithm": "sha256", "files": [
+            recorded("src/pricing.rs"),
+            recorded(TEST_FILE),
+        ]});
+        write_json(&ledger, contents.clone())?;
+        assert_eq!(selected(&repo, &options)?["state"], "top_gap", "{removed}");
+
+        fs::remove_file(&path).map_err(|err| format!("remove {removed}: {err}"))?;
+        let stale = selected(&repo, &options)?;
+        assert_eq!(stale["state"], "stale_artifact", "{stale}");
+        let message = stale["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(&format!("predates the removal of `{removed}`")),
+            "{stale}"
+        );
+        let next = stale["next_command"].as_str().unwrap_or_default();
+        assert!(next.starts_with("ripr check --root "), "{stale}");
+        assert!(stale.get("repair_command").is_none(), "{stale}");
+        check_blocked_packet_is_current(&repo, &options)?;
+
+        // Without a recorded digest nothing says that the file ever existed.
+        for file in [json!({"path": removed, "digest": null}), json!({})] {
+            contents["source_subject"]["files"] = json!([file]);
+            write_json(&ledger, contents.clone())?;
+            assert_eq!(selected(&repo, &options)?["state"], "top_gap", "{removed}");
+        }
+        fs::write(&path, &kept).map_err(|err| format!("restore {removed}: {err}"))?;
+        set_mtime(&path, 10)?;
+    }
+    cleanup(&repo)
+}
+
+/// #22826: a Rust pull request usually takes its repair from the review
+/// cards. They record no files, so the gap ledger beside them decides.
+#[test]
+fn review_cards_are_stale_when_a_file_the_ledger_read_is_gone() -> Result<(), String> {
+    let repo = repo_with_sources("first-pr-rust-removed-card-source")?;
+    write_no_top_gap_ledger(&repo)?;
+    let ledger = repo.join(DEFAULT_GAP_LEDGER);
+    let mut contents = read_packet(&ledger)?;
+    write_json(
+        &repo.join(DEFAULT_REVIEW_COMMENTS),
+        review_comments_report(vec![review_card("seam-b", Some(CARD_REPAIR_COMMAND))]),
+    )?;
+    let options = FirstPrOptions::default();
+    let test = repo.join(TEST_FILE);
+    fs::remove_file(&test).map_err(|err| format!("remove test: {err}"))?;
+    assert_eq!(selected(&repo, &options)?["state"], "top_gap");
+
+    contents["source_subject"] = json!({"digest_algorithm": "sha256", "files": [
+        {"path": TEST_FILE, "digest": "sha256:00"},
+    ]});
+    write_json(&ledger, contents)?;
+    let stale = selected(&repo, &options)?;
+    assert_eq!(stale["state"], "stale_artifact", "{stale}");
+    let message = stale["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("predate the removal of `tests/pricing.rs`"),
+        "{stale}"
+    );
+    let next = stale["next_command"].as_str().unwrap_or_default();
+    assert!(next.starts_with("ripr review-comments --root "), "{stale}");
+    assert!(stale.get("repair_command").is_none(), "{stale}");
+    cleanup(&repo)
+}
