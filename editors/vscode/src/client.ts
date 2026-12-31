@@ -730,6 +730,7 @@ export class RiprClientController {
       warnWithOutput: (message) => this.warnWithOutput(message),
       setupRepairBlocker: () => setupRepairBlocker(this.statusContext()),
       isRiprFileDocument: (document) => isRiprFileDocument(document),
+      openRelatedTest: (target) => this.openRelatedTest(target),
       tryStartSharedRepairBefore: (editor, actions) =>
         this.tryStartSharedRepairBefore(editor, actions)
     });
