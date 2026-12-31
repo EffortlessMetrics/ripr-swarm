@@ -5189,6 +5189,8 @@ file has the same limit. This is a recorded limit. The rows are in
   `an_unread_module_and_an_own_pin_macro_stay_in_their_crate`). Such a file
   leaves the placement of every other file alone unless it spells a `mod name;`,
   an `include!` or a `#[path]`, whose target ripr then cannot place.
+  Its crates are those of the files that declare it as a module, or its own when
+  it is a target root; one that no module names stays workspace-wide.
   A narrowed run indexes a dependent's file that does not parse, so its crate is
   known there too. Workspace-wide
   too is any file another crate can also compile: an `include!` fragment or a module below one (a

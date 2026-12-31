@@ -91,6 +91,9 @@ const SSR: &str = "bench/src/ssr.rs";
 #[test]
 fn a_file_that_does_not_parse_keeps_the_doubt_in_its_crate() -> Result<(), String> {
     assert_eq!(class("", SSR, BROKEN)?, "exposed");
+    assert_eq!(class("", "bench/src/lib.rs", BROKEN)?, "exposed");
+    // Nothing says which crate compiles a file that no module names.
+    assert_ne!(class("", "bench/src/unnamed.rs", BROKEN)?, "exposed");
     // One that may mount a file ripr then cannot place reaches every crate.
     for mount in ["mod other;\n", "include!(\"other.rs\");\n"] {
         assert_ne!(
