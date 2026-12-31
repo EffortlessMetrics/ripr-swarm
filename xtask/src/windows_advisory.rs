@@ -49,6 +49,11 @@
 //! test. A control that is *absent* from a usable run is an evidence failure:
 //! the seam would otherwise read as covered by a green lane that never executed
 //! its only native proof.
+//!
+//! A run this lane refuses supplies no observation at all, so its column reads
+//! `run_refused`: the run is what was refused, not the seam. The refusal itself
+//! already fails the lane; the row must not also claim that the seam has no
+//! native Windows proof, which a refused run cannot establish either way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -1698,9 +1703,15 @@ fn close_failure_block(outcome: &mut RunOutcome, block: Option<FailureBlock>) {
     }
 }
 
+/// What one run's column says about one control.
+///
+/// A refused run is reported as `run_refused`, never as missing evidence for
+/// the seam. Its log may well hold the control passing; nothing in a refused
+/// run is credited, so the only honest claim is about the run. Only a usable
+/// run that never observed the control says `not_observed`.
 fn observation_label(outcome: &RunOutcome, subject: Option<&TestIdentity>) -> &'static str {
     if !outcome.state.is_usable() {
-        return "no_evidence";
+        return "run_refused";
     }
     match subject.map_or(TestObservation::NotObserved, |subject| {
         outcome.observe(subject)
@@ -2035,7 +2046,7 @@ fn render(first: &RunOutcome, second: &RunOutcome) -> String {
     render_failure_reasons(&mut out, first, second);
 
     out.push_str("### Release-seam controls (#3922)\n\n");
-    out.push_str("Native Windows proof for release seams. A failure here is advisory like any test; an unobserved control fails this lane.\n\n");
+    out.push_str("Native Windows proof for release seams. A failure here is advisory like any test; an unobserved control fails this lane. `run_refused` marks a run this lane refused: nothing in such a run is credited, and the row says nothing about whether the seam has native proof, because a refused run cannot establish that either way.\n\n");
     out.push_str("| Seam | Issue | Control | Run 1 | Run 2 |\n|---|---|---|---|---|\n");
     for control in RELEASE_SEAM_CONTROLS {
         out.push_str(&format!(
@@ -3245,7 +3256,45 @@ mod tests {
         let unusable = RunOutcome::missing(RunState::StatusMissing);
         assert!(
             render(&unusable, &second)
-                .contains(&format!("`{}` | no_evidence | pass |", first_control.test))
+                .contains(&format!("`{}` | run_refused | pass |", first_control.test))
+        );
+        Ok(())
+    }
+
+    /// A refused run is not a missing seam.
+    ///
+    /// The refused run's own log observed the control passing. What the lane
+    /// refuses is the run, so the row has to say that; `no_evidence` claimed
+    /// the seam had no native Windows proof, which is the one thing a refused
+    /// run cannot establish. A usable run that never observed the control
+    /// still says `not_observed`, and that claim is kept.
+    #[test]
+    fn a_refused_run_is_not_reported_as_a_missing_native_proof() -> Result<(), String> {
+        let [control, ..] = RELEASE_SEAM_CONTROLS else {
+            return Err("the lane must watch at least one release-seam control".to_string());
+        };
+        let refused = outcome(RunState::StatusMissing, &[], &[control.test]);
+        assert!(
+            !refused.state.is_usable(),
+            "the fixture run must be one this lane refuses"
+        );
+        let rendered = render(&refused, &refused);
+        assert!(
+            rendered.contains(&format!("`{}` | run_refused | run_refused |", control.test)),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("no_evidence"),
+            "a refused run must not claim the seam has no native proof: {rendered}"
+        );
+
+        let usable = outcome(RunState::CompletedClean, &[], &[]);
+        assert!(
+            render(&usable, &usable).contains(&format!(
+                "`{}` | not_observed | not_observed |",
+                control.test
+            )),
+            "a usable run that never observed the control must still say so"
         );
         Ok(())
     }

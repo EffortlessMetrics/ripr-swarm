@@ -333,6 +333,183 @@ fn a_method_replaced_in_a_hook_withholds() -> Result<(), String> {
     )
 }
 
+/// `beforeEach` builds the receiver, then runs `setup` (#22386).
+fn built_in_a_hook(setup: &[&str], label: &str, expected: bool) -> Result<(), String> {
+    let mut misses = Vec::new();
+    for (index, setup) in setup.iter().enumerate() {
+        let (outer, setup) = setup.split_once(" ## ").unwrap_or(("", setup));
+        let preamble =
+            format!("{outer}\nlet c: Cart;\nbeforeEach(() => {{ c = new Cart(); {setup} }});\n");
+        if related(&format!("{label}-{index}"), Owner::Apply, &preamble, CALL)? != expected {
+            misses.push(format!("`{setup}` after `{outer}`"));
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected related={expected}: {}",
+            misses.join("; ")
+        ))
+    }
+}
+
+#[test]
+fn a_hook_that_only_reads_its_receiver_keeps_the_relation() -> Result<(), String> {
+    built_in_a_hook(
+        &[
+            "",
+            "start(c);",
+            "registry.set('cart', c);",
+            "const all = { c, list: [c, ...c.items] };",
+            "const box = { c: 1 }; box.c;",
+            "const repo = c['repo'];",
+            "const repo = (c as any).repo; const other = c!.repo;",
+            "vi.spyOn(c['repo'], 'save').mockReturnValue(1);",
+            "vi.spyOn(c, 'save').mockReturnValue(1);",
+            "c.total = 5; c['total'] = 6; (c as any).total = 7; c.config.limit = 8;",
+            "seen[c.id] = true;",
+            "c.items[0] = 1; c.items[i] += 1; c.cache[key] = 1; c.rows[0].name = 'x'; c.rows[i]++;",
+            "delete (c as any).cache; delete c.cache[key];",
+            "vi.spyOn(c as any, 'save' as any).mockReturnValue(1);",
+            "const path = '/c', text = `cart ${c}`, found = /c/;",
+            "let make: (c: Cart) => void;",
+            "watch(c, 'save'); start(c, { save: () => 1, apply: true });",
+            "expect(c, 'apply').toBeDefined(); Reflect.get(c, 'apply');",
+            "expect(log).toHaveBeenCalledWith(c, 'apply'); emit(c, 'apply');",
+        ],
+        "m-hook-read",
+        true,
+    )
+}
+
+#[test]
+fn a_hook_that_may_change_its_receiver_withholds() -> Result<(), String> {
+    built_in_a_hook(
+        &[
+            "(c as any) = new Other();",
+            "c! = other;",
+            "[c] = [other];",
+            "({ c } = others);",
+            "({ x: c } = others);",
+            "({ x: c = other } = others);",
+            "for (c of others) {}",
+            "function fake() { c = other; } ## fake();",
+            "others.forEach((c) => c.apply(1, 2));",
+            "try { start(); } catch (c) {}",
+            "c.apply = () => 90;",
+            "c['apply'] = () => 90;",
+            "c['repo'] = repo; c.apply = () => 90;",
+            "c['repo'] = repo; vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "(c as any).apply = () => 90;",
+            "c[name] = () => 90;",
+            "for (const name of names) (c as any)[name] = () => 90;",
+            "c.constructor.prototype[name] = () => 90;",
+            "delete (c as any).apply;",
+            "Object.assign(c, fakes);",
+            "Object.assign(c as any, { apply: () => 90 });",
+            "Object.defineProperty(c, 'apply', { value: () => 90 });",
+            "Object.setPrototypeOf(c, Other.prototype);",
+            "Reflect.set(c, 'apply', () => 90);",
+            "sinon.stub(c);",
+            "vi.spyOn((c as any)['__proto__'], 'apply').mockReturnValue(90);",
+            "vi.spyOn(c.constructor.prototype, 'apply').mockReturnValue(90);",
+            "sinon.mock(c).expects('apply').returns(90);",
+            "const s = spy(c); when(s.apply(1, 2)).thenReturn(90);",
+            "spyOnAllFunctions(c);",
+            "_.update(c, 'apply', () => () => 90);",
+            "_.assignIn(c, fakes);",
+            "Object.assign(...[c, fakes]);",
+            "for (c.apply of fakes) {}",
+            "[c.apply] = fakes;",
+            "vi.spyOn(c, name).mockReturnValue(90);",
+            "vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "vi['spyOn'](c, 'apply').mockReturnValue(90);",
+            // `defineProperty` hides the names of the file's replaced members.
+            "Object.defineProperty(window, 'x', {}); ## vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "Object.defineProperty(window, 'x', {}); ## c.apply = () => 90;",
+            "eval('c = other');",
+            // A spy or a patching function under another name.
+            "const { spyOn: s } = vi; s(c, 'apply').mockReturnValue(90);",
+            "const s = vi.spyOn; ## s(c, 'apply').mockReturnValue(90);",
+            "spyOnProperty(c, 'apply', 'get').and.returnValue(90);",
+            "wrap(c, 'apply', () => () => 90);",
+            "import a from 'lodash/assign'; ## a(c, { apply: () => 90 });",
+            "patch(c, { apply() { return 90; } });",
+            "(vi.mocked(c) as any)['apply'] = () => 90;",
+            "(c ?? other)['apply'] = () => 90;",
+            "delete [c][0]['apply'];",
+            "patch(c, `apply`);",
+            "new Stub(c, 'apply');",
+            "stubber()(c, 'apply');",
+        ],
+        "m-hook-change",
+        false,
+    )
+}
+
+/// What one test does to its receiver leaves a test that builds its own alone
+/// (#22386).
+#[test]
+fn a_replaced_member_withholds_only_the_tests_that_use_its_receiver() -> Result<(), String> {
+    let mut misses = Vec::new();
+    for (index, change) in [
+        "c['apply'] = () => 90;",
+        "patch(c, 'apply');",
+        "make()['apply'] = 1;",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let preamble = format!(
+            "describe('events', () => {{\n  let c: Cart;\n  beforeEach(() => {{ c = new Cart(); }});\n  it('wires', () => {{ {change} }});\n}});\n"
+        );
+        let own = "    const d = new Cart();\n    expect(d.apply(100, 100)).toBe(90);";
+        if !related(&format!("m-hook-own-{index}"), Owner::Apply, &preamble, own)? {
+            misses.push(change);
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("; "))
+    }
+}
+
+/// `load` calls the changed `parse`, which the hook may have replaced (#22386).
+#[test]
+fn a_member_written_in_a_hook_is_not_reached_through_a_caller() -> Result<(), String> {
+    const SOURCE: &str = "export class Cart {\n  parse(amount: number): number {\n    if (amount >= 100) {\n      return amount - 10;\n    }\n    return amount;\n  }\n  load(amount: number): number {\n    return this.parse(amount);\n  }\n}\n";
+    for (index, (setup, expected)) in [
+        ("", true),
+        ("(c as any)['repo'] = {};", true),
+        ("(c as any)['parse'] = () => 90;", false),
+        ("vi.mocked(c)['parse'] = () => 90;", false),
+        ("s(c, 'parse').mockReturnValue(90);", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let test = format!(
+            "{HEADER}let c: Cart;\nbeforeEach(() => {{ c = new Cart(); {setup} }});\ndescribe('cart', () => {{\n  it('keeps amount at threshold', () => {{\n    expect(c.load(100)).toBe(90);\n  }});\n}});\n"
+        );
+        let finding = owner_finding(
+            &format!("m-hook-caller-{index}"),
+            &[("src/cart.ts", SOURCE), ("tests/cart.test.ts", &test)],
+            "src/cart.ts",
+            (3, "    if (amount > 100) {"),
+            "parse",
+        )?;
+        if (finding.related > 0) != expected {
+            return Err(format!(
+                "`{setup}`: expected related={expected}, got {}",
+                finding.related
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_receiver_the_body_rebinds_withholds() -> Result<(), String> {
     assert_all(

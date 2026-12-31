@@ -24,6 +24,9 @@ The return-value finding on line 2 of `src/real.rs` reads
 `propagation_unknown`. The base test observed the stand-in, so its
 assertion cannot establish propagation from the changed owner.
 
+The body of the removed test-only module gives no finding: those lines were
+test code in the old file (#22044).
+
 ## Must Not
 
 Promote the finding based on the post-edit re-export alone. The ungated

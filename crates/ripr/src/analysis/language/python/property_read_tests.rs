@@ -21,9 +21,9 @@ const IMPORT: &str = "from fx.core import Box\n\n\n";
 const INLINE_TEST: &str =
     "from fx.core import Box\n\n\ndef test_total():\n    assert Box([1, 2, 3]).total == 6\n";
 const BOUND_TEST: &str = "from fx.core import Box\n\n\ndef test_total():\n    b = Box([1, 2, 3])\n    assert b.total == 6\n";
-const PROPERTY_LIMIT: &str = "static_limit decorator_indirection: `property`";
-const RELATION: &str = "related_test_relation: property_read (test_total)";
-const CREDIT: &str = "strong_oracle_observes_property_read";
+pub(super) const PROPERTY_LIMIT: &str = "static_limit decorator_indirection: `property`";
+pub(super) const RELATION: &str = "related_test_relation: property_read (test_total)";
+pub(super) const CREDIT: &str = "strong_oracle_observes_property_read";
 
 fn plain_source() -> String {
     format!("{HEAD}{GETTER}")

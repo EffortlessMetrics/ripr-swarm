@@ -1,0 +1,25 @@
+# RIPR-SPEC-0028: a changed fixed text a test compares exactly (#21345, #21431).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_text_that_stands_only_on_the_changed_line_is_pinned_by_an_exact_comparison",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::the_text_the_edit_removes_is_pinned_too",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_text_the_edit_only_moves_or_respells_is_not_pinned",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::another_string_that_can_supply_the_text_refuses_the_reading",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_test_that_supplies_the_text_itself_pins_nothing",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_test_that_reads_a_file_for_the_text_is_refused",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_check_that_requires_the_text_inside_a_message_pins_it",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_check_that_can_pass_without_the_text_pins_nothing",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_comparison_that_may_not_run_or_may_not_be_exact_pins_nothing",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_value_that_is_not_text_is_not_read_where_a_class_defines_equality",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_test_file_that_imports_the_package_is_a_test_of_the_project",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_data_file_beside_the_test_or_the_module_that_holds_the_text_refuses_it",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_test_of_the_command_line_is_credited_also_beside_a_replaced_name",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_short_common_or_interpreter_text_is_not_distinctive",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_message_set_right_above_its_raise_is_pinned",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::an_added_raise_over_several_lines_is_one_finding_with_its_text",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_class_whose_comparison_a_test_reads_does_not_refuse_the_reading",
+]
+fixtures = [
+  "fixtures/python_distinct_text_compared_exactly",
+]

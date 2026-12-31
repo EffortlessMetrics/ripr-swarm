@@ -188,7 +188,7 @@ pub(super) fn integer_spellings_normalized(text: &str) -> Option<String> {
         if ch.is_ascii_digit() && !previous_is_ident {
             let mut end = start + ch.len_utf8();
             while let Some(&(index, next)) = chars.peek() {
-                if next.is_ascii_alphanumeric() || next == '_' {
+                if crate::analysis::is_name_letter(next) || next == '_' {
                     end = index + next.len_utf8();
                     chars.next();
                 } else {
@@ -203,7 +203,7 @@ pub(super) fn integer_spellings_normalized(text: &str) -> Option<String> {
             previous_is_ident = true;
             continue;
         }
-        previous_is_ident = ch.is_alphanumeric() || ch == '_';
+        previous_is_ident = crate::analysis::is_name_letter(ch) || ch == '_';
         out.push(ch);
     }
     Some(out)
@@ -462,23 +462,28 @@ fn seam_comparison(
         .max_by_key(|bin| bin.syntax().text_range().len())
 }
 
+/// The seam's own condition in the parsed file: the widest expression at its
+/// offset that its text ends with (the text may start with `if`).
+pub(super) fn seam_node(file: &SourceFile, seam: &RepoSeam) -> Option<ra_ap_syntax::SyntaxNode> {
+    let offset = TextSize::try_from(seam.byte_offset()).ok()?;
+    let seam_text = one_spaced(seam.expression());
+    file.syntax()
+        .descendants()
+        .filter(|node| ast::Expr::can_cast(node.kind()) && node.text_range().contains(offset))
+        .filter(|node| seam_text.ends_with(&one_spaced(&node.text().to_string())))
+        .max_by_key(|node| node.text_range().len())
+}
+
 /// Whether the seam's condition is one part of a longer `&&`/`||` condition,
 /// and whether it holds such an operator itself.
 pub(super) fn logical_extent(seam: &RepoSeam, source: &str) -> Option<(bool, bool)> {
     let indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
     let file = parse_clean_source_file(indexed.text.as_ref())?.tree();
-    let offset = TextSize::try_from(seam.byte_offset()).ok()?;
     let is_logical = |node: ra_ap_syntax::SyntaxNode| {
         ast::BinExpr::cast(node)
             .is_some_and(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
     };
-    let seam_text = one_spaced(seam.expression());
-    let own = file
-        .syntax()
-        .descendants()
-        .filter(|node| ast::Expr::can_cast(node.kind()) && node.text_range().contains(offset))
-        .filter(|node| seam_text.ends_with(&one_spaced(&node.text().to_string())))
-        .max_by_key(|node| node.text_range().len())?;
+    let own = seam_node(&file, seam)?;
     let is_part = own
         .ancestors()
         .skip(1)
@@ -1157,8 +1162,12 @@ fn input_value(text: &str, file: &SourceFile) -> Option<Val> {
         return (!text.contains('\\')).then(|| Val::Text(text.to_string()));
     }
     let (enum_name, variant) = text.split_once("::")?;
-    let ident =
-        |part: &str| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let ident = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+    };
     if !ident(enum_name) || !ident(variant) || enum_name == "Self" {
         return None;
     }

@@ -1513,6 +1513,23 @@ fn leading_paren_group_before_statement(text: &str) -> Option<&str> {
     None
 }
 
+/// The condition of a one-line `if` / `else if` whose test sits in a leading
+/// `( … )` group followed by another statement on the same line, such as
+/// `if (!freezeShallow(obj) || !deep) return obj`.
+pub(crate) fn typescript_if_condition(line_text: &str) -> Option<String> {
+    let line_text = one_line_function_first_statement(line_text).trim();
+    let mut text = line_text.trim_start_matches('}').trim();
+    for prefix in ["else if", "if"] {
+        if let Some(stripped) = text.strip_prefix(prefix) {
+            text = stripped.trim_start();
+            break;
+        }
+    }
+    leading_paren_group_before_statement(text)
+        .map(str::trim)
+        .map(str::to_string)
+}
+
 /// The condition of a one-line guard (`if (total > 100) return total - 10;`),
 /// whitespace-insensitive, when the line carries a statement after a single
 /// simple comparison. `None` for any other shape.
