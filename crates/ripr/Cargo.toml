@@ -159,6 +159,7 @@ test = [
   { name = "constant_side_check", path = "tests/constant_side_check.rs", test = false },
   { name = "constant_tail_cfg_twin", path = "tests/constant_tail_cfg_twin.rs", test = false },
   { name = "constant_tail_propagation", path = "tests/constant_tail_propagation.rs", test = false },
+  { name = "constructor_cochange_invisibility_22396", path = "tests/constructor_cochange_invisibility_22396.rs", test = false },
   { name = "context_json_schema", path = "tests/context_json_schema.rs", test = false },
   { name = "context_packet_totals", path = "tests/context_packet_totals.rs", test = false },
   { name = "converted_exit_receiver", path = "tests/converted_exit_receiver.rs", test = false },
