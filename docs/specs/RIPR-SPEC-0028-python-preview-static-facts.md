@@ -1852,9 +1852,12 @@ attribute. A conftest that changes the class under another name
 (`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
 the owner's module, builds it exactly once with arguments the constructor
 rows read whole, and calls the method only on that object: inline
-(`Account(100).can_withdraw(100)`) or through one local bound once to the
-build and used for nothing else. A test with a nested function, lambda or
-class, a receiver from a fixture or setup hook, a second build, or a test
+(`Account(100).can_withdraw(100)`), through one local bound once to the
+build and used for nothing else, or through one fixture parameter used for
+nothing else whose fixture is a plain function-scoped one whose whole body is
+`return Account(<literals>)` with the class imported from the owner's module.
+A test with a nested function, lambda or
+class, a receiver from any other fixture or a setup hook, a second build, or a test
 that writes the field or hands the object on lends no field value, and the
 call keeps the earlier reading. So does a comparison the call may not reach:
 one in an `and`/`or` chain, a comprehension or a lambda, or on one line of a
@@ -3723,6 +3726,22 @@ into file nesting (#8561): covered by
 `crates/ripr/src/analysis/language/python/parse_budget/tests.rs::unbalanced_brackets_in_separate_strings_do_not_accumulate`
 (including real nesting after the table still declining) and the CLI test
 `crates/ripr/tests/python_parse_nesting.rs::unbalanced_bracket_string_literals_do_not_trip_the_nesting_budget`.
+
+The pre-parse decimal-integer budget (`decimal_integer_budget.rs`, #20754)
+declines plain decimal integer literals longer than CPython's default
+4,300-digit `int_max_str_digits` limit before `rustpython_parser` builds a
+`num-bigint` value (quadratic decimal parsing). Digit separators count as
+digits; f-string replacement fields are scanned as code; strings, comments,
+floats (including a trailing `.` or `.e` exponent without a fraction),
+imaginary `j`/`J` suffixes, and radix literals are not mistaken for decimal
+integers. Foreign-index lexes and other substrate consumers honor the same
+refusal before RustPython's lexer runs: every reader of the adapter reaches the
+lexer and the parser through `rustpython_substrate.rs`, which answers such a
+source with a lexical error, and the CLI test
+`crates/ripr/tests/python_read_budget.rs::a_very_long_number_in_the_changed_file_is_a_named_limitation`
+runs the check on a literal of a million digits. Covered by
+`crates/ripr/src/analysis/language/python/decimal_integer_budget/tests.rs`
+and `module_parse_tests.rs::an_oversized_decimal_integer_refusal_never_reaches_the_parser`.
 
 Package re-export reach is covered end to end, in diff and repo mode, by
 `crates/ripr/src/analysis/language/python/reexport_tests.rs`: attribute calls
