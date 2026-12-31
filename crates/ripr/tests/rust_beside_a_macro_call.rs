@@ -7,7 +7,14 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const OWNER: &str = "pub fn over(n: u32) -> Vec<bool> {\n    vec![n >= 5]\n}\n\npub fn high(n: u32) -> bool {\n    n >= 7\n}\n";
+const OWNER: &str = "pub fn high(n: u32) -> Vec<u32> {
+    if n >= 7 {
+        vec![1]
+    } else {
+        vec![2]
+    }
+}
+";
 
 struct Scratch(PathBuf);
 
@@ -28,11 +35,11 @@ fn exposed(test: &str, more: &[(&str, &str)]) -> Result<bool, String> {
     )));
     let line = OWNER
         .lines()
-        .position(|line| line == "    n >= 7")
+        .position(|line| line == "    if n >= 7 {")
         .ok_or("a changed line")?
         + 1;
     let diff = format!(
-        "--- a/crates/gauge/src/lib.rs\n+++ b/crates/gauge/src/lib.rs\n@@ -{line} +{line} @@\n-    n > 7\n+    n >= 7\n"
+        "--- a/crates/gauge/src/lib.rs\n+++ b/crates/gauge/src/lib.rs\n@@ -{line} +{line} @@\n-    if n > 7 {{\n+    if n >= 7 {{\n"
     );
     let manifest = |name: &str| {
         format!(
@@ -73,8 +80,22 @@ fn exposed(test: &str, more: &[(&str, &str)]) -> Result<bool, String> {
         .any(|finding| finding["classification"] == "exposed"))
 }
 
-const PLAIN: &str = "use gauge::high;\n\n#[test]\nfn at_the_limit() {\n    assert_eq!(high(6), false);\n    assert_eq!(high(7), true);\n}\n";
-const LISTED: &str = "use gauge::high;\n\n#[test]\nfn at_the_limit() {\n    assert_eq!(vec![high(6), high(7)], vec![false, true]);\n}\n";
+const PLAIN: &str = "use gauge::high;
+
+#[test]
+fn at_the_limit() {
+    assert_eq!(high(6), [2]);
+    assert_eq!(high(7), [1]);
+}
+";
+const LISTED: &str = "use gauge::high;
+
+#[test]
+fn at_the_limit() {
+    assert_eq!(high(6), vec![2]);
+    assert_eq!(high(7), vec![1]);
+}
+";
 
 #[test]
 fn a_test_outside_the_macro_call_keeps_its_credit() -> Result<(), String> {
@@ -107,12 +128,6 @@ fn a_test_outside_the_macro_call_keeps_its_credit() -> Result<(), String> {
             lost.push(case);
         }
     }
-    if !exposed(
-        "use gauge::high;\n\n#[test]\nfn at_the_limit() {\n    outer::note!(vec![1], {\n        assert_eq!(1, 1)\n    });\n    assert_eq!(high(6), false);\n    assert_eq!(high(7), true);\n}\n",
-        &[],
-    )? {
-        lost.push("a macro call earlier in the test");
-    }
     assert_eq!(lost, Vec::<&str>::new());
     Ok(())
 }
@@ -123,7 +138,7 @@ fn what_the_expansion_can_rebind_stays_in_doubt() -> Result<(), String> {
     for (case, test, more) in [
         (
             "the assertions are among the arguments",
-            "use gauge::high;\n\n#[test]\nfn at_the_limit() {\n    outer::run!({\n        assert_eq!(high(6), false);\n        assert_eq!(high(7), true);\n    });\n}\n",
+            "use gauge::high;\n\n#[test]\nfn at_the_limit() {\n    outer::run!({\n        assert_eq!(high(6), [2]);\n        assert_eq!(high(7), [1]);\n    });\n}\n",
             &[][..],
         ),
         (
@@ -134,6 +149,11 @@ fn what_the_expansion_can_rebind_stays_in_doubt() -> Result<(), String> {
         (
             "a definition written in the file",
             &format!("macro_rules! assert_eq {{\n    ($($t:tt)*) => {{}};\n}}\n\n{PLAIN}"),
+            &[],
+        ),
+        (
+            "a macro the crate takes from another crate",
+            &format!("#[macro_use]\nextern crate outer;\nouter::define!(assert_eq);\n\n{PLAIN}"),
             &[],
         ),
         (

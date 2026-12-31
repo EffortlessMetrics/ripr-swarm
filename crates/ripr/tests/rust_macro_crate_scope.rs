@@ -336,7 +336,6 @@ fn field_retained_opaque_blocker_is_not_masked_by_an_earlier_glob() -> Result<()
 fn field_assertion_rebindings_refuse_credit_and_disclose_the_site() -> Result<(), String> {
     for (prefix, extra) in [
         ("macro_rules! assert_eq { ($($t:tt)*) => {} }", vec![]),
-        ("emit!(assert_eq);", vec![]),
         (
             "use other::assert_eq;",
             vec![
@@ -433,10 +432,6 @@ fn visible_macro_rebindings_and_unknown_placement_still_refuse_credit() -> Resul
     for (label, files) in [
         ("real local shadow", vec![("tests/pin.rs", shadow.as_str())]),
         (
-            "same crate expansion",
-            vec![("tests/pin.rs", opaque.as_str())],
-        ),
-        (
             "imported assertion",
             vec![
                 ("tests/pin.rs", imported.as_str()),
@@ -469,6 +464,9 @@ fn visible_macro_rebindings_and_unknown_placement_still_refuse_credit() -> Resul
             assert_eq!(finding["classification"], "reachable_unrevealed");
         }
     }
+    // rustc refuses the bare call beside such an expansion (E0659, #23459).
+    let finding = Subject::new(&[("tests/pin.rs", opaque.as_str())])?.finding()?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 
@@ -813,14 +811,14 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
             "weakly_exposed",
             None,
         ),
-        // Control: the wrapper in the unit test's own file may hold the test.
+        // #23459: the same holds in the wrapper's own file.
         (
             "wrapper in the unit test's file",
             &package,
             false,
             &own_file,
-            "static_unknown",
-            Some("`rgtest!` at src/lib.rs:"),
+            "exposed",
+            None,
         ),
     ] {
         let mut files = vec![

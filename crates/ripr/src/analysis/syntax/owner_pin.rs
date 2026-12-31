@@ -1600,8 +1600,13 @@ fn bound_bytes(name: &str, site: &MacroBindingSite) -> Option<(u32, u32)> {
 }
 
 /// The outermost macro call at or around `node`, or `None` where `node` sits
-/// in a macro definition: its body runs at each call, wherever that is.
-fn outermost_call(node: &SyntaxNode) -> Option<SyntaxNode> {
+/// in a macro definition: its body runs at each call, wherever that is. `None`
+/// too in a file that says `macro_use`: a macro that `#[macro_use] extern crate`
+/// brings in replaces the standard one without a word from rustc.
+fn outermost_call(source: &str, node: &SyntaxNode) -> Option<SyntaxNode> {
+    if source.contains("macro_use") {
+        return None;
+    }
     let mut outermost = None;
     for ancestor in node.ancestors() {
         if ast::MacroRules::can_cast(ancestor.kind()) || ast::MacroDef::can_cast(ancestor.kind()) {
@@ -2377,7 +2382,7 @@ fn macro_binding_sites_in_tree(
                         }
                 })
                 .and_then(|_| scope_of(Some(call.syntax().clone())));
-            let whole_call = outermost_call(node).and_then(|outer| scope_of(Some(outer)));
+            let whole_call = outermost_call(source, node).and_then(|outer| scope_of(Some(outer)));
             for token in &tokens {
                 let name = token.text().trim_start_matches("r#");
                 if trusted.contains(&name)
@@ -2781,7 +2786,8 @@ fn macro_binding_sites_in_tree(
                     && macro_binding_ambiguity_token_may_bind_name(token, call.as_ref())
                 {
                     names.names_interact.set(true);
-                    let whole_call = outermost_call(node).and_then(|outer| scope_of(Some(outer)));
+                    let whole_call =
+                        outermost_call(source, node).and_then(|outer| scope_of(Some(outer)));
                     bound.insert(
                         name,
                         whole_call
