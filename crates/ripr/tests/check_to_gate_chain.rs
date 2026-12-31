@@ -144,6 +144,11 @@ fn write_pull_request_event(root: &Path) -> Result<(), String> {
     let head_sha = fixture_git_output(root, &["rev-parse", "HEAD"])?
         .trim()
         .to_string();
+    write_pull_request_event_for(root, &head_sha)
+}
+
+/// The event of [`write_pull_request_event`] for a root that is no checkout.
+fn write_pull_request_event_for(root: &Path, head_sha: &str) -> Result<(), String> {
     std::fs::write(
         root.join("event.json"),
         serde_json::json!({
@@ -2704,7 +2709,8 @@ fn reports_ci_packet_diff_sarif_destination_failure_keeps_applied_false() -> Res
     .map_err(|error| format!("write pr.diff: {error}"))?;
     std::fs::create_dir_all(root.join("target/ripr/reports/ripr-findings.sarif"))
         .map_err(|error| format!("create sarif directory: {error}"))?;
-    write_pull_request_event(&root)?;
+    // The step refuses its destination before it reads the head commit.
+    write_pull_request_event_for(&root, "deadbeef")?;
     let packet = run_ripr_env(
         &root,
         &[
