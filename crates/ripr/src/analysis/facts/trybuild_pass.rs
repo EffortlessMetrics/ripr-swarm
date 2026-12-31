@@ -12,10 +12,11 @@ use crate::analysis::syntax::ra::{LineIndex, summarize_file_with_parser};
 use crate::analysis::syntax::{
     TrybuildProfile, TrybuildSelection, parse_clean_source_file, trybuild_selections,
 };
+use crate::analysis::trybuild_fixtures::manifest_declares_trybuild;
 use crate::analysis::workspace::normalize_path;
 use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const SYNTHETIC_PASS_TEST_NAME: &str = "ripr_trybuild_pass";
@@ -46,6 +47,9 @@ pub(super) fn register_trybuild_pass_tests(
         .iter()
         .map(|test| (test.file.clone(), test.start_line, test.name.clone()))
         .collect();
+    // Every integration test file is a possible runner, and a package's files
+    // share one manifest, so it is read once per package (#8629).
+    let mut declares_trybuild: BTreeMap<String, bool> = BTreeMap::new();
     for runner in runners {
         crate::analysis::cancellation::checkpoint()?;
         let Some(file) = index.files.get(&runner) else {
@@ -54,10 +58,10 @@ pub(super) fn register_trybuild_pass_tests(
         let Some(crate_dir) = package_crate_dir(&runner) else {
             continue;
         };
-        if !crate::analysis::trybuild_fixtures::manifest_declares_trybuild(
-            workspace_root,
-            &crate_dir,
-        ) {
+        let declares = *declares_trybuild
+            .entry(crate_dir.clone())
+            .or_insert_with(|| manifest_declares_trybuild(workspace_root, &crate_dir));
+        if !declares {
             continue;
         };
         let selections = trybuild_selections(&file.source);

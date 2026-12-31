@@ -457,6 +457,7 @@ fn an_rstest_fixture_input_reads_unknown_through_the_owner_reading() {
                 receiver_constructors_baseline: None,
                 moved_constant: None,
                 index: &crate::analysis::RustIndex::default(),
+                old_owner: None,
             },
             false,
             InputAssertionRebinding::default(),
@@ -773,6 +774,7 @@ fn local_predicate_evidence(
             receiver_constructors_baseline: None,
             moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
+            old_owner: None,
         },
         true,
         InputAssertionRebinding::default(),
@@ -829,6 +831,7 @@ fn added_string_arm_evidence_with(
             receiver_constructors_baseline: None,
             moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
+            old_owner: None,
         },
         other_callers,
         InputAssertionRebinding {

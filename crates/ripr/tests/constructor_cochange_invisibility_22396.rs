@@ -238,3 +238,18 @@ fn only_the_size_line_changes_the_constructor_stays_exposed() -> Result<(), Stri
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn a_receiver_changed_after_its_let_is_not_read_as_its_initializer() -> Result<(), String> {
+    let lib = LIB.to_string()
+        + "\nimpl Size {\n    pub fn grow(&mut self) {\n        self.0 += 1;\n    }\n}\n";
+    // The old crate gives 3 * 20 = 60 here, the new one 5 * 10 = 50.
+    let test = "use cochange::Size;\n\n#[test]\nfn pinned() {\n    let mut v = Size::parse(\"m\").unwrap();\n    v.grow();\n    assert_eq!(v.size(), 50);\n}\n";
+    let finding = size_finding(&lib, &from_str_cochange_diff(&lib), test)?;
+    assert!(
+        !infect_withholds_exposure(&finding),
+        "{:?}",
+        finding.ripr.infect
+    );
+    Ok(())
+}

@@ -27,7 +27,7 @@
 //! call that is not a class by its spelling (`self.error(msg)` may store the
 //! text), or an old line that was something else.
 
-use super::source_facts::parse_module_result;
+use super::module_parse::parse_module_shared;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, Parse, StringKind, Tok, lexer::lex, parse};
@@ -37,7 +37,10 @@ use std::path::Path;
 /// Whether the value changed on `line` can leave its function only inside a
 /// raised exception.
 pub(super) fn feeds_only_a_raise(source: &str, line: usize, old_line: Option<&str>) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<raised-local>"), source) else {
+    let Ok(module) = parse_module_shared(Path::new("<raised-local>"), source) else {
+        return false;
+    };
+    let Mod::Module(module) = module.as_ref() else {
         return false;
     };
     let text = SourceText::new(source);

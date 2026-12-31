@@ -305,6 +305,35 @@ Test discovery:
   and run through another, and a placement names one file for both. When it
   is the first runnable related test, the placement is withheld rather than
   passed to a later relation
+- the `test`-prefixed methods of a top-level class whose unittest case base
+  another module defines (#21496): `class StatsTest(WgerTestCase)` with
+  `from tests.base import WgerTestCase`. The base is followed through project
+  classes, re-exports, star imports and classes nested in a class
+  (`ViewTestCases.ListViewTestCase`) until it reaches a unittest case class.
+  A base outside the project counts when it has one of the unittest case names
+  above, or when its full path is on a short list of library cases, such as
+  `rest_framework.test.APITestCase`. The module path is read from the test's
+  own directory and each directory above it, and must name exactly one file
+  that ripr read. A class must be its module's only binding of the name.
+  When any of this fails, the class is not collected, as before. The tests
+  take the `test_activation_unresolved` limit and earn no credit when a
+  project class on the way replaces a `TestCase` member such as `assertEqual`
+  or `run`, has a class keyword, or has a setup hook that mentions a skip, a
+  patch, `setattr`, `__dict__` or `addTypeEqualityFunc`. The same holds
+  (amended 2026-12-30) for a class decorator other than Django's `override_settings`, `modify_settings` and
+  `tag`, a decorated setup hook, `__unittest_skip__`, a lookup hook such as
+  `__init_subclass__`, a method that stores over a `TestCase` member, a class
+  body statement other than a definition or an assignment, a later statement
+  of the module that names the class or a unittest case class
+  (`unittest.TestCase.assertEqual = check`), and a base that ripr did not
+  read and that stands before the case class. It also holds for `__test__`,
+  for a `pytestmark` other than plain `pytest.mark` marks (`skip`, `skipif`,
+  `xfail`, `usefixtures` and marks bound to other names refuse the credit),
+  and for a pytest fixture on the class that mentions a skip, a patch or
+  `setattr` or takes a fixture other than `request`, `db`, `tmp_path`,
+  `capsys` or `caplog`. A setup hook that calls a helper which skips or
+  patches is not seen (#22845). The `test*` methods that the imported base itself
+  defines are not added to the class
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
 - pytest fixture and parameter names captured from test function signatures
@@ -371,6 +400,13 @@ Test discovery:
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- the language server publishes `python_repair_card` in a finding's diagnostic
+  data only when the shared validator admits its record, the same decision
+  behind the repair start `ripr check` prints (#21064). The Quick Fix `Copy
+  Python repair instructions for an AI agent (advisory)` renders that card,
+  and `ripr: Start Current Repair` runs it when the finding has no gap or seam
+  record. A card the validator refuses stays in check JSON and offers no
+  editor action
 - Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and
   `StaticLiveServerTestCase` are collected as unittest case bases like
   `TestCase` (#17441)
@@ -796,7 +832,17 @@ Another workspace file whose path ends with the name
 (`libs/b/lib/liba/mathx.py`) withholds this: a test run can put any directory
 on `sys.path` ahead of the install (a pytest `pythonpath` entry, a
 `conftest.py` path insert), so that file may be the one loaded (#17879). A
-bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
+bare one-segment name (`core`) keeps the project-root gate, except the name of
+a package directory at the root of an installable project (`liba` for
+`libs/a/liba/__init__.py`, #22751): it is the installed name too, so `from liba
+import scale` in `libs/b/tests` reaches what that `__init__.py` defines or
+re-exports. Any module file or package of the name outside that directory
+(`libs/b/liba.py`, `tools/liba/`) withholds it, and `src`, `test` and `tests` are
+never such names. Neither is a package named like a standard library module
+(`libs/a/math/`), dotted or not, because Python loads its own. An `__init__.py` of another project (`from liba.mathx import
+scale` in `libs/b/libb/__init__.py`) re-exports the owner when it imports it by an
+installed name, and `libb` then names it under `libs/b`'s own root gate
+(#22752). In diff checks, a
 test in a rival project that imports the owner's name from that project's own
 module of a shared name (`from common.util import norm` in `libs/b`, where
 `libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a
@@ -2076,8 +2122,8 @@ when the paired old line, if any, has the same shape. A parameter default, an
 annotation with a call, a trailing comment, and a `)` that closes a call in a
 body keep their probe.
 
-A `def` header whose edit changes only annotations, layout or comments gets no
-probe on either side, however its lines pair in the diff (#21212). The whole
+A `def` header whose edit changes only annotations, layout or comments normally
+gets no probe on either side, however its lines pair in the diff (#21212). The whole
 header of the same function is compared: its qualified name must be defined
 once in each version of the file, and async-ness, parameter names and order,
 default sources and the `/` and `*` markers must be equal. A decorator other
@@ -2085,6 +2131,21 @@ than `abstractmethod`, `classmethod`, `final`, `override`, `property` or
 `staticmethod` keeps the probe, because it may read the annotations at run time
 (`@app.get`, `@validate_call`). A body statement on the header's last line
 keeps that line analyzable.
+
+One exception applies to both header rules (#21928). A collected top-level
+test can compare `typing.get_type_hints(f)["x"]` or `f.__annotations__["x"]`
+with `is` or `==` in its first statement. The reader follows an absolute import
+of the function or a directly named module (`import fx.core as m`, then
+`m.f`) to a unique, undecorated module function. A replacement binding or
+possible workspace write to the function or its annotations prevents the
+link, even if the write is to a same-named attribute elsewhere. A possible
+replacement of `get_type_hints` rules out only the helper read. When the same
+parameter or `return` key has different simple type names on the two sides,
+the new annotation line keeps a finding even across a rewrap. Only tests
+reading a changed key on that line get the `annotation_read` relation.
+The finding is `static_unknown` because two names can resolve to the same
+type. A call alone gives no evidence about the annotation. The reader does
+not follow a local holding the mapping, a class decorator or a registration.
 
 A changed file under the `benchmark_dir` of an `asv.conf.json` (or `.jsonc`) in
 one of its parent directories is benchmark code (#21212): it gets no probe and
@@ -4880,6 +4941,18 @@ shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
+
+## Three Everyday Test Shapes (2026-12-25, #21439, #21441)
+
+Three common shapes notice an edit although their form looks weak:
+
+- `assert f(x) is want` is an exact check when `want` is a `parametrize`
+  argument whose every case is `True` or `False` (#21441);
+- a member written over another at the same place (`("admin", "root")` ->
+  `("admin", "owner")`) needs one call that passes either of the two (#21441);
+- a dict literal of the same name in another module is that module's own
+  table, unless the module imports the name, uses a star import or reads the
+  name through another object (#21439).
 
 ## Module-Level Owner Stand-In Amendment (#21626)
 

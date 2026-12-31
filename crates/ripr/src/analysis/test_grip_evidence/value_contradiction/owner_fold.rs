@@ -27,7 +27,6 @@ use super::{
     FoldHelpers, Value, bool_payload_operand_range, fold_expression,
     fold_function_value_with_helpers, strip_parens,
 };
-use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, TextRange,
@@ -537,7 +536,7 @@ struct TupleComponent {
 /// arithmetic could fold an overflowing version equal to one that does not
 /// overflow (#16400).
 fn tuple_tail_components(text: &str) -> Option<Vec<TupleComponent>> {
-    let parse = parse_clean_source_file(text)?;
+    let parse = parse_clean_source_file_memoized(text)?;
     let function = parse
         .tree()
         .syntax()
@@ -639,6 +638,31 @@ pub(super) fn receiver_call(
     // does not spell leaves the call unread.
     let fields = record_literal_fields(&record, self_type)?;
     Some((fields, call_argument_texts(&call)?))
+}
+
+/// Whether `.name()` written after `expression` is called on all of it: true
+/// for `f(1)`, false for `a + f(1)` (#22396).
+pub(super) fn takes_a_suffix(expression: &str) -> bool {
+    let wrapped = format!("fn ripr_operand() {{ let _ = {expression}\n; }}");
+    parse_clean_source_file_memoized(&wrapped)
+        .and_then(|parse| {
+            let mut binding = parse.tree().syntax().descendants();
+            binding.find_map(ast::LetStmt::cast)?.initializer()
+        })
+        .is_some_and(|expression| {
+            matches!(
+                expression,
+                ast::Expr::CallExpr(_)
+                    | ast::Expr::MethodCallExpr(_)
+                    | ast::Expr::PathExpr(_)
+                    | ast::Expr::RecordExpr(_)
+                    | ast::Expr::Literal(_)
+                    | ast::Expr::ParenExpr(_)
+                    | ast::Expr::FieldExpr(_)
+                    | ast::Expr::TryExpr(_)
+                    | ast::Expr::AwaitExpr(_)
+            )
+        })
 }
 
 /// #22396: a method call on `ctor(..).unwrap()` or `ctor(..).expect("..")`

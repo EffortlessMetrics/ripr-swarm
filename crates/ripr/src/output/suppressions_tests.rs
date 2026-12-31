@@ -1284,6 +1284,44 @@ fn function_selector_fails_closed_on_path_name_missing_or_expired() {
     );
 }
 
+/// #21855: the preview adapters put their language before the file.
+#[test]
+fn owner_function_of_reads_preview_language_owners() {
+    for (file, owner, wanted) in [
+        (
+            "pricing.py",
+            "python:pricing.py::shipping",
+            Some("shipping"),
+        ),
+        (
+            "pricing.py",
+            "python:pricing.py::Cart.total",
+            Some("Cart.total"),
+        ),
+        (
+            "src/pricing.ts",
+            "typescript:src/pricing.ts::shipping",
+            Some("shipping"),
+        ),
+        (
+            "src/a.js",
+            "javascript:src/a.js::shipping",
+            Some("shipping"),
+        ),
+        ("lib/Shop.pm", "perl:lib/Shop.pm::total", Some("total")),
+        ("pricing.py", "python:other/pricing.py::shipping", None),
+        ("pricing.py", "python:pricing.py::", None),
+        ("pricing.py", "elixir:pricing.py::shipping", None),
+        ("pricing.py", "python:pricing.pyi::shipping", None),
+    ] {
+        assert_eq!(
+            owner_function_of(file, Path::new(file), Some(owner)).as_deref(),
+            wanted,
+            "{owner}"
+        );
+    }
+}
+
 #[test]
 fn owner_function_of_strips_the_file_and_rejects_ambiguous_owners() {
     let file = Path::new("src/retry.rs");
