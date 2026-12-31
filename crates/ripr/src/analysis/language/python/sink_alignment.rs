@@ -13,8 +13,8 @@ use super::related_tests::TestLookup;
 use super::related_tests::{
     exception_body_calls, exception_body_observes_token, oracle_operand_calls,
     oracle_operand_name_count, oracle_operand_names, oracle_operand_protocol_entry,
-    owner_method_bound_locals, owner_method_result_locals, owner_module_callees,
-    owner_result_locals, setup_bound_receivers,
+    owner_class_locals, owner_method_bound_locals, owner_method_result_locals,
+    owner_module_callees, owner_result_locals, setup_bound_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::wrapped_call::owner_call_only_inside_opaque_wrapper;
@@ -36,6 +36,7 @@ mod key_overridden;
 mod list_subscript;
 mod owner_name_reference;
 mod raise_arguments;
+mod returned_inputs;
 mod tuple_return;
 pub(super) use raise_arguments::same_class_raise_argument_edit;
 mod route_json;
@@ -1813,8 +1814,10 @@ pub(super) fn sink_alignment_and_rows(
     // not the behavior delta; an oracle observing only such an operand does not
     // discriminate the change. When the old line is unavailable (a pure addition),
     // every token is part of the delta.
-    let mut fallback_parameter_tokens: Vec<String> = Vec::new();
+    let mut fallback_input_tokens: Vec<String> = Vec::new();
     let mut global_target: Option<String> = None;
+    // The tokens below are words the edit kept, not words it added.
+    let mut kept_words_only = false;
     let delta_tokens: Vec<String> = match old_line_text {
         Some(old) => {
             let old_tokens: std::collections::BTreeSet<String> =
@@ -1844,11 +1847,12 @@ pub(super) fn sink_alignment_and_rows(
             // owner stores straight from it (`self.doc = doc`, read as `e.doc`)
             // matches the token without observing which branch ran (#17434), so
             // parameter names are left out of the fallback. They are kept apart
-            // in `fallback_parameter_tokens` for the one reader that does observe
+            // in `fallback_input_tokens` for the one reader that does observe
             // the branch outcome: an exception assertion whose body passes the
             // parameter sees whether the guarded raise fired (#18850's argument
             // gate then checks the message it expects).
             if delta.is_empty() {
+                kept_words_only = true;
                 // An edit inside the arguments of a `raise` that keeps its
                 // class changes neither whether the raise fires nor which
                 // class it raises, so no line token in an error assertion
@@ -1868,17 +1872,28 @@ pub(super) fn sink_alignment_and_rows(
                     global_target = local_target
                         .filter(|name| module_globals.iter().any(|declared| declared == name))
                         .map(str::to_string);
-                    let (parameters, others): (Vec<String>, Vec<String>) = change_only
+                    // A variable the owner's body binds (a loop index, an
+                    // earlier assignment) is as private as a parameter: the
+                    // same word in the test's data reads nothing (#22963).
+                    let is_local = |token: &str| {
+                        owner
+                            .term_facts
+                            .body_binding_count(token)
+                            .is_some_and(|count| count > 0)
+                            && !module_globals.iter().any(|declared| declared == token)
+                    };
+                    let (inputs, others): (Vec<String>, Vec<String>) = change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))
                         .cloned()
                         .partition(|token| {
-                            owner
-                                .parameters
-                                .iter()
-                                .any(|parameter| parameter.name == *token)
+                            is_local(token)
+                                || owner
+                                    .parameters
+                                    .iter()
+                                    .any(|parameter| parameter.name == *token)
                         });
-                    fallback_parameter_tokens = parameters;
+                    fallback_input_tokens = inputs;
                     others
                 } else {
                     Vec::new()
@@ -1956,13 +1971,21 @@ pub(super) fn sink_alignment_and_rows(
     // changed condition reads which branch ran, in the words of the raise.
     let guards_a_raise =
         changed_line_is_control_flow && !line_text.trim_start().starts_with("raise");
+    // A field the changed `return` only reads is an input of the method: the
+    // test that reads it on the same object learns nothing of the result.
+    let returned_inputs = returned_inputs::returned_inputs(line_text);
     let delta_read_alike = |unit: &AlignmentUnit<'_>| -> bool {
         observes_body_scoped(unit, &delta_tokens)
-            && (guards_a_raise && unit.kind == OracleKind::ExactErrorVariant
-                || observes_body_scoped(
-                    unit,
-                    &like_words::read_alike(line_text, &delta_tokens, &unit.text),
-                ))
+            && (guards_a_raise && unit.kind == OracleKind::ExactErrorVariant || {
+                let mut words = like_words::read_alike(line_text, &delta_tokens, &unit.text);
+                words.retain(|word| {
+                    !returned_inputs.contains(word)
+                        || !unit.test.is_some_and(|test| {
+                            returned_inputs::reads_only_the_input(&unit.text, word, test, owner)
+                        })
+                });
+                observes_body_scoped(unit, &words)
+            })
     };
     let observes_imported_owner_body_scoped =
         |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
@@ -2055,6 +2078,23 @@ pub(super) fn sink_alignment_and_rows(
     let method_owner_identity = per_related_test(|unit: &AlignmentUnit<'_>| {
         is_method_owner
             && !strong_tests_import_only_rival_modules(owner, &[unit.related], test_lookup)
+    });
+    // A word that a condition kept (`mode` in `self.mode == 0`) says nothing
+    // about a method when the test has no tie to its class: `mode` is then a
+    // word of the test's own data (#22966). A function needs its import for the
+    // same reason. An error assertion sees whether the guarded raise ran.
+    let kept_word_may_be_owners = per_related_test(|unit: &AlignmentUnit<'_>| {
+        !is_method_owner
+            || binds_method_receiver(unit)
+            || unit
+                .test
+                .zip(owner_class_token.as_ref())
+                .is_none_or(|(test, class)| {
+                    !owner_class_locals(test, owner, class).is_empty()
+                        || test.imports.iter().any(|import| {
+                            import_source_module_matches_owner(import, owner, &test.file)
+                        })
+                })
     });
     // A coroutine owner's result is what `await` hands back.
     let owner_is_coroutine = owner.decorators.iter().any(|name| name == "async_def");
@@ -2596,8 +2636,11 @@ pub(super) fn sink_alignment_and_rows(
             &|unit| {
                 (delta_read_alike(unit)
                     || (matches!(unit.kind, OracleKind::ExactErrorVariant)
-                        && observes_body_scoped(unit, &fallback_parameter_tokens))
+                        && observes_body_scoped(unit, &fallback_input_tokens))
                     || global_target_read(unit))
+                    && (!kept_words_only
+                        || matches!(unit.kind, OracleKind::ExactErrorVariant)
+                        || kept_word_may_be_owners(unit))
                     && change_only_credit_ok(unit)
                     // A stand-in can return the changed text too (#22176).
                     && !replaced_in_setup(unit)
@@ -3135,6 +3178,8 @@ pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;
+#[cfg(test)]
+mod owner_local_tests;
 
 #[cfg(test)]
 thread_local! {
@@ -3154,6 +3199,9 @@ pub(in crate::analysis::language::python) fn reset_uncached_test_body_parses() {
 
 #[cfg(test)]
 mod helper_origin_tests;
+
+#[cfg(test)]
+mod kept_word_tests;
 
 #[cfg(test)]
 mod list_subscript_tests;

@@ -1690,9 +1690,17 @@ the module's name, and a `from app.status import code` copy do not observe
 it, and `nonlocal` state, which no test can name, is not credited. The fallback also leaves out the
 owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
-ran (#17434). An exact error-variant assertion still reads the parameter
+ran (#17434). It leaves out every other name the owner's body binds in its own
+scope too, such as a loop index: with `if idx == 0:` changed, `{"idx": 0}` in
+the data of a test reads nothing of the owner (#22963). A body with a nested
+function or class, or with bindings ripr cannot list, keeps those names. An
+exact error-variant assertion still reads the parameter and local
 names, because it observes whether the guarded raise fired; the argument-raise
-gate (#18850) then checks the message it expects. A changed plain local store
+gate (#18850) then checks the message it expects. For a changed method the fallback also needs a tie to its class: the
+test calls the method on an object bound to the class, names the class, or
+imports from its module. `Graph().stream({"mode": 0})` reads nothing of a
+changed `if self.mode == 0:` in `Seq.stream` (#22966). An error assertion needs
+no such tie. A changed plain local store
 that the owner rebinds before any read (`code = 20` to `code = 21`, then
 `code = 7` and `return {"stable": code}`) reaches no result, so no branch
 that reads the call's result credits it (#18742). The proof is narrow and
@@ -1797,6 +1805,20 @@ is one name, by that name in the assertion's code. So a warning that says
 which passes whatever the warning says. The expressions of an f-string are code. An error assertion on a changed condition
 keeps its word, because it reads which branch ran, and a line or an assertion
 whose quotes do not close keeps the credit it had.
+
+A field that a changed `return` only reads is an input of the method, not its
+result (#22887). For `return self.spec + "!"`, `assert box.spec == "a"` earns no
+credit when the test calls the method on that same `box`: it holds whatever the
+method returns. The reader covers `self.x` and `cls.x` under operators,
+comparisons, conditions, tuples, lists and f-strings. A field inside a call or a
+subscript keeps the credit, because the call may change it. So does a field of
+another object (`other = box.label()`, `other.spec`). The credit is withheld only
+where the result cannot reach the object: the test builds the object once from a
+class, uses it outside its checks only to run the method, and leaves the result
+alone or puts it in a name that only checks read. A test that stores the result
+(`box.spec = box.label()`), passes it on (`box.apply(box.label())`), changes it in
+place (`box.label().append(2)`), or gets the object from a helper or fixture keeps
+the credit.
 
 No branch credits a changed constructor argument from a field it does not
 decide (#21283). When the changed line is `ctx = Context("server")` or
@@ -3156,8 +3178,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     that body, before any `yield`, calls `pytest.skip(...)`,
     `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
     not always present. The finding is `static_unknown` with
-    `test_activation_unresolved`. A skip under an `if`, in a `try` or in a helper
-    the setup code calls, a hook inherited from a base class, and a fixture
+    `test_activation_unresolved`. The call may be a statement or the value of an
+    assignment, an annotated assignment, a `:=` or a `return`. It may also sit
+    in a `with` whose managers all come from a closed list that lets an
+    exception out (`contextlib.nullcontext`, `open`,
+    `tempfile.TemporaryDirectory`, ...), or in a `try` whose `finally` does not
+    return and whose handlers name only builtin exceptions a skip is not
+    (`except ValueError`); with a handler, the skip must be the first statement
+    of the `try`, and neither the file nor the setup body may bind `open` or
+    that exception's name (#21610). In an annotated assignment, a `:=`, a `with` or
+    a `try`, `importorskip` counts for nothing, since the module may be installed,
+    and `pytest`, `unittest` or the manager's module must be imported once at the
+    top of the file. A skip under an `if`, under `contextlib.suppress`,
+    `pytest.raises` or another manager, before a handler that may catch it, in a
+    `finally`, or in a helper the setup code calls, a hook inherited from a base class, and a fixture
     the test does not run under control nothing. A test inherited from a mixin
     in another module is read under the module that collects it: the setup
     code of the module that writes the body does not run for it.
@@ -3675,6 +3709,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     receiver to the class and not assert the method on a foreign receiver),
     and the class and method names are not identity tokens of the nested
     function itself.
+    A test that uses the nested function's name as the module's own function,
+    class or object (`lib.app()` beside a nested `app`) is no test of it
+    (#21882). The relation stays when the module's name may run the nested
+    function: `app = make()`, a function that calls the factory, an object
+    the module fills with its result, or a binding that cannot be followed
+    (a relative or star import, `getattr`, `globals`). It also stays when
+    that name reads a value or class in which the enclosing definition may
+    leave the nested function (`CACHE['x'] = app`, `global INNER`, a
+    registering decorator, a base class), and when the test binds the name
+    itself, looks a name up at run time or uses another name that may lead
+    there.
 32. **An assertion helper called as a module attribute reads like an
     imported helper only when the module binding is provably stable**
     (#13629). A call statement `module.helper(args)` substitutes `helper`'s
@@ -3915,7 +3960,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     types, the missing line of a `weakly_exposed` finding names the types only
     one side has and asks for a test whose input raises one (#20890). Which
     exception an input raises is not modeled, so it also says the finding may
-    stay after that test. The class does not change.
+    stay after that test. A type that both sides catch is left out, by
+    Python's built-in hierarchy and older names (`KeyError` beside
+    `LookupError`, `IOError` beside `OSError`); when no type is left, the line
+    says that the edit may change nothing (#21981). The class does not change.
 
 35. **A literal environment fallback depends on a known key state** (#13723).
     For a single changed string default returned by `os.environ.get`, a test

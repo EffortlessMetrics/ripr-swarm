@@ -5896,6 +5896,25 @@ the masker.
     `delete` or `Reflect.deleteProperty` (including an owner-side
     `delete (Cached as any).prototype.value`), and rebinds spelled through
     `eval`.
+    Default and whole exports (2026-12-25, #20493): the factory may also be an
+    anonymous default export (`export default v => new Class(v)` or `export
+    default function (v) {...}`), or a CommonJS module's one whole export
+    (`module.exports = factory;`, `module.exports = v => new Class(v)`, or
+    TypeScript `export = factory;`). The whole export passes the file-level
+    `module.exports` gates of rule 19, sits in a file with no ES export
+    statement and no `__esModule` mention. A factory named by a whole export
+    must also have the only declaration or write of that name anywhere in the
+    file: one declaration spelling and no other write, on both source masks,
+    because a block-level `function factory` rebinds it in a sloppy script
+    (Annex B.3.3). A function expression named like the class it builds is no
+    factory, since its own name shadows the class. A test destructure such as
+    `const { factory } = require(...)` shadows a default, aliased or namespace
+    import of the same local. It is reached by a default import
+    or by a whole-module `require` local that the test file never writes,
+    binds to nothing else and does not shadow. A named `require` destructure,
+    `module.exports = { factory }` and a default export re-exported through
+    another module are not followed. A method called directly on the factory
+    call (`factory(x).method()`) is not covered by this rule.
     A leading pass-through also qualifies (2026-12-25, #20623): a top-level
     `if (p instanceof Class) return p;`, braced or not and with no `else`,
     ahead of the `new Class(...)` returns, where `p` is a plain parameter with
@@ -5976,6 +5995,18 @@ the masker.
     the setup calls, or by a global setup file; and a hook-built fixture or
     injector that the test body reads (`fixture.componentInstance.save()`),
     which stays unrelated.
+    A function of the test file that builds the class (#22417):
+    `const users = makeUsers()`, `const { users } = setup()` and `await setup()`
+    relate the methods of `Users` like `new Users(..)`, in a test, a hook or a
+    suite. The function is a top-level one whose name the file binds once; its
+    only `return` is its last statement and gives `new Users(..)`, a `const`
+    built that way, or an object literal with one under a plain key. A second
+    `return`, a parameter handed back, a cast literal, a call around the
+    instance, any use of that `const` in the function beyond reading a member
+    (`users.x`, `users.x(..)`) and returning it, a later spread, a pattern default, an unawaited `async` function
+    and any replacement of the method in the file refuse it. Not read: a member
+    of the object (`setup().users.save()`, `ctx.users.save()`), a call on the
+    result (`makeUsers().save()`), and a helper of another file.
 
 ### Push into the returned array (#20484)
 
@@ -8197,6 +8228,9 @@ keys); do not take the next number.
 - #18085, #22401: `crates/ripr/src/analysis/language/typescript/nest_testing_module.rs`
   (`testing_modules`, `resolved_class`) and `angular_test_bed.rs` beside it
   (`injected_class`, `created_component`), asked by `tests_extract.rs`.
+- #22417: `crates/ripr/src/analysis/language/typescript/class_helpers.rs`,
+  asked by `tests_extract.rs` and `nest_testing_module.rs`; cases in
+  `tests/class_helper_tests.rs`.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

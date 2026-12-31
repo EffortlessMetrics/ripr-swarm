@@ -68,6 +68,8 @@ mod typescript_collapsed_observation;
 mod typescript_collapsed_ternary;
 #[path = "typescript_default_applied.rs"]
 mod typescript_default_applied;
+#[path = "typescript_default_export_factory.rs"]
+mod typescript_default_export_factory;
 #[path = "typescript_default_export_spy.rs"]
 mod typescript_default_export_spy;
 #[path = "typescript_default_spy_note.rs"]
@@ -154,6 +156,8 @@ mod typescript_offpath_mocks;
 mod typescript_one_line_method;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
+#[path = "typescript_other_package_import.rs"]
+mod typescript_other_package_import;
 #[path = "typescript_owner_first_related_tests.rs"]
 mod typescript_owner_first_related_tests;
 #[path = "typescript_package_test_script.rs"]
