@@ -387,6 +387,7 @@ fn a_newly_ok_from_str_arm_does_not_hide_co_changed_size() -> Result<(), String>
                 constructors: Some(&constructors),
                 constructors_baseline: Some(&baseline_constructors),
                 helpers: None,
+                old_owner: None,
             },
             true,
             None,
@@ -425,6 +426,7 @@ fn co_changed_from_str_parse_receiver_hides_changed_size() -> Result<(), String>
         constructors: Some(&constructors),
         constructors_baseline: Some(&baseline_constructors),
         helpers: None,
+        old_owner: None,
     };
     assert_eq!(
         change_is_invisible_at_receiver(
@@ -465,6 +467,7 @@ fn co_changed_from_str_parse_receiver_hides_changed_size_through_a_let_binding()
         constructors: Some(&constructors),
         constructors_baseline: Some(&baseline_constructors),
         helpers: None,
+        old_owner: None,
     };
     assert_eq!(
         change_is_invisible_at_receiver(
