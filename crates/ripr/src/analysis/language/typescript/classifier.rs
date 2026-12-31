@@ -1,6 +1,7 @@
 //! Change classifier for the TypeScript preview adapter.
 
 pub(super) mod added_guard;
+mod added_operand;
 mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
@@ -24,6 +25,9 @@ use changed_constant::{
     typescript_changed_operator,
 };
 pub(super) use owner_mentions::CallerText;
+pub(crate) use owner_mentions::{
+    body_calls_names, entry_calls_only_plain_assertions, has_dropped_calls_to_names,
+};
 
 mod mocked_call_argument;
 
@@ -3660,11 +3664,11 @@ fn test_file_names_owner_outside_test_bodies(
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
-        .map(|sibling| sibling.body_text.as_str())
+        .map(TypeScriptTest::file_body)
         .collect();
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding a call there; refuse instead.
-    if file_text.matches(test.body_text.as_str()).count() != 1 {
+    if file_text.matches(test.file_body()).count() != 1 {
         return None;
     }
     // #20787: blanked once per file and body set, not once per test.
@@ -7359,9 +7363,10 @@ fn test_file_names_owner_only_outside(
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
-        .map(|sibling| sibling.body_text.as_str())
+        .map(TypeScriptTest::file_body)
         .collect();
-    let mut test = std::borrow::Cow::Borrowed(test);
+    // Only the file spelling of the body is read below.
+    let mut test_body = test.file_body();
     let mut bodies = bodies;
     let (inert_text, literal_constants) = match setup {
         TestFileSetup::None => (&[][..], false),
@@ -7370,8 +7375,8 @@ fn test_file_names_owner_only_outside(
             for index in 0..bodies.len() {
                 let body = bodies[index];
                 if let Some((registration, function)) = named_callback_parts(body, &file_text) {
-                    if body == test.body_text {
-                        test.to_mut().body_text.truncate(registration.len());
+                    if body == test_body {
+                        test_body = registration;
                     }
                     bodies[index] = registration;
                     bodies.push(function);
@@ -7382,7 +7387,7 @@ fn test_file_names_owner_only_outside(
     };
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
-    if file_text.matches(test.body_text.as_str()).count() != 1 {
+    if file_text.matches(test_body).count() != 1 {
         return false;
     }
     // #20787: blanked once per file and body set, not once per test.
@@ -11895,19 +11900,30 @@ pub(crate) fn strongest_family_matching_oracle(
         // this test whatever relation won, so a direct call elsewhere in
         // the test does not hide `parseHeader(...)` in the payload.
         // A named import binds a module export, never a class method.
-        let owner_aliases = if matches!(
+        let owner_alias_owned = if matches!(
             scope.owner.owner_kind,
             OwnerKind::Method | OwnerKind::ClassMethod
         ) {
             Vec::new()
         } else {
-            import_alias_owner_locals(
+            let mut aliases: Vec<String> = import_alias_owner_locals(
                 candidate.test,
                 scope.owner,
                 scope.alias_map,
                 scope.workspace_root,
             )
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            aliases.extend(owner_namespace_receivers(
+                candidate.test,
+                scope.owner,
+                scope.alias_map,
+                scope.workspace_root,
+            ));
+            aliases
         };
+        let owner_aliases: Vec<&str> = owner_alias_owned.iter().map(String::as_str).collect();
         let mock_counts =
             if matches!(probe_family, ProbeFamily::SideEffect) && !mock_facts.line_added() {
                 mock_call_count_assertions(candidate.test)
@@ -14262,16 +14278,30 @@ fn classify_resolved_owner_once(
         && !context.cross_module_fan_in_limited
         && pin_facts.is_empty()
         && lookup_change.is_none();
+    // #22621: a tested input on which only the new version returns the value.
+    let added_operand_seen = strong_oracle_present
+        && context.single_line_replacement
+        && old_line_text.is_some_and(|old| {
+            added_operand::ts_added_operand_is_seen(
+                (old, line_text),
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+                &returns_expected,
+            )
+        });
     let already_expected = |change: &ReturnedLiteralPin| {
-        ts_returned_literal_already_expected(
-            change,
-            owner,
-            related_candidates,
-            sources.filter(|_| context.collection_member_scan.workspace_read_complete),
-            &context.changed_paths,
-            alias_map,
-            workspace_root,
-        )
+        !added_operand_seen
+            && ts_returned_literal_already_expected(
+                change,
+                owner,
+                related_candidates,
+                sources.filter(|_| context.collection_member_scan.workspace_read_complete),
+                &context.changed_paths,
+                alias_map,
+                workspace_root,
+            )
     };
     let returned_literal_expected = return_pin_applies
         .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
@@ -14424,18 +14454,19 @@ fn classify_resolved_owner_once(
     let new_default_seen = related_candidates.iter().any(|candidate| {
         candidate.relation.uses_oracle() && mock_facts.sees_new_default_in(candidate.test)
     });
-    let unwitnessed_input_class = if strong_oracle_present && !new_default_seen {
-        ts_unwitnessed_input_class_change(
-            old_line_text,
-            line_text,
-            owner,
-            related_candidates,
-            alias_map,
-            workspace_root,
-        )
-    } else {
-        None
-    };
+    let unwitnessed_input_class =
+        if strong_oracle_present && !new_default_seen && !added_operand_seen {
+            ts_unwitnessed_input_class_change(
+                old_line_text,
+                line_text,
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            )
+        } else {
+            None
+        };
     // #17555: a changed write to a parameter's field that the owner's return
     // never carries (`cart.dirty = true;` before `return cart.items.length`)
     // is not observed by assertions that only read the owner's result.
@@ -15119,6 +15150,18 @@ fn classify_resolved_owner_once(
         ref_write: context.ref_write.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
+    // #20492 (RIPR-SPEC-0243, #19460): a prototype write in the owner's file
+    // may replace the body a related call runs. The tests stay listed and no
+    // credit is given: whether they run the changed body is unknown.
+    let prototype_written_unknown = owner.method_kind == TypeScriptMethodKind::PrototypeWritten
+        && !related_candidates.is_empty();
+    if prototype_written_unknown {
+        verdict.class = ExposureClass::StaticUnknown;
+        verdict.observe_state = StageState::Unknown;
+        verdict.discriminate_state = StageState::Unknown;
+        verdict.missing = vec![no_static_path_missing(owner)];
+        verdict.input_not_shown = true;
+    }
     // #21282: after every rule that names a shape of its own.
     let never_reached = (returned_literal_expected.is_none()
         && matches!(verdict.class, ExposureClass::Exposed))
@@ -15747,6 +15790,7 @@ fn classify_resolved_owner_once(
     } = verdict;
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
+        && !prototype_written_unknown
         && !alias_gap_unknown
         && !ladder_unresolved_unknown
         && !ladder_entry_unknown
@@ -16187,6 +16231,8 @@ fn classify_resolved_owner_once(
             verdict.state.as_str(),
             verdict.shape
         )
+    } else if prototype_written_unknown {
+        "TypeScript preview adapter: this file writes to a prototype in a form ripr does not follow to one member, so whether a related call runs the changed body is unknown; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if static_unknown_by_mock {
         "TypeScript preview adapter: every exposing test file mocks a module the changed line calls; discriminate unknown (RIPR-SPEC-0243 rule 8).".to_string()
     } else if loop_count_unknown {
@@ -16418,6 +16464,9 @@ fn classify_resolved_owner_once(
                 .is_some_and(|infection| infection.shape == "default_not_applied") =>
         {
             "TypeScript preview advisory: every related call passes the argument whose default changed, so the default never applies; add a test call that omits it before strengthening any assertion. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if prototype_written_unknown => {
+            no_static_path_recommendation(owner)
         }
         ExposureClass::ReachableUnrevealed if infection.is_some() => {
             "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.".to_string()
@@ -16809,6 +16858,34 @@ fn classify_resolved_owner_once(
                     | TypeScriptRelationKind::ReExportChainFollowed
             )
         });
+    // #22005: toThrow(Parent) also accepts an instance of Child. Match
+    // the bare target in the packet projection. Other broad errors such
+    // as assert.throws do not use these facts.
+    if matches!(family, ProbeFamily::ErrorPath)
+        && related.iter().any(|test| {
+            test.oracle_kind == OracleKind::BroadError
+                && test.oracle.as_deref().is_some_and(|oracle| {
+                    oracle.contains(".toThrow()") || oracle.contains(".toThrowError()")
+                })
+        })
+        && let Some(old) = old_line_text
+        && let Some(target) = missing_discriminators.first()
+        && let Some((class, message)) = error_facts.class_accepting_old_throw(
+            owner,
+            reexport_index,
+            (old, line_text),
+            &target.value,
+            sources
+                .filter(|_| error_checked_directly && context.single_line_replacement)
+                .and_then(|files| files.get(file))
+                .map(String::as_str),
+        )
+    {
+        evidence.push(format!("typescript_error_class_accepts_old: {class}"));
+        if let Some(message) = message {
+            evidence.push(format!("typescript_error_message_pin: {message}"));
+        }
+    }
     if error_checked_directly
         && context
             .removed_throw_candidates
@@ -17087,7 +17164,7 @@ fn classify_resolved_owner_once(
             vec![StopReason::TransitiveReachUnresolved]
         } else if infection_unknown_class {
             vec![StopReason::InfectionEvidenceUnknown]
-        } else if static_unknown_by_mock {
+        } else if static_unknown_by_mock || prototype_written_unknown {
             vec![StopReason::StaticProbeUnknown]
         } else if private_reach_unknown || unresolved_default_object {
             vec![StopReason::TransitiveReachUnresolved]
@@ -17213,6 +17290,9 @@ fn ts_tested_caller_summary(owner: &str, callers: &[String], gap: &str) -> Strin
 ///   element to a searched array literal or appends a `.replace(...)` call
 ///   reads `weakly_exposed` unless a related owner call shows an input the
 ///   added alternative matches.
+/// - #22428: an `exposed` result whose change only makes a returned
+///   `a == b` of two parameters strict or loose reads `weakly_exposed` unless
+///   an observed call passes a loosely-but-not-strictly equal literal pair.
 /// - #16969: an `exposed` value-seam result whose change only adds or drops
 ///   one `&&` / `||` operand reads `weakly_exposed` unless an observed owner
 ///   call's literal arguments make the old and new expression differ.
@@ -17660,6 +17740,41 @@ fn ts_apply_post_ladder_rules(
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![added.limitation(&context.owner.name)];
         verdict.input_not_shown = true;
+        return;
+    }
+    // #22428: a returned `a == b` made strict or loose agrees on every pair
+    // but a loosely-and-not-strictly equal one; credit needs a call with such
+    // a pair.
+    if let Some(old) = context.old_line_text
+        && let Some((old_expression, new_expression)) =
+            ts_changed_whole_return_expressions(context, old).or_else(|| {
+                // The whole-return reader refuses a body that rewrites a
+                // parameter; the one-line `return` still names the swap, and
+                // the witness below then credits no call.
+                Some((
+                    super::strictness_pair::returned_expression(old)?.to_owned(),
+                    super::strictness_pair::returned_expression(context.line_text)?.to_owned(),
+                ))
+            })
+        && let Some(pair) = super::strictness_pair::StrictnessPair::read(
+            &ts_erase_type_only_syntax(&old_expression),
+            &ts_erase_type_only_syntax(&new_expression),
+            &context.owner.params,
+        )
+        && !ts_return_change_witnessed(context, old, |_, _, arguments| {
+            // A body that rewrites a compared parameter first
+            // (`a = String(a)`) compares other values than the call's.
+            let rewritten = context.owner.source_text.as_deref().is_none_or(|source| {
+                pair.operands()
+                    .iter()
+                    .any(|param| identifier_written_in(source, param))
+            });
+            !rewritten && pair.call_separates(&context.owner.params, arguments)
+        })
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![pair.limitation(&context.owner.name)];
         return;
     }
     // #16969: one `&&` / `||` operand added or dropped. A literal fallback

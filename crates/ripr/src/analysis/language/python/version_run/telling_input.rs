@@ -9,7 +9,10 @@
 
 use super::super::PythonOwner;
 use super::{Module, Run, Value};
-use rustpython_parser::{Mode, Tok, lexer::lex};
+use rustpython_parser::{
+    Mode, Tok,
+    lexer::{LexicalErrorType, lex},
+};
 
 /// The positional and the keyword arguments of one call.
 pub(super) type Arguments = (Vec<Value>, Vec<(String, Value)>);
@@ -178,7 +181,14 @@ fn literals(lines: &[&str]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     for (token, _) in lines
         .iter()
-        .flat_map(|line| lex(line, Mode::Module))
+        .flat_map(|line| {
+            // A line can be a part of a longer statement. A closing bracket alone
+            // is skipped. Inside an open one the tokenizer returns the same error
+            // for ever at the end, so stop there (#22134).
+            lex(line, Mode::Module).take_while(
+                |token| !matches!(token, Err(error) if matches!(error.error, LexicalErrorType::Eof)),
+            )
+        })
         .flatten()
     {
         let value = match token {

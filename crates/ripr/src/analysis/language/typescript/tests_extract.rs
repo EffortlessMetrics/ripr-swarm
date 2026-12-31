@@ -5110,6 +5110,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
+        file_body_text: None,
     };
     if referenced.is_none()
         && let Some(registration) = registration
@@ -8609,6 +8610,19 @@ pub(crate) fn detect_conditional_assertion_credit(
     gap
 }
 
+/// Work [`find_conditional_assertion_credit`] does on one file
+/// ([`CreditSites::walk_cost`]): linear unless a level re-walks its tail.
+#[cfg(test)]
+pub(crate) fn conditional_credit_walk_cost(file: &Path, source: &str) -> Result<usize, String> {
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+        let text = SourceText::new(source);
+        let mut sample = CreditSites::default();
+        find_conditional_assertion_credit(&ret.program.body, &text, source, &mut sample);
+        sample.walk_cost
+    })
+}
+
 /// Whether the branch body actually collects an assertion. Probed with the
 /// real collector (`statements_collect_assertion_probe`) instead of a
 /// first/last-line range (#8714 review): a line-range check credits
@@ -8646,12 +8660,7 @@ fn branch_statements_hold_assertion(
     match statements {
         [single] => sample.holds_assertion_cached(single, source),
         [] => false,
-        _ => match sample.bindings {
-            Some(bindings) => {
-                super::oracle::statements_collect_assertion_probe_with(statements, source, bindings)
-            }
-            None => super::oracle::statements_collect_assertion_probe(statements, source),
-        },
+        _ => sample.collector_probe(statements, source),
     }
 }
 
@@ -8673,6 +8682,10 @@ struct CreditSites<'b> {
     /// deep chain of braceless `if`s or `else if`s is not re-walked at every
     /// level (#20756).
     holds_probe_cache: std::collections::HashMap<u32, bool>,
+    /// Work done so far: one per uncached probe step, plus the source bytes of
+    /// every whole-subtree walk ([`CreditSites::count_walk`]).
+    #[cfg(test)]
+    walk_cost: usize,
 }
 
 impl CreditSites<'_> {
@@ -8711,6 +8724,10 @@ impl CreditSites<'_> {
         if let Some(&held) = self.holds_probe_cache.get(&key) {
             return held;
         }
+        #[cfg(test)]
+        {
+            self.walk_cost += 1;
+        }
         let held = match stmt {
             Statement::IfStatement(if_stmt) => match constant_condition_value(&if_stmt.test) {
                 Some(false) => if_stmt
@@ -8731,28 +8748,36 @@ impl CreditSites<'_> {
             Statement::BlockStatement(block) => match block.body.as_slice() {
                 [] => false,
                 [single] => self.holds_assertion_cached(single, source),
-                many => match self.bindings {
-                    Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
-                        many, source, bindings,
-                    ),
-                    None => super::oracle::statements_collect_assertion_probe(many, source),
-                },
+                many => self.collector_probe(many, source),
             },
-            _ => match self.bindings {
-                Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
-                    std::slice::from_ref(stmt),
-                    source,
-                    bindings,
-                ),
-                None => super::oracle::statements_collect_assertion_probe(
-                    std::slice::from_ref(stmt),
-                    source,
-                ),
-            },
+            _ => self.collector_probe(std::slice::from_ref(stmt), source),
         };
         self.holds_probe_cache.insert(key, held);
         held
     }
+
+    /// The real collector probe over `statements`, which walks all of them.
+    fn collector_probe(&mut self, statements: &[Statement<'_>], source: &SourceText<'_>) -> bool {
+        self.count_walk(statements);
+        match self.bindings {
+            Some(bindings) => {
+                super::oracle::statements_collect_assertion_probe_with(statements, source, bindings)
+            }
+            None => super::oracle::statements_collect_assertion_probe(statements, source),
+        }
+    }
+
+    /// Counts a walk over the whole subtree of each statement, so a test can
+    /// see one repeated at every level of a chain without timing it (#20756).
+    #[cfg(test)]
+    fn count_walk(&mut self, statements: &[Statement<'_>]) {
+        for stmt in statements {
+            self.walk_cost += stmt.span().size() as usize;
+        }
+    }
+
+    #[cfg(not(test))]
+    fn count_walk(&mut self, _statements: &[Statement<'_>]) {}
 }
 
 /// Chain links whose bodies cannot guard following statements; skip the
@@ -8788,6 +8813,7 @@ fn find_conditional_assertion_credit(
         // the whole nested tail at every level (#20756).
         statements.len()
     } else {
+        sample.count_walk(statements);
         statements
             .iter()
             .position(super::oracle::statement_completes_abruptly)
@@ -8820,6 +8846,9 @@ fn find_conditional_assertion_credit(
                     &if_stmt.alternate,
                 )
         );
+        if !skip_env_guards {
+            sample.count_walk(std::slice::from_ref(stmt));
+        }
         if !skip_env_guards
             && let Some(exit) = super::environment_gate::environment_exit(stmt, raw)
             && branch_statements_hold_assertion(tail, source, sample)

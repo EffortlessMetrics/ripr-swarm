@@ -56,6 +56,8 @@ mod framework_oracle;
 mod gap_admission;
 mod gated_doctest;
 mod generic_dispatch;
+#[cfg(test)]
+mod issue_21935_tests;
 pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
 mod helper_transfer;
 mod hop_polling;
@@ -293,6 +295,9 @@ pub(in crate::analysis) use owner_baseline::{
 pub(in crate::analysis) use owner_pin::OldOwner;
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
+pub(in crate::analysis) use owner_pin::constant_body::{
+    changes_whole_boolean_body, returned_call_became_a_constant,
+};
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
