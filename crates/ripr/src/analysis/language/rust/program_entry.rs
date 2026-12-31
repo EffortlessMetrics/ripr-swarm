@@ -44,5 +44,4 @@ fn is_program_entry(owner: &str, path: &Path) -> bool {
 }
 
 #[cfg(test)]
-#[path = "program_entry_tests.rs"]
 mod tests;
