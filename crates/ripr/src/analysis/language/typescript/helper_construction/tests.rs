@@ -29,6 +29,13 @@ fn a_helper_call_becomes_the_construction() -> Result<(), String> {
         "const make = function (n) { return new Meter(n); };",
         "const make = ({ n = 5 }: { n?: number } = {}) => { const m = n; return new Meter(m); };",
         "function make(n) { const it = new Meter(n); it.start(); return it; }",
+        "function make(n) { return (new Meter(n)); }",
+        "function make(n) { const it: Meter = new Meter(n); return it; }",
+        "const make = (n) => new Meter(n) as Meter;",
+        "const make = (n) => (new Meter(n) as unknown as Meter);",
+        "function make(n) {\n  // Build a Meter.\n  return new Meter(n);\n}",
+        "function make(n) { return /* a Meter */ new Meter(n); }",
+        "function make(n) {\n  const it = new Meter(n); // it\n  return it;\n}",
     ] {
         for (call, direct) in [
             ("const m = make(5);", "const m = new Meter(...make(5));"),

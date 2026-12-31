@@ -42,7 +42,8 @@ use super::tests_extract::{
 use oxc_ast::ast::{
     AssignmentExpression, AssignmentTarget, BindingIdentifier, BindingPattern, BlockStatement,
     Expression, FormalParameters, Function, FunctionBody, FunctionType, Program, Statement,
-    StaticMemberExpression, VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
+    StaticMemberExpression, TSType, VariableDeclaration, VariableDeclarationKind,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -52,8 +53,8 @@ use oxc_syntax::scope::ScopeFlags;
 /// Whether the file may hold such a helper, judged without a parse.
 pub(crate) fn may_construct_in_helper(source: &str) -> bool {
     source.match_indices("new ").any(|(at, _)| {
-        let before = source[..at].trim_end();
-        if before.ends_with("return") || before.ends_with("=>") || before.ends_with("=> (") {
+        let before = source[..at].trim_end_matches(|ch: char| ch == '(' || ch.is_whitespace());
+        if before.ends_with("return") || before.ends_with("=>") || before.ends_with("*/") {
             return true;
         }
         let Some(binding) = before.strip_suffix('=') else {
@@ -75,8 +76,9 @@ pub(crate) fn constructions_in_place(program: &Program<'_>, source: &str) -> Opt
     if code.len() != source.len() || file_is_opaque(&code) {
         return None;
     }
+    let read = running_text(program, source)?;
     let mut helpers = Helpers {
-        source,
+        source: &read,
         scopes: vec![program.span],
         found: Vec::new(),
     };
@@ -99,6 +101,31 @@ pub(crate) fn constructions_in_place(program: &Program<'_>, source: &str) -> Opt
     };
     calls.visit_program(program);
     Rewritten::of_edits(source, calls.edits)
+}
+
+/// `source` with every comment and type blanked, each byte at its place:
+/// neither uses the class or the local it names.
+fn running_text(program: &Program<'_>, source: &str) -> Option<String> {
+    let mut types = Types(Vec::new());
+    types.visit_program(program);
+    let comments = program.comments.iter().map(|comment| comment.span);
+    let mut bytes = source.as_bytes().to_vec();
+    for span in comments.chain(types.0) {
+        for byte in bytes.get_mut(span.start as usize..span.end as usize)? {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+struct Types(Vec<Span>);
+
+impl<'a> Visit<'a> for Types {
+    fn visit_ts_type(&mut self, written: &TSType<'a>) {
+        self.0.push(written.span());
+    }
 }
 
 struct Helper {
@@ -174,7 +201,7 @@ impl<'a> Visit<'a> for Helpers<'_> {
                     Expression::ArrowFunctionExpression(arrow) if arrow.expression => {
                         let class = match arrow.body.statements.as_slice() {
                             [Statement::ExpressionStatement(value)] => {
-                                new_class_name(&value.expression)
+                                new_class_name(unwrap_type_wrappers(&value.expression))
                             }
                             _ => None,
                         };

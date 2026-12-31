@@ -15,7 +15,7 @@ of this must hold:
 3. its only `return` is its last statement. It gives `new Meter(..)`, or a
    `const` bound to `new Meter(..)` on which the helper only calls methods;
 4. its parameters name the class only in types, and its body names it only
-   after `new`;
+   after `new`, in types and in comments;
 5. a call of an `async` helper is awaited where it stands.
 
 Every rule for the direct form then applies: which class the name is in the
