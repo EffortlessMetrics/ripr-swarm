@@ -16,6 +16,8 @@ mod javascript_loose_literal_type_change;
 mod javascript_node_test_selection;
 #[path = "javascript_owner_double_object_assign.rs"]
 mod javascript_owner_double_object_assign;
+#[path = "javascript_require_other_file.rs"]
+mod javascript_require_other_file;
 #[path = "javascript_shared_keyword_token.rs"]
 mod javascript_shared_keyword_token;
 #[path = "javascript_strict_value_witnesses.rs"]
@@ -26,6 +28,8 @@ mod typescript_added_alternative;
 mod typescript_added_fallback;
 #[path = "typescript_added_guard.rs"]
 mod typescript_added_guard;
+#[path = "typescript_added_operand.rs"]
+mod typescript_added_operand;
 #[path = "typescript_added_term_early_exit.rs"]
 mod typescript_added_term_early_exit;
 #[path = "typescript_alias_scan_nesting_budget.rs"]
@@ -34,6 +38,8 @@ mod typescript_alias_scan_nesting_budget;
 mod typescript_argument_boundary;
 #[path = "typescript_argument_shape_guard.rs"]
 mod typescript_argument_shape_guard;
+#[path = "typescript_asserted_binding.rs"]
+mod typescript_asserted_binding;
 #[path = "typescript_ava_serial_registration.rs"]
 mod typescript_ava_serial_registration;
 #[path = "typescript_ava_snapshot.rs"]
@@ -46,6 +52,8 @@ mod typescript_bom_source;
 mod typescript_boolean_projection;
 #[path = "typescript_callback_argument.rs"]
 mod typescript_callback_argument;
+#[path = "typescript_callers_with_tests.rs"]
+mod typescript_callers_with_tests;
 #[path = "typescript_class_field_initializer.rs"]
 mod typescript_class_field_initializer;
 #[path = "typescript_class_source_prototype_writes.rs"]
@@ -98,6 +106,10 @@ mod typescript_focused_registration;
 mod typescript_implicit_promise_return;
 #[path = "typescript_inline_array_return.rs"]
 mod typescript_inline_array_return;
+#[path = "typescript_inline_guard_throw.rs"]
+mod typescript_inline_guard_throw;
+#[path = "typescript_jest_script_config_verify.rs"]
+mod typescript_jest_script_config_verify;
 #[path = "typescript_jsx_owner_render.rs"]
 mod typescript_jsx_owner_render;
 #[path = "typescript_literal_inputs_agree.rs"]
@@ -106,6 +118,10 @@ mod typescript_literal_inputs_agree;
 mod typescript_loaded_module_prototype_write;
 #[path = "typescript_loaded_static_member_write.rs"]
 mod typescript_loaded_static_member_write;
+#[path = "typescript_many_tests_one_file.rs"]
+mod typescript_many_tests_one_file;
+#[path = "typescript_math_boundary_21469.rs"]
+mod typescript_math_boundary_21469;
 #[path = "typescript_mocha_verify_command.rs"]
 mod typescript_mocha_verify_command;
 #[path = "typescript_mock_file_scope.rs"]
@@ -140,6 +156,8 @@ mod typescript_one_line_method;
 mod typescript_operand_comparison_far_input;
 #[path = "typescript_owner_first_related_tests.rs"]
 mod typescript_owner_first_related_tests;
+#[path = "typescript_package_test_script.rs"]
+mod typescript_package_test_script;
 #[path = "typescript_paths_case_variant.rs"]
 mod typescript_paths_case_variant;
 #[path = "typescript_paths_directory_target.rs"]
@@ -150,22 +168,40 @@ mod typescript_preview_refusal_circle;
 mod typescript_prototype_replacement;
 #[path = "typescript_push_argument_observation.rs"]
 mod typescript_push_argument_observation;
+#[path = "typescript_push_onto_returned_array.rs"]
+mod typescript_push_onto_returned_array;
 #[path = "typescript_query_string_guard.rs"]
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]
 mod typescript_read_budget;
 #[path = "typescript_ref_write_later_read.rs"]
 mod typescript_ref_write_later_read;
+#[path = "typescript_reindented_lines.rs"]
+mod typescript_reindented_lines;
+#[path = "typescript_rejected_error_fields.rs"]
+mod typescript_rejected_error_fields;
 #[path = "typescript_related_test_discovery.rs"]
 mod typescript_related_test_discovery;
 #[path = "typescript_related_test_one_selection.rs"]
 mod typescript_related_test_one_selection;
 #[path = "typescript_related_test_reports.rs"]
 mod typescript_related_test_reports;
+#[path = "typescript_render_hook_result.rs"]
+mod typescript_render_hook_result;
 #[path = "typescript_replaced_methods.rs"]
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
 mod typescript_replaced_owner_function;
+#[path = "typescript_response_body.rs"]
+mod typescript_response_body;
+#[path = "typescript_returned_member_effect.rs"]
+mod typescript_returned_member_effect;
+#[path = "typescript_rewritten_owner.rs"]
+mod typescript_rewritten_owner;
+#[path = "typescript_runner_alias_stubs.rs"]
+mod typescript_runner_alias_stubs;
+#[path = "typescript_same_module_safe_action.rs"]
+mod typescript_same_module_safe_action;
 #[path = "typescript_script_dispatch_verify_command.rs"]
 mod typescript_script_dispatch_verify_command;
 #[path = "typescript_setup_file_mocks.rs"]
@@ -178,6 +214,12 @@ mod typescript_spy_other_method;
 mod typescript_structural_sibling_oracle;
 #[path = "typescript_subpath_imports.rs"]
 mod typescript_subpath_imports;
+#[path = "typescript_suite_value.rs"]
+mod typescript_suite_value;
+#[path = "typescript_table_forms.rs"]
+mod typescript_table_forms;
+#[path = "typescript_tested_caller.rs"]
+mod typescript_tested_caller;
 #[path = "typescript_testing_modules.rs"]
 mod typescript_testing_modules;
 #[path = "typescript_throw_snapshot_boundary.rs"]
@@ -194,8 +236,18 @@ mod typescript_type_test_stems;
 mod typescript_uninvoked_expect;
 #[path = "typescript_unrecognized_runner.rs"]
 mod typescript_unrecognized_runner;
+#[path = "typescript_unseen_change.rs"]
+mod typescript_unseen_change;
+#[path = "typescript_unseen_write.rs"]
+mod typescript_unseen_write;
+#[path = "typescript_uvu_suites.rs"]
+mod typescript_uvu_suites;
+#[path = "typescript_vitest_config_selection.rs"]
+mod typescript_vitest_config_selection;
 #[path = "typescript_vitest_match_object.rs"]
 mod typescript_vitest_match_object;
+#[path = "typescript_wait_for.rs"]
+mod typescript_wait_for;
 #[path = "typescript_wrapped_callee.rs"]
 mod typescript_wrapped_callee;
 #[path = "typescript_wrapped_constructor_receiver.rs"]

@@ -347,10 +347,8 @@ List a bounded working set, read one selected gap/card or its earliest limitatio
 and preserve the snapshot identity. MCP `ripr_prepare_repair` is in-memory and
 does not create the durable CLI attempt that `ripr continue` consumes.
 
-Like `ripr check`, a refresh with no `source` reads saved staged and unstaged
-tracked edits when any exist, and the committed diff otherwise. Pass
-`source: "committed"` or `source: "worktree"` to force one; unsaved buffers and
-untracked files are outside both.
+Refresh defaults to committed input. For saved tracked edits request
+`source: "worktree"`; unsaved buffers and untracked files are outside that scope.
 Repeat an explicit `base` when it is needed: each refresh chooses its own base.
 A failed refresh may retain last-known-good evidence, which must not be presented
 as the newly requested result. Inspect source/currentness, outcome, limitations

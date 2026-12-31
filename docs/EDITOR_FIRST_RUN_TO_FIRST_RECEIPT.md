@@ -125,10 +125,10 @@ The shortest loop for a Rust gap is then:
    writes the verify result and receipt. It does not run your test.
 
 Steps 5, 7 and 8 describe the same loop with the copy actions. If you use
-those, first create `target/ripr/pilot` and `target/ripr/agent`. Before step 6,
-copy the after-snapshot, verify and receipt commands (the diagnostic can
-disappear once the test is saved), and run the after-snapshot command with the
-output file changed to `target/ripr/pilot/repo-exposure.json`.
+those, copy the before-snapshot, after-snapshot, verify and receipt commands
+before step 6 (the diagnostic can disappear once the test is saved), and run
+the before-snapshot command. It writes `target/ripr/pilot/repo-exposure.json`,
+which the verify command reads.
 
 ## 5. Open The Test Or Copy The Packet
 

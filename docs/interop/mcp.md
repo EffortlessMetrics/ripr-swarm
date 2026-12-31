@@ -254,7 +254,7 @@ Read one document per listed item (#21275): `ripr_get_repair_card` when the list
 says `repair_packet_ready: true`, otherwise `ripr_get_gap`. A card or a repair
 start for any other item is refused. When no item is ready, work by hand: where
 no existing test would fail if the line were wrong, add one exact test, run it,
-refresh once, and stop.
+see it fail with the line broken, and stop.
 
 Status and list calls never return the full evidence graph; read one item at
 a time through the tool or the resource.
@@ -455,7 +455,15 @@ authority, then commits the completed snapshot into the session. Like
 `ripr check`, an omitted `source` reads saved staged and unstaged tracked
 edits when any exist and committed input otherwise; untracked files are
 outside either way. The initialize/discover instructions, refresh tool
-description, and MCP help disclose this before invocation.
+description, and MCP help disclose this before invocation. One case is named
+apart: a working-tree refresh reads test files from disk, so a test in an
+untracked file can close a gap. `scope.untracked_edits.remedy` on the refresh
+and a `limitations` line on `ripr_list_gaps` then name the file, say its tests
+may count although Git does not hold them, and say to `git add` it before
+committing, because a committed refresh will not see it. When a finding
+matched more related tests than it keeps, the answers say that a test in an
+untracked file may count, and name the files. A committed refresh never
+carries these sentences.
 `ripr check --committed` and `source: "committed"` select committed input;
 `ripr check --worktree --format json` and `source: "worktree"` select staged
 and unstaged tracked edits (RIPR-SPEC-0211, #7357, #13096: repair cards and readiness only with an
@@ -532,7 +540,7 @@ host-local hash), `failed` with a typed failure code and bounded detail (the
 last-known-good snapshot is kept), `in_flight`, or `workspace_unavailable`.
 A failed attempt's `recovery` follows the cause: for a failure the analysis reports, a deleted root says do not retry and restart the server with
 a valid `--root`, a failure naming a missing merge base on a shallow clone says fetch history before retrying, an oversized diff scope says do not retry the same call and pick a nearer base after the current merge base (the comparison already starts at the merge base) or raise the limit, and only a failure with no
-such cause says to retry `ripr_refresh`. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
+such cause says to retry `ripr_refresh`. A branch with no commit yet says so and names the route that works, whether or not the default base resolves: `git add` the files and call `ripr_refresh` with `{"base":"HEAD","source":"worktree"}`. A root that vanishes while the refresh runs answers the same restart route from whichever stage meets it (#20434). Unresolved conflict markers (`unsupported_profile`) carry the analysis's own `resolve_conflicts` instruction. Where the index holds unmerged entries, a saved-worktree attempt says to resolve and `git add` them, and names the `source: committed` read only when that read's own diff holds no conflict region; with no unmerged entry it names a `git grep` that finds the marker lines, and says to commit their removal when they remain only in removed lines, or to pass a `base` at or after the commit that already removed them. A root that is absent or no longer a directory gets the restart route; a permission or other I/O failure keeps the retry and its cause. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
 An attempt runs to a terminal state and never manufactures a snapshot. A
 `notifications/cancelled` for the running refresh, or end of input during it,
 aborts the analysis through the same bounded cancellation a termination signal
@@ -862,7 +870,8 @@ related-test array nor its count says `test: ?`. An absent value is `?`, an
 explicit `null` (`static_limitation`, a test's `miss`) is `none`, and an absent
 `next` step is left out rather than written. For a finding on removed code
 whose document carries `base_line`, the old-file line of that code, `source`
-reads `<currentness> (old line N)`; `location.line` stays the current-file
+reads `<currentness> (old line N)`, or `<currentness> (old line N of <old path>)`
+when it also carries `base_file`, the old path of a file the diff renamed; `location.line` stays the current-file
 position. Identities (`canonical_id`,
 `snapshot_id`, file paths) are escaped but never clipped, so they can be passed
 back to a tool. Other strings are clipped at 200 characters like the digest.
@@ -1028,7 +1037,7 @@ object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `run_cli_repair`,
 `change_policy`, `commit_then_refresh`, `await_producer_fact`,
 `terminal_static_limit`, or `resume_durable_attempt`; the
 `reason`; an `mcp` route or `null`; and, only for `write_test_by_hand`,
-`after_editing_tests`; a
+an optional `after_editing_tests` refresh; a
 `seam_not_found` or `seam_ambiguous` refusal also carries `stub_route`, the
 `ripr agent stub --at FILE:LINE --kind FAMILY` command the shared stub resolver
 names, guidance that does not make the item repair-ready, omitted when the
@@ -1256,6 +1265,17 @@ identity_unnameable    budget_overflow     incomplete_inventory
 owner_opt_out          invalid_argument    stale_inventory
 ```
 
+A `--root` with no repository marker is `workspace_unavailable`. Git's own
+discovery, `GIT_CEILING_DIRECTORIES` included, decides what holds it: a
+directory below a repository root is told to restart at that root, and a bare
+repository, or a directory inside one, is told how to add a work tree. The
+failure `recovery` of the refresh and evidence tools names the path (withheld
+when it is not valid UTF-8); the startup warning, the failure `detail` and the
+`ripr_workspace_status` and status-resource text give the same step without a
+path. `git init` can still be printed inside a repository that Git refuses to
+open: a bare repository under `safe.bareRepository=explicit` or with another
+owner, or, when Git cannot run, a bare repository (#20434).
+
 A `resources/read` of a gap, limitation or repair-card URI can also answer
 `id_ambiguous`, which is not in the tools' `outputSchema` `code` enum.
 
@@ -1410,7 +1430,7 @@ only it is the mapping, not an observed `resources/read` response.
 | `attempt_invalid` | `-32603` | state; not retryable as-is | a durable manifest fails canonical validation |
 | `workspace_unavailable` | `-32603` | operator action | restart with `ripr mcp --stdio --root <repository>` |
 | `analysis_failed` | `-32603` | operator action | fix the named cause or pass `base`, then `ripr_refresh` |
-| `unsupported_profile` | `-32603` | operator action; tool-path only, not produced by `resources/read` (`ripr_refresh`) | the workspace input is unsupported; narrow the diff and retry `ripr_refresh` |
+| `unsupported_profile` | `-32603` | operator action; tool-path only, not produced by `resources/read` (`ripr_refresh`) | the workspace input is unsupported; resolve conflict markers first, otherwise narrow the diff and retry `ripr_refresh` |
 | `config_invalid` | `-32603` | operator action; tool-path only, not produced by `resources/read` (`ripr_refresh`) | repair `ripr.toml` (or an invalid `RIPR_GIT_TIMEOUT` in the server `env`, then restart), then `ripr_refresh` |
 | `stale_inventory` | `-32603` | retryable after refresh; tool-path only, not produced by `resources/read` (`ripr_list_repair_attempts`) | re-list the attempt inventory |
 | `owner_opt_out` | `-32603` | state; not an id miss (#14138) | the finding exists but its changed owner carries `#[mutants::skip]`, so `ripr check` withholds it and no gap, limitation, card or repair start is served; `data.reason` is `owner_mutants_skip` |

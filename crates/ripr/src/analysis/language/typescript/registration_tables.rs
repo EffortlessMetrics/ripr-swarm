@@ -477,6 +477,12 @@ pub(crate) struct TableUses {
     console_replaced: bool,
     /// Names handed to a `console.*` call as its one argument.
     console_arguments: Vec<String>,
+    /// Names one function (or the file itself) declares more than once with
+    /// `var` or `function`, in whatever block. Those declarations share one
+    /// variable, so a later one can replace the literal an earlier one bound,
+    /// and a deferred callback reads the last. `const` and `let` cannot
+    /// repeat a name.
+    redeclared: HashSet<String>,
 }
 
 /// Globals the rules trust by spelling.
@@ -487,6 +493,7 @@ impl TableUses {
         let mut visitor = UseVisitor {
             uses: Self::default(),
             writing: 0,
+            hoisted: vec![HashSet::new()],
         };
         visitor.visit_program(program);
         let mut uses = visitor.uses;
@@ -531,6 +538,7 @@ impl TableUses {
     /// rebinds it or passes it on.
     pub(crate) fn container_is_stable(&self, name: &str) -> bool {
         !self.dynamic_code
+            && !self.redeclared.contains(name)
             && self
                 .names
                 .get(name)
@@ -626,9 +634,21 @@ struct UseVisitor {
     uses: TableUses,
     /// Depth of assignment, update and `delete` targets being visited.
     writing: usize,
+    /// Per function being visited, the names it has declared with `var` or
+    /// `function` so far. The first set is the file's own.
+    hoisted: Vec<HashSet<String>>,
 }
 
 impl UseVisitor {
+    /// A `var` or `function` declaration of `name` in the innermost function.
+    fn hoists(&mut self, name: &str) {
+        if let Some(declared) = self.hoisted.last_mut()
+            && !declared.insert(name.to_string())
+        {
+            self.uses.redeclared.insert(name.to_string());
+        }
+    }
+
     /// A member chain used as a callee or a template tag where no rule names
     /// the method (`rows["pop"]()`, `rows[0].sort()`, ``rows.pop`x` ``): it
     /// may change what it is called on.
@@ -809,6 +829,38 @@ impl<'a> Visit<'a> for UseVisitor {
             self.uses.dynamic_code = true;
         }
         walk::walk_binding_property(self, it);
+    }
+
+    fn visit_variable_declaration(&mut self, it: &oxc_ast::ast::VariableDeclaration<'a>) {
+        if it.kind.is_var() {
+            for declarator in &it.declarations {
+                for name in declarator.id.get_binding_identifiers() {
+                    self.hoists(name.name.as_str());
+                }
+            }
+        }
+        walk::walk_variable_declaration(self, it);
+    }
+
+    fn visit_function(
+        &mut self,
+        it: &oxc_ast::ast::Function<'a>,
+        flags: oxc_syntax::scope::ScopeFlags,
+    ) {
+        if it.is_function_declaration()
+            && let Some(name) = &it.id
+        {
+            self.hoists(name.name.as_str());
+        }
+        self.hoisted.push(HashSet::new());
+        walk::walk_function(self, it, flags);
+        self.hoisted.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
+        self.hoisted.push(HashSet::new());
+        walk::walk_arrow_function_expression(self, it);
+        self.hoisted.pop();
     }
 
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
@@ -1111,10 +1163,10 @@ impl<'a> Visit<'a> for UseVisitor {
         let reads_length = depth == 1 && it.static_property_name() == Some("length");
         let uses = self.entry(root);
         if writing {
-            // `rows.length = 0`, `rows[0] = x`, `delete table.key`.
-            if depth == 1 {
-                uses.container_touched = true;
-            }
+            // `rows.length = 0`, `rows[0] = x`, `delete table.key`, and one
+            // level down too: `rows[0][0] = 3` changes the table as written
+            // as much as `rows[0] = [3]` does (#22733).
+            uses.container_touched = true;
             uses.contents_reached = true;
         } else if !reads_length {
             uses.contents_reached = true;

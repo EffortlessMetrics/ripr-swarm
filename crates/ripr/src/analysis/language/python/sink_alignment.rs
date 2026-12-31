@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+mod key_overridden;
 mod list_subscript;
 mod owner_name_reference;
 mod raise_arguments;
@@ -351,7 +352,7 @@ fn function_local_assignment_target<'a>(
     }
     let trimmed = line_text.trim_start();
     let name_end = trimmed
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(trimmed.len());
     let name = &trimmed[..name_end];
     if name.is_empty() || name.starts_with(|ch: char| ch.is_ascii_digit()) {
@@ -421,7 +422,10 @@ pub(super) fn owner_global_names(owner_source: &str, owner: &PythonOwner) -> Vec
                 .split(',')
                 .map(str::trim)
                 .take_while(|name| {
-                    !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 })
                 .map(str::to_string),
         );
@@ -640,7 +644,7 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
 /// any identifier boundary (`build()\tor ok`, `build()or ok`), and a backslash
 /// line continuation does not end the operand.
 fn leading_operand(text: &str) -> Option<&str> {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut depth = 0usize;
     // Where the operand ends once an `and` conjunct follows; later conjuncts
     // may compare, but an `or` or conditional still bypasses the equality.
@@ -712,7 +716,7 @@ fn strip_string_prefixes(operand: &str) -> String {
     let mut out = String::with_capacity(operand.len());
     let mut word = String::new();
     for c in operand.chars() {
-        if c.is_alphanumeric() || c == '_' {
+        if crate::analysis::is_name_letter(c) || c == '_' {
             word.push(c);
             continue;
         }
@@ -759,14 +763,14 @@ fn display_reads_other_data(display: &str) -> bool {
                 .trim_end()
                 .chars()
                 .next_back()
-                .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']'))
+                .is_some_and(|p| crate::analysis::is_name_letter(p) || matches!(p, '_' | ')' | ']'))
     });
     calls
         || display.contains(".get")
         || display.char_indices().any(|(i, c)| {
             c == '['
                 && display[..i].chars().next_back().is_some_and(|p| {
-                    p.is_alphanumeric() || matches!(p, '_' | ']' | ')' | '"' | '\'')
+                    crate::analysis::is_name_letter(p) || matches!(p, '_' | ']' | ')' | '"' | '\'')
                 })
         })
 }
@@ -816,7 +820,7 @@ pub(super) fn oracle_contains_value_literal(oracle: &str, value: &str) -> bool {
     if !numeric {
         return oracle.contains(literal);
     }
-    let adjacent = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let adjacent = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '.';
     oracle.match_indices(literal).any(|(start, found)| {
         let before = oracle[..start].chars().next_back();
         let after = oracle[start + found.len()..].chars().next();
@@ -1151,6 +1155,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The one member of the returned object the changed line stores, when it
+    /// decides nothing else the result carries (#17865 part B).
+    pub(super) other_member: Option<&'a super::result_other_member::MemberStore>,
     /// Direct `is None` pins of the owner's return the changed line decides
     /// (`direct_none.rs`, #18100 J2).
     pub(super) none_pins: Option<&'a super::direct_none::Witnesses>,
@@ -1583,6 +1590,8 @@ pub(super) fn classify_sink_alignment_prepared(
     sink_alignment_and_rows(owner, related, prep, line_facts, site, change).0
 }
 
+/// The last value says whether an assertion was refused because it reads only
+/// members of the result the changed line does not store (#17865).
 #[allow(
     clippy::too_many_arguments,
     reason = "the per-change proof inputs are independent and some analysis routes lack a source pair"
@@ -1594,7 +1603,7 @@ pub(super) fn sink_alignment_and_rows(
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
     change: SinkAlignmentChange<'_>,
-) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
+) -> (SinkAlignment, Vec<PythonRowSinkAlignment>, bool) {
     let SinkAlignmentChange {
         line_text,
         old_line_text,
@@ -1619,6 +1628,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        other_member,
         none_pins,
         module_globals,
         feeds_return,
@@ -1666,6 +1676,7 @@ pub(super) fn sink_alignment_and_rows(
         return (
             SinkAlignment::unknown(changed_sink),
             not_applicable_row_sink_alignments(related),
+            false,
         );
     }
     let observed_sink = strong_tests
@@ -1722,11 +1733,12 @@ pub(super) fn sink_alignment_and_rows(
             &|_| true,
         );
         if strong_tests.is_empty() {
-            return (SinkAlignment::unknown(changed_sink), row_alignments);
+            return (SinkAlignment::unknown(changed_sink), row_alignments, false);
         }
         return (
             finding_sink_alignment_from_units(&units, &[], changed_sink, observed_sink),
             row_alignments,
+            false,
         );
     }
 
@@ -2190,6 +2202,15 @@ pub(super) fn sink_alignment_and_rows(
             list_equality_discriminates
         } else if let Some((changed_keys, changed_values)) = &dict_change {
             oracle_observes_changed_dict_element(&unit.text, changed_keys, changed_values)
+                // The compared dict holds the test's own value there, or only the
+                // keys (#21905, #21906).
+                && !key_overridden::changed_key_overridden(
+                    &unit.text,
+                    unit.line,
+                    unit.test,
+                    (gate_old, gate_new),
+                    &owner.name,
+                )
         } else if let Some((changed_indices, changed_values, len)) = &list_change {
             // A literal slice or negative index on the owner's own result names
             // the elements it reads, so the assertion observes the change
@@ -2270,11 +2291,26 @@ pub(super) fn sink_alignment_and_rows(
         }
         names
     };
+    // An assertion whose every read of the owner's result goes to a member
+    // the changed line does not store passes on both versions, whichever
+    // branch below its text would satisfy (#17865 part B).
+    let reads_only_other_members = |unit: &AlignmentUnit<'_>| {
+        let (Some(store), Some(test)) = (other_member, unit.test) else {
+            return false;
+        };
+        let callees = coarse_owner_names(unit);
+        let locals = match (owner_class_token.as_ref(), method_name_token.as_ref()) {
+            (Some(class), Some(method)) => owner_method_result_locals(test, owner, class, method),
+            _ => owner_result_locals(test, &callees, owner_is_coroutine),
+        };
+        store.unread_by(&unit.text, test, &callees, &locals)
+    };
     // Every gate but the changed-element one (#1290), which a whole response
     // body read replaces with its own stricter pin of each changed key
     // (#14149).
     let gates_except_changed_element_ok = |unit: &AlignmentUnit<'_>| {
         !unit.effect_only
+            && !reads_only_other_members(unit)
             && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
             && !fields_apart.is_some_and(|apart| {
@@ -2592,6 +2628,7 @@ pub(super) fn sink_alignment_and_rows(
     (
         finding_sink_alignment_from_units(&units, &branches, changed_sink, observed_sink),
         row_alignments,
+        units.iter().any(reads_only_other_members),
     )
 }
 /// Receivers of `.attr` reads in an assertion text: the trailing
@@ -2605,7 +2642,7 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
     let needle = format!(".{attr}");
     for (dot, _) in text.match_indices(&needle) {
         let after = &text[dot + needle.len()..];
-        if after.starts_with(|ch: char| ch == '_' || ch.is_ascii_alphanumeric()) {
+        if after.starts_with(|ch: char| ch == '_' || crate::analysis::is_name_letter(ch)) {
             continue;
         }
         let before = text[..dot].trim_end();
@@ -2615,14 +2652,14 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
             let start = head
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.'))
+                .find(|(_, ch)| !(*ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.'))
                 .map_or(0, |(idx, ch)| idx + ch.len_utf8());
             format!("{}()", &head[start..])
         } else {
             let start = before
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.'))
+                .find(|(_, ch)| !(*ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.'))
                 .map_or(0, |(idx, ch)| idx + ch.len_utf8());
             before[start..].to_string()
         };
@@ -2639,7 +2676,7 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
         let first_arg: String = rest
             .trim_start()
             .chars()
-            .take_while(|ch| *ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.')
+            .take_while(|ch| *ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.')
             .collect();
         if !first_arg.is_empty() && !receivers.contains(&first_arg) {
             receivers.push(first_arg);
@@ -2886,12 +2923,12 @@ pub(super) fn binds_by_walrus(body_text: &str, name: &str) -> bool {
         let before_ok = body_text[..idx]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'));
         let rest = &body_text[idx + name.len()..];
         let after_ok = rest
             .chars()
             .next()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
         before_ok && after_ok && rest.trim_start().starts_with(":=")
     })
 }

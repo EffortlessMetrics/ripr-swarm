@@ -6749,6 +6749,28 @@ fn non_rust_programming_policy_requires_retention_rule() {
         )
         .is_some_and(|reason| reason.contains("#6545"))
     );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal/input/version.go"
+        )
+        .is_some_and(|reason| reason.contains("#6547"))
+    );
+    assert!(
+        non_rust_programming_retention_reason("fixtures/go-judged-corpus/upstream/x/version.go")
+            .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/input/nested/version.go"
+        )
+        .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/nested/input/version.go"
+        )
+        .is_none()
+    );
     assert!(non_rust_programming_retention_reason("fixtures/other/subject.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/go-judged-corpus/input/x.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust-extra.sh").is_none());
@@ -54895,11 +54917,20 @@ fn reusable_rust_workflow_text() -> Result<String, String> {
 /// - longest build step: 774s (shard 4);
 /// - longest test step: 494s (shard 4).
 ///
+/// The required shards are divided by kind of target since #22530. In its first
+/// queue runs (52800504490, 52801824912, 52804216783; 2026-12-30) the longest
+/// test step took 2171s (shard 2) and the slowest legitimate test 356s
+/// (`xtask::agent_documentation_contract::
+/// agent_guides_match_candidate_help_and_reject_wrong_flags`). Their longest
+/// build step was over 1100s but has its own limit, so only the analytics job
+/// still counts a build.
+///
 /// Refresh them from a green run's `nextest-*` artifacts when the suite grows;
 /// the cap and the window are read live, so only the measurements are pinned.
 const NEXTEST_CI_MEASURED_BUILD_SECONDS: u64 = 774;
 const NEXTEST_CI_MEASURED_TEST_PHASE_SECONDS: u64 = 494;
-const NEXTEST_CI_SLOWEST_LEGITIMATE_TEST_SECONDS: u64 = 210;
+const NEXTEST_CI_MEASURED_SHARD_TEST_SECONDS: u64 = 2171;
+const NEXTEST_CI_SLOWEST_LEGITIMATE_TEST_SECONDS: u64 = 356;
 
 /// Parse a nextest duration string (`"120s"`, `"10m"`, `"10h"`) into seconds.
 fn parse_nextest_duration_seconds(raw: &str) -> Result<u64, String> {
@@ -55036,7 +55067,7 @@ fn check_nextest_hang_window_budget(config: &str, shard_workflow: &str) -> Resul
     for (name, window) in std::iter::once(("ci profile".to_string(), window)).chain(overrides) {
         for (phase, measured) in [
             ("build", NEXTEST_CI_MEASURED_BUILD_SECONDS),
-            ("test phase", NEXTEST_CI_MEASURED_TEST_PHASE_SECONDS),
+            ("test phase", NEXTEST_CI_MEASURED_SHARD_TEST_SECONDS),
         ] {
             let bound = window + measured;
             if bound >= cap {
@@ -55095,8 +55126,23 @@ fn nextest_hang_window_fits_the_shard_step_budget() -> Result<(), String> {
     check_nextest_hang_window_budget(&config, &shard_workflow)
 }
 
-const SAMPLE_SHARD_WORKFLOW_40M: &str =
-    "      - name: Required Rust tests\n        timeout-minutes: 40\n";
+const SAMPLE_SHARD_WORKFLOW: &str =
+    "      - name: Required Rust tests\n        timeout-minutes: 60\n";
+
+/// A test that hangs at the end of a slow run must still be named before the
+/// step ends, so the former 40 minutes no longer fit the measured test phase.
+#[test]
+fn a_shard_step_cap_below_the_measured_phase_and_a_late_hang_is_refused() {
+    let config = include_str!("../../.config/nextest.toml");
+    for (minutes, fits) in [(40, false), (55, false), (60, true)] {
+        let workflow = SAMPLE_SHARD_WORKFLOW.replace("60", &minutes.to_string());
+        assert_eq!(
+            check_nextest_hang_window_budget(config, &workflow).is_ok(),
+            fits,
+            "{minutes} minutes"
+        );
+    }
+}
 
 #[test]
 fn nextest_ci_hang_windows_reads_dotted_key_override() -> Result<(), String> {
@@ -55115,7 +55161,7 @@ slow-timeout.terminate-after = 10
         overrides,
         vec![("override test(=dotted_keys)".to_string(), 360_000)]
     );
-    let err = check_nextest_hang_window_budget(oversized, SAMPLE_SHARD_WORKFLOW_40M)
+    let err = check_nextest_hang_window_budget(oversized, SAMPLE_SHARD_WORKFLOW)
         .expect_err("oversized dotted-key override must fail budget check");
     assert!(
         err.contains("test(=dotted_keys)") && err.contains("360000s"),
@@ -55136,7 +55182,7 @@ slow-timeout.terminate-after = 2
         ok_overrides,
         vec![("override test(=dotted_keys_ok)".to_string(), 1200)]
     );
-    check_nextest_hang_window_budget(in_budget, SAMPLE_SHARD_WORKFLOW_40M)
+    check_nextest_hang_window_budget(in_budget, SAMPLE_SHARD_WORKFLOW)
 }
 
 #[test]
@@ -55154,7 +55200,7 @@ filter = 'test(=quoted_key)'
         overrides,
         vec![("override test(=quoted_key)".to_string(), 360_000)]
     );
-    let err = check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)
+    let err = check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW)
         .expect_err("oversized quoted-key override must fail budget check");
     assert!(
         err.contains("test(=quoted_key)") && err.contains("360000s"),
@@ -55179,7 +55225,7 @@ slow-timeout = { period = "120s", terminate-after = 10 } # keep
         overrides,
         vec![("override test(=commented)".to_string(), 1200)]
     );
-    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)
+    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW)
 }
 
 #[test]
@@ -55216,7 +55262,7 @@ junit.store-success-output = true
         overrides.is_empty(),
         "expected no overrides, got {overrides:?}"
     );
-    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)
+    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW)
 }
 
 #[test]
@@ -55234,7 +55280,7 @@ slow-timeout = { period = "600s", terminate-after = 10 }
         overrides,
         vec![("override test(=oversized_inline)".to_string(), 6000)]
     );
-    let err = check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)
+    let err = check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW)
         .expect_err("oversized inline override must fail budget check");
     assert!(
         err.contains("test(=oversized_inline)") && err.contains("6000s"),
