@@ -26,6 +26,7 @@ crates/ripr/src/analysis/generator_header/django_migration_tests.rs
 crates/ripr/src/analysis/generator_header_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
 crates/ripr/src/analysis/language/perl/recommendation_tests.rs
+crates/ripr/src/analysis/language/python/decimal_integer_budget/tests.rs
 crates/ripr/src/analysis/language/python/environment_default_tests.rs
 crates/ripr/src/analysis/language/python/module_parse_tests.rs
 crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs

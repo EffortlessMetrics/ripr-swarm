@@ -3724,6 +3724,22 @@ into file nesting (#8561): covered by
 (including real nesting after the table still declining) and the CLI test
 `crates/ripr/tests/python_parse_nesting.rs::unbalanced_bracket_string_literals_do_not_trip_the_nesting_budget`.
 
+The pre-parse decimal-integer budget (`decimal_integer_budget.rs`, #20754)
+declines plain decimal integer literals longer than CPython's default
+4,300-digit `int_max_str_digits` limit before `rustpython_parser` builds a
+`num-bigint` value (quadratic decimal parsing). Digit separators count as
+digits; f-string replacement fields are scanned as code; strings, comments,
+floats (including a trailing `.` or `.e` exponent without a fraction),
+imaginary `j`/`J` suffixes, and radix literals are not mistaken for decimal
+integers. Foreign-index lexes and other substrate consumers honor the same
+refusal before RustPython's lexer runs: every reader of the adapter reaches the
+lexer and the parser through `rustpython_substrate.rs`, which answers such a
+source with a lexical error, and the CLI test
+`crates/ripr/tests/python_read_budget.rs::a_very_long_number_in_the_changed_file_is_a_named_limitation`
+runs the check on a literal of a million digits. Covered by
+`crates/ripr/src/analysis/language/python/decimal_integer_budget/tests.rs`
+and `module_parse_tests.rs::an_oversized_decimal_integer_refusal_never_reaches_the_parser`.
+
 Package re-export reach is covered end to end, in diff and repo mode, by
 `crates/ripr/src/analysis/language/python/reexport_tests.rs`: attribute calls
 through an explicit `__init__.py` re-export, `from package import name`
