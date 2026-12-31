@@ -16,8 +16,8 @@ use super::super::rust_index::{
 };
 use super::text::is_rust_whitespace;
 use crate::analysis::extract::{
-    ShadowAuthority, direct_call_start_offset_in_body, mask_comments_and_strings,
-    string_literal_spans,
+    ShadowAuthority, direct_call_start_offset_in_body, is_passed_by_name,
+    mask_comments_and_strings, string_literal_spans,
 };
 use crate::analysis::facts::cfg_predicates::attribute_build_availability;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
@@ -1901,6 +1901,16 @@ fn collect_related_tests<'a>(
                     )
                 })
             });
+        // A doc example that only hands the function over by its name
+        // (`.map(halver::half)`, #22144) spells no call whose path the doctest
+        // reading below can settle, so it is related by that name alone.
+        let calls_owner_by_name = calls_owner_by_name
+            && (index.doctest_source(test).is_none()
+                || body_contains_owner_call(&test.body, owner_name)
+                || test
+                    .calls
+                    .iter()
+                    .any(|call| call.name == owner_name && !is_passed_by_name(call)));
         // A doctest compiles as a separate crate. Its file and the spelling
         // of a free call cannot establish that it calls the library owner.
         // An inherent method needs a receiver of its own type, imported from

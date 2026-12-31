@@ -247,6 +247,7 @@ test = [
   { name = "field_match_selector", path = "tests/field_match_selector.rs", test = false },
   { name = "field_write_loop_and_unread", path = "tests/field_write_loop_and_unread.rs", test = false },
   { name = "field_write_seam", path = "tests/field_write_seam.rs", test = false },
+  { name = "filter_and_map_by_name", path = "tests/filter_and_map_by_name.rs", test = false },
   { name = "finding_identity_contract", path = "tests/finding_identity_contract.rs", test = false },
   { name = "first_pr_nested_preview_project", path = "tests/first_pr_nested_preview_project.rs", test = false },
   { name = "first_pr_other_language_files", path = "tests/first_pr_other_language_files.rs", test = false },

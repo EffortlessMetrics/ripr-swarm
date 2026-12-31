@@ -227,6 +227,15 @@ can only hint that a caller "may lead here" without changing anything.
   stays out of scope: its effect is observed through state
   (`!v.spilled()`), which needs a state-observation rule this slice does not
   add (`helper_transfer::diverging_handlers`).
+- A function passed by its name (#22144): `v.iter().map(price)`,
+  `v.sort_by(by_len)` and `r.map_err(Self::wrap)` call the function there, for
+  a test and for a function between the test and the owner. The method must be
+  one of the standard ones that run their last argument (of `Iterator`,
+  `Option`, `Result`, slices, `Vec` and map entries; both arguments of
+  `map_or_else`), and the argument a plain path on the line of the method's
+  name. A name that the calling function binds itself, a type or variant
+  (`map(Some)`) and any other method (`registry.register(price)`) add nothing.
+  The call carries no argument, so it relates a test and lends no input.
 - The chain relation outranks any file-path, test-name or token
   proximity reason (#6694, #6672): a test that calls a resolved hop's
   caller relates as `HelperOwnerCall`, not `same_test_file`,
