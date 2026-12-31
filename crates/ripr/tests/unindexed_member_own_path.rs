@@ -76,7 +76,7 @@ fn finding_with_links(
     )?;
     write(
         "app/src/lib.rs",
-        "mod par;\nmod suite;\nmod helper;\npub fn weight(x: u32) -> u32 {\n    x * 4\n}\n",
+        "#![no_std] mod par;\nmod suite;\nmod helper;\npub fn weight(x: u32) -> u32 {\n    x * 4\n}\n",
     )?;
     write("app/src/helper.rs", "pub fn helper() -> u32 {\n    1\n}\n")?;
     write(
@@ -85,8 +85,8 @@ fn finding_with_links(
     )?;
     write(
         "app/src/suite.rs",
-        // `vec!` is a name the glob can bind; a glob cannot rebind the
-        // bare `assert_eq!` (#16060).
+        // `vec!` is a name the glob can bind in this `no_std` crate (#23502);
+        // a glob cannot rebind the bare `assert_eq!` (#16060).
         "#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(crate::weight(4), 16);\n}\n",
     )?;
     write(
