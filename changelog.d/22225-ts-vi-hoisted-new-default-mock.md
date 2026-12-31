@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: RIPR-SPEC-0247 rule 7 now credits a literal default recorded by a mock declared in `vi.hoisted`, under the same conditions as a file-level `vi.fn()` binding (#22225).

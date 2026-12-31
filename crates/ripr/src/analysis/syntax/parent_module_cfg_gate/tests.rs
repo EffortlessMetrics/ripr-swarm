@@ -167,3 +167,40 @@ fn bom_or_crlf_declaring_file_keeps_its_parent_gate() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #22726: `cargo test` builds a package with its default features, so a gate
+/// they switch on is open. Any other feature, and a negation, stay a gate.
+#[test]
+fn a_gate_the_default_features_switch_on_is_open() -> Result<(), String> {
+    const MANIFEST: &str = "[package]\nname = \"gate22726\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\ndefault = [\"std\"]\nstd = [\"text\"]\ntext = []\nextra = []\n";
+    for (name, gate, refused) in [
+        ("listed", "feature = \"std\"", false),
+        ("implied", "feature = \"text\"", false),
+        (
+            "either",
+            "any(feature = \"extra\", feature = \"text\")",
+            false,
+        ),
+        ("other", "feature = \"extra\"", true),
+        ("both", "all(feature = \"extra\", feature = \"text\")", true),
+        ("negated", "not(feature = \"text\")", true),
+    ] {
+        let lib = format!("#[cfg({gate})]\npub mod merge;\n");
+        let root = temp_crate(
+            &format!("default-{name}"),
+            &[
+                ("Cargo.toml", MANIFEST),
+                ("src/lib.rs", lib.as_str()),
+                ("src/merge.rs", "mod parts;\n"),
+                ("src/merge/parts.rs", "pub fn f(n: u8) -> bool { n > 5 }\n"),
+            ],
+        )?;
+        assert_eq!(
+            owner_gated_by_parent_mod_declarations(&root, Path::new("src/merge/parts.rs")),
+            refused,
+            "{gate}"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+    Ok(())
+}

@@ -338,3 +338,20 @@ fn every_fixture_stage_summary_vocabulary_word_is_rewritten() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// #20306: the rule number at the end of a summary is left out; a number in
+/// the middle or in another form is text.
+#[test]
+fn leaves_out_the_spec_number_that_closes_a_summary() {
+    assert_eq!(
+        plain_hover_summary("TypeScript preview adapter: reach unknown (RIPR-SPEC-0027)."),
+        "TypeScript preview adapter: reach unknown"
+    );
+    for kept in [
+        "reach (RIPR-SPEC-0027) unknown",
+        "reach unknown (RIPR-SPEC-next)",
+        "reach unknown",
+    ] {
+        assert_eq!(plain_hover_summary(kept), kept);
+    }
+}

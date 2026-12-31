@@ -23514,7 +23514,7 @@ fn whole_body_match_reads_only_a_bare_identifier_scrutinee() -> Result<(), Strin
             .iter()
             .find(|function| function.name == "rate")
             .ok_or("fixture must hold `rate`")?;
-        let arms = whole_body_match_arms(owner);
+        let arms = crate::analysis::classify::read_layout(owner).map(|layout| layout.grip_arms());
         assert_eq!(arms.is_some(), read, "{scrutinee}: {arms:?}");
     }
     Ok(())
@@ -23735,7 +23735,9 @@ fn whole_body_match_reads_arms_past_quotes_in_comments() -> Result<(), String> {
         .iter()
         .find(|function| function.name == "rate")
         .ok_or("fixture must hold `rate`")?;
-    let (_, arms) = whole_body_match_arms(owner).ok_or("the match must be read")?;
+    let (_, arms) = crate::analysis::classify::read_layout(owner)
+        .map(|layout| layout.grip_arms())
+        .ok_or("the match must be read")?;
     let patterns: Vec<&str> = arms.iter().map(|(pattern, _)| pattern.trim()).collect();
     assert_eq!(
         patterns,
@@ -26637,7 +26639,16 @@ fn given_free_helper_when_only_the_same_named_associated_fn_is_called_then_reach
     // Controls: one spelling that can name the free helper keeps reach undecided.
     let bare_call = "#[test] fn kb_bare() { assert_eq!(kb(4), 4000); }\n";
     assert_ne!(reach_of(&prod(""), bare_call)?, StageState::No);
+    // So does a caller that code outside the crate can run.
     assert_ne!(
+        reach_of(
+            &prod("pub extern \"C\" fn caller() -> u64 { crate::kb(4) }\n"),
+            test
+        )?,
+        StageState::No
+    );
+    // #21356: a caller that nothing runs opens no path.
+    assert_eq!(
         reach_of(&prod("fn caller() -> u64 { crate::kb(4) }\n"), test)?,
         StageState::No
     );

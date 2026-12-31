@@ -13,6 +13,8 @@ import {
 } from './cockpitRequest';
 import {
   hasUnsafeShellMetacharacter,
+  redirectTargetIsRiprArtifact,
+  splitStdoutRedirect,
   serverShellArg,
   isWindowsHost,
   rootedTestRunnerVerifyCommandIsSafe
@@ -89,6 +91,7 @@ const AGENT_COMMAND_NOUNS: Readonly<Record<string, string>> = {
   'ripr.copyAgentRepairCommand': 'repair start command',
   'ripr.copyAgentPacketCommand': 'agent packet command',
   'ripr.copyAgentBriefCommand': 'agent brief command',
+  'ripr.copyBeforeSnapshotCommand': 'before-snapshot command',
   'ripr.copyAfterSnapshotCommand': 'after-snapshot command',
   'ripr.copyAgentVerifyCommand': 'verify command',
   'ripr.copyAgentReceiptCommand': 'result record command',
@@ -331,6 +334,8 @@ interface AgentLoopCommandContract {
   // `> <targetArtifact>`, anchored at the resolved `--root` since #3938.
   // `out`: it ends in `--out <targetArtifact>`, relative to `--root`, so the
   // directory is created (#20525); an older server's redirect is accepted too.
+  // Gap commands set none of these: their record chooses the file, and the
+  // gap branch checks it.
   delivery?: 'redirect' | 'out';
 }
 
@@ -352,6 +357,11 @@ const AGENT_LOOP_COMMAND_CONTRACTS: Record<string, AgentLoopCommandContract> = {
     targetArtifact: 'target/ripr/agent/agent-brief.json',
     expectedBody: withSeamId((seamId, commandRoot) => `ripr agent brief --root ${commandRoot} --seam-id ${seamId} --json`),
     delivery: 'out'
+  },
+  // `ripr pilot` writes the before snapshot the verify command reads.
+  before_snapshot: {
+    targetArtifact: 'target/ripr/pilot/repo-exposure.json',
+    expectedBody: beforeSnapshotBody
   },
   after_snapshot: {
     targetArtifact: 'target/ripr/pilot/after.repo-exposure.json',
@@ -387,6 +397,17 @@ function withSeamId(
     boundedPayloadString(target.seam_id) ? render(serverShellArg(target.seam_id), commandRoot) : undefined;
 }
 
+function beforeSnapshotBody(target: RiprAgentLoopCommandTarget, commandRoot: string): string | undefined {
+  return snapshotMode(target) === undefined
+    ? undefined
+    : `ripr pilot --root ${commandRoot} --mode ${target.mode}`;
+}
+
+function snapshotMode(target: RiprAgentLoopCommandTarget): string | undefined {
+  const mode = target.mode;
+  return typeof mode === 'string' && ['instant', 'draft', 'fast', 'deep', 'ready'].includes(mode) ? mode : undefined;
+}
+
 // `editor_agent_commands`: the snapshot names no `--base`, because the before
 // snapshot it is compared with records none (#20524).
 function afterSnapshotBody(target: RiprAgentLoopCommandTarget, commandRoot: string): string | undefined {
@@ -406,8 +427,8 @@ function afterSnapshotBodyWithBase(
   commandRoot: string,
   base: string
 ): string | undefined {
-  const mode = target.mode;
-  if (typeof mode !== 'string' || !['instant', 'draft', 'fast', 'deep', 'ready'].includes(mode)) {
+  const mode = snapshotMode(target);
+  if (mode === undefined) {
     return undefined;
   }
   return `ripr check --root ${commandRoot}${base} --mode ${mode} --format repo-exposure-json`;
@@ -468,30 +489,46 @@ export function validatedAgentLoopCommand(
     }
     return undefined;
   }
-  // Gap commands retain their separate, legacy prefix contract.
-  // Since #4001 the server binds the gap route's `--root .` to the selected
-  // workspace; the legacy portable form is still accepted. The root token is
-  // replaced by `.` before the metacharacter check, as for exact bodies, so a
-  // workspace path's quoted `&` or `;` is not read as an operator.
-  const rootArgs = ['.', ...selectedCommandRoots(redirectRoots).map(({ commandRoot }) => commandRoot)];
-  const rootArg = rootArgs.find((candidate) => {
-    const prefix = `${contract.rootedPrefix ?? ''} --root ${candidate}`;
+  // Gap commands retain their separate, legacy prefix contract. Since #4001
+  // the server binds the gap route's `--root .` to the selected workspace; the
+  // legacy portable form is still accepted, without a redirect.
+  const roots = [{ displayRoot: undefined, commandRoot: '.' }, ...selectedCommandRoots(redirectRoots)];
+  const named = roots.find(({ commandRoot }) => {
+    const prefix = `${contract.rootedPrefix ?? ''} --root ${commandRoot}`;
     return command === prefix || command.startsWith(`${prefix} `);
   });
-  if (rootArg === undefined) {
+  if (named === undefined) {
     if (label === 'gap_verify' && rootedTestRunnerVerifyCommandIsSafe(command, redirectRoots)) {
       return command;
     }
     return undefined;
   }
-  const portableBody = command.replace(`--root ${rootArg}`, '--root .');
-  if (hasUnsafeShellMetacharacter(portableBody, isWindowsHost())) {
+  // The root token is replaced by `.` before the redirect scan and the
+  // metacharacter check, as for exact bodies, so a workspace path's quoted
+  // `&`, `;` or `>` is not read as an operator.
+  const split = splitStdoutRedirect(
+    command.replace(`--root ${named.commandRoot}`, () => '--root .'),
+    isWindowsHost()
+  );
+  if (split === undefined || hasUnsafeShellMetacharacter(split.body, isWindowsHost())) {
     return undefined;
   }
-  // One redirect only: a `>` here would truncate some other file.
+  // The one redirect the server anchors must write under the `target/ripr/`
+  // of the same root the command names, so the command may name only one.
   if (
-    portableBody.includes('>') ||
-    !(contract.includes ?? []).every((expected) => portableBody.includes(expected))
+    split.tail !== undefined &&
+    (named.displayRoot === undefined ||
+      split.body.split('--root').length !== 2 ||
+      !redirectTargetIsRiprArtifact(split.tail, named.displayRoot, isWindowsHost()))
+  ) {
+    return undefined;
+  }
+  // The scan left only quoted `>` in the body, such as a gap id that names
+  // `amount>=threshold`. cmd.exe does not read a single quote as one, so on
+  // Windows any `>` is still refused.
+  if (
+    (isWindowsHost() && split.body.includes('>')) ||
+    !(contract.includes ?? []).every((expected) => split.body.includes(expected))
   ) {
     return undefined;
   }
@@ -735,7 +772,8 @@ function startRepairActionPriority(title: string, command: vscode.Command): numb
   }
   if (
     command.command === 'ripr.copyContext' &&
-    firstArgumentLabelIs(command, 'typescript_repair_packet')
+    (firstArgumentLabelIs(command, 'typescript_repair_packet') ||
+      firstArgumentLabelIs(command, 'python_repair_instructions'))
   ) {
     return 2;
   }
@@ -916,7 +954,7 @@ export class AgentHandoffController {
         ? 'gap repair packet'
         : target?.label === 'repair_card'
           ? 'repair card'
-          : target?.label === 'typescript_repair_packet'
+          : target?.label === 'typescript_repair_packet' || target?.label === 'python_repair_instructions'
             ? 'repair instructions'
             : undefined;
     if (directPacketLabel && target && typeof target.packet === 'string') {
@@ -1233,7 +1271,7 @@ export class AgentHandoffController {
   }
 
   /**
-   * Run the TypeScript repair-instructions action the server offers on the
+   * Run the TypeScript or Python repair-instructions action the server offers on the
    * finding at `range`. `false` when it offers none or cannot be asked, so
    * the caller goes on to say why there is no repair to start.
    */
@@ -1251,7 +1289,8 @@ export class AgentHandoffController {
       return false;
     }
     const instructions = startRepairActions(actions ?? []).find((candidate) =>
-      firstArgumentLabelIs(candidate.command, 'typescript_repair_packet')
+      firstArgumentLabelIs(candidate.command, 'typescript_repair_packet') ||
+      firstArgumentLabelIs(candidate.command, 'python_repair_instructions')
     );
     if (!instructions) {
       return false;
