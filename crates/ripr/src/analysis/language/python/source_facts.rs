@@ -741,7 +741,7 @@ fn extract_source_facts_with(
     let imports = collect_imports_from_statements(file, &module.body);
     let file_imports = super::shared_list::SharedList::from(imports.as_slice());
     snapshot.module_attribute_writes =
-        super::module_constants::module_attribute_writes(&module.body, &imports);
+        super::module_constants::module_attribute_writes(file, &module.body, &imports);
     // A plain test's calls to a same-file assertion helper read as the
     // helper's asserts (#9636); extract from the rewritten source, which keeps
     // every line number. The foreign index reads the file as written, so the

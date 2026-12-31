@@ -793,7 +793,9 @@ establishes the repair route (the same fail-closed flip the pilot's offered
 repair start uses); otherwise the key stays absent rather than inventing a
 route. `--at --kind` first selects a shape, then reuses its exact classified
 gap entry when available for the same placement and divergence guard as
-`--seam-id`. An unavailable entry cannot establish a repair route. The `0.2`
+`--seam-id`. An unavailable entry cannot establish a repair route. An
+additive `next_repair.uncommitted_files` names the changed files the start
+refuses until they are committed (#20912); it is absent when there is none. The `0.2`
 field set is unchanged; refused envelopes keep it.
 
 Schema `0.2` replaces `0.1` for all ready and refused stub documents (#7762).
@@ -4058,6 +4060,12 @@ JSON fields:
   line. With
   it, a bare `toThrow()` packet targets `toThrow('<message>')` (RIPR-SPEC-0087
   G-C). Without it, the generic `Error` gets no packet.
+  When the previous error already matches the named class (#22005),
+  `typescript_error_class_accepts_old: <class>` rules out a bare class
+  target. This covers the same class and named same-file bases. A
+  `typescript_error_message_pin` can still supply a distinguishing literal
+  for a single replaced throw of a built-in error or empty local subclasses
+  that inherit its constructor. Otherwise the packet stays unavailable.
   Pinned error class (#22006): `typescript_error_class_pin: <Class>` evidence
   names the new class when a change swaps one built-in error class for a
   sibling, the related tests check only the message, and their calls certainly
@@ -4252,6 +4260,7 @@ JSON fields:
   `python_transitive_reach_unresolved`, or
   `rust_assertion_context_unresolved`, or
   `rust_log_capture_unresolved`, or
+  `rust_receiver_state_unresolved`, or
   `rust_panic_outcome_unresolved`, or
   `rust_debug_assertion_profile_unresolved`, or
   `rust_call_fact_budget`, or
@@ -5161,6 +5170,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 
 - `rust_assertion_context_unresolved` -- (RIPR-SPEC-0240, additive) Every related `assert_eq!` ripr refused was refused for a limit of its own reading (an unparsed or unplaced file, an unidentified test, a feature `cfg`, a binding that only may rebind the macro). The `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_log_capture_unresolved` -- (#7133, additive) A changed `log::` record is checked by a related test that installs a capturing logger before calling the owner and asserts exactly on the captured store, against a string literal that carries the record's static template text. `tracing::` events and count or status assertions (`lines.len()`) keep their gap. ripr does not resolve the logger or the format template, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
+- `rust_receiver_state_unresolved` -- (RIPR-SPEC-0240, #22603, additive) A related, non-ignored test calls a changed method that takes `&mut self` and returns nothing, and a later exact assertion compares what the same object holds. ripr does not follow the change through the object, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_panic_outcome_unresolved` -- (RIPR-SPEC-0240, additive) A related, non-ignored test with no assertion carries `#[should_panic]` (bare, `expected = ""`, or an `expected` message found in a literal argument of a panicking macro on or after the changed line), calls the owner directly, and the owner invokes a panicking macro on or after the changed line. ripr does not resolve whether the changed code decides that panic, so the `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
   Repository seam evidence carries the same named limitation without changing
   its raw grip class or stage states. Pilot ranking and agent brief selection
@@ -12264,7 +12274,10 @@ Field contract:
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
   edit, or a checkout of another commit) or `worktree_head_unverified`
   limitation and a non-claim, and a `warnings` entry says the guidance is not
-  bound to that commit (#19023). Gap-ledger rendering emits `scope =
+  bound to that commit (#19023). When the name given as `--base` or `--head` is
+  both a tag and a branch at different commits, a `warnings` entry starting with
+  `ambiguous_revision_name:` says that Git read the tag, and `gate evaluate`
+  repeats it, so the result is not `pass` (#21186). Gap-ledger rendering emits `scope =
   "gap_ledger_artifact"` and `run_status = "artifact_scope"` with `basis =
   "supplied_gap_decision_ledger"`, ledger anchor files, the supplied GapRecord
   count in `classified_seams_considered`, and the
@@ -12441,8 +12454,11 @@ Field contract:
   headline-eligible recommendations or strengthen their evidence;
   `summary.unchanged_tests` still records that tests changed. A record with
   `reason: "suppressed_by_policy"` was matched by `--suppression-policy` (or a
-  suppression recorded in `--check-output`) and its `message` names the entry;
-  `gate evaluate` reads such records as non-blocking. Seam records carry the
+  suppression recorded in `--check-output`) and its `message` names the entry,
+  with the policy entry's owner and reason, and its `class` keeps the grip
+  class;
+  `gate evaluate` reads such records as non-blocking and repeats the message as
+  the decision's `gate_reason` (#21201). Seam records carry the
   optional `canonical_gap_id` when the seam has one, so a suppressed gap that
   moved still matches its baseline entry instead of reading as resolved.
   On the gap-ledger route, `unavailable_typescript_package_root` withholds
@@ -13579,7 +13595,9 @@ Field contract:
   receipt says the files it read are not the `head_sha` commit, or were not
   compared with it, `producer_subject` also carries `worktree_limitation`
   (`worktree_differs_from_head` or `worktree_head_unverified`) and the
-  decision's `warnings` say so, which keeps the status off `pass` (#19107). A
+  decision's `warnings` say so, which keeps the status off `pass` (#19107). In
+  `calibrated-gate` it also makes the top-level `status` `blocked` (exit `3`),
+  and no acknowledgement label lifts that block (#21184). A
   receipt with a `null` `reusable_cache_identity` and neither limitation reads
   as `worktree_head_unverified`. The field is absent otherwise. The block
   has no timestamp: identical evaluations stay byte-identical, and staleness
@@ -21269,6 +21287,8 @@ information location points to the exact oracle source line only when the
 producer supplied a matching assertion fact; otherwise it points to the
 producer's test target. The human-facing related-information message uses the
 explicit `Fix site:` role so clients do not confuse it with the changed code.
+When a static limit means there is no repair step, the message and the hover
+name the test as a `Related test`; the witness still carries `fix_site`.
 
 Diagnostic shape:
 
@@ -21427,6 +21447,8 @@ Seam diagnostics also drive editor code actions:
   from the same seam packet guidance.
 - `Agent handoff: copy packet command` and `Agent handoff: copy brief command`
   copy the selected seam's agent packet and brief commands.
+- `Before adding the test: copy before-snapshot command` copies the
+  `ripr pilot` command that writes the before snapshot verify reads.
 - `Verify after test: copy after-snapshot command` and
   `Verify after test: copy verify command` copy the static after-snapshot and
   verify commands.
@@ -21538,6 +21560,7 @@ JSON shape:
   },
   "agent_packet_command": "ripr agent packet --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-packet.json",
   "agent_brief_command": "ripr agent brief --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-brief.json",
+  "before_snapshot_command": "ripr pilot --root . --mode draft",
   "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
   "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
   "receipt_command": "ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-receipt.json",
@@ -22286,6 +22309,7 @@ JSON shape:
           "Start repair: copy repair command",
           "Agent handoff: copy packet command",
           "Agent handoff: copy brief command",
+          "Before adding the test: copy before-snapshot command",
           "Verify after test: copy after-snapshot command",
           "Verify after test: copy verify command",
           "Review result: copy receipt command",
@@ -22299,6 +22323,7 @@ JSON shape:
           "ripr.copyAgentRepairCommand",
           "ripr.copyAgentPacketCommand",
           "ripr.copyAgentBriefCommand",
+          "ripr.copyBeforeSnapshotCommand",
           "ripr.copyAfterSnapshotCommand",
           "ripr.copyAgentVerifyCommand",
           "ripr.copyAgentReceiptCommand",

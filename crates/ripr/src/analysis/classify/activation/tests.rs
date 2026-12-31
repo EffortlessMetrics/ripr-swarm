@@ -1738,7 +1738,9 @@ fn constant_boundary_activation_for_owner(
         PathBuf::from("src/lib.rs"),
         crate::analysis::facts::FileFacts {
             path: PathBuf::from("src/lib.rs"),
-            source: format!("{constant_source}\n{}", owner.body).into(),
+            // The owner comes first so that its recorded first line (1) is
+            // its real line in this source (#20577 reads the owner's module).
+            source: format!("{}\n{constant_source}", owner.body).into(),
             ..Default::default()
         },
     );
@@ -1818,11 +1820,12 @@ fn given_field_assignment_to_named_constant_then_reversed_predicate_credits_boun
         crate::analysis::facts::FileFacts {
             path: PathBuf::from("src/lib.rs"),
             source: format!(
-                "pub struct Manifest {{ pub version: u32, }}\n\
+                "{}\n\
+                     pub struct Manifest {{ pub version: u32, }}\n\
                      impl Default for Manifest {{\n\
                          fn default() -> Self {{ Self {{ version: 0 }} }}\n\
                      }}\n\
-                     pub const CURRENT: u32 = 7;\n{}",
+                     pub const CURRENT: u32 = 7;\n",
                 owner.body
             )
             .into(),
@@ -1888,11 +1891,12 @@ fn field_named_constant_boundary_gathered(
         crate::analysis::facts::FileFacts {
             path: PathBuf::from("src/lib.rs"),
             source: format!(
-                "pub struct Manifest {{ pub version: u32, }}\n\
+                "{}\n\
+                     pub struct Manifest {{ pub version: u32, }}\n\
                      impl Default for Manifest {{\n\
                          fn default() -> Self {{ Self {{ version: 0 }} }}\n\
                      }}\n\
-                     pub const CURRENT: u32 = 7;\n{}",
+                     pub const CURRENT: u32 = 7;\n",
                 owner.body
             )
             .into(),
@@ -2120,7 +2124,7 @@ fn given_constant_minus_offset_boundary_then_boundary_is_the_offset_value_not_th
         PathBuf::from("src/lib.rs"),
         crate::analysis::facts::FileFacts {
             path: PathBuf::from("src/lib.rs"),
-            source: format!("const LIMIT: i32 = 10;\n{}", owner.body).into(),
+            source: format!("{}\nconst LIMIT: i32 = 10;", owner.body).into(),
             ..Default::default()
         },
     );
@@ -7185,6 +7189,29 @@ fn operator_edit_rows_at_equality_needs_a_row_off_equality() {
 }
 
 #[test]
+fn split_top_level_args_keeps_char_literals_whole_and_leaves_lifetimes() {
+    for (text, expected) in [
+        (r#"',', "punctuation""#, vec!["','", r#""punctuation""#]),
+        (r#"b',', b')', '(', 1"#, vec!["b','", "b')'", "'('", "1"]),
+        (
+            r#"'"', '\'', '\\', '\u{2C}', 1"#,
+            vec![r#"'"'"#, r#"'\''"#, r#"'\\'"#, r#"'\u{2C}'"#, "1"],
+        ),
+        (
+            r#"'\u{0_0_0_0_0_0_0_2C}', 1"#,
+            vec![r#"'\u{0_0_0_0_0_0_0_2C}'"#, "1"],
+        ),
+        (
+            "x as &'a str, Held::<'static>(y), z",
+            vec!["x as &'a str", "Held::<'static>(y)", "z"],
+        ),
+        ("first::<'a,'b>, ','", vec!["first::<'a", "'b>", "','"]),
+    ] {
+        assert_eq!(split_top_level_args(text), expected, "{text}");
+    }
+}
+
+#[test]
 fn a_tuple_field_index_is_not_a_visible_operand() {
     // #20424
     for projection in ["p.1", "self.0", "pair().1", "rows[0].1", "p.0.1", "(p).0"] {
@@ -7192,5 +7219,23 @@ fn a_tuple_field_index_is_not_a_visible_operand() {
     }
     for literal in ["10", "1.0", "-1.5"] {
         assert!(visible_operand(literal, None).is_some(), "{literal}");
+    }
+}
+
+#[test]
+fn split_top_level_args_keeps_raw_strings_whole() {
+    for (text, expected) in [
+        (r##"r#"'"'"'"#, 1"##, vec![r##"r#"'"'"'"#"##, "1"]),
+        (
+            r##"shell_quote("it's"), r#"'it'"'"'s'"#"##,
+            vec![r#"shell_quote("it's")"#, r##"r#"'it'"'"'s'"#"##],
+        ),
+        (
+            r###"br##"a"#,"##, b','"###,
+            vec![r###"br##"a"#,"##"###, "b','"],
+        ),
+        (r#"r"a\", ",""#, vec![r#"r"a\""#, r#"",""#]),
+    ] {
+        assert_eq!(split_top_level_args(text), expected, "{text}");
     }
 }
