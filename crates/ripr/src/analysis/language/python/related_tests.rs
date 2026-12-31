@@ -350,6 +350,11 @@ impl<'a> RelatedCandidateMemo<'a> {
         self.caller_reach_index = Some(index);
     }
 
+    /// The source files of the run, where the caller index has them.
+    pub(super) fn sources(&self) -> Option<&'a HashMap<PathBuf, String>> {
+        self.caller_reach_index.as_ref().map(|index| index.sources)
+    }
+
     /// A test file whose code leads to the owner, once per run (#21456).
     pub(super) fn caller_reach(
         &mut self,

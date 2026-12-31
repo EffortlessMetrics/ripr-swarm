@@ -1004,8 +1004,9 @@ fn classify_change_for_owner_inner<'a>(
         .filter(|_| !has_named_reach_witness(owner, owners, all_tests))
         // #23565: a test that is related to a method above the owner.
         .or_else(|| {
+            let sources = related.as_deref().and_then(|memo| memo.sources());
             (related_candidates.is_empty() && helper_callers.is_empty())
-                .then(|| related_entry_reach(owner, owners, all_tests))
+                .then(|| related_entry_reach(owner, owners, all_tests, sources))
                 .flatten()
         });
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));

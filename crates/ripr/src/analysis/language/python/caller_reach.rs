@@ -129,7 +129,7 @@ type Seen = HashMap<Place, Option<(Place, bool)>>;
 
 /// The reading for one run. Nothing is read before the first owner asks.
 pub(super) struct CallerReachIndex<'a> {
-    sources: &'a HashMap<PathBuf, String>,
+    pub(super) sources: &'a HashMap<PathBuf, String>,
     /// Test files with a test that asserts something, and what those tests
     /// take from fixtures.
     asserting: BTreeMap<PathBuf, Requests<'a>>,

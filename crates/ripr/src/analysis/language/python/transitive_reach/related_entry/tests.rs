@@ -1,6 +1,9 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::tests::classify_owner;
+use super::classes_with_a_step;
 use crate::domain::{ExposureClass, StaticLimitKind};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 const SOURCE: &str = "class C:\n    def __init__(self, g):\n        self.g = g\n\n    def go(self, n):\n        return self._in(n)\n\n    def other(self, n):\n        return n\n\n    def _in(self, n):\n        return self.g + n  # changed\n";
 const IMPORTS: &str = "import pytest\nfrom pkg.m import C\n\n\n";
@@ -90,8 +93,44 @@ fn a_test_that_does_not_run_such_a_method_changes_nothing() -> Result<(), String
                 "{IMPORTS}{fixture}@pytest.mark.skip\ndef test_a(c):\n    assert c.go(2) == 3\n"
             ),
         ),
+        (
+            "a subclass in the test with its own private method",
+            format!(
+                "{IMPORTS}def test_a():\n    class Sub(C):\n        def _in(self, n):\n            return 3\n\n    assert Sub(1).go(2) == 3\n"
+            ),
+        ),
+        (
+            "a subclass in the fixture",
+            format!(
+                "{IMPORTS}@pytest.fixture\ndef c():\n    class Sub(C):\n        def _in(self, n):\n            return 3\n\n    return Sub(1)\n\n\ndef test_a(c):\n    assert c.go(2) == 3\n"
+            ),
+        ),
+        (
+            "a private method that the test replaces",
+            format!(
+                "{IMPORTS}{fixture}def test_a(c, monkeypatch):\n    monkeypatch.setattr(C, \"_in\", lambda self, n: 3)\n    assert c.go(2) == 3\n"
+            ),
+        ),
     ] {
         assert!(!names_the_entry(what, &text)?, "{what}");
     }
     Ok(())
+}
+
+#[test]
+fn classes_with_their_own_step_and_the_classes_below_them_are_listed() {
+    let file = |name: &str, text: &str| (PathBuf::from(name), text.to_string());
+    let sources = HashMap::from([
+        file("pkg/m.py", SOURCE),
+        file(
+            "pkg/n.py",
+            "class Mid(C):\n    x = 1\n\n    def _in(self, n):\n        return 3\n\n\nclass Same(C):\n    y = 1\n\n\ndef _in(n):\n    return n\n",
+        ),
+        file(
+            "tests/test_m.py",
+            "class Sub(Mid):\n    y = 1\n\n\ndef test_a():\n    class Own(C):\n        async def go(self, n):\n            return n\n\n    assert Own(1)\n",
+        ),
+    ]);
+    let found = classes_with_a_step(&sources, &["go", "_in"], (Path::new("pkg/m.py"), "C"));
+    assert_eq!(found, BTreeSet::from(["Mid", "Own", "Sub"]));
 }
