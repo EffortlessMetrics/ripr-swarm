@@ -894,12 +894,6 @@ and single-platform CI was the root cause enabling both.
   `cargo xtask` step, `windows-advisory-summary`, which validates the two run
   logs and their captured exit statuses; it is evidence validation, not a test
   gate, and it fails the job when the evidence is missing or unusable.
-- **Second build pass (#20633).** When the workspace test-binary build ends
-  with a nonzero or missing status, one more pass runs
-  `cargo test --workspace --no-run --jobs 2` under a 30-minute deadline,
-  reusing the artifacts the first pass finished. The first log and status are
-  uploaded as `windows-build-pass1.*`. If the second pass also fails, both
-  samples are still incomplete evidence.
 - **Case-insensitive host controls (#18027).** Linux CI runs on a
   case-sensitive filesystem. There the Python control
   `python_case_variant_sibling` still passes if the analyzer probes the disk
@@ -912,6 +906,12 @@ and single-platform CI was the root cause enabling both.
   mount a `ciopfs` directory and run the built test executable directly with
   `TMPDIR` pointing into it: `.cargo/config.toml` forces `TMPDIR=target` for
   every `cargo test`.
+- **Second build pass (#20633).** When the workspace test-binary build ends
+  with a nonzero or missing status, one more pass runs
+  `cargo test --workspace --no-run --jobs 2` under a 30-minute deadline,
+  reusing the artifacts the first pass finished. The first log and status are
+  uploaded as `windows-build-pass1.*`. If the second pass also fails, both
+  samples are still incomplete evidence.
 - **Real-ACL tests.** The three `doctor` cache probes and the xtask
   unreadable-subtree sweep need a real directory deny, which Git for Windows
   bash bypasses (it enables backup and restore privileges). The bash test steps
