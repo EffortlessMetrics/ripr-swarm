@@ -710,6 +710,7 @@ test = [
   { name = "spec_b_binding_contracts", path = "tests/spec_b_binding_contracts.rs", test = false },
   { name = "spelled_inherent_owner_path", path = "tests/spelled_inherent_owner_path.rs", test = false },
   { name = "stage_metamorphic", path = "tests/stage_metamorphic.rs", test = false },
+  { name = "stage_test_attribution_13453", path = "tests/stage_test_attribution_13453.rs", test = false },
   { name = "stale_temp_sweep", path = "tests/stale_temp_sweep.rs", test = false },
   { name = "standard_wrapper_disclosure", path = "tests/standard_wrapper_disclosure.rs", test = false },
   { name = "starter_examples", path = "tests/starter_examples.rs", test = false },

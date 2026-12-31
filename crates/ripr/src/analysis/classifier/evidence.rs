@@ -48,6 +48,7 @@ use crate::analysis::classify::{paired_panic_guard, panic_guard_summary};
 /// a function tests call (#12900).
 const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a file or name token with this function, and a production caller that tests call leads to it; their missing assertion does not show the change goes unnoticed";
 
+mod noticing_row;
 mod reach_only_chain;
 mod side_flip;
 mod tuple_match;
@@ -3694,6 +3695,29 @@ impl ClassifiedProbeEvidence {
             reveal.related,
             reveal.related_total,
         );
+        let observe_attribution = reveal.observe_attribution;
+        let mut discriminate_attribution = Vec::new();
+        let credited_discriminate = discriminate.clone();
+        if discriminate.state == StageState::Yes
+            && let Some((owner, old_line)) =
+                context.owner_fn.zip(context.owner_sole_change.as_deref())
+            && let Some(old_body) =
+                noticing_row::old_body(owner, context.probe.location.line, old_line)
+        {
+            discriminate_attribution.extend(noticing_row::noticing_row(
+                owner,
+                &old_body,
+                &test_summaries,
+                context.index,
+                &reveal.discriminate_candidates,
+                |test, assertion| {
+                    standard_equality(test, assertion)
+                        && sibling_exclusion_admitted(test, assertion)
+                        && !import_defeats(test, &owner.name)
+                        && !cross_package_defeats(test, &owner.name)
+                },
+            ));
+        }
         // #9766: only the fixture-specific owner gate reads the nonempty
         // literal tuples and their numeric projection through the returned
         // sum. Reveal's credited bit retains all assertion/relation/name
@@ -4542,6 +4566,38 @@ impl ClassifiedProbeEvidence {
             discriminate
         };
 
+        let (mut reach, mut observe, mut discriminate) = (reach, observe, discriminate);
+        if matches!(reach.state, StageState::Yes | StageState::Weak) {
+            reach.attributed_tests = related_tests
+                .iter()
+                .filter(|row| row.is_contributing())
+                .filter(|row| {
+                    row.relation_reason
+                        .is_some_and(|reason| reason.establishes_reach(context.owner_fn.is_some()))
+                })
+                .filter(|row| row.miss != Some(RelatedTestMiss::NoCallPath))
+                .map(|row| StageAttributedTestRef {
+                    identity: RelatedTestRowIdentity::from_related_test(row),
+                    role: StageTestAttributionRole::Establishing,
+                })
+                .collect();
+        }
+        observe.attributed_tests = observe_attribution;
+        discriminate.attributed_tests = attribution_after_overrides(
+            &credited_discriminate,
+            &discriminate,
+            discriminate_attribution,
+        );
+        reconcile_stage_test_attributions(&mut reach, &related_tests, |state| {
+            matches!(state, StageState::Yes | StageState::Weak)
+        });
+        reconcile_stage_test_attributions(&mut observe, &related_tests, |state| {
+            matches!(state, StageState::Yes | StageState::Weak)
+        });
+        reconcile_stage_test_attributions(&mut discriminate, &related_tests, |state| {
+            state == StageState::Yes
+        });
+
         // #21403: for a comparison in parentheses the same refusal takes back
         // credit only, so it is asked last and of an `exposed` finding alone.
         let propagate = if classify(
@@ -5236,6 +5292,47 @@ impl PropagationWitnessDiagnostic {
 /// domain owns it so `Finding::is_unreferenced_no_static_path` reads the
 /// same text the producer writes (#14820).
 pub(in crate::analysis) use crate::domain::UNREFERENCED_IN_WORKSPACE;
+
+/// The tests named for the reading reveal credited, or none when a later step
+/// replaced that reading (#13453): the names belong to the reading they were
+/// recorded for.
+fn attribution_after_overrides(
+    credited: &StageEvidence,
+    last: &StageEvidence,
+    attribution: Vec<StageAttributedTestRef>,
+) -> Vec<StageAttributedTestRef> {
+    if credited.state == last.state
+        && credited.confidence == last.confidence
+        && credited.summary == last.summary
+        && credited.static_limit_kind == last.static_limit_kind
+    {
+        attribution
+    } else {
+        Vec::new()
+    }
+}
+
+/// Keep or drop producer-backed stage rows to match the final credited reading (#13453).
+fn reconcile_stage_test_attributions(
+    stage: &mut StageEvidence,
+    related_tests: &[RelatedTest],
+    credits: impl FnOnce(StageState) -> bool,
+) {
+    if !credits(stage.state.clone()) {
+        stage.clear_attributed_tests();
+        return;
+    }
+    stage.attributed_tests.retain(|entry| {
+        let Some(row) = related_tests
+            .iter()
+            .find(|row| entry.identity.matches_related_test(row))
+        else {
+            return true;
+        };
+        entry.role != StageTestAttributionRole::Establishing
+            || row.miss != Some(RelatedTestMiss::NoCallPath)
+    });
+}
 
 fn unreached_stage(stage: &str) -> StageEvidence {
     StageEvidence::new(
