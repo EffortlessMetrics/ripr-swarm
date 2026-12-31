@@ -6,4 +6,6 @@
   factory it names. Before, those methods read `no_static_path` although tests
   exercised them. A listed or default alias of a function is now followed
   through a re-export barrel too. A `let` alias, a call or conditional initializer and a
-  rebound, shadowed or mocked name stay unrelated (#20687).
+  rebound, shadowed or mocked name stay unrelated, and so does an alias some
+  module may use to replace a member (`(Box as any).of = ..`, `Box.prototype`,
+  `Object.assign(Box, ..)`) (#20687).

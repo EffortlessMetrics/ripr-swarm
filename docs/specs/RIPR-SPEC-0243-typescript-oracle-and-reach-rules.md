@@ -5951,13 +5951,29 @@ resolves the same way through a re-export barrel.
 This lends reach only: assertion strength is read as for the plain export.
 Only a single stable `const` hop counts. A `let` alias, an alias of an alias, a
 call or conditional initializer, a type-only export, another class or a
-subclass, a rebound, shadowed, mocked or patched name and a same-named export
-of another module stay unrelated. A namespace import, a CommonJS export of the
-alias and a direct named import of a function alias are not followed.
+subclass, a rebound, shadowed or mocked name and a same-named export of another
+module stay unrelated. A namespace import, a CommonJS export of the alias and a
+direct named import of a function alias are not followed.
 
-A static factory alias trusts the same scan as a direct `BoxImpl.of` call, so a
-module that replaces the static through a second name, `Reflect.set` or a
-bracket write behind a cast is not seen by either form.
+The patch scans key on the class's own name, so an alias of a class is followed
+only while no use of it can replace a member. In the declaring module the alias
+is declared and exported and nothing else, type positions aside, and the module
+calls no `eval`. Every other workspace module, runner setup files and test
+helpers included, may only construct a binding of it (`new Box()`), read or
+call a plain member (`Box.of(2)`), use `instanceof`, `extends` or an export
+list, or name it in a type. One other use anywhere refuses every alias of that
+class: a cast or `!` around the name, a write or `delete` of a member,
+`prototype`, `constructor`, a computed member, the bare name or namespace
+passed or stored, `export default` over an import of it, a `require()` or
+`import()` of the module, or an unresolved path alias that spells its file. In a
+module that also spells `getPrototypeOf`, `__proto__` or `.constructor`,
+constructing it counts too. Test files that register tests are read by the
+in-file replacement scans, as for a plain class export. A computed
+`require()` or `import()` specifier is not followed.
+
+`export const of = BoxImpl.of` holds whatever `of` is when the module runs, so
+it is a factory only while the declaring module has no such use of `BoxImpl`
+or of a `const` alias of it, and calls no `eval`.
 
 ## Required Evidence
 
@@ -7987,7 +8003,8 @@ keys); do not take the next number.
 - #20687: `ReExportIndex::class_export_alias` in
   `crates/ripr/src/analysis/language/typescript/related_tests.rs`, the alias
   facts in `export_value_alias.rs` and the static factory alias in
-  `instance_factories.rs`.
+  `instance_factories.rs`, with the alias-use refusal in
+  `related_tests/class_alias_uses.rs`.
 
 ## Metrics
 

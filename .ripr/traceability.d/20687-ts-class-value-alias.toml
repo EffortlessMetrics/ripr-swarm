@@ -6,9 +6,18 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::an_aliased_class_export_does_not_strengthen_a_weak_assertion",
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_name_that_may_not_hold_the_class_stays_unrelated",
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_listed_or_default_function_alias_resolves_through_a_barrel",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::an_alias_a_module_may_patch_through_stays_unrelated",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::an_alias_that_leaves_through_another_module_stays_unrelated",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::ordinary_uses_of_an_alias_keep_its_reach",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_factory_alias_of_a_class_the_module_may_patch_stays_unrelated",
+]
+fixtures = [
+  "fixtures/typescript_class_value_alias_patched_in_module",
+  "fixtures/typescript_class_value_alias_patched_elsewhere",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests/class_alias_uses.rs",
   "crates/ripr/src/analysis/language/typescript/export_value_alias.rs",
   "crates/ripr/src/analysis/language/typescript/instance_factories.rs",
 ]
