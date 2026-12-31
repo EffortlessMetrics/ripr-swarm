@@ -318,6 +318,9 @@ pub(crate) struct AgentStatusWarning {
     pub(crate) kind: String,
     pub(crate) artifact: String,
     pub(crate) message: String,
+    /// The human row, where it differs from `message`: a command `message`
+    /// keeps raw for JSON is not one a reader can run from a printed row.
+    pub(crate) prose_message: Option<String>,
 }
 
 impl AgentStatusCommand {
@@ -507,6 +510,7 @@ fn inspect_repair_attempts(
         Ok(resolved) => resolved,
         Err(error) => {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "repair_attempt_unreadable".to_string(),
                 artifact: store
                     .map(|path| path.display().to_string())
@@ -521,6 +525,7 @@ fn inspect_repair_attempts(
         Ok(entries) => entries,
         Err(error) => {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "repair_attempt_unreadable".to_string(),
                 artifact: store_label,
                 message: format!("could not list repair attempts: {error}"),
@@ -551,6 +556,7 @@ fn inspect_repair_attempts(
             RepairAttemptInventoryEntry::Invalid { directory, error } => {
                 trusted = false;
                 warnings.push(AgentStatusWarning {
+                    prose_message: None,
                     kind: "repair_attempt_unreadable".to_string(),
                     artifact: format!("{store_label}/{directory}/attempt.json"),
                     message: format!(
@@ -1175,6 +1181,7 @@ fn finished_attempt_warnings(
             "baseline_ambiguous" | "baseline_unavailable" => {
                 if let Some(message) = attempt.baseline.limitation() {
                     warnings.push(AgentStatusWarning {
+                        prose_message: None,
                         kind: format!("repair_attempt_{}", attempt.disposition),
                         artifact: attempt.manifest.clone(),
                         message,
@@ -1182,6 +1189,7 @@ fn finished_attempt_warnings(
                 }
             }
             "finished" => warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "repair_receipt_stale".to_string(),
                 artifact: WORKFLOW_AGENT_RECEIPT_ARTIFACT.to_string(),
                 message: format!(
@@ -1198,6 +1206,7 @@ fn finished_attempt_warnings(
                 ),
             }),
             "unconfirmed" => warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "repair_receipt_unconfirmed".to_string(),
                 artifact: WORKFLOW_AGENT_RECEIPT_ARTIFACT.to_string(),
                 message: format!(
@@ -1353,6 +1362,7 @@ fn repair_start_withheld_warning(
     artifact: &str,
 ) -> AgentStatusWarning {
     AgentStatusWarning {
+        prose_message: None,
         kind: "repair_start_withheld".to_string(),
         artifact: artifact.to_string(),
         message: repair_start_withheld_note(root_display, seam_id, refusal),
@@ -1537,6 +1547,7 @@ fn select_next_command(
         (_, []) => {}
         (_, several) => {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "ambiguous_repair_attempts".to_string(),
                 artifact: store.locator.to_string(),
                 message: format!(
@@ -1555,6 +1566,7 @@ fn select_next_command(
         .collect::<Vec<_>>();
     if !head_unknown.is_empty() {
         warnings.push(AgentStatusWarning {
+            prose_message: None,
             kind: "repair_attempt_head_unknown".to_string(),
             artifact: store.locator.to_string(),
             message: format!(
@@ -1663,6 +1675,7 @@ fn select_next_command(
                 return None;
             }
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "multiple_open_repair_seams".to_string(),
                 artifact: store.locator.to_string(),
                 message: format!(
@@ -1832,6 +1845,7 @@ fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentS
         _ => return None,
     };
     Some(AgentStatusWarning {
+        prose_message: None,
         kind: "pilot_repair_start_premise_withheld".to_string(),
         artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
         message,
@@ -2490,6 +2504,7 @@ fn pilot_blocked_check_warning(root: &Path) -> Option<AgentStatusWarning> {
         return None;
     }
     Some(AgentStatusWarning {
+        prose_message: None,
         kind: "pilot_check_blocked_no_repair_target".to_string(),
         artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
         message: format!(
@@ -2668,6 +2683,7 @@ fn legacy_next_command(
         }
         if let Some(not_analyzed) = pilot_analyzed_nothing(root) {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "pilot_found_no_code_to_analyze".to_string(),
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: format!(
@@ -2683,6 +2699,7 @@ fn legacy_next_command(
             }
             if let Some(routes) = pilot_routed_changed_code_to_check(root) {
                 warnings.push(AgentStatusWarning {
+                    prose_message: None,
                     kind: "pilot_routed_to_check_no_repair_target".to_string(),
                     artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                     message: pilot_routed_to_check_message(
@@ -2707,6 +2724,7 @@ fn legacy_next_command(
                 }
                 None => {
                     warnings.push(AgentStatusWarning {
+                        prose_message: None,
                         kind: "pilot_scope_incomplete_no_repair_target".to_string(),
                         artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                         message: "the last `ripr pilot` run was incomplete at its selected root, and pilot could not verify an ancestor-root recovery command; inspect the producer failure in `target/ripr/pilot/pilot-summary.json` before treating its ranking as complete. Running the same narrow pilot command again does not add the missing scope".to_string(),
@@ -2717,6 +2735,7 @@ fn legacy_next_command(
         }
         if pilot_found_no_repair_target(root) {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "pilot_found_no_repair_target".to_string(),
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: "the last complete `ripr pilot` run offered no repair attempt: its top gap is not eligible for `ripr agent repair`, and running pilot again unchanged ranks the same gaps. Read `target/ripr/pilot/pilot-summary.md` for that gap, add a test for it by hand in the crate that owns it, then rerun `ripr pilot` to rank the gaps against that test".to_string(),
@@ -2730,6 +2749,7 @@ fn legacy_next_command(
         warnings.extend(check_blocked);
         if let Some(routes) = pilot_routed_changed_code_to_check(root) {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "pilot_routed_to_check_no_repair_target".to_string(),
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: pilot_routed_to_check_message(
@@ -2745,6 +2765,7 @@ fn legacy_next_command(
             // config remedy, so emit both and still stop.
             if let Some(excluded) = pilot_rust_excluded_from_scope(root) {
                 warnings.push(AgentStatusWarning {
+                    prose_message: None,
                     kind: "pilot_rust_excluded_no_repair_target".to_string(),
                     artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                     message: pilot_rust_excluded_message(&excluded),
@@ -2753,16 +2774,36 @@ fn legacy_next_command(
             return None;
         }
         if let Some(card) = pilot_python_repair_card_ready(root) {
+            let message = pilot_python_repair_card_message(
+                &card,
+                root_display,
+                crate::app::gap_bound_repair::default_check_gap_start(root)
+                    .map(|route| PilotGapStart::from_route(root_display, &route))
+                    .as_ref(),
+            );
+            // #17514: a command the printed row could not keep as it must
+            // be typed is not printed; JSON keeps it.
+            let prose_message = card
+                .verify_command
+                .as_ref()
+                .filter(|command| {
+                    crate::output::python_repair_card::one_line_command((*command).clone())
+                        .is_none()
+                })
+                .map(|command| {
+                    message.replace(
+                        &format!("(`{command}`)"),
+                        &format!(
+                            "({})",
+                            crate::output::python_repair_card::NO_VERIFIED_COMMAND
+                        ),
+                    )
+                });
             warnings.push(AgentStatusWarning {
                 kind: "pilot_python_repair_card_no_agent_repair".to_string(),
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
-                message: pilot_python_repair_card_message(
-                    &card,
-                    root_display,
-                    crate::app::gap_bound_repair::default_check_gap_start(root)
-                        .map(|route| PilotGapStart::from_route(root_display, &route))
-                        .as_ref(),
-                ),
+                message,
+                prose_message,
             });
             // #5205/#5248 review: a Python card and a Rust exclusion
             // coexist (Python-only workspace with Rust files present).
@@ -2770,6 +2811,7 @@ fn legacy_next_command(
             // remedy rides alongside, as in the routed branch above.
             if let Some(excluded) = pilot_rust_excluded_from_scope(root) {
                 warnings.push(AgentStatusWarning {
+                    prose_message: None,
                     kind: "pilot_rust_excluded_no_repair_target".to_string(),
                     artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                     message: pilot_rust_excluded_message(&excluded),
@@ -2781,6 +2823,7 @@ fn legacy_next_command(
         // so a rerun changes nothing until read access is restored.
         if let Some((total, paths)) = pilot_unreadable_paths(root) {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "pilot_unreadable_rust_path_no_repair_target".to_string(),
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: pilot_unreadable_paths_message(total, &paths),
@@ -2791,6 +2834,7 @@ fn legacy_next_command(
         // rerun ranks nothing again; name the inspection route instead.
         if let Some(withheld) = pilot_withheld_every_seam(root) {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "pilot_withheld_static_limitations_no_repair_target".to_string(),
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: pilot_withheld_message(withheld, pilot_repo_exposure_limits(root)),
@@ -2801,6 +2845,7 @@ fn legacy_next_command(
         // parse limit declined Rust files; a rerun declines them again.
         if let Some(declined) = pilot_declined_only(root) {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "pilot_declined_rust_files_no_repair_target".to_string(),
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: pilot_declined_only_message(&declined, root_display),
@@ -2814,6 +2859,7 @@ fn legacy_next_command(
         // only previously-looping packets divert here.
         if let Some(excluded) = pilot_rust_excluded_from_scope(root) {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "pilot_rust_excluded_no_repair_target".to_string(),
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: pilot_rust_excluded_message(&excluded),
@@ -2828,6 +2874,7 @@ fn legacy_next_command(
         // one pilot itself uses; `ripr doctor` names the same missing manifest.
         if crate::analysis::root_has_no_inspectable_workspace(root) {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "no_workspace_to_inspect".to_string(),
                 artifact: root_display.to_string(),
                 message: format!(
@@ -3239,7 +3286,9 @@ pub(crate) fn render_agent_status_markdown(report: &AgentStatusReport) -> String
                 "- {}: {} (`{}`)\n",
                 warning.kind,
                 // One warning is one row; the JSON field keeps the raw text.
-                crate::output::path::prose_path_text(&warning.message),
+                crate::output::path::prose_path_text(
+                    warning.prose_message.as_ref().unwrap_or(&warning.message)
+                ),
                 warning.artifact
             ));
         }
@@ -3251,7 +3300,9 @@ pub(crate) fn render_agent_status_markdown(report: &AgentStatusReport) -> String
     rendered.push_str("- No runtime mutation execution.\n");
     rendered.push_str("- No automatic source edits.\n");
     rendered.push_str("- No generated tests.\n");
-    rendered
+    // #17514: repository text, such as a command in a warning, may hold a
+    // control character.
+    crate::terminal_text::terminal_safe(rendered)
 }
 
 fn agent_status_seam_json(seam: &AgentStatusSeam) -> Value {
@@ -4438,7 +4489,7 @@ pub(crate) fn render_agent_attempt_status_markdown(report: &AgentAttemptStatusRe
             rendered.push_str(&format!("- {non_claim}\n"));
         }
     }
-    rendered
+    crate::terminal_text::terminal_safe(rendered)
 }
 
 fn inspect_artifact(root: &Path, artifact: &AgentStatusArtifactDef) -> AgentStatusArtifact {
@@ -4501,6 +4552,7 @@ fn read_json_artifact(
         Ok(text) => text,
         Err(err) => {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "artifact_json_unreadable".to_string(),
                 artifact: artifact.name.clone(),
                 message: format!("could not read {}: {err}", artifact.path),
@@ -4512,6 +4564,7 @@ fn read_json_artifact(
         Ok(value) => Some(value),
         Err(err) => {
             warnings.push(AgentStatusWarning {
+                prose_message: None,
                 kind: "artifact_json_unreadable".to_string(),
                 artifact: artifact.name.clone(),
                 message: format!("could not parse {} as JSON: {err}", artifact.path),
@@ -4616,6 +4669,7 @@ fn push_snapshot_order_warning(
     };
     if before_modified > after_modified {
         warnings.push(AgentStatusWarning {
+            prose_message: None,
             kind: "stale_artifact".to_string(),
             artifact: before.name.clone(),
             message: "before snapshot is newer than after snapshot; the before artifact may have been overwritten after editing".to_string(),
@@ -4642,6 +4696,7 @@ fn push_stale_warning(
     };
     if candidate_modified.duration_since(input_modified).is_err() {
         warnings.push(AgentStatusWarning {
+            prose_message: None,
             kind: "stale_artifact".to_string(),
             artifact: candidate.name.clone(),
             message: message.to_string(),

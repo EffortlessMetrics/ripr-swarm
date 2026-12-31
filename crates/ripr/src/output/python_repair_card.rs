@@ -1,3 +1,4 @@
+use crate::agent::loop_commands::needs_terminal_escape;
 use crate::domain::{
     ExposureClass, Finding, FlowSinkKind, LanguageId, OracleStrength, ProbeFamily, RelatedTest,
 };
@@ -689,11 +690,15 @@ fn raises_first_repair(kind: &str) -> Option<(&'static str, &'static str)> {
 pub(crate) const NO_VERIFIED_COMMAND: &str =
     "no verified command; select and run a project test from the selected root";
 
-/// `command` when a human report can print it as it is: `None` when it holds a
-/// line break or another control character, which would end its row or be
-/// respelled into a different argument (#17514).
+/// `command` when a human report can print it as it is, to be typed exactly:
+/// `None` when it holds a character the report would not keep, which is a
+/// control character, including a line break, or a format character that
+/// [`needs_terminal_escape`] respells (#17514).
 pub(crate) fn one_line_command(command: String) -> Option<String> {
-    (!command.chars().any(char::is_control)).then_some(command)
+    (!command
+        .chars()
+        .any(|c| c.is_control() || needs_terminal_escape(c)))
+    .then_some(command)
 }
 
 /// The verify command as a person or agent runs it from the selected root: a

@@ -515,7 +515,7 @@ mod name_sites;
 pub(crate) use name_sites::NameSites;
 
 /// The file paths a report built from many fragments can quote that hold a
-/// line break. [`Self::keep_on_one_line`] respells each of them the way
+/// line break or tab. [`Self::keep_on_one_line`] respells each of them the way
 /// [`prose_path_text`] does, where the finished text quotes it as a name
 /// ([`NameSites`]). A test title is not a name of this kind: the fragment that
 /// prints one spells it, so no title can change text it did not write.
@@ -547,7 +547,7 @@ impl LineBreakNames {
             relative.to_string_lossy().into_owned(),
             display_path(relative),
         ] {
-            if spelling.contains(['\r', '\n']) {
+            if spelling.contains(['\r', '\n', '\t']) {
                 self.0.insert(spelling);
             }
         }

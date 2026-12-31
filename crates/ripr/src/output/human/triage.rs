@@ -848,105 +848,117 @@ pub(crate) fn render_human_triage(
                         );
                     }
                 }
-                not_ready => match triage.selected {
-                    Some(finding) if finding.language == Some(LanguageId::Python) => {
-                        out.push_str(&python_preview_safe_action(
-                            finding,
-                            recommend_start,
-                        ));
-                    }
-                    Some(finding) if finding.class == ExposureClass::Exposed => {
-                        out.push_str(EXPOSED_PREVIEW_SAFE_ACTION);
-                    }
-                    // #20451: when the classifier also stopped on another
-                    // blocker (reach only through same-module callers, an
-                    // unresolved path), that blocker decides the verdict, and
-                    // making the expected value a literal would change nothing.
-                    // Name the classifier's own step instead.
-                    Some(finding)
-                        if !finding.stop_reasons.is_empty()
-                            && typescript_dynamic_blocker_for(finding).is_some()
-                            && let Some(step) = typescript_stop_reason_step(finding) =>
-                    {
-                        let step = super::sections::name_finding_language(finding, step);
-                        out.push_str(&format!(
-                            "  Safe next action: {step}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
-                        ));
-                    }
-                    // #22023: a readable exact check exists, but the owner
-                    // computes the compared value. Another test ripr could not
-                    // read must not stand in for it.
-                    Some(finding)
-                        if let Some(blocker) = typescript_local_boundary_blocker_for(finding) =>
-                    {
-                        let blocker = super::sections::name_finding_language(finding, blocker);
-                        out.push_str(&format!(
-                            "  Safe next action: {blocker}; run the related tests with only this line as it was before (adding back any name it needs that no longer exists), then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
-                        ));
-                    }
-                    // An unresolved expected value (a named TypeScript limitation)
-                    // is worded for the person who must act on it: which test line
-                    // and matcher, why ripr cannot tell, and what to do. The raw
-                    // limitation id stays in evidence only.
-                    Some(finding)
-                        if let Some(blocker) = typescript_dynamic_blocker_for(finding) =>
-                    {
-                        let blocker = super::sections::name_finding_language(finding, blocker);
-                        let advice = if blocker.contains("expects `undefined`") {
-                            "check by hand that the test covers this change"
-                        } else if blocker.contains("contains variables") {
-                            "pin the member values as literals, or check by hand that the test covers this change"
-                        } else {
-                            "replace that expected value with a literal, or check by hand that the test covers this change"
-                        };
-                        // #17780: on a changed comparison the expected value
-                        // only matters when that test's input is at the
-                        // boundary; elsewhere a literal would not make the
-                        // test cover the change, so name both cases.
-                        let advice = match typescript_missing_boundary(finding) {
-                            Some(boundary) => format!(
-                                "if that test's input is at the changed boundary `{boundary}`, {advice}; if it is not, add a test input at that boundary and assert the exact result"
-                            ),
-                            None => advice.to_string(),
-                        };
-                        out.push_str(&format!(
-                            "  Safe next action: {blocker}; {advice}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
-                        ));
-                    }
-                    // #7384: TypeScript named limitations deliberately leave
-                    // `static_limit_kind` unset, so the structured branch above
-                    // never fires and this line fell through to generic
-                    // packet-contract jargon while the real reason sat in an
-                    // evidence line no human surface rendered. Name the
-                    // limitation and its real producer rationale, the way
-                    // `python_preview_safe_action` names a Python one.
-                    Some(finding)
-                        if matches!(
-                            finding.language,
-                            Some(LanguageId::TypeScript) | Some(LanguageId::JavaScript)
-                        ) && typescript_named_limitation_why(finding).is_some() =>
-                    {
-                        if let Some(why) = typescript_named_limitation_why(finding) {
-                            let why = super::sections::name_finding_language(finding, why);
-                            // #8630: named limitations refuse projection before
-                            // packet validation. Internal missing fields are
-                            // diagnostics, not inputs the operator can fill.
-                            out.push_str(&preview_action::unrouted(
-                                preview_action::CHECK_BY_HAND,
-                                &format!(", because of the named static limitation: {why};"),
+                not_ready => {
+                    let row_start = out.len();
+                    match triage.selected {
+                        Some(finding) if finding.language == Some(LanguageId::Python) => {
+                            out.push_str(&python_preview_safe_action(
+                                finding,
+                                recommend_start,
                             ));
                         }
+                        Some(finding) if finding.class == ExposureClass::Exposed => {
+                            out.push_str(EXPOSED_PREVIEW_SAFE_ACTION);
+                        }
+                        // #20451: when the classifier also stopped on another
+                        // blocker (reach only through same-module callers, an
+                        // unresolved path), that blocker decides the verdict, and
+                        // making the expected value a literal would change nothing.
+                        // Name the classifier's own step instead.
+                        Some(finding)
+                            if !finding.stop_reasons.is_empty()
+                                && typescript_dynamic_blocker_for(finding).is_some()
+                                && let Some(step) = typescript_stop_reason_step(finding) =>
+                        {
+                            let step = super::sections::name_finding_language(finding, step);
+                            out.push_str(&format!(
+                                "  Safe next action: {step}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                            ));
+                        }
+                        // #22023: a readable exact check exists, but the owner
+                        // computes the compared value. Another test ripr could not
+                        // read must not stand in for it.
+                        Some(finding)
+                            if let Some(blocker) = typescript_local_boundary_blocker_for(finding) =>
+                        {
+                            let blocker = super::sections::name_finding_language(finding, blocker);
+                            out.push_str(&format!(
+                                "  Safe next action: {blocker}; run the related tests with only this line as it was before (adding back any name it needs that no longer exists), then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                            ));
+                        }
+                        // An unresolved expected value (a named TypeScript limitation)
+                        // is worded for the person who must act on it: which test line
+                        // and matcher, why ripr cannot tell, and what to do. The raw
+                        // limitation id stays in evidence only.
+                        Some(finding)
+                            if let Some(blocker) = typescript_dynamic_blocker_for(finding) =>
+                        {
+                            let blocker = super::sections::name_finding_language(finding, blocker);
+                            let advice = if blocker.contains("expects `undefined`") {
+                                "check by hand that the test covers this change"
+                            } else if blocker.contains("contains variables") {
+                                "pin the member values as literals, or check by hand that the test covers this change"
+                            } else {
+                                "replace that expected value with a literal, or check by hand that the test covers this change"
+                            };
+                            // #17780: on a changed comparison the expected value
+                            // only matters when that test's input is at the
+                            // boundary; elsewhere a literal would not make the
+                            // test cover the change, so name both cases.
+                            let advice = match typescript_missing_boundary(finding) {
+                                Some(boundary) => format!(
+                                    "if that test's input is at the changed boundary `{boundary}`, {advice}; if it is not, add a test input at that boundary and assert the exact result"
+                                ),
+                                None => advice.to_string(),
+                            };
+                            out.push_str(&format!(
+                                "  Safe next action: {blocker}; {advice}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                            ));
+                        }
+                        // #7384: TypeScript named limitations deliberately leave
+                        // `static_limit_kind` unset, so the structured branch above
+                        // never fires and this line fell through to generic
+                        // packet-contract jargon while the real reason sat in an
+                        // evidence line no human surface rendered. Name the
+                        // limitation and its real producer rationale, the way
+                        // `python_preview_safe_action` names a Python one.
+                        Some(finding)
+                            if matches!(
+                                finding.language,
+                                Some(LanguageId::TypeScript) | Some(LanguageId::JavaScript)
+                            ) && typescript_named_limitation_why(finding).is_some() =>
+                        {
+                            if let Some(why) = typescript_named_limitation_why(finding) {
+                                let why = super::sections::name_finding_language(finding, why);
+                                // #8630: named limitations refuse projection before
+                                // packet validation. Internal missing fields are
+                                // diagnostics, not inputs the operator can fill.
+                                out.push_str(&preview_action::unrouted(
+                                    preview_action::CHECK_BY_HAND,
+                                    &format!(", because of the named static limitation: {why};"),
+                                ));
+                            }
+                        }
+                        Some(finding) if let Some(actionability) = not_ready.as_ref() => {
+                            out.push_str(&packet_closed_preview_safe_action(
+                                finding,
+                                &actionability.why_not_actionable,
+                            ));
+                        }
+                        _ => out.push_str(
+                            "  Safe next action: preview-language evidence is advisory; complete the missing repair-packet fields before acting\n",
+                        ),
                     }
-                    Some(finding) if let Some(actionability) = not_ready.as_ref() => {
-                        out.push_str(&packet_closed_preview_safe_action(
+                    // #17514: the row quotes test sites from the finding.
+                    if let Some(finding) = triage.selected {
+                        let row = out.split_off(row_start);
+                        out.push_str(&crate::output::next_step::with_names_on_one_line(
+                            &output.root,
                             finding,
-                            &actionability.why_not_actionable,
+                            &row,
                         ));
                     }
-                    _ => out.push_str(
-                        "  Safe next action: preview-language evidence is advisory; complete the missing repair-packet fields before acting\n",
-                    ),
-                },
+                }
             }
         }
         // #4012: on an established-but-empty range the scope was provided
@@ -2887,8 +2899,13 @@ fn complete_packet_preview_safe_action(
     );
     // The action is the packet's own instruction and carries the concrete
     // assertion shape, so it is collapsed to one line but not truncated.
-    let action = repair_route
-        .replacen(" in the related test", "", 1)
+    let target_file = crate::output::path::prose_path_text(target_file);
+    let action = repair_route.replacen(" in the related test", "", 1);
+    let action = finding
+        .map_or_else(
+            || action.clone(),
+            |finding| crate::output::next_step::with_names_on_one_line(root, finding, &action),
+        )
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
