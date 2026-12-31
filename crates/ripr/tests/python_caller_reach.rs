@@ -777,7 +777,7 @@ fn a_test_passed_over_for_one_function_is_still_found_for_the_next() -> Result<(
 /// (#23403, cut down from structlog).
 #[test]
 fn a_module_getattr_names_the_test_that_reads_a_name_it_serves() -> Result<(), String> {
-    const INIT: &str = "import os\n\nfrom demo.log import get\n\nlimit = 3\n\n\ndef __getattr__(name):\n    if name != \"NEW\":\n        raise AttributeError(name)\n    return get(name)\n";
+    const INIT: &str = "import os\n\nfrom demo.log import get\n\nlimit = 3\n\n\ndef __getattr__(name):\n    if name not in (\"__version__\", \"NEW\"):\n        raise AttributeError(name)\n    return get(name)\n";
     const LOG: &str = "def get(name):\n    return name\n";
     let run = |init: &str, test: &str| {
         finding(&[
@@ -790,6 +790,10 @@ fn a_module_getattr_names_the_test_that_reads_a_name_it_serves() -> Result<(), S
         (
             "read off the module",
             "import demo\n\n\ndef test_version():\n    assert demo.__version__ == \"1.0\"\n",
+        ),
+        (
+            "beside a name the module does not quote",
+            "import demo\n\n\ndef test_version(kind: demo.Kind):\n    assert demo.__version__ == \"1.0\"\n",
         ),
         (
             "read in a class, off another name",

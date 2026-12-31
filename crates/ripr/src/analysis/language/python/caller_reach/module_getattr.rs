@@ -69,8 +69,18 @@ impl CallerReachIndex<'_> {
             });
             served.extend(asked);
         }
-        served
+        // One that the module quotes says the most: `if name != "__version__"`.
+        let quoted = |name: &String| {
+            self.sources.get(file).is_some_and(|source| {
+                ['"', '\'']
+                    .iter()
+                    .any(|quote| source.contains(&format!("{quote}{name}{quote}")))
+            })
+        };
+        let (first, last): (Vec<_>, Vec<_>) = served.into_iter().partition(quoted);
+        first
             .into_iter()
+            .chain(last)
             .map(|name| Place {
                 file: file.to_path_buf(),
                 name,
