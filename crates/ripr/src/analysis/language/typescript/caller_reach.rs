@@ -936,8 +936,13 @@ impl<'a> CallerReachIndex<'a> {
             if place.owner && module.calls_as_setup(locals, member.as_deref()) {
                 users.push(User::Setup(file.clone()));
             }
-            if place.owner && member.is_none() && module.handed.contains(&import.local) {
-                users.push(User::Handed(file.clone(), import.local.clone()));
+            let handed = match &member {
+                None => import.local.clone(),
+                Some(member) => format!("{}.{member}", import.local),
+            };
+            let named = member.is_none() || (import.imported.is_none() && place.member.is_none());
+            if place.owner && named && module.handed.contains(&handed) {
+                users.push(User::Handed(file.clone(), handed));
             }
             if module.tests_use(locals, member.as_deref(), place) {
                 users.push(User::Test(file.clone(), None));

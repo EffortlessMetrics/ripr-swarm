@@ -35,6 +35,7 @@ const LOOKING: [&str; 11] = [
 ];
 
 /// The names that the code of `program` which runs by itself hands to a call.
+/// `use(ns.width)` hands `ns.width`.
 pub(super) fn handed_over(program: &Program<'_>) -> BTreeSet<String> {
     let mut reader = Reader {
         source: program.source_text,
@@ -44,7 +45,8 @@ pub(super) fn handed_over(program: &Program<'_>) -> BTreeSet<String> {
     };
     reader.visit_program(program);
     let Reader { handed, hidden, .. } = reader;
-    handed.difference(&hidden).cloned().collect()
+    let hides = |name: &String| hidden.contains(name.split('.').next().unwrap_or(name));
+    handed.into_iter().filter(|name| !hides(name)).collect()
 }
 
 struct Reader<'s> {
@@ -61,6 +63,12 @@ impl Reader<'_> {
         match value.get_inner_expression() {
             Expression::Identifier(name) => {
                 self.handed.insert(name.name.to_string());
+            }
+            Expression::StaticMemberExpression(member) => {
+                if let Expression::Identifier(object) = member.object.get_inner_expression() {
+                    let name = format!("{}.{}", object.name, member.property.name);
+                    self.handed.insert(name);
+                }
             }
             Expression::ArrayExpression(list) => {
                 for value in list.elements.iter().filter_map(|it| it.as_expression()) {
@@ -85,7 +93,7 @@ impl Reader<'_> {
     }
 
     /// Whether the text of a test holds something that checks.
-    fn checks(&self, body: &Argument<'_>) -> bool {
+    fn checks(&self, body: &impl GetSpan) -> bool {
         let span = body.span();
         let text = self.source.get(span.start as usize..span.end as usize);
         text.is_some_and(|text| {
@@ -100,6 +108,8 @@ fn runs(names: &[&str]) -> bool {
     match names {
         // `expect.extend({ toBeOdd })`, `chai.use(plugin)`
         ["extend", "expect"] | ["use", "chai"] => true,
+        // `vi.fn(real)` and `vi.fn().mockImplementation(real)` run it.
+        [.., "fn", "jest" | "vi"] | ["apply" | "construct", "Reflect"] => true,
         [.., root] if LOOKING.contains(root) || root.contains("assert") => false,
         // `it.each(rows)`, `afterEach(clean)`
         [
@@ -114,7 +124,14 @@ fn runs(names: &[&str]) -> bool {
 
 impl<'a> Visit<'a> for Reader<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        let Some((names, _)) = callee_chain(&call.callee) else {
+        // `[a, b].forEach((it) => { test(..) })`
+        if let Some(member) = call.callee.as_member_expression()
+            && let list @ Expression::ArrayExpression(_) = member.object().get_inner_expression()
+            && call.arguments.iter().any(|it| self.checks(it))
+        {
+            self.hand(list);
+        }
+        let Some((names, rows)) = callee_chain(&call.callee) else {
             self.hand_all(&call.arguments);
             walk::walk_call_expression(self, call);
             return;
@@ -124,11 +141,21 @@ impl<'a> Visit<'a> for Reader<'_> {
         {
             return;
         }
+        // `it.each([[a, 1], [b, 2]])("..", (it, want) => { .. })`
+        if let (["each" | "for", ..], Some(rows)) = (names.as_slice(), rows)
+            && call.arguments.iter().any(|it| self.checks(it))
+        {
+            self.hand_all(rows);
+        }
+        // `width.call(null, 1)`
+        if let ["call" | "apply" | "bind", name] = names.as_slice() {
+            self.handed.insert((*name).to_string());
+        }
         if runs(&names) {
             self.hand_all(&call.arguments);
         }
         let unchecked = |argument: &&Argument<'a>| {
-            test_body_kind(&names, argument).is_some() && !self.checks(argument)
+            test_body_kind(&names, argument).is_some() && !self.checks(*argument)
         };
         if call.arguments.iter().any(|it| unchecked(&it)) {
             return;
@@ -139,6 +166,14 @@ impl<'a> Visit<'a> for Reader<'_> {
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
         self.hand_all(&new.arguments);
         walk::walk_new_expression(self, new);
+    }
+
+    fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
+        // `for (const it of [a, b]) test(..)`
+        if self.checks(&each.body) {
+            self.hand(&each.right);
+        }
+        walk::walk_for_of_statement(self, each);
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {

@@ -10,11 +10,19 @@ function on. The rule relates no test, credits no oracle and offers no repair.
 The function counts as handed on when its import is an argument of a call or of
 `new`, itself or directly in an object or a list there, in code that runs by
 itself: at top level, in a suite, in a hook before the tests, or in a test whose
-text checks something. These do not count:
+text checks something. A member of an imported namespace counts the same way
+(`app.use(plugins.over)`). So does a function in the table of a suite whose
+registration checks something: `it.each([[over, false]])(..)`,
+`describe.each([over])(..)`, `for (const f of [over]) test(..)` and
+`[over].forEach((f) => test(..))`. `vi.fn(over)`, `mockImplementation(over)`,
+`over.call(..)`, `over.bind(..)` and `Reflect.apply(over, ..)` run it too. These
+do not count:
 
 - a call that only looks at the function or stands in for it: one on `expect`
-  (other than `expect.extend`), an `assert`, `console`, `Object`, `jest`, `vi`
-  or `sinon`;
+  (other than `expect.extend`), an `assert`, `console`, `Object`, `sinon`,
+  and on `jest` or `vi` other than those named above;
+- a whole namespace (`app.use(plugins)`), a table that a variable holds, and a
+  test whose text has no assertion word because a helper checks;
 - a function that is declared or only given a name, a skipped test or suite, and
   a hook after the tests;
 - a file that binds the import's name again in a function or a block, and one

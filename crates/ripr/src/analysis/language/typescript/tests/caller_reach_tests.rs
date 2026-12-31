@@ -793,6 +793,147 @@ fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), 
     Ok(())
 }
 
+/// dayjs hands each plugin to `dayjs.extend(..)` (#23655). The test file has
+/// another name than the module, as there (`isBetween.test.js`, `index.js`).
+#[test]
+fn a_function_that_a_test_file_hands_on_may_be_run() -> Result<(), String> {
+    const HOST: &str = "const hooks: any[] = [];\nexport const use = (f: any) => { hooks.push(f); };\nexport const run = (n: number) => hooks.reduce((sum, f) => f(sum), n);\n";
+    let checked = "it(\"runs\", () => { expect(run(1)).toBe(2); });";
+    for (label, body, expected) in [
+        ("handed-top", format!("use(width);\n{checked}"), UNKNOWN),
+        (
+            "handed-member",
+            format!("host.use(width);\n{checked}"),
+            UNKNOWN,
+        ),
+        (
+            "handed-object",
+            format!("host.use({{ width }});\n{checked}"),
+            UNKNOWN,
+        ),
+        (
+            "handed-list",
+            format!("host.use([width]);\n{checked}"),
+            UNKNOWN,
+        ),
+        (
+            "handed-new",
+            "it(\"runs\", () => { const h = new Host(width); expect(h.run(1)).toBe(2); });"
+                .to_string(),
+            UNKNOWN,
+        ),
+        (
+            "handed-in-test",
+            "it(\"runs\", () => { use(width); expect(run(1)).toBe(2); });".to_string(),
+            UNKNOWN,
+        ),
+        (
+            "handed-in-hook",
+            format!("beforeEach(() => {{ use(width); }});\n{checked}"),
+            UNKNOWN,
+        ),
+        (
+            "handed-in-suite",
+            format!("describe(\"d\", () => {{\n  use(width);\n  {checked}\n}});"),
+            UNKNOWN,
+        ),
+        (
+            "handed-matcher",
+            "expect.extend({ width });\nit(\"runs\", () => { expect(1 as any).width(); });"
+                .to_string(),
+            UNKNOWN,
+        ),
+        // One suite over several functions.
+        ("handed-each", "it.each([[width, 2]])(\"a\", (f: any, want) => { expect(f(1)).toBe(want); });".to_string(), UNKNOWN),
+        ("handed-each-suite", "describe.each([width])(\"d\", (f: any) => { it(\"a\", () => { expect(f(1)).toBe(2); }); });".to_string(), UNKNOWN),
+        ("handed-loop", "for (const f of [width]) it(\"a\", () => { expect((f as any)(1)).toBe(2); });".to_string(), UNKNOWN),
+        ("handed-for-each", "[width].forEach((f: any) => it(\"a\", () => { expect(f(1)).toBe(2); }));".to_string(), UNKNOWN),
+        ("handed-stub", format!("use(vi.fn(width));\n{checked}"), UNKNOWN),
+        ("handed-namespace", format!("import * as ns from \"../src/width\";\nuse(ns.width);\n{checked}"), UNKNOWN),
+        ("handed-namespace-other", format!("import * as ns from \"../src/width\";\nuse(ns.other);\n{checked}"), GAP),
+        ("handed-each-skipped", format!("it.skip.each([[width, 2]])(\"a\", (f: any, want) => {{ expect(f(1)).toBe(want); }});\n{checked}"), GAP),
+        ("handed-each-unchecked", format!("it.each([[width, 2]])(\"a\", (f: any) => {{ f(1); }});\n{checked}"), GAP),
+        ("handed-to-spy", format!("vi.spyOn(host, width as any);\n{checked}"), GAP),
+        // It is only looked at, or replaced.
+        (
+            "handed-to-expect",
+            "it(\"is\", () => { expect(width).toBeDefined(); expect(run(1)).toBe(1); });"
+                .to_string(),
+            GAP,
+        ),
+        (
+            "handed-to-matcher",
+            "it(\"is\", () => { expect(run).not.toBe(width); });".to_string(),
+            GAP,
+        ),
+        (
+            "handed-to-log",
+            format!("console.log(width);\n{checked}"),
+            GAP,
+        ),
+        (
+            "handed-mocked",
+            format!("vi.mock(\"../src/width\");\nuse(width);\n{checked}"),
+            GAP,
+        ),
+        // Nothing runs that code, or nothing checks after it.
+        (
+            "handed-unused",
+            format!(
+                "function unused() {{ use(width); }}\nconst never = () => use(width);\n{checked}"
+            ),
+            GAP,
+        ),
+        (
+            "handed-skipped",
+            format!("it.skip(\"no\", () => {{ use(width); expect(run(1)).toBe(2); }});\n{checked}"),
+            GAP,
+        ),
+        (
+            "handed-after",
+            format!("afterEach(() => {{ use(width); }});\n{checked}"),
+            GAP,
+        ),
+        (
+            "handed-unchecked",
+            format!("it(\"no\", () => {{ use(width); }});\n{checked}"),
+            GAP,
+        ),
+        (
+            "handed-hidden",
+            format!("[(n: number) => n].forEach((width) => {{ use(width); }});\n{checked}"),
+            GAP,
+        ),
+        (
+            "handed-other",
+            format!("use((n: number) => n);\n{checked}"),
+            GAP,
+        ),
+    ] {
+        let test = format!(
+            "import {{ beforeEach, afterEach, describe, expect, it, vi }} from \"vitest\";\nimport * as host from \"../src/host\";\nimport {{ Host, run, use }} from \"../src/host\";\nimport {{ width }} from \"../src/width\";\n{body}\n"
+        );
+        let files = [
+            ("src/width.ts", CHANGED),
+            ("src/host.ts", HOST),
+            ("test/plugins.test.ts", &test),
+        ];
+        let finding = finding(label, "src/width.ts", &files)?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
+        let named = finding
+            .missing
+            .iter()
+            .any(|line| {
+                ["width", "ns.width"].iter().any(|name| {
+                    line.contains(&format!("`test/plugins.test.ts` hands `{name}` to other code"))
+                })
+            });
+        assert_eq!(named, expected == UNKNOWN, "{label}: {:?}", finding.missing);
+        assert!(finding.related_tests.is_empty(), "{label}");
+    }
+    Ok(())
+}
+
 /// Cut down from immer, whose suites call `enableMapSet()` once per file.
 #[test]
 fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(), String> {
@@ -882,132 +1023,6 @@ fn a_class_component_counts_where_a_test_renders_it() -> Result<(), String> {
         let finding = finding("class-rendered", "src/width.ts", &files)?;
         assert_eq!(&finding.class, expected, "{body}\n{source}");
         assert!(!finding.missing.iter().any(|line| line.contains("</>")), "{:?}", finding.missing);
-    }
-    Ok(())
-}
-
-/// dayjs hands each plugin to `dayjs.extend(..)` (#23655). The test file has
-/// another name than the module, as there (`isBetween.test.js`, `index.js`).
-#[test]
-fn a_function_that_a_test_file_hands_on_may_be_run() -> Result<(), String> {
-    const HOST: &str = "const hooks: any[] = [];\nexport const use = (f: any) => { hooks.push(f); };\nexport const run = (n: number) => hooks.reduce((sum, f) => f(sum), n);\n";
-    let checked = "it(\"runs\", () => { expect(run(1)).toBe(2); });";
-    for (label, body, expected) in [
-        ("handed-top", format!("use(width);\n{checked}"), UNKNOWN),
-        (
-            "handed-member",
-            format!("host.use(width);\n{checked}"),
-            UNKNOWN,
-        ),
-        (
-            "handed-object",
-            format!("host.use({{ width }});\n{checked}"),
-            UNKNOWN,
-        ),
-        (
-            "handed-list",
-            format!("host.use([width]);\n{checked}"),
-            UNKNOWN,
-        ),
-        (
-            "handed-new",
-            "it(\"runs\", () => { const h = new Host(width); expect(h.run(1)).toBe(2); });"
-                .to_string(),
-            UNKNOWN,
-        ),
-        (
-            "handed-in-test",
-            "it(\"runs\", () => { use(width); expect(run(1)).toBe(2); });".to_string(),
-            UNKNOWN,
-        ),
-        (
-            "handed-in-hook",
-            format!("beforeEach(() => {{ use(width); }});\n{checked}"),
-            UNKNOWN,
-        ),
-        (
-            "handed-in-suite",
-            format!("describe(\"d\", () => {{\n  use(width);\n  {checked}\n}});"),
-            UNKNOWN,
-        ),
-        (
-            "handed-matcher",
-            "expect.extend({ width });\nit(\"runs\", () => { expect(1 as any).width(); });"
-                .to_string(),
-            UNKNOWN,
-        ),
-        // It is only looked at, or replaced.
-        (
-            "handed-to-expect",
-            "it(\"is\", () => { expect(width).toBeDefined(); expect(run(1)).toBe(1); });"
-                .to_string(),
-            GAP,
-        ),
-        (
-            "handed-to-matcher",
-            "it(\"is\", () => { expect(run).not.toBe(width); });".to_string(),
-            GAP,
-        ),
-        (
-            "handed-to-log",
-            format!("console.log(width);\n{checked}"),
-            GAP,
-        ),
-        (
-            "handed-mocked",
-            format!("vi.mock(\"../src/width\");\nuse(width);\n{checked}"),
-            GAP,
-        ),
-        // Nothing runs that code, or nothing checks after it.
-        (
-            "handed-unused",
-            format!(
-                "function unused() {{ use(width); }}\nconst never = () => use(width);\n{checked}"
-            ),
-            GAP,
-        ),
-        (
-            "handed-skipped",
-            format!("it.skip(\"no\", () => {{ use(width); expect(run(1)).toBe(2); }});\n{checked}"),
-            GAP,
-        ),
-        (
-            "handed-after",
-            format!("afterEach(() => {{ use(width); }});\n{checked}"),
-            GAP,
-        ),
-        (
-            "handed-unchecked",
-            format!("it(\"no\", () => {{ use(width); }});\n{checked}"),
-            GAP,
-        ),
-        (
-            "handed-hidden",
-            format!("[(n: number) => n].forEach((width) => {{ use(width); }});\n{checked}"),
-            GAP,
-        ),
-        (
-            "handed-other",
-            format!("use((n: number) => n);\n{checked}"),
-            GAP,
-        ),
-    ] {
-        let test = format!(
-            "import {{ beforeEach, afterEach, describe, expect, it, vi }} from \"vitest\";\nimport * as host from \"../src/host\";\nimport {{ Host, run, use }} from \"../src/host\";\nimport {{ width }} from \"../src/width\";\n{body}\n"
-        );
-        let files = [
-            ("src/width.ts", CHANGED),
-            ("src/host.ts", HOST),
-            ("test/plugins.test.ts", &test),
-        ];
-        let finding = finding(label, "src/width.ts", &files)?;
-        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
-        let named = finding
-            .missing
-            .iter()
-            .any(|line| line.contains("`test/plugins.test.ts` hands `width` to other code"));
-        assert_eq!(named, expected == UNKNOWN, "{label}: {:?}", finding.missing);
-        assert!(finding.related_tests.is_empty(), "{label}");
     }
     Ok(())
 }

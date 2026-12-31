@@ -97,8 +97,11 @@ fn direct_callee_wrappers_preserve_reach_and_observation() -> Result<(), String>
 
 #[test]
 fn values_and_indirect_callees_do_not_become_direct_calls() -> Result<(), String> {
+    // `g` gets `f` and may call it (#23655).
+    let handed = check("f", "expect((g as T)(f)).toBe(3);")?;
+    assert_eq!(handed.class, ExposureClass::StaticUnknown);
+    assert!(handed.related_tests.is_empty());
     for expression in [
-        "(g as T)(f)",
         "(cond ? f : g)(1)",
         "(f, g)(1)",
         "(f as T)",
