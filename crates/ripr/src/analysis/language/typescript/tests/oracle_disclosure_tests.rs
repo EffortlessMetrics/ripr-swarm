@@ -37,19 +37,29 @@ fn chai_type_checks_are_unsupported_matchers_instead_of_helpers() -> Result<(), 
     Ok(())
 }
 
+/// #21732 reads the assertion when the file imports Testing Library's
+/// `waitFor`; a global one promises no such contract and is still disclosed.
 #[test]
-fn awaited_wait_for_discloses_the_skipped_assertion() -> Result<(), String> {
-    let finding = price(
+fn an_awaited_wait_for_ripr_cannot_read_is_disclosed() -> Result<(), String> {
+    let library = "import { waitFor } from '@testing-library/dom';";
+    let ambient = price(
         "wait-for",
-        "import { waitFor } from '@testing-library/dom';",
+        "",
         "await waitFor(() =>\n    expect(price(150)).toBe(130));",
     )?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(ambient.class, ExposureClass::WeaklyExposed);
+    assert_evidence_contains(&ambient, "waitFor");
     assert_evidence_contains(
-        &finding,
+        &ambient,
         "typescript_test_extraction_partial at tests/settings.test.ts:5",
     );
-    assert_evidence_contains(&finding, "waitFor");
+    let read = price(
+        "wait-for-read",
+        library,
+        "await waitFor(() =>\n    expect(price(150)).toBe(130));",
+    )?;
+    assert_eq!(read.class, ExposureClass::Exposed);
+    assert_evidence_lacks(&read, "typescript_test_extraction_partial");
     Ok(())
 }
 

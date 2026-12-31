@@ -149,6 +149,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// Whether the diff adds the owner, so no old body gave a value (#22220).
+    pub owner_is_added: bool,
     /// #20375: the diff of the owner's file. `None` when it is not at hand.
     pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
     /// #20375: the files the diff changes. `None` when they are not at hand.
@@ -302,6 +304,7 @@ impl<'a> ProbeContext<'a> {
             moved_threshold_probe: None,
             moved_threshold_agrees: false,
             owner_file_changed_lines: None,
+            owner_is_added: false,
             owner_file_diff: None,
             changed_files: None,
             owner_old_body: None,
@@ -519,7 +522,8 @@ impl<'a> ProbeContext<'a> {
 /// Crate names whose imports bind the owner for a test in `file`: the
 /// root manifest's `package_names`, plus the names under which the
 /// test's crate imports the owner's workspace-member library, read from
-/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5), and those of a
+/// second workspace library that re-exports the type `callee`.
 pub(in crate::analysis) fn owner_import_crate_names<'i>(
     index: &'i RustIndex,
     owner_fn: Option<&FunctionSummary>,
@@ -537,7 +541,13 @@ pub(in crate::analysis) fn owner_import_crate_names<'i>(
             std::borrow::Cow::Borrowed(&index.package_names)
         };
     };
-    let member = index.member_crates.import_names(file, &owner_root);
+    let mut member = index.member_crates.import_names(file, &owner_root);
+    member.extend(super::call_identity::libraries_handing_on_type(
+        index,
+        &owner_root,
+        file,
+        callee,
+    ));
     // A `pub use` of a foreign item under the callee's name means the
     // import may bind that item instead of the owner.
     if member.iter().all(|name| index.package_names.contains(name))

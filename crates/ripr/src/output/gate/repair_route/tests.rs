@@ -77,6 +77,7 @@ fn complete_candidate() -> GateCandidate {
         suppressed: false,
         configured_off: false,
         suppression_reason: None,
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: false,

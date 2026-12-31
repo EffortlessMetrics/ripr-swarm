@@ -19,9 +19,12 @@
 //! caller keeps today's unresolved behavior. A case value is kept as source
 //! text; the caller decides whether it is a literal.
 
-use super::module_constants::{PythonModuleNames, body_bound_names};
-use super::source_utils::text_for_range;
+use super::module_constants::{
+    PythonModuleNames, body_bound_names, module_parametrize_sequence_name_safe,
+};
+use super::source_utils::{SourceText, text_for_range};
 use super::{PythonImport, expr_full_name};
+use rustpython_parser::ast::Stmt;
 use rustpython_parser::ast::{self, Expr, Ranged};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -169,6 +172,9 @@ pub(super) struct ParametrizeScope<'a> {
     pub(super) class_names: &'a [String],
     /// The enclosing class body binds names the walk cannot enumerate.
     pub(super) class_opaque: bool,
+    /// The test module source, when available for sequence-mutation checks.
+    pub(super) module_source: Option<&'a SourceText<'a>>,
+    pub(super) module_statements: Option<&'a [Stmt]>,
 }
 
 impl<'a> ParametrizeScope<'a> {
@@ -585,7 +591,20 @@ fn decorator_cases(
         }
     }
     let (names, bare_single) = argnames_list(argnames?)?;
-    let rows = match argvalues? {
+    let argvalues = argvalues?;
+    let offset = usize::from(argvalues.range().start());
+    let argvalues = match argvalues {
+        Expr::Name(name) => {
+            if let (Some(source), Some(statements)) = (scope.module_source, scope.module_statements)
+                && !module_parametrize_sequence_name_safe(source, statements, name.id.as_str())
+            {
+                return None;
+            }
+            scope.module_value(name.id.as_str(), offset)?
+        }
+        other => other,
+    };
+    let rows = match argvalues {
         Expr::List(list) => &list.elts,
         Expr::Tuple(tuple) => &tuple.elts,
         _ => return None,
