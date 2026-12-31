@@ -422,6 +422,22 @@ impl Drop for ClassifyRelationGuard {
     }
 }
 
+/// Install workspace sources for a classify run when no scope is active yet
+/// (#22149). Skips cloning `sources` when a workspace pass already installed
+/// the scope.
+#[must_use]
+pub(super) fn install_classify_relation_scope_if_needed(
+    workspace_sources: Option<&std::collections::HashMap<PathBuf, String>>,
+) -> ClassifyRelationGuard {
+    let Some(sources) = workspace_sources else {
+        return ClassifyRelationGuard { active: false };
+    };
+    if CLASSIFY_RELATION_SCOPE.with(|cell| cell.borrow().is_some()) {
+        return ClassifyRelationGuard { active: false };
+    }
+    push_classify_relation_scope(Some(Arc::new(sources.clone())))
+}
+
 /// Install workspace sources once for a classify run (#22149).
 #[must_use]
 pub(super) fn push_classify_relation_scope(

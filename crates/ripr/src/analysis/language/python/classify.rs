@@ -407,10 +407,8 @@ fn classify_change_full<'a>(
     value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
-    let _relation_scope = super::related_tests::push_classify_relation_scope(
-        no_behavior
-            .workspace_sources
-            .map(|sources| std::sync::Arc::new(sources.clone())),
+    let _relation_scope = super::related_tests::install_classify_relation_scope_if_needed(
+        no_behavior.workspace_sources,
     );
     // No-op / no-behavior-delta guard (#1279): a docstring-only, comment-only, or
     // blank-line change has no runtime behavior, so there is nothing for a test to
