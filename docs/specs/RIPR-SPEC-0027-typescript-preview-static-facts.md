@@ -1388,9 +1388,16 @@ boundary without changing the guards (#4104 E):
     anything but an assertion; no `spyOn` of anything but `console`,
     `process`, `Math` or `Date`; no local or assignment named `expect`,
     `assert` or like the owner; of an AVA context, only its assertions; no
-    assertion of literals alone that fails as written (`expect(1).toBe(2)`,
-    `assert(false)`); and each `expect.assertions(n)` names the number of
-    `expect(..)` calls written in the callback. A statement that merely may
+    assertion of literals alone that fails as written; and each
+    `expect.assertions(n)` names the number of `expect(..)` calls written in
+    the callback. The failing literal assertions read are `assert(x)` and
+    `assert.ok(x)` with a falsy `x`; `assert.equal`, `strictEqual`,
+    `deepEqual` and `deepStrictEqual` with two unequal values of one kind;
+    and `expect(a)` or `expect(a).not` with `toBe`, `toEqual`,
+    `toStrictEqual`, `toBeTruthy`, `toBeFalsy`, `toBeNull`, `toBeUndefined`
+    or `toBeDefined`. Each value is a boolean, number, string, `null` or
+    `undefined` written in place; a negative number is not one, and no other
+    matcher is read. A statement that merely may
     fail is accepted: where it fails on both versions the test is red on both,
     which reads here as it does for a failing value check elsewhere.
   - Anywhere in the test file, `expect` is only called, used to build a matcher
