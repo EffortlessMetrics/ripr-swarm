@@ -22,6 +22,8 @@ pub(crate) use classify::{
     assertion_reads_placeholder, classify_assertion, classify_assertion_with,
     is_inequality_assertion, without_unfilled_expected, without_unfilled_expected_parts,
 };
+#[cfg(test)]
+pub(crate) use classify::classify_err_return_guard_twin;
 pub(crate) use pattern_admission::LazyDecls;
 #[cfg(test)]
 pub(crate) use pattern_admission::table_builds;
