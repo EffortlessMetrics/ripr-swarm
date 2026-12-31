@@ -22989,6 +22989,11 @@ fn caller_reach_missing(
             "`{test}` calls `{called}` for the whole file, outside any test. ripr cannot tell whether one of its tests would notice this change.",
         );
     }
+    if reach.wrapped {
+        return format!(
+            "`{test}` uses `{called}` in tests that it registers through a function of its own, which ripr does not read. ripr cannot tell whether one of them would notice this change.",
+        );
+    }
     // `utils.toJSONObject(..)` through an object the owner is a member of.
     if reach.caller.rsplit('.').next() == Some(owner.name.as_str()) {
         return format!(

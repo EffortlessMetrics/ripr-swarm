@@ -146,6 +146,110 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
     Ok(())
 }
 
+/// negotiator's `whenAccept("*", function () { it(..) })` (#23626).
+#[test]
+fn a_test_behind_a_function_of_the_file_counts() -> Result<(), String> {
+    let persist = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\n";
+    let head = "import assert from \"node:assert\";\nimport { persist } from \"../src/persist\";\n";
+    let calls = "when(1, function () {\n  it(\"adds\", function () {\n    assert.equal(persist(1), 2);\n  });\n});\n";
+    let suite = format!("describe(\"all\", function () {{\n{calls}}});\n");
+    let runs = "function when(n, func) {\n  describe(\"when \" + n, function () {\n    func();\n  });\n}\n";
+    let hands = "const when = (n, func) => describe(\"when \" + n, func);\n";
+    let drops = "function when(n, func) {\n  describe(\"when \" + n, function () {});\n}\n";
+    let no_suite = "function when(n, func) {\n  func();\n}\n";
+    let unchecked = calls.replace("assert.equal(persist(1), 2)", "persist(1)");
+    let mocks = "vi.mock(\"../src/other\");\n";
+    for (label, body, expected) in [
+        ("wrapped-runs", format!("{suite}{runs}"), UNKNOWN),
+        ("wrapped-hands", format!("{hands}{suite}"), UNKNOWN),
+        ("wrapped-top", format!("{calls}{runs}"), UNKNOWN),
+        ("wrapped-dropped", format!("{suite}{drops}"), GAP),
+        ("wrapped-no-suite", format!("{suite}{no_suite}"), GAP),
+        ("wrapped-unchecked", format!("{unchecked}{runs}"), GAP),
+        ("wrapped-mocks", format!("{mocks}{suite}{runs}"), GAP),
+        ("wrapped-elsewhere", suite.clone(), GAP),
+    ] {
+        let class = class_of(label, persist, &format!("{head}{body}"))?;
+        assert_eq!(class, expected, "{label}");
+    }
+    Ok(())
+}
+
+/// The wrapped test calls the changed function itself (#23626).
+#[test]
+fn a_direct_call_behind_a_function_of_the_file_counts() -> Result<(), String> {
+    let class = "class Size {\n  constructor(n) { this.n = n; }\n  wide(n) {\n    return n + 1;\n  }\n}\nmodule.exports = Size;\n";
+    let width = "function width(n) {\n  return n + 1;\n}\nmodule.exports = width;\n";
+    for (label, source, suite, call, expected) in [
+        (
+            "wrapped-direct",
+            width,
+            "describe",
+            "assert.equal(it2(1), 2)",
+            UNKNOWN,
+        ),
+        (
+            "wrapped-context",
+            width,
+            "context",
+            "assert.equal(it2(1), 2)",
+            UNKNOWN,
+        ),
+        (
+            "wrapped-method",
+            class,
+            "describe",
+            "assert.equal(new it2(1).wide(1), 2)",
+            UNKNOWN,
+        ),
+        ("wrapped-direct-unchecked", width, "describe", "it2(1)", GAP),
+        (
+            "wrapped-direct-other",
+            width,
+            "describe",
+            "assert.equal(1, 1)",
+            GAP,
+        ),
+    ] {
+        let test = format!(
+            "const assert = require(\"assert\");\nconst it2 = require(\"../lib/changed\");\nwhen(1, function () {{\n  it(\"adds\", function () {{ {call}; }});\n}});\nfunction when(n, func) {{\n  {suite}(\"when \" + n, function () {{ func(); }});\n}}\n"
+        );
+        let files = [("lib/changed.js", source), ("test/when.js", test.as_str())];
+        let found = finding(label, "lib/changed.js", &files)?;
+        assert_eq!(found.class, expected, "{label}: {:?}", found.missing);
+        let named = found.missing.iter().any(|line| {
+            line.contains("`test/when.js` uses") && line.contains("through a function of its own")
+        });
+        assert_eq!(named, expected == UNKNOWN, "{label}: {:?}", found.missing);
+    }
+    Ok(())
+}
+
+/// A function is there before the first statement runs (#23626).
+#[test]
+fn an_export_above_its_function_is_kept() -> Result<(), String> {
+    let index = "const width = require(\"./lib/width\");\nmodule.exports = run;\nmodule.exports.run = run;\nfunction run(o) {\n  return [o.n].map(width)[0];\n}\n";
+    let width = "module.exports = width;\nmodule.exports.width = width;\nfunction width(n) {\n  return n + 1;\n}\n";
+    for (label, taken) in [
+        ("above-whole", "const run = require(\"..\");"),
+        ("above-member", "const { run } = require(\"..\");"),
+        (
+            "above-read",
+            "const lib = require(\"..\");\nconst run = (o) => lib.run(o);",
+        ),
+    ] {
+        let test = format!("{taken}\ntest(\"a\", () => {{ expect(run({{ n: 1 }})).toBe(2); }});\n");
+        let files = [
+            ("index.js", index),
+            ("lib/width.js", width),
+            ("test/index.test.js", test.as_str()),
+        ];
+        let found = finding(label, "lib/width.js", &files)?;
+        assert_eq!(found.class, UNKNOWN, "{label}: {:?}", found.missing);
+    }
+    Ok(())
+}
+
 /// An import of the function itself that does not resolve has its own message
 /// and next step, which name what to add to `tsconfig.json`.
 #[test]
