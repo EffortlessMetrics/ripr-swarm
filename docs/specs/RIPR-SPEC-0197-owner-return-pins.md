@@ -5377,7 +5377,12 @@ file has the same limit. This is a recorded limit. The rows are in
   under `tests/`; the same file with no declaring target is an orphan no
   crate is known to compile and stays unrecognized (tests
   `a_declared_test_target_outside_tests_dir_pins_like_an_autodiscovered_one`,
-  `an_undeclared_file_outside_the_layout_stays_unplaced`). humantime's
+  `an_undeclared_file_outside_the_layout_stays_unplaced`).
+  `no_implicit_prelude` reaches less than its crate: the module that carries it
+  and every module below, with or without a glob on the way, as long as the
+  file's own `mod` declarations resolve (#23308,
+  `a_test_outside_the_module_keeps_its_credit`,
+  `a_test_in_the_module_or_below_it_does_not`). humantime's
   `benches/datetime_format.rs`
   (`#[macro_use] extern crate bencher;`) no longer refuses the library's
   `tests/*.rs` assertions. Exported definitions, `pub` imports, sites in
