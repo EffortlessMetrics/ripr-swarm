@@ -77,12 +77,7 @@ pub(in crate::analysis) fn std_call_change_is_invisible<'s>(
             let value = changed.at(arguments);
             value.is_some() && value == unchanged.at(arguments)
         })
-        && some_input_separates(&changed.parameters, &[current, &baseline], |arguments| {
-            matches!(
-                (changed.at(arguments), unchanged.at(arguments)),
-                (Some(changed), Some(unchanged)) if changed.stays_apart_from(&unchanged)
-            )
-        })
+        && some_input_separates(&changed, &unchanged, &[current, &baseline])
         && std::iter::once((&owner.file, current))
             .chain(tests.iter().map(|test| (&test.file, test.body.as_str())))
             .all(|(file, body)| source(file).is_some_and(|text| !rebinds_a_read_name(text, body)))
@@ -132,7 +127,7 @@ pub(in crate::analysis) fn flagged_change_is_invisible<'s>(
         && calls
             .iter()
             .all(|arguments| agree_at(arguments) == Some(true))
-        && some_input_separates(&parameters, &[current, baseline], |arguments| {
+        && some_sample(&parameters, &[current, baseline], |arguments| {
             agree_at(arguments) == Some(false)
         })
         && std::iter::once((&owner.file, current))
@@ -793,7 +788,17 @@ fn literal_value(literal: &ast::Literal) -> Option<StdValue> {
 /// The samples come from the parameter types and the literals of both texts:
 /// texts and lists around each spelled length, and texts that hold each
 /// spelled character or string.
-fn some_input_separates(
+fn some_input_separates(changed: &Version, unchanged: &Version, texts: &[&str]) -> bool {
+    some_sample(&changed.parameters, texts, |arguments| {
+        matches!(
+            (changed.at(arguments), unchanged.at(arguments)),
+            (Some(changed), Some(unchanged)) if changed.stays_apart_from(&unchanged)
+        )
+    })
+}
+
+/// Whether `separates` holds at some sample input.
+fn some_sample(
     parameters: &[(String, Shape)],
     texts: &[&str],
     separates: impl Fn(&[StdValue]) -> bool,
