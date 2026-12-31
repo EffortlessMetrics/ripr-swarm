@@ -3719,7 +3719,9 @@ must hold:
   `return box.left()`. An operator, a condition, a loop or another statement
   leaves the calls as written;
 - every call of it in the file can be written out, else none is: one that stays
-  may pass an input that no test then shows. A call outside a function stays;
+  may pass an input that no test then shows. A call outside a function stays,
+  and so does one in a lambda, a generator or a nested function, which may run
+  later or never;
 - an argument other than a name or a literal is given to a helper that reads it
   once and makes one call, and is the only such argument;
 - the calling function, with its nested functions, lambdas and comprehensions,

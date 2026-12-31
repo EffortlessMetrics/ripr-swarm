@@ -382,8 +382,16 @@ fn write_function(
         _ => return,
     };
     let mut calls: Vec<((usize, usize), String)> = Vec::new();
+    // Code that may run later, or never.
+    let mut put_off: Vec<(usize, usize)> = Vec::new();
     visit_statements(body, &mut |stmt| {
+        if matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)) {
+            put_off.push(span(stmt));
+        }
         visit_statement_exprs(stmt, &mut |expr| {
+            if matches!(expr, Expr::Lambda(_) | Expr::GeneratorExp(_)) {
+                put_off.push(span(expr));
+            }
             if let Expr::Call(call) = expr
                 && let Expr::Name(callee) = &*call.func
                 && let Some(helper) = helpers.get(callee.id.as_str())
@@ -397,6 +405,11 @@ fn write_function(
                 calls.push(((start, end), text));
             }
         });
+    });
+    calls.retain(|((at, _), _)| {
+        !put_off
+            .iter()
+            .any(|(start, end)| (start..end).contains(&at))
     });
     if calls.is_empty() {
         return;

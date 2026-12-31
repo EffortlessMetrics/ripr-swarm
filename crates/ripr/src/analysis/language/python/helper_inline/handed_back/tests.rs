@@ -125,8 +125,12 @@ fn a_call_that_could_mean_something_else_stays() -> Result<(), String> {
         ),
         (RUN, "mock.patch(\"test_core.run\"); assert run(3) == 0"),
         (RUN, "total = fake; assert run(3) == 0"),
+        (RUN, "from other import total; assert run(3) == 0"),
         (RUN, "assert [run(3) for total in client] == [0]"),
-        (RUN, "check = lambda total: run(3)"),
+        // The call may run later, or never.
+        (RUN, "check = lambda: run(3)"),
+        (RUN, "rows = (run(size) for size in [3])"),
+        (RUN, "def later(): return run(3)"),
         // Another call passes an input the test does not show.
         (
             "def run(n):\n    return total(n)\n\n\nROWS = run(4)",
