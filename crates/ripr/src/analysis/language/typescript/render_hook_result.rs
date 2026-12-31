@@ -719,6 +719,106 @@ fn runner_config_maps_library(
     false
 }
 
+/// `true` when the mapping value that starts at byte `at` may name Testing
+/// Library. `code` is `text` with comments and string contents blanked in
+/// place. A literal object or array is read; a number or keyword is no
+/// mapping; `pathsToModuleNameMapper(..)` builds its entries from the
+/// `paths` of a tsconfig, which is read as a file of its own; a name is
+/// followed once to its `const` in the same file (`follow_names`). Anything
+/// else (another call, an imported value) cannot be read and refuses.
+fn value_names_library(text: &str, code: &str, at: usize, follow_names: bool) -> bool {
+    const PATHS_MAPPER: &str = "pathsToModuleNameMapper";
+    let (Some(value), Some(value_code)) = (text.get(at..), code.get(at..)) else {
+        return true;
+    };
+    if value_code.starts_with(['{', '[']) {
+        let mut depth = 0usize;
+        let mut end = value_code.len();
+        for (offset, c) in value_code.char_indices() {
+            match c {
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (Some(literal), literal_code) = (value.get(..end), &value_code[..end]) else {
+            return true;
+        };
+        // An array of anything but object or string entries (`[lib]`)
+        // and a value built on from the literal (`[].concat(more)`)
+        // hold entries this text does not show; so does a spread of
+        // anything but the tsconfig mapper.
+        let opaque_array = literal_code.strip_prefix('[').is_some_and(|entries| {
+            let mut depth = 0usize;
+            entries
+                .split(|c: char| {
+                    match c {
+                        '{' | '[' | '(' => depth += 1,
+                        '}' | ']' | ')' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    c == ',' && depth == 0
+                })
+                .map(str::trim)
+                .any(|entry| !entry.is_empty() && !entry.starts_with(['{', '"', '\'']))
+        });
+        let opaque_spread = literal_code.match_indices("...").any(|(spread, _)| {
+            !literal_code[spread + 3..]
+                .trim_start()
+                .strip_prefix(PATHS_MAPPER)
+                .is_some_and(|rest| rest.trim_start().starts_with('('))
+        });
+        let built_on = value_code[(end + 1).min(value_code.len())..]
+            .trim_start()
+            .starts_with('.');
+        return literal.contains("testing-library") || opaque_spread || opaque_array || built_on;
+    }
+    let name_len = value_code
+        .find(|c: char| !is_ident_char(c))
+        .unwrap_or(value_code.len());
+    let (name, after) = value_code.split_at(name_len);
+    let after = after.trim_start();
+    if name == PATHS_MAPPER && after.starts_with('(') {
+        return false;
+    }
+    // The value must end with its first word: `aliases,` or `1 }`, not
+    // `aliases.concat(more)` or `make()`.
+    if !(after.is_empty() || after.starts_with([',', '}', ';', ')'])) || name.is_empty() {
+        return true;
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit())
+        || matches!(name, "true" | "false" | "null" | "undefined")
+    {
+        return false;
+    }
+    !follow_names || same_file_const_names_library(text, code, name)
+}
+
+/// `true` unless `name` is declared once in the file, as a `const` with a
+/// readable literal that does not name Testing Library, and is used once.
+/// A second use could write to it, and an imported name has no literal here.
+fn same_file_const_names_library(text: &str, code: &str, name: &str) -> bool {
+    let uses = bare_occurrences(code, name);
+    let mut declarations = uses.iter().filter_map(|&at| {
+        let declared = code[..at].trim_end().strip_suffix("const")?;
+        if declared.ends_with(is_ident_char) {
+            return None;
+        }
+        let value = code[at + name.len()..].trim_start().strip_prefix('=')?;
+        (!value.starts_with('=')).then(|| code.len() - value.trim_start().len())
+    });
+    let (Some(value_at), None) = (declarations.next(), declarations.next()) else {
+        return true;
+    };
+    uses.len() != 2 || value_names_library(text, code, value_at, false)
+}
+
 /// `true` when the bracketed value after a mapping key of `text` mentions
 /// Testing Library.
 fn mapping_names_library(text: &str) -> bool {
@@ -735,7 +835,6 @@ fn mapping_names_library(text: &str) -> bool {
     let code = masked.as_str();
     ["moduleNameMapper", "alias", "paths"].iter().any(|key| {
         text.match_indices(key).any(|(at, _)| {
-            let rest = &text[at + key.len()..];
             let rest_code = &code[at + key.len()..];
             // A whole key only: `tsconfig-paths` or `tsc-alias` in a
             // dependency list is not a mapping.
@@ -774,60 +873,16 @@ fn mapping_names_library(text: &str) -> bool {
             if !shorthand && !after_key.starts_with([':', '=']) {
                 return false;
             }
-            // A value that is not a literal object or array here (a
-            // variable, a call, a value imported from another file) cannot
-            // be read, so it may name the library.
-            let value = rest.trim_start_matches(|c: char| {
-                c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '=')
-            });
-            if !value.starts_with(['{', '[']) {
-                return true;
+            if shorthand {
+                // The value is the binding of the key's own name.
+                return same_file_const_names_library(text, code, key);
             }
-            let Some(open) = rest_code.find(['{', '[']) else {
-                return true;
-            };
-            let mut depth = 0usize;
-            let mut end = rest_code.len();
-            for (offset, c) in rest_code[open..].char_indices() {
-                match c {
-                    '{' | '[' => depth += 1,
-                    '}' | ']' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            end = open + offset;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let (Some(literal), literal_code) = (rest.get(open..end), &rest_code[open..end]) else {
-                return true;
-            };
-            // An array of anything but object or string entries (`[lib]`)
-            // and a value built on from the literal (`[].concat(more)`)
-            // hold entries this text does not show; so does a spread.
-            let opaque_array = literal_code.strip_prefix('[').is_some_and(|entries| {
-                let mut depth = 0usize;
-                entries
-                    .split(|c: char| {
-                        match c {
-                            '{' | '[' | '(' => depth += 1,
-                            '}' | ']' | ')' => depth = depth.saturating_sub(1),
-                            _ => {}
-                        }
-                        c == ',' && depth == 0
-                    })
-                    .map(str::trim)
-                    .any(|entry| !entry.is_empty() && !entry.starts_with(['{', '"', '\'']))
-            });
-            let built_on = rest_code[(end + 1).min(rest_code.len())..]
-                .trim_start()
-                .starts_with('.');
-            literal.contains("testing-library")
-                || literal_code.contains("...")
-                || opaque_array
-                || built_on
+            let value_at = text.len() - after_key.len();
+            let value_at = value_at
+                + after_key
+                    .find(|c: char| !c.is_whitespace() && !matches!(c, ':' | '='))
+                    .unwrap_or(after_key.len());
+            value_names_library(text, code, value_at, true)
         })
     })
 }

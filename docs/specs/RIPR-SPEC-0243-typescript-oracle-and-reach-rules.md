@@ -3439,14 +3439,19 @@ read the call's arguments see them. The test must establish the reading:
   `.babelrc`) in the test's directory or above it, up to the analysis root,
   spells `testing-library` inside the value of a `moduleNameMapper`, `alias`
   or `paths` key (a whole key; a package name such as `tsconfig-paths` is
-  not one). A mapping value that is not a literal object or array there (a
-  variable, a call, a value another file exports, a shorthand property),
-  a literal with a spread in it, an array with an entry that is not an object
-  or a string (`[lib]`), a literal that is built on (`[].concat(more)`) and
-  a member written or called through the key (`config.alias[..] = ..`,
-  `config.alias.push(..)`) cannot be read
-  and refuse (#23026); so does any mention of such a key in a config whose
-  comments and strings cannot be told apart from its code. This is a text read of those names only: a pattern that matches the
+  not one). A mapping value that is not a literal object or array there is read
+  in three more forms only (#23026): a number or keyword, which is no
+  mapping; ts-jest's `pathsToModuleNameMapper(..)`, alone or spread into a
+  literal, whose entries come from the `paths` of a tsconfig that is read
+  as a file of its own; and a name (a shorthand property included) that the
+  same file declares once as an untyped `const` with such a literal and
+  uses nowhere else. Any other value (another call, a value another file
+  exports, a name the file touches again), a literal with any other spread
+  in it, an array with an entry that is not an object or a string (`[lib]`),
+  a literal that is built on (`[].concat(more)`) and a member written or
+  called through the key (`config.alias[..] = ..`, `config.alias.push(..)`)
+  cannot be read and refuse; so does any mention of such a key in a config
+  whose comments and strings cannot be told apart from its code. This is a text read of those names only: a pattern that matches the
   package without spelling it, or a config under another name, is not seen.
 - Only assertions follow the render: the declaration binds the result alone
   (`const { result } = ..`, `const { result: hook } = ..` or `const view =

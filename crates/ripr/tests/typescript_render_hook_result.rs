@@ -586,6 +586,24 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "vite.config.ts",
             "// \u{e9}\nconst s = paths\u{fc};\nconst x = '\\",
         ),
+        // A same-file `const` that names the library, or that the file
+        // touches again, and a mapper call that is not the tsconfig one.
+        (
+            "vitest.config.ts",
+            "const alias = { '@testing-library/react': './src/test-utils.ts' };\nexport default { resolve: { alias } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "const aliases: any = { '@': '/src' };\naliases['@testing-library/react'] = './src/test-utils.ts';\nexport default { resolve: { alias: aliases } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "const aliases = { '@': '/src' };\nObject.assign(aliases, { '@testing-library/react': './src/test-utils.ts' });\nexport default { resolve: { alias: aliases } };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { makeMapper } = require('./mapper');\nmodule.exports = { moduleNameMapper: makeMapper() };\n",
+        ),
         (
             "jest.config.js",
             "const config = { moduleNameMapper: {} };\nconfig.moduleNameMapper['^@testing-library/react$'] = './src/test-utils';\nmodule.exports = config;\n",
@@ -617,6 +635,28 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         (
             "package.json",
             r#"{"scripts":{"build":"tsc && tsc-alias"},"devDependencies":{"jest":"*","@testing-library/react":"*","tsconfig-paths":"*","vite-tsconfig-paths":"*"}}"#,
+        ),
+        // A mapping the same file spells out as a `const`, the ts-jest
+        // mapper over the tsconfig paths, and a key that is no mapping.
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: { '\\\\.css$': '<rootDir>/style.js', ...pathsToModuleNameMapper(compilerOptions.paths) } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "import path from 'path';\nconst alias = { '@': path.resolve(__dirname, 'src') };\nexport default { resolve: { alias } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "const aliases = { '@': '/src' };\nexport default { resolve: { alias: aliases } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "export default { build: { paths: 1 } };\n",
         ),
         // Literal mappings that name other things, and the word in a comment.
         (
