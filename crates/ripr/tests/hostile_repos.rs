@@ -5261,6 +5261,12 @@ mod line_break_names {
                 } else {
                     assert_eq!(args.len(), 3, "{dir} {args:?}\n{}", ran.stdout);
                 }
+                // The repair footer either points at that row or quotes the site.
+                if let Some(refusal) = terminal_rows(&ran.stdout)
+                    .find(|row| row.contains("no repair start offered:") && row.contains("test at"))
+                {
+                    assert!(refusal.contains(&site), "{dir} {args:?}: {refusal:?}");
+                }
                 // The next step is the row, or wrapped rows, after its label.
                 let mut rows = terminal_rows(&ran.stdout)
                     .skip_while(|row| !row.trim_start().starts_with("Next step"));

@@ -4281,6 +4281,9 @@ fn repair_route_lookup(
             // takes the glossary words the Hidden list uses. Only the
             // preview authority's own reason names the finding's static
             // limit; a named advisory blocker is a different cause (#17693).
+            // #17514: the reason quotes a test site; keep its path whole.
+            let reason =
+                crate::output::next_step::with_names_on_one_line(&output.root, finding, &reason);
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 missed_input: crate::output::typescript_preview_card::unactivated_typescript_input(
                     finding,
