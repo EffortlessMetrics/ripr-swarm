@@ -21,12 +21,14 @@ use super::{normalized_path, source_type_for};
 use crate::analysis::diff::ChangedFile;
 use oxc_allocator::{Allocator, TakeIn};
 use oxc_ast::ast::{
-    CallExpression, ChainElement, ChainExpression, Class, Decorator, Expression, JSXOpeningElement,
-    NewExpression, Program, TSEnumDeclaration, TSModuleDeclaration, TaggedTemplateExpression,
+    ArrowFunctionExpression, CallExpression, ChainElement, ChainExpression, Class, Decorator,
+    Expression, Function, JSXOpeningElement, NewExpression, Program, TSEnumDeclaration,
+    TSModuleDeclaration, TaggedTemplateExpression,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk_mut};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::ContentEq;
+use oxc_syntax::scope::ScopeFlags;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -270,9 +272,19 @@ fn joined(lines: &[&str]) -> String {
     lines.join("\n")
 }
 
-/// A cheap first look; the parse decides.
-fn may_hold_erased_syntax(text: &str) -> bool {
-    text.contains(['!', '<', '>'])
+/// A cheap first look; the parse decides. `=>`, `>=`, `<=`, `!=` and `!==`
+/// are operators, not erased syntax. Saying no keeps every finding.
+pub(super) fn may_hold_erased_syntax(text: &str) -> bool {
+    let holds_mark = |text: &str| text.contains(['!', '<', '>']);
+    // Longest first, so that `!==` leaves no `=` behind for the next one.
+    let without_operators = || {
+        ["!==", "!=", ">=", "<=", "=>"]
+            .iter()
+            .fold(text.to_string(), |rest, operator| {
+                rest.replace(operator, " ")
+            })
+    };
+    holds_mark(text) && holds_mark(&without_operators())
         || text
             .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
             .any(|word| matches!(word, "as" | "satisfies"))
@@ -396,6 +408,17 @@ impl<'a> VisitMut<'a> for Eraser<'a> {
             }
         }
         walk_mut::walk_chain_expression(self, it);
+    }
+
+    // `pife` only records that a function stood in parentheses.
+    fn visit_arrow_function_expression(&mut self, it: &mut ArrowFunctionExpression<'a>) {
+        it.pife = false;
+        walk_mut::walk_arrow_function_expression(self, it);
+    }
+
+    fn visit_function(&mut self, it: &mut Function<'a>, flags: ScopeFlags) {
+        it.pife = false;
+        walk_mut::walk_function(self, it, flags);
     }
 
     fn visit_call_expression(&mut self, it: &mut CallExpression<'a>) {

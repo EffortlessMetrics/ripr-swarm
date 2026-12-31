@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Tests for edits of erased syntax inside an expression (#20897).
 
-use super::erased_syntax::{ErasedEdit, erased_syntax_edit};
+use super::erased_syntax::{ErasedEdit, erased_syntax_edit, may_hold_erased_syntax};
 use super::owners::extract_owners;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 use std::path::PathBuf;
@@ -260,6 +260,42 @@ fn a_line_that_only_moved_is_not_read_as_erased_syntax() {
     let layout = edit("src/t.ts", &body("return n! + 1"), &body("return  n! + 1"));
     assert!(!layout.whole_file);
     assert!(layout.added_lines.is_empty());
+}
+
+#[test]
+fn comparison_and_arrow_operators_do_not_pass_the_first_look() {
+    for text in [
+        "const f = (x) => x",
+        "if (a >= 1 && b <= 2) return",
+        "return a != b || c !== d",
+        "const assigned = asValue",
+    ] {
+        assert!(!may_hold_erased_syntax(text), "{text}");
+    }
+    for text in [
+        "a! == b",
+        "a!==b!",
+        "a!<=b",
+        "return a!.b",
+        "f<T>(x)",
+        "return <T>x",
+        "(x) => x!",
+        "x as T",
+        "x satisfies T",
+        "    number>",
+    ] {
+        assert!(may_hold_erased_syntax(text), "{text}");
+    }
+}
+
+#[test]
+fn parentheses_around_a_function_under_a_cast_do_not_count() {
+    for (old, new) in [
+        ("return (() => a) as any", "return () => a"),
+        ("return (function () {}) as any", "return function () {}"),
+    ] {
+        assert!(edit("src/t.ts", &body(old), &body(new)).whole_file, "{old}");
+    }
 }
 
 #[test]

@@ -108,9 +108,6 @@ mod clause_witness_tests;
 mod collapsed_observation_guard;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
-mod erased_syntax;
-#[cfg(test)]
-mod erased_syntax_tests;
 pub(crate) use committed_snapshot::is_repository_boundary as snapshot_repository_boundary;
 /// Test seam for the committed-source tests: the strength of each assertion
 /// in `source` after committed-snapshot promotion under the current overlay.
@@ -152,6 +149,9 @@ mod enclosing_member;
 mod enum_member_guard;
 mod environment_gate;
 mod equal_partial_expected;
+mod erased_syntax;
+#[cfg(test)]
+mod erased_syntax_tests;
 mod error_payload_guard;
 mod exact_actual_guard;
 mod export_equals;

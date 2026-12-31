@@ -588,7 +588,8 @@ dropped only when undoing it inside the new version and making it inside the
 old version each leave the tree equal, and all such runs taken together do
 too. Every line of any other run keeps its probe, a cast beside a real change
 in the same run included. A run is tried only when one of its lines holds
-`!`, `<`, `>`, or the word `as` or `satisfies`, and at most 32 runs of a file
+`!`, `<` or `>` outside `=>`, `>=`, `<=`, `!=` and `!==`, or the word `as` or
+`satisfies`, and at most 32 runs of a file
 are tried; other runs keep their probes. Nothing of a file is dropped unless
 each remaining run can carry a finding of its own (an added line inside an
 owner that the changed-line filter does not ignore, or a removed line that
