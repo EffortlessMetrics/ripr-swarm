@@ -84,6 +84,8 @@ mod boundary_input_tests;
 #[cfg(test)]
 mod boundary_label_tests;
 mod boundary_selection;
+#[cfg(test)]
+mod boundary_wrapped_parameter_write_tests;
 mod bounded_read;
 mod build_output;
 mod bun_bridge;
@@ -100,6 +102,7 @@ mod catch_arm_guard;
 mod changed_return;
 mod class_entries;
 mod class_field_values;
+mod class_helpers;
 mod class_heritage;
 mod classifier;
 mod clause_witness;
@@ -108,6 +111,8 @@ mod clause_witness_tests;
 mod collapsed_observation_guard;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
+#[cfg(test)]
+mod wide_space_tests;
 pub(crate) use committed_snapshot::is_repository_boundary as snapshot_repository_boundary;
 /// Test seam for the committed-source tests: the strength of each assertion
 /// in `source` after committed-snapshot promotion under the current overlay.
@@ -183,6 +188,7 @@ mod comment_whitespace_only;
 mod throw_reach;
 mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod asserted_binding_guard;
 mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
@@ -433,6 +439,7 @@ mod typed_loose_equality_guard;
 mod types;
 mod vitest_context;
 mod workspace_packages;
+mod wrapped_identifier_write;
 mod zone_callbacks;
 
 mod vitest_reexport;
@@ -447,6 +454,7 @@ pub(crate) use admission::{
 };
 pub(crate) use annotation_only::*;
 pub(crate) use assert_strict_equality::strict_equality_truthiness_assertion;
+pub(crate) use asserted_binding_guard::asserted_binding_demotions;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
@@ -515,6 +523,12 @@ pub(crate) use spread_override_guard::*;
 pub(crate) use static_limit::*;
 use suite_factory::SuiteFactoryExpansion;
 pub(crate) use symbol_key_clone_guard::*;
+
+/// Whether byte `at` belongs to a letter of a JavaScript name, `_` or `$`.
+/// A blank outside ASCII, such as a non-breaking space, does not.
+pub(crate) fn is_js_name_byte_at(bytes: &[u8], at: usize) -> bool {
+    crate::analysis::is_name_byte_at(bytes, at) || bytes.get(at) == Some(&b'$')
+}
 
 /// One file's facts waiting for the end-of-phase-1 flush to the fact store.
 struct PendingFactStore {
@@ -2041,8 +2055,18 @@ impl TypeScriptAdapter {
             if let Some(source) = source_by_normalized.get(&normalized_path(&changed.path)) {
                 // An edited trailing comment runs identically (#10706), so it
                 // is no unread behavior either (#20705).
-                let comment_only =
+                let mut comment_only =
                     comment_whitespace_only::trailing_comment_only_lines(changed, source);
+                comment_only.extend(comment_whitespace_only::comment_only_lines(
+                    changed,
+                    source,
+                    comment_whitespace_only::reconstruct_old_source(
+                        source,
+                        &changed.added_lines,
+                        &changed.removed_lines,
+                    )
+                    .as_deref(),
+                ));
                 let changed_lines: Vec<usize> = changed
                     .added_lines
                     .iter()
@@ -2156,6 +2180,15 @@ impl TypeScriptAdapter {
                     &changed.removed_lines,
                 )
             });
+            let comment_only = new_source
+                .map(|source| {
+                    comment_whitespace_only::comment_only_lines(
+                        changed,
+                        source,
+                        old_source.as_deref(),
+                    )
+                })
+                .unwrap_or_default();
             let added_without_code = deleted_lines::added_lines_without_code(changed, new_source);
             let removed_without_code =
                 deleted_lines::removed_lines_without_code(changed, old_source.as_deref());
@@ -2489,6 +2522,10 @@ impl TypeScriptAdapter {
                         .as_ref()
                         .is_some_and(|lines| lines.only_a_type_changed(removed.line, added.line))
                 }) {
+                    continue;
+                }
+                // An edited note inside the line runs identically (#22971).
+                if comment_only.contains(&added.line) {
                     continue;
                 }
                 let old_line_text = counterparts

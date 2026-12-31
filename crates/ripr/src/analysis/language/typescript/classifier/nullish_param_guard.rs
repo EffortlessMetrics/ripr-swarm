@@ -118,7 +118,7 @@ fn nullish_guard_head(text: &str) -> Option<(&str, &str)> {
     let text = text.trim_start().strip_prefix("if")?.trim_start();
     let text = text.strip_prefix('(')?.trim_start();
     let name_end = text
-        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .unwrap_or(text.len());
     let (name, text) = text.split_at(name_end);
     if name.is_empty() {

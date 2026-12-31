@@ -492,11 +492,11 @@ fn is_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
 }
 
 fn mentions_identifier(text: &str, name: &str) -> bool {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'))
         .any(|token| token == name)
 }
 
@@ -521,10 +521,9 @@ fn appended_replace(
     if close + 1 != inner.len() {
         return None;
     }
-    let value_end = before
-        .chars()
-        .last()
-        .is_some_and(|ch| ch == ')' || ch == ']' || ch.is_alphanumeric() || ch == '_' || ch == '$');
+    let value_end = before.chars().last().is_some_and(|ch| {
+        ch == ')' || ch == ']' || crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'
+    });
     let chain_continues =
         after.is_empty() || after.starts_with(['.', ';', ')', ',', '}', ' ', ']']);
     if !value_end || !chain_continues {
@@ -743,11 +742,11 @@ fn opens_array_literal(masked: &[char], open: usize) -> bool {
     let Some(last) = before.chars().last() else {
         return true;
     };
-    if last.is_alphanumeric() || last == '_' || last == '$' {
+    if crate::analysis::is_name_letter(last) || last == '_' || last == '$' {
         let word: String = before
             .chars()
             .rev()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '$')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$')
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -1221,7 +1220,9 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
             // The chain's base: a whole name or member path.
             let start = masked[..end]
                 .iter()
-                .rposition(|ch| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$' || *ch == '.'))
+                .rposition(|ch| {
+                    !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$' || *ch == '.')
+                })
                 .map_or(0, |position| position + 1);
             let base: String = new[start..end].iter().collect();
             let preceding = trim_end_index(masked, start);
@@ -1232,7 +1233,7 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
         let name_end = trim_end_index(masked, open);
         let name_start = masked[..name_end]
             .iter()
-            .rposition(|ch| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+            .rposition(|ch| !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$'))
             .map_or(0, |position| position + 1);
         let name: String = masked[name_start..name_end].iter().collect();
         if name.is_empty() || name == "return" {

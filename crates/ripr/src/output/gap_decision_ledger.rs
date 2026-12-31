@@ -1570,6 +1570,11 @@ fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, 
                 .and_then(Value::as_str)
                 .map(str::to_string);
             record.finding_summary = finding_summary::from_preview_finding(finding);
+            if finding.get("suppressed").and_then(Value::as_bool) == Some(true)
+                && record.policy_state != "not_policy_targeted"
+            {
+                record.policy_state = "suppressed".to_string();
+            }
             if record.gap_id.is_empty() {
                 return Err(format!("finding {index} produced an empty gap_id"));
             }

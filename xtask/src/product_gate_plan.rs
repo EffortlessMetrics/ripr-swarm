@@ -19,8 +19,7 @@ mod tests {
     const GATE_PLAN_DOC: &str = include_str!("../../docs/ci/PRODUCT_GATE_PLAN.md");
     const MEASURED_POLICY_PREFLIGHT: &str =
         "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
-    const MEASURED_CI_POLICY: &str =
-        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+    const MEASURED_CI_POLICY: &str = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
 
     /// Shell command lines with `run:` unwrapped and the two exact measured
     /// alias expansions mapped to their existing owners. Decorations and other

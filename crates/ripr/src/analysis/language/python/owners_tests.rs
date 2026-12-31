@@ -899,7 +899,13 @@ fn owner_from_function(
         } else {
             (Vec::new(), Vec::new())
         };
-    let value_refs = super::module_callees::own_scope_value_refs(body, args);
+    let value_refs = super::module_callees::own_scope_value_refs(
+        body,
+        args,
+        context.class_context.and_then(|_| {
+            super::same_class_callees::method_receiver_name(&parameters, &decorators)
+        }),
+    );
     let alias_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::own_scope_alias_calls(body, &parameters)
     } else {
@@ -946,6 +952,7 @@ fn owner_from_function(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: constants_visible_in_function(
             context.module_constants,
@@ -1127,6 +1134,7 @@ fn owner_from_class(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
@@ -1191,6 +1199,7 @@ pub(super) fn module_owner(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
@@ -1713,6 +1722,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     may_be_skipped: false,
                     assertions,
@@ -1922,6 +1932,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     may_be_skipped: false,
                     assertions,

@@ -5,6 +5,7 @@
 //! except a condition that is itself a boolean literal and so provably inert
 //! (`skipif(False)`), and `importorskip` of a module every interpreter has.
 
+use super::module_callees::own_scope_binds;
 use super::module_constants::PythonModuleNames;
 use super::oracles::iterates_nothing;
 use super::sink_alignment::blank_quoted_strings;
@@ -358,20 +359,23 @@ pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &st
 /// can `return` or `yield`, that calls `pytest.skip`, `pytest.xfail` (it
 /// raises, so the body never runs), `self.skipTest`
 /// or `pytest.importorskip` of a module the interpreter may lack (bare,
-/// bound or returned), or raises `unittest.SkipTest`. A name the body itself
+/// bound or returned), or raises `unittest.SkipTest`. The body of a `with`
+/// or `try` that cannot swallow the skip is read the same way (#21610),
+/// `importorskip` aside: there the module may be installed. A name the body itself
 /// takes as a parameter (`parameters`), or defines as a function that does
-/// not skip, is not the runner's.
+/// not skip, is not the runner's. `module` is the statements of the file.
 pub(super) fn body_skips_unconditionally(
     body: &[Stmt],
     parameters: &[String],
     imports: &[PythonImport],
+    module: &[Stmt],
 ) -> bool {
     let is_local = |root: &str| {
         parameters.iter().any(|parameter| parameter == root)
             || body.iter().any(|stmt| match stmt {
                 Stmt::FunctionDef(function) => {
                     function.name.as_str() == root
-                        && !body_skips_unconditionally(&function.body, &[], imports)
+                        && !body_skips_unconditionally(&function.body, &[], imports, module)
                 }
                 _ => false,
             })
@@ -405,7 +409,116 @@ pub(super) fn body_skips_unconditionally(
             _ => false,
         }
     };
-    for stmt in body {
+    let star = module.iter().any(|stmt| {
+        matches!(stmt, Stmt::ImportFrom(import)
+            if import.names.iter().any(|alias| alias.name.as_str() == "*"))
+    });
+    let rebound = |name: &str| own_scope_binds(body, name);
+    let local =
+        |name: &str| star || parameters.iter().any(|parameter| parameter == name) || rebound(name);
+    let builtin = |name: &str| !local(name) && !own_scope_binds(module, name);
+    let imported = |name: &str| {
+        let mut binders = module
+            .iter()
+            .filter(|stmt| own_scope_binds(std::slice::from_ref(*stmt), name));
+        !local(name)
+            && matches!(
+                (binders.next(), binders.next()),
+                (Some(Stmt::Import(_) | Stmt::ImportFrom(_)), None)
+            )
+    };
+    block_skips(
+        body,
+        &SkipReader {
+            call: &skip_call,
+            resolve: &resolve,
+            builtin: &builtin,
+            imported: &imported,
+            rebound: &rebound,
+        },
+        false,
+    ) == Some(true)
+}
+
+/// How one setup body's names and calls read.
+struct SkipReader<'a> {
+    /// Whether an expression is a call that always skips.
+    call: &'a dyn Fn(&Expr) -> bool,
+    /// The imported spelling of a name or of a call's function.
+    resolve: &'a dyn Fn(&Expr) -> Option<String>,
+    /// Whether a bare name still means Python's own builtin.
+    builtin: &'a dyn Fn(&str) -> bool,
+    /// Whether one import at the top of the file, and nothing else, binds a
+    /// bare name.
+    imported: &'a dyn Fn(&str) -> bool,
+    /// Whether the body itself binds a bare name.
+    rebound: &'a dyn Fn(&str) -> bool,
+}
+
+impl SkipReader<'_> {
+    /// A skip that needs no missing module: `pytest.skip`, not
+    /// `pytest.importorskip`.
+    fn outright(&self, value: &Expr) -> bool {
+        (self.call)(value)
+            && (self.resolve)(value).as_deref() != Some("pytest.importorskip")
+            && self.names_the_runner(value)
+    }
+
+    /// Whether the root of the skip's name is the import at the top of the file,
+    /// or a `self` the body does not rebind.
+    fn names_the_runner(&self, skip: &Expr) -> bool {
+        expr_full_name(skip).is_some_and(|name| {
+            let root = name.split('.').next().unwrap_or_default();
+            (self.imported)(root) || (matches!(root, "self" | "cls") && !(self.rebound)(root))
+        })
+    }
+
+    fn raises_skip(&self, raised: &Expr) -> bool {
+        matches!(
+            (self.resolve)(raised).as_deref(),
+            Some("unittest.SkipTest" | "unittest.case.SkipTest")
+        )
+    }
+
+    /// A statement that skips and, its arguments being literals, can raise
+    /// nothing else first.
+    fn plain_skip(&self, stmt: &Stmt) -> bool {
+        let literal = |value: &Expr| match value {
+            Expr::Call(call) => {
+                call.args
+                    .iter()
+                    .all(|argument| matches!(argument, Expr::Constant(_)))
+                    // `skip("x", nope=1)` raises a `TypeError` instead.
+                    && call.args.len() + call.keywords.len() <= 1
+                    && call.keywords.iter().all(|keyword| {
+                        keyword.arg.as_deref() == Some("reason")
+                            && matches!(keyword.value, Expr::Constant(_))
+                    })
+            }
+            value => matches!(value, Expr::Name(_) | Expr::Attribute(_)),
+        };
+        match stmt {
+            Stmt::Expr(expr) => self.outright(&expr.value) && literal(&expr.value),
+            Stmt::Raise(raise) => raise.exc.as_deref().is_some_and(|raised| {
+                self.raises_skip(raised) && self.names_the_runner(raised) && literal(raised)
+            }),
+            _ => false,
+        }
+    }
+}
+
+/// Whether running `block` always skips (`Some(true)`), may hand control to
+/// the test first (`Some(false)`), or does neither. `nested` is a block of a
+/// `with` or `try`, where only an outright skip counts.
+fn block_skips(block: &[Stmt], reader: &SkipReader<'_>, nested: bool) -> Option<bool> {
+    let skips = |value: &Expr| {
+        if nested {
+            reader.outright(value)
+        } else {
+            (reader.call)(value)
+        }
+    };
+    for stmt in block {
         if matches!(
             stmt,
             Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
@@ -414,46 +527,145 @@ pub(super) fn body_skips_unconditionally(
         }
         // Read before the skip itself: `pytest.skip((yield 1))` yields first.
         if yields(stmt) {
-            return false;
+            return Some(false);
         }
         match stmt {
             Stmt::Expr(expr) => {
-                if skip_call(expr.value.as_ref()) {
-                    return true;
+                let skipped = match expr.value.as_ref() {
+                    Expr::NamedExpr(named) => reader.outright(&named.value),
+                    value => skips(value),
+                };
+                if skipped {
+                    return Some(true);
                 }
             }
             Stmt::Assign(assign) => {
-                if skip_call(assign.value.as_ref()) {
-                    return true;
+                if skips(assign.value.as_ref()) {
+                    return Some(true);
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                if assign
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| reader.outright(value))
+                {
+                    return Some(true);
                 }
             }
             Stmt::Return(statement) => {
-                return statement.value.as_deref().is_some_and(skip_call);
+                return Some(statement.value.as_deref().is_some_and(skips));
             }
             Stmt::Raise(statement) => {
-                return statement.exc.as_deref().is_some_and(|raised| {
-                    matches!(
-                        resolve(raised).as_deref(),
-                        Some("unittest.SkipTest" | "unittest.case.SkipTest")
-                    )
-                });
+                return Some(statement.exc.as_deref().is_some_and(|raised| {
+                    reader.raises_skip(raised) && (!nested || reader.names_the_runner(raised))
+                }));
             }
-            // #17964 review: a compound statement that can return or yield
-            // may hand control to the test before a later skip, so the skip is
-            // conditional on that branch not being taken. A `raise` there
-            // errors the test instead, so the test body still never runs.
             compound => {
+                if region_skips(compound, reader) {
+                    return Some(true);
+                }
+                // #17964 review: a compound statement that can return or yield
+                // may hand control to the test before a later skip, so the
+                // skip is conditional on that branch not being taken. A
+                // `raise` there errors the test instead, so the test body
+                // still never runs.
                 if super::admission::nested_blocks(compound)
                     .into_iter()
                     .any(block_may_leave)
                 {
-                    return false;
+                    return Some(false);
                 }
             }
         }
     }
-    false
+    None
 }
+
+/// Whether a `with` or `try` always skips and lets the skip out (#21610).
+/// `suppress`, `pytest.raises` or a manager of the project may swallow it, as
+/// may a handler, so both are read from closed lists.
+fn region_skips(stmt: &Stmt, reader: &SkipReader<'_>) -> bool {
+    let transparent = |items: &[ast::WithItem]| {
+        items.iter().all(|item| {
+            matches!(item.context_expr, Expr::Call(_))
+                && (reader.resolve)(&item.context_expr).is_some_and(|name| {
+                    TRANSPARENT_MANAGERS.contains(&name.as_str())
+                        && if name == "open" {
+                            (reader.builtin)("open")
+                        } else {
+                            // The name must mean the import, not a double.
+                            expr_full_name(&item.context_expr).is_some_and(|spelled| {
+                                (reader.imported)(spelled.split('.').next().unwrap_or_default())
+                            })
+                        }
+                })
+        })
+    };
+    match stmt {
+        Stmt::With(with) => {
+            transparent(&with.items) && block_skips(&with.body, reader, true) == Some(true)
+        }
+        Stmt::Try(attempt) => {
+            // Anything run ahead of the skip, its own arguments included, can
+            // raise into a handler, which then goes on to the test.
+            let skips = if attempt.handlers.is_empty() {
+                block_skips(&attempt.body, reader, true) == Some(true)
+            } else {
+                attempt
+                    .body
+                    .first()
+                    .is_some_and(|stmt| reader.plain_skip(stmt))
+            };
+            attempt.handlers.iter().all(|handler| {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                let kinds = match handler.type_.as_deref() {
+                    Some(Expr::Tuple(tuple)) => tuple.elts.as_slice(),
+                    Some(kind) => std::slice::from_ref(kind),
+                    None => return false,
+                };
+                kinds.iter().all(|kind| {
+                    matches!(kind, Expr::Name(name) if ORDINARY_EXCEPTIONS
+                        .contains(&name.id.as_str())
+                        && (reader.builtin)(name.id.as_str()))
+                })
+            }) && skips
+                && !block_may_leave(&attempt.finalbody)
+        }
+        _ => false,
+    }
+}
+
+/// Standard context managers that let an exception of their body out.
+const TRANSPARENT_MANAGERS: [&str; 8] = [
+    "contextlib.nullcontext",
+    "contextlib.closing",
+    "contextlib.redirect_stdout",
+    "contextlib.redirect_stderr",
+    "open",
+    "tempfile.NamedTemporaryFile",
+    "tempfile.TemporaryDirectory",
+    "warnings.catch_warnings",
+];
+
+/// Builtin exceptions that catch neither pytest's `Skipped`, a
+/// `BaseException`, nor `unittest.SkipTest`, a direct `Exception`.
+const ORDINARY_EXCEPTIONS: [&str; 14] = [
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "ConnectionError",
+    "FileNotFoundError",
+    "ImportError",
+    "IndexError",
+    "KeyError",
+    "LookupError",
+    "ModuleNotFoundError",
+    "NotImplementedError",
+    "OSError",
+    "TypeError",
+    "ValueError",
+];
 
 /// Whether a nested block can hand control to the test: a `return` or
 /// `yield` anywhere inside it, outside nested definitions. A `raise` cannot:

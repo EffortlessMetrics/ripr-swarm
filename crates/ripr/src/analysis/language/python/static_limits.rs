@@ -292,9 +292,26 @@ pub(super) fn static_limit_for_focused_change(
                 // A validator or request guard is not tested by calling the
                 // undecorated function; the cause selects its own next step
                 // on every surface (#18099).
-                match super::decorator_guidance::decorator_guidance(decorator, owner) {
-                    Some((cause, _)) => format!("{limit} {cause}"),
-                    None => limit,
+                if decorator.as_str() == "property" && !read_property {
+                    if let Some(receiver) = super::property_read::unresolved_property_receiver_label(
+                        owner,
+                        related_candidates,
+                    ) {
+                        format!(
+                            "{limit} ripr cannot tell which class `{receiver}` is. {}",
+                            crate::domain::PYTHON_PROPERTY_LIMIT.0
+                        )
+                    } else {
+                        match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                            Some((cause, _)) => format!("{limit} {cause}"),
+                            None => limit,
+                        }
+                    }
+                } else {
+                    match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                        Some((cause, _)) => format!("{limit} {cause}"),
+                        None => limit,
+                    }
                 }
             },
         });

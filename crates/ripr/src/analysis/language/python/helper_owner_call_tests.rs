@@ -798,8 +798,9 @@ fn given_a_duplicate_helper_definition_then_no_helper_relation_is_made() -> Resu
 }
 
 #[test]
-fn given_a_method_owner_then_no_helper_relation_is_made() -> Result<(), String> {
-    let source = "class Box:\n    def check(self, x):\n        return x > 0\n\n\ndef make(x):\n    return Box().check(x)\n";
+fn given_a_method_called_on_an_untyped_object_then_no_helper_relation_is_made() -> Result<(), String>
+{
+    let source = "class Box:\n    def check(self, x):\n        return x > 0\n\n\ndef make(x, box=None):\n    return box.check(x)\n";
     let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
     assert!(helper_relations(source, tests, "Box.check")?.is_empty());
     Ok(())
