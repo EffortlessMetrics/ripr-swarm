@@ -9262,6 +9262,8 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   recorded; anything else replaces every name;
 /// - `mock`, `doMock` and `stubGlobal` calls record every identifier of their
 ///   arguments, and one that is not a call replaces every name;
+/// - a mention of one of these words in a comment, or in a string that is
+///   prose or a relative path, replaces nothing (#23437);
 /// - every `.name =` target is recorded, and an index assignment
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
@@ -9370,7 +9372,9 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 return refuse_all();
             }
             let Some(args) = rest.trim_start().strip_prefix('(') else {
-                if CALL_ONLY.contains(&word) {
+                if CALL_ONLY.contains(&word)
+                    || super::prose_mention::is_prose(source, idx..idx + word.len())
+                {
                     continue;
                 }
                 return refuse_all();
