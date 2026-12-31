@@ -87,6 +87,13 @@ impl GuardCondition {
             format!("!({text})")
         }
     }
+
+    /// Replace the text with one that names only parameters and literals.
+    /// It no longer reads what the statements before the guard bind.
+    pub(crate) fn write_out(&mut self, text: String) {
+        self.text = text;
+        self.entry_prefix = None;
+    }
 }
 
 /// A literal value a test passes or a guard compares against.
