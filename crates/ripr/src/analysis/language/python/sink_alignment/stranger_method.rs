@@ -41,6 +41,8 @@ use std::path::Path;
 mod quiet_imports;
 #[cfg(test)]
 mod quiet_imports_tests;
+mod refilled;
+mod unread_field;
 mod way_out;
 
 pub(in crate::analysis::language::python) use quiet_imports::mark_quiet_imports;

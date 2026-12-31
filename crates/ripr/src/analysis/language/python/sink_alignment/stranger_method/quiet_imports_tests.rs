@@ -69,6 +69,12 @@ fn a_function_that_cannot_run_the_method_is_quiet() -> Result<(), String> {
             "from .more import plain\n\n\ndef shown(name):\n    return plain(name)\n",
             "from .utils import shown\n\n\ndef plain(name):\n    return shown(name) if name else name\n",
         ),
+        // Neither value changes, and `VIEWS` is not read.
+        (
+            from,
+            "import re\n\nWORD = re.compile('q')\nKINDS = frozenset(('a', 'b'))\nVIEWS = {'q': str}\n\n\ndef shown(name):\n    return WORD.sub('q', name) if name in KINDS else name\n",
+            "",
+        ),
         // A library is no file of the project.
         ("from colours import shown", "", ""),
     ] {
@@ -111,6 +117,32 @@ fn a_function_that_may_run_the_method_is_not_quiet() -> Result<(), String> {
         (
             from,
             "HOOK = None\n\n\ndef shown(name):\n    return HOOK(name)\n",
+            "",
+        ),
+        // Another place sets `VIEWS['c']`, `NOW` or one more version of `shown`.
+        (
+            from,
+            "VIEWS = {'q': str}\n\n\ndef shown(name):\n    return VIEWS['c'](name)\n",
+            "",
+        ),
+        (
+            from,
+            "VIEWS = dict(q=str)\n\n\ndef shown(name):\n    return VIEWS['c'](name)\n",
+            "",
+        ),
+        (
+            from,
+            "VIEWS = [str]\n\n\ndef add(view):\n    VIEWS.append(view)\n    return view\n\n\ndef shown(name):\n    return VIEWS[-1](name)\n",
+            "",
+        ),
+        (
+            from,
+            "from contextvars import ContextVar\n\nNOW = ContextVar('now')\n\n\ndef shown(name):\n    return NOW.get().show()\n",
+            "",
+        ),
+        (
+            from,
+            "from functools import singledispatch\n\n\n@singledispatch\ndef shown(name):\n    return name\n",
             "",
         ),
         (

@@ -16,7 +16,9 @@
 use super::super::super::call_failure::builtin;
 use super::super::super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
 use super::super::super::module_value::names_stdlib_module;
-use super::{binds_an_empty_table, defined, methods_named};
+use super::refilled::may_be_refilled;
+use super::unread_field::{FieldReads, stored_field};
+use super::{defined, methods_named};
 use rustpython_parser::ast::{self, Expr, ExprContext, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,6 +53,8 @@ pub(super) struct WayOut<'a> {
     plain: Vec<&'a Stmt>,
     /// Names an import from outside the standard library binds.
     foreign: BTreeSet<String>,
+    /// Names some function rebinds: `global CURRENT`.
+    global: BTreeSet<String>,
     /// Nothing can be said: such a module is imported with `*`, or the method
     /// is written to as an attribute.
     lost: bool,
@@ -63,6 +67,7 @@ impl<'a> WayOut<'a> {
             parts: BTreeMap::new(),
             plain: Vec::new(),
             foreign: BTreeSet::new(),
+            global: BTreeSet::new(),
             lost: false,
         };
         for part in body {
@@ -108,6 +113,10 @@ impl<'a> WayOut<'a> {
                     }
                 }
             }
+            Stmt::Global(rebound) => {
+                self.global
+                    .extend(rebound.names.iter().map(ToString::to_string));
+            }
             Stmt::ImportFrom(import) => {
                 let level = import.level.as_ref().map_or(0, |level| level.to_u32());
                 let module = import.module.as_ref().map_or("", |module| module.as_str());
@@ -128,6 +137,18 @@ impl<'a> WayOut<'a> {
     /// use, or `None` when it may run code that no name leads to. `chain` is the
     /// class and those of its bases the file has.
     pub(super) fn of_class(&self, chain: &[&'a ast::StmtClassDef]) -> Option<BTreeSet<String>> {
+        // What a field is set to counts once something reads the field.
+        let mut read = FieldReads::default();
+        loop {
+            let walk = self.finish(self.class_walk(chain), chain, &read)?;
+            if !walk.skipped.iter().any(|field| walk.reads.hold(field)) {
+                return Some(walk.foreign);
+            }
+            read = walk.reads;
+        }
+    }
+
+    fn class_walk(&self, chain: &[&'a ast::StmtClassDef]) -> Walk<'a> {
         // Of these classes only what the call runs is read, not every method.
         let names = chain.iter().map(|class| class.name.to_string());
         let mut walk = Walk {
@@ -164,7 +185,7 @@ impl<'a> WayOut<'a> {
                 walk.pending.push(part);
             }
         }
-        self.finish(walk, chain)
+        walk
     }
 
     /// The same for a call of the file's function `name`; `None` as well when
@@ -179,38 +200,65 @@ impl<'a> WayOut<'a> {
         }
         let mut walk = Walk::default();
         self.name(name, &mut walk);
-        self.finish(walk, &[])
+        let walk = self.finish(walk, &[], &FieldReads::default())?;
+        Some(walk.foreign)
     }
 
     fn finish(
         &self,
         mut walk: Walk<'a>,
         chain: &[&'a ast::StmtClassDef],
-    ) -> Option<BTreeSet<String>> {
+        read: &FieldReads,
+    ) -> Option<Walk<'a>> {
         while let Some(statement) = walk.pending.pop() {
             if walk.lost {
                 return None;
             }
-            visit_statements(std::slice::from_ref(statement), &mut |inner| {
+            let mut skipped = BTreeSet::new();
+            // An object of another class may be handed on, and read elsewhere.
+            let mut own = matches!(statement, Stmt::FunctionDef(_));
+            let statement = std::slice::from_ref(statement);
+            visit_statements(statement, &mut |inner| {
+                own &= !matches!(inner, Stmt::ClassDef(_));
                 walk.raises |= raised_class(inner).is_some_and(|name| self.foreign.contains(name));
                 walk.catches |= catches_anything(inner);
             });
-            running_exprs(std::slice::from_ref(statement), &mut |expr| match expr {
-                Expr::Name(name) => self.name(name.id.as_str(), &mut walk),
-                Expr::Attribute(attribute) => {
-                    let name = attribute.attr.as_str();
-                    walk.lost |= HIDDEN.contains(&name) || chain.is_empty() && name == self.method;
-                    if walk.attributes.insert(name.to_string()) {
-                        walk.pending
-                            .extend(chain.iter().flat_map(|class| methods_named(class, name)));
-                    }
-                }
-                _ => {}
+            let mut skip = |inner: &Stmt| {
+                let field = stored_field(inner, chain).filter(|field| own && !read.hold(field));
+                skipped.extend(field.map(str::to_string));
+                field.is_some()
+            };
+            running_exprs_but(statement, &mut skip, &mut |expr| {
+                walk.reads.note(expr);
+                self.expr(expr, &mut walk, chain);
             });
+            walk.skipped.append(&mut skipped);
         }
+        // `views = {}` in the class body, read as `self.views[name]`.
+        let refilled = chain.iter().flat_map(|class| &class.body).any(|part| {
+            may_be_refilled(part)
+                && defined(part)
+                    .iter()
+                    .any(|name| walk.attributes.contains(name))
+        });
         // `except Exception as error: return str(error)` returns what was raised.
         let caught = walk.raises && walk.catches;
-        (!walk.lost && !self.lost && !caught).then_some(walk.foreign)
+        (!walk.lost && !self.lost && !refilled && !caught).then_some(walk)
+    }
+
+    fn expr(&self, expr: &Expr, walk: &mut Walk<'a>, chain: &[&'a ast::StmtClassDef]) {
+        match expr {
+            Expr::Name(name) => self.name(name.id.as_str(), walk),
+            Expr::Attribute(attribute) => {
+                let name = attribute.attr.as_str();
+                walk.lost |= HIDDEN.contains(&name) || chain.is_empty() && name == self.method;
+                if walk.attributes.insert(name.to_string()) {
+                    walk.pending
+                        .extend(chain.iter().flat_map(|class| methods_named(class, name)));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn name(&self, name: &str, walk: &mut Walk<'a>) {
@@ -222,7 +270,8 @@ impl<'a> WayOut<'a> {
         }
         match self.parts.get(name) {
             Some(parts) => {
-                walk.lost |= parts.iter().any(|part| waits_for_a_value(part));
+                walk.lost |=
+                    self.global.contains(name) || parts.iter().any(|part| may_be_refilled(part));
                 walk.pending.extend(parts.iter().copied());
             }
             None => walk.lost |= HIDDEN.contains(&name) && builtin(name),
@@ -241,6 +290,9 @@ struct Walk<'a> {
     raises: bool,
     /// Some `except` takes any error.
     catches: bool,
+    reads: FieldReads,
+    /// Fields whose value is not looked at, because nothing read them so far.
+    skipped: BTreeSet<String>,
     lost: bool,
 }
 
@@ -293,22 +345,6 @@ fn runs_unasked(part: &Stmt) -> bool {
     name.starts_with("__") && name.ends_with("__")
 }
 
-/// `HOOK = None`, `REGISTRY = {}`: another file may put anything there.
-fn waits_for_a_value(statement: &Stmt) -> bool {
-    if binds_an_empty_table(statement) {
-        return true;
-    }
-    let value = match statement {
-        Stmt::Assign(assign) => &assign.value,
-        Stmt::AnnAssign(assign) => match &assign.value {
-            Some(value) => value,
-            None => return false,
-        },
-        _ => return false,
-    };
-    matches!(value.as_ref(), Expr::Constant(constant) if constant.value.is_none())
-}
-
 fn is_named(expr: &Expr, wanted: &str) -> bool {
     matches!(expr, Expr::Name(name) if name.id.as_str() == wanted)
 }
@@ -323,7 +359,17 @@ fn text(expr: &Expr) -> Option<&str> {
 /// Every expression that running the statements may read: annotations are left
 /// out, and the class an `except` names is read.
 fn running_exprs(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+    running_exprs_but(statements, &mut |_| false, visit);
+}
+
+/// The same without the statements that `skip` names.
+fn running_exprs_but(
+    statements: &[Stmt],
+    skip: &mut impl FnMut(&Stmt) -> bool,
+    visit: &mut impl FnMut(&Expr),
+) {
     visit_statements(statements, &mut |statement| match statement {
+        skipped if skip(skipped) => {}
         Stmt::FunctionDef(function) => {
             heads(&function.decorator_list, &function.args, visit);
         }
