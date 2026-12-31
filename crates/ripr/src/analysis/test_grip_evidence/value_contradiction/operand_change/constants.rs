@@ -13,6 +13,7 @@ use super::{
     BTreeMap, Operand, OperandFiles, Rc, Reading, RefCell, Scope, Version, count_name_tokens,
     parse_clean_source_file_memoized,
 };
+use crate::analysis::facts::cfg_predicates::attribute_requires_test;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, SyntaxToken, ast,
@@ -134,10 +135,7 @@ fn in_a_test_module(item: &SyntaxNode) -> bool {
     item.ancestors()
         .filter_map(ast::Module::cast)
         .flat_map(|module| module.attrs())
-        .any(|attribute| {
-            let text = attribute.syntax().text().to_string();
-            text.split_whitespace().collect::<String>() == "#[cfg(test)]"
-        })
+        .any(|attribute| attribute_requires_test(&attribute.syntax().text().to_string()))
 }
 
 /// The constants of one file that the diff leaves alone.
