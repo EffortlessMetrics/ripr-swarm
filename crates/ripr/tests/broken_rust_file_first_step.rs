@@ -87,17 +87,37 @@ fn a_broken_file_is_fixed_before_a_test_is_written() -> Result<(), String> {
     let root = crate_with_edit("broken", &CLEAN.replace("b + 2", "b + "))?;
     has_text(
         &ripr(&root, "check")?,
-        &["Next step: fix the syntax error in src/lib.rs first (`cargo check` shows it)"],
+        &[
+            "Next step: run `cargo check`: ripr's parser reports a syntax error in\n    src/lib.rs. If `cargo check` shows it too, fix it first",
+            "If it passes, ripr cannot read this file's Rust syntax yet",
+        ],
         &["add a co-located test that reaches", "Safe next action:"],
     )?;
     has_text(
         &ripr(&root, "repair")?,
         &[
             "src/lib.rs does not parse, so ripr cannot read your changes in it",
-            "Next: fix the syntax error (`cargo check` shows it), then rerun `ripr repair",
+            "Next: run `cargo check`. If it shows a syntax error, fix it first and rerun `ripr repair",
+            "If it passes, ripr cannot read this Rust syntax yet",
         ],
-        &["write a test for this change by hand", "touch no code"],
+        &["touch no code"],
     )?;
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
+}
+
+/// `fn try()` compiles in edition 2015, and ripr's parser refuses it: the step
+/// must not claim that `cargo check` shows an error.
+#[test]
+fn a_file_of_an_older_edition_is_not_called_broken() -> Result<(), String> {
+    let edited = format!("{}\npub fn try() {{}}\n", CLEAN.replace("b + 2", "b + 3"));
+    let root = crate_with_edit("edition", &edited)?;
+    for command in ["check", "repair"] {
+        has_text(
+            &ripr(&root, command)?,
+            &["run `cargo check`", "If it passes, ripr cannot read this"],
+            &["(`cargo check` shows it)"],
+        )?;
+    }
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
 

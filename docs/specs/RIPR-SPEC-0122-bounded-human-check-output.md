@@ -1312,13 +1312,15 @@ completeness, with the shared repair-packet validator as the only authority:
   another cause, or a sentence of its own, stays, and `human-full`, JSON and
   SARIF print the whole text.
 
-- A selected Rust finding in a changed file that does not parse is fixed before
-  it is tested (#23085). The line under `State:` is then `Next step: fix the
-  syntax error in <file> first (...)`, for `top_gap` and `static_limited` alike,
-  and the digest's own step is not printed. `ripr repair` refuses with the same
-  step when the only changed Rust lines are in such a file. A file declined for
-  its nesting or because it is not UTF-8 keeps its own text. The finding, its
-  class, JSON and SARIF are unchanged.
+- A selected Rust finding in a changed file that does not parse asks for
+  `cargo check` before a test (#23085). The line under `State:` is then `Next
+  step: run ...: ripr's parser reports a syntax error in <file>. (...)`,
+  for `top_gap` and `static_limited` alike, and the digest's own step is not
+  printed. It says what to do when `cargo check` passes too, because valid
+  syntax of an older edition or a newer compiler is refused as well. `ripr
+  repair` refuses with the same step when the only changed Rust lines are in
+  such a file. A file declined for its nesting or because it is not UTF-8 keeps
+  its own text. The finding, its class, JSON and SARIF are unchanged.
 
 ### Exhaustive human output
 

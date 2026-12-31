@@ -1239,7 +1239,7 @@ fn no_eligible_seam_message(
     );
     // #23085: no test can run against a file with a syntax error.
     let fix_syntax = format!(
-        "Next: fix the syntax error (`cargo check` shows it), then rerun `ripr repair --root {root}`"
+        "Next: run `cargo check`. If it shows a syntax error, fix it first and rerun `ripr repair --root {root}`. If it passes, ripr cannot read this Rust syntax yet: write a test for this change by hand"
     );
     if total_seams == 0 && change == NoEligibleChange::Unparsed {
         let notes = reasons.join("; ");

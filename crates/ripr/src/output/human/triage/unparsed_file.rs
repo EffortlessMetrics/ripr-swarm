@@ -5,6 +5,9 @@
 //! instruction (add a test, inspect the related one) comes too early. The
 //! producer already says which changed file it could not parse; this puts that
 //! step where the reader is told to start.
+//!
+//! The parser reads every file as one edition, so only `cargo check` settles
+//! whether the error is real: `fn try()` is valid in edition 2015.
 
 use crate::analysis_outcome::RUST_PARSE_FAILURE_RECOVERY;
 use crate::app::CheckOutput;
@@ -28,7 +31,7 @@ pub(super) fn next_step(output: &CheckOutput, finding: &Finding) -> Option<Strin
         })
         .then(|| {
             format!(
-                "  Next step: fix the syntax error in {} first (`cargo check` shows it), then\n    rerun `ripr check`. Until the file parses, what ripr says about it can be wrong\n",
+                "  Next step: run `cargo check`: ripr's parser reports a syntax error in\n    {}. If `cargo check` shows it too, fix it first and rerun\n    `ripr check`. If it passes, ripr cannot read this file's Rust syntax yet, and what\n    ripr says about it can be wrong\n",
                 crate::terminal_text::prose_path_text(file)
             )
         })
