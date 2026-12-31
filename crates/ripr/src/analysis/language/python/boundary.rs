@@ -2127,7 +2127,11 @@ pub(super) fn predicate_condition(line_text: &str) -> String {
     if let Some(filter) = python_comprehension_filter(line_text) {
         return filter.condition.to_string();
     }
-    let text = line_text.trim().trim_end_matches(':').trim();
+    // A comment after the header (`if n >= 50:  # bulk`) is no part of it.
+    let text = super::truthiness_swap::strip_trailing_comment(line_text)
+        .trim()
+        .trim_end_matches(':')
+        .trim();
     for prefix in ["if ", "elif ", "while "] {
         if let Some(stripped) = text.strip_prefix(prefix) {
             return stripped.trim().to_string();
