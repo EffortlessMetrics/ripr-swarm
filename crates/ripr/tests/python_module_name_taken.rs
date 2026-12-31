@@ -105,6 +105,8 @@ fn class_in(files: &[(&str, &str)]) -> Result<String, String> {
 fn a_name_another_object_has_taken_credits_no_test() -> Result<(), String> {
     let taken_in_the_test_file = [
         "core = fakes.V",
+        "class Fake:\n    limit = fakes.V.limit\n\n\ncore = Fake()",
+        "swap = fakes.V\ncore = swap",
         "core: object = fakes.V",
         "core, z = fakes.V, 1",
         "(core := fakes.V)",
@@ -181,6 +183,35 @@ fn a_name_that_still_holds_the_module_keeps_its_credit() -> Result<(), String> {
             MODULE,
             "",
             "import importlib\ncore = importlib.import_module(\".core\", __name__)\n",
+        ),
+        // The value leads back to the module, or may.
+        (MODULE, "module = core\ncore = module", ""),
+        (
+            MODULE,
+            "from importlib import import_module as load\ncore = load(\"pkg.core\")",
+            "",
+        ),
+        (MODULE, "import pkg\ncore = getattr(pkg, \"core\")", ""),
+        (
+            MODULE,
+            "import importlib\n\n\ndef load():\n    return importlib.import_module(\"pkg.core\")\n\n\ncore = load()",
+            "",
+        ),
+        (MODULE, "", "from . import core as _core\ncore = _core\n"),
+        (
+            MODULE,
+            "",
+            "import importlib\n\n\ndef _lazy(name):\n    return importlib.import_module(name)\n\n\ncore = _lazy(\"pkg.core\")\n",
+        ),
+        (
+            MODULE,
+            "",
+            "import importlib\n\n\nclass _Lazy:\n    def __init__(self, name):\n        self._name = name\n\n    def __getattr__(self, attr):\n        return getattr(importlib.import_module(self._name), attr)\n\n\ncore = _Lazy(\"pkg.core\")\n",
+        ),
+        (
+            MEMBER,
+            "real = limit\n\n\ndef limit(n):\n    return real(n)",
+            "",
         ),
         // The faster build is not in the workspace, so either may run.
         (

@@ -4997,6 +4997,14 @@ when the same module is bound again (`importlib.import_module("pkg.core")`,
 `pkg.core`, `global core` with `from pkg import core`), and when a second file
 could be the imported one (`core.py` and `tests/core.py`).
 
+An assigned value takes the name only when it is known to be another object: a
+constant or container, a name or member that leads to another file's object, or
+a call of a class or function of the workspace. The body of that class or
+function must import nothing, look nothing up by name (`getattr`,
+`import_module`, `__getattr__`) and name nothing that leads to the changed
+module. Any other value, such as a lazy loader or the result of an unread call,
+leaves the question open and the credit stays.
+
 The credit stays when the import of the changed module comes last, when the new
 value is made from the name itself (`core = importlib.reload(core)`), when a
 star import leads to no workspace module that binds the name, when the test
