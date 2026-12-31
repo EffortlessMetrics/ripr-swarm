@@ -734,6 +734,7 @@ pub(in super::super) fn ts_use_beside_may_notice(
                 start: Some(*start),
                 // Only read where the place is not known.
                 line: 1,
+                held: false,
             }));
         }
     }
