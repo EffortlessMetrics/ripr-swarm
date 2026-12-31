@@ -2416,17 +2416,20 @@ fn an_integer_equivalent_rewrite_needs_the_row_its_shifted_bound_moves_to() -> R
     // Controls: a behavior change, and a shift onto the equality point.
     for (new, old, row) in [
         ("amount > 99", "amount >= 99", "(99, 5)"),
-        (
-            "amount > 99 or amount == 7",
-            "amount >= 100 and amount == 7",
-            "(99, 5)",
-        ),
         ("amount < 100", "amount <= 99", "(100, 5)"),
         ("amount >= 100", "amount > 99", "(100, 0)"),
     ] {
         let control = finding(new, old, row)?;
         assert_eq!(control.class, ExposureClass::Exposed, "{new}: {control:?}");
     }
+    // 99 takes the same branch with both conditions, so it notices nothing
+    // (#23015).
+    let missed = finding(
+        "amount > 99 or amount == 7",
+        "amount >= 100 and amount == 7",
+        "(99, 5)",
+    )?;
+    assert_eq!(missed.class, ExposureClass::WeaklyExposed, "{missed:?}");
     // A conditional return: the same rewrite needs the shifted row, but one
     // that also changes a branch value is a behavior change.
     let conditional = |old_else: &str| {
