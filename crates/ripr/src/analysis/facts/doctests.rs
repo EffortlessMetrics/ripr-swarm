@@ -591,6 +591,15 @@ pub(crate) fn satisfied_condition(predicate: &str) -> String {
     format!("cfg({text})")
 }
 
+/// The function and the operands of a predicate such as `any(..)`; `None` for
+/// an option (`unix`, `feature = "x"`).
+pub(crate) fn cfg_operands(predicate: &str) -> Option<(&str, Vec<&str>)> {
+    let (function, rest) = predicate.trim().split_once('(')?;
+    let function = function.trim();
+    let operands = split_top_level_operands(rest.trim_end().strip_suffix(')')?)?;
+    (!function.contains('=')).then_some((function, operands))
+}
+
 /// The operands of a predicate that is one `all(..)` list, which is true only
 /// when each of them is.
 pub(crate) fn top_level_all_operands(predicate: &str) -> Option<Vec<&str>> {

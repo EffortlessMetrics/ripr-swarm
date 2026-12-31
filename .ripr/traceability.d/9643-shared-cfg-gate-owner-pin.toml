@@ -7,4 +7,8 @@ tests = [
   "crates/ripr/tests/shared_cfg_gate_owner_pin.rs::a_gate_the_owner_does_not_share_keeps_the_gap",
   "crates/ripr/tests/shared_cfg_gate_owner_pin.rs::every_test_gate_must_be_carried_by_the_owner",
   "crates/ripr/tests/shared_cfg_gate_owner_pin.rs::the_ungated_owner_control_refuses_for_the_gate_not_for_a_comment",
+  "crates/ripr/tests/shared_cfg_gate_owner_pin.rs::a_gate_no_known_test_run_satisfies_keeps_the_gap",
+]
+code = [
+  "crates/ripr/src/analysis/facts/member_crates/tested_builds.rs",
 ]

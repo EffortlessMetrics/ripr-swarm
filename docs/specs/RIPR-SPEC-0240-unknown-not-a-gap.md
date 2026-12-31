@@ -105,7 +105,15 @@ gates on the owner and its enclosing items, on its file, and on each
 `#[cfg(feature = "v4")] mod v4;` with the owner and its tests in `src/v4.rs`
 or in sibling files under `src/v4/`. An `exposed` finding read this way
 carries a `build condition: ..` evidence line that names the conditions, so a
-reader whose test run leaves the feature off knows to switch it on. A gate
+reader whose test run leaves the feature off knows to switch it on. This
+holds only where some known run of the tests satisfies the conditions
+(`MemberCrates::tested_build_with`): a plain `cargo test`, or a `cargo test`,
+`cargo nextest run` or `cargo hack .. test` command that the project's
+workflows, `Makefile`, `justfile` or Cargo aliases hold, with the features and
+`--cfg` names they pass. A command with a target or name filter, one for
+another package, and one ripr cannot read in full count for nothing. A
+platform condition (`unix`, `target_os`) counts as satisfied on some machine.
+Without such a run the refusal stays an analyzer limit. A gate
 named by a Cargo feature is shared only inside the owner's package. An owner
 that is reached through more than one declaration, or whose gate is off in
 every test build, lends its tests nothing. A gate only the test carries (the
@@ -1775,7 +1783,9 @@ does not run it (#5432). Nothing is credited.
   #22553): the nested `cfg(feature)` module, two nested gates, a
   spelling-insensitive shared gate and a shared gated `mod name;` declaration
   (the owner's own file and sibling files) read `exposed` and name the
-  condition, while an ungated owner, another feature, a test-only
+  condition when the project's commands run the tests with it, and
+  `a_gate_no_known_test_run_satisfies_keeps_the_gap` lists the commands that
+  do and do not, while an ungated owner, another feature, a test-only
   declaration, different declarations, `cfg(any())`, an ignored test, an
   expected-panic test and a conditional assertion keep the gap.
 - A paired fixture: a `cfg(feature)` test whose feature is off by default is

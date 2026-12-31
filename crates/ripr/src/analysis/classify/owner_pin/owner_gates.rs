@@ -1,12 +1,12 @@
 //! Assertion admission in the builds that hold the changed function (#22553).
 //!
 //! `#[cfg(feature = "cookies")] mod cookie;` compiles the module and the tests
-//! inside it together. ripr cannot tell whether a plain `cargo test` switches
-//! the feature on, but a build without it holds no changed function either, so
-//! the gate cannot be the reason a test of that module misses the change. The
-//! admission is therefore read as in a build that satisfies every condition
-//! the changed function itself is compiled under. A gate only the test
-//! carries still refuses it.
+//! inside it together. A build without the feature holds no changed function,
+//! so the gate cannot be the reason a test of that module misses the change,
+//! provided that the tests are run with the feature at all. Where a plain
+//! `cargo test` or a command of the project does so, the admission is read as
+//! in a build that satisfies every condition the changed function itself is
+//! compiled under. A gate only the test carries still refuses it.
 
 use super::OwnerPinSyntax;
 use crate::analysis::facts::SourceRoleProvenanceEdgeKind;
@@ -69,9 +69,17 @@ impl OwnerPinSyntax {
     ) -> Arc<Self> {
         let gates = owner.and_then(|owner| {
             let gates = self.gates_of(&owner.file, &owner.name, owner.start_line, index)?;
-            (!gates.conditions.is_empty()).then_some(gates)
+            if gates.conditions.is_empty() {
+                return None;
+            }
+            // Without a run of the tests that holds the function, no test
+            // checks it: crediting one would claim a check nobody makes.
+            let to_name = index
+                .member_crates
+                .tested_build_with(&gates.file, &gates.conditions)?;
+            Some((gates, to_name))
         });
-        let Some(gates) = gates else {
+        let Some((gates, to_name)) = gates else {
             return Arc::clone(self);
         };
         let settled = !tests.is_empty()
@@ -83,6 +91,7 @@ impl OwnerPinSyntax {
         self.gated.get_or_build(&key, || {
             let mut reading = self.under(&key.0, index);
             reading.owner_name_settled = settled;
+            reading.build_to_name = to_name;
             reading
         })
     }
@@ -183,17 +192,17 @@ impl OwnerPinSyntax {
     /// reader whose test run leaves the feature off knows to switch it on.
     pub(in crate::analysis) fn build_condition_note(&self) -> Option<String> {
         let conditions: Vec<String> = self
-            .satisfied
-            .as_ref()?
-            .conditions
+            .build_to_name
             .iter()
             .filter_map(|condition| condition.strip_prefix("cfg(")?.strip_suffix(')'))
             .map(|condition| format!("`{condition}`"))
             .collect();
-        Some(format!(
-            "build condition: the changed code is compiled only with {}; its tests check it in such a build",
-            conditions.join(" and ")
-        ))
+        (!conditions.is_empty()).then(|| {
+            format!(
+                "build condition: the changed code is compiled only with {}; its tests check it in such a build",
+                conditions.join(" and ")
+            )
+        })
     }
 
     /// The Cargo features and conditions a test build of `file` is read with:

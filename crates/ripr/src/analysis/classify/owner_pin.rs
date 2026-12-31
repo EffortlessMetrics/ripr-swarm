@@ -746,6 +746,8 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// #22553: the conditions this reading takes as satisfied, and whether
     /// they settle the owner's own name too.
     satisfied: Option<owner_gates::OwnerGates>,
+    /// Those of them a plain `cargo test` does not settle.
+    build_to_name: BTreeSet<String>,
     owner_name_settled: bool,
     /// #21350: what the diff edits; none for an index read without a diff.
     edited_files: Option<EditedFiles>,

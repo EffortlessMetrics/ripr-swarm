@@ -115,6 +115,7 @@ pub(crate) struct LibraryExportSummary {
 }
 
 mod test_profile;
+mod tested_builds;
 pub(crate) use test_profile::TestProfileOption;
 
 /// Per-analysis cache of member-crate import names, keyed by the test file's
@@ -165,6 +166,9 @@ pub(crate) struct MemberCrates {
     possible_features: Arc<Mutex<BTreeMap<PathBuf, Option<BTreeSet<String>>>>>,
     /// Per source directory: [`Self::test_profile_keeps`] (#21481).
     test_profiles: Arc<Mutex<BTreeMap<PathBuf, test_profile::TestProfile>>>,
+    /// The test commands the project's own files hold, read once per
+    /// analysis (#22553).
+    project_builds: Arc<OnceLock<tested_builds::ProjectBuilds>>,
     /// Every package or workspace manifest in the analyzed tree, by
     /// root-relative directory, read once per analysis (#17464).
     tree_manifests: Arc<OnceLock<Option<Arc<TreeManifests>>>>,
@@ -195,6 +199,7 @@ impl MemberCrates {
             native_host_test_build: Arc::default(),
             possible_features: Arc::default(),
             test_profiles: Arc::default(),
+            project_builds: Arc::default(),
             tree_manifests: Arc::default(),
             package_directories: Arc::default(),
         }

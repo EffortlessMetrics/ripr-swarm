@@ -4,7 +4,9 @@
 //! When the changed owner and the test that pins it sit under the same
 //! unevaluated `cfg`, the test is compiled whenever the changed code is. No
 //! run without the gate holds the changed code at all, so the `assert_eq!`
-//! keeps its credit and the finding names the condition (#22553). A gate only
+//! keeps its credit and the finding names the condition (#22553), provided
+//! that some known run of the tests satisfies it: a plain `cargo test`, or a
+//! command in the project's files. A gate only
 //! the test carries, a different gate, a provably disabled gate and an
 //! `#[ignore]` test keep the gap. The same holds for an out-of-line
 //! `mod name;` declaration that brings in both the owner and the test
@@ -78,9 +80,15 @@ impl TempRepo {
             .map_err(|error| format!("create source directory failed: {error}"))?;
         std::fs::write(
             root.join("Cargo.toml"),
-            "[package]\nname = \"gates\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nv4 = []\n\n[workspace]\n",
+            "[package]\nname = \"gates\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nv4 = []\nv7 = []\na = []\nb = []\nc = []\n\n[workspace]\n",
         )
         .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
+        // The project says that it runs its tests with every feature.
+        std::fs::write(
+            root.join("Makefile"),
+            "check:\n\tcargo test --all-features\n",
+        )
+        .map_err(|error| format!("write Makefile failed: {error}"))?;
         std::fs::write(root.join("src/lib.rs"), lib)
             .map_err(|error| format!("write source failed: {error}"))?;
         std::fs::write(root.join("diff.patch"), DIFF)
@@ -565,5 +573,98 @@ fn a_test_that_also_runs_against_the_twin_gives_no_credit() -> Result<(), String
         &format!("#![cfg(feature = \"v4\")]\n{test}"),
     )?;
     assert_credited(&gated, "`feature=\"v4\"`", "an integration test file");
+    Ok(())
+}
+
+#[test]
+fn a_gate_no_known_test_run_satisfies_keeps_the_gap() -> Result<(), String> {
+    let module = |gate: &str| {
+        format!(
+            "#[cfg({gate})]\npub mod v4 {{\n    pub fn stamp(raw: u16) -> u16 {{\n        0x4000 | (raw & 0x0fff)\n    }}\n\n    #[cfg(test)]\n    mod tests {{\n        #[test]\n        fn sets_the_nibble() {{\n            assert_eq!(super::stamp(0xffff), 0x4fff);\n        }}\n    }}\n}}\n"
+        )
+    };
+    let v4 = module("feature = \"v4\"");
+    let shaky = module("shaky");
+    let workflow = ".github/workflows/ci.yml";
+    let mut wrong = Vec::new();
+    for (what, lib, extra, credited) in [
+        ("no command", &v4, ("Makefile", ""), false),
+        (
+            "a plain run",
+            &v4,
+            ("Makefile", "check:\n\tcargo test\n"),
+            false,
+        ),
+        (
+            "another feature",
+            &v4,
+            ("Makefile", "check:\n\tcargo test --features v7\n"),
+            false,
+        ),
+        (
+            "a build only",
+            &v4,
+            ("Makefile", "check:\n\tcargo build --all-features\n"),
+            false,
+        ),
+        (
+            "the feature",
+            &v4,
+            ("Makefile", "check:\n\tcargo test --features v7,v4\n"),
+            true,
+        ),
+        (
+            "another package",
+            &v4,
+            ("Makefile", "check:\n\tcargo test -p other --features v4\n"),
+            false,
+        ),
+        (
+            "this package",
+            &v4,
+            ("Makefile", "check:\n\tcargo test -p gates --features v4\n"),
+            true,
+        ),
+        (
+            "a custom flag nobody sets",
+            &shaky,
+            ("Makefile", "check:\n\tcargo test --all-features\n"),
+            false,
+        ),
+        (
+            "a custom flag",
+            &shaky,
+            (
+                "Makefile",
+                "check:\n\tRUSTFLAGS=\"--cfg shaky\" cargo test\n",
+            ),
+            true,
+        ),
+        ("a platform", &module("unix"), ("Makefile", ""), true),
+        (
+            "a feature that is on by default",
+            &v4,
+            (
+                "Cargo.toml",
+                "[package]\nname = \"gates\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\ndefault = [\"v4\"]\nv4 = []\n\n[workspace]\n",
+            ),
+            true,
+        ),
+    ] {
+        let mut files = vec![("Makefile", ""), ("src/lib.rs", lib.as_str())];
+        files.push(extra);
+        let found = finding_in_files(&files, "src/lib.rs", 4)?;
+        if (found.class == ExposureClass::Exposed) != credited {
+            wrong.push((what, found.class.as_str().to_string()));
+        }
+    }
+    let ci = "jobs:\n  test:\n    steps:\n      - run: cargo test --workspace --all-features\n";
+    let found = finding_in_files(
+        &[("Makefile", ""), ("src/lib.rs", &v4), (workflow, ci)],
+        "src/lib.rs",
+        4,
+    )?;
+    assert_credited(&found, "`feature=\"v4\"`", "a workflow");
+    assert_eq!(wrong, []);
     Ok(())
 }
