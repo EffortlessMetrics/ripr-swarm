@@ -528,8 +528,8 @@ fn is_sub_test(with: &ast::StmtWith) -> bool {
 }
 
 /// What a method of `unittest` asks, as the condition of an `assert`:
-/// `self.assertLess(a, b)` is `a < b`.
-fn asserted(expr: &Expr) -> Option<Expr> {
+/// `self.assertLess(a, b)` is `a < b`. A message after it is left out.
+pub(super) fn asserted(expr: &Expr) -> Option<Expr> {
     let Expr::Call(call) = expr else {
         return None;
     };
@@ -553,16 +553,17 @@ fn asserted(expr: &Expr) -> Option<Expr> {
         kind: None,
     });
     match (method, call.args.as_slice()) {
-        ("assertTrue" | "assertFalse", [condition]) => Some(condition.clone()),
-        ("assertIsNone", [_]) => Some(compare(CmpOp::Is, &none)),
-        ("assertIsNotNone", [_]) => Some(compare(CmpOp::IsNot, &none)),
-        ("assertEqual", [_, right]) => Some(compare(CmpOp::Eq, right)),
-        ("assertNotEqual", [_, right]) => Some(compare(CmpOp::NotEq, right)),
-        ("assertGreater", [_, right]) => Some(compare(CmpOp::Gt, right)),
-        ("assertGreaterEqual", [_, right]) => Some(compare(CmpOp::GtE, right)),
-        ("assertLess", [_, right]) => Some(compare(CmpOp::Lt, right)),
-        ("assertLessEqual", [_, right]) => Some(compare(CmpOp::LtE, right)),
-        ("assertIn", [_, right]) => Some(compare(CmpOp::In, right)),
+        ("assertTrue" | "assertFalse", [condition, ..]) => Some(condition.clone()),
+        ("assertIsNone", [_, ..]) => Some(compare(CmpOp::Is, &none)),
+        ("assertIsNotNone", [_, ..]) => Some(compare(CmpOp::IsNot, &none)),
+        ("assertEqual", [_, right, ..]) => Some(compare(CmpOp::Eq, right)),
+        ("assertNotEqual", [_, right, ..]) => Some(compare(CmpOp::NotEq, right)),
+        ("assertGreater", [_, right, ..]) => Some(compare(CmpOp::Gt, right)),
+        ("assertGreaterEqual", [_, right, ..]) => Some(compare(CmpOp::GtE, right)),
+        ("assertLess", [_, right, ..]) => Some(compare(CmpOp::Lt, right)),
+        ("assertLessEqual", [_, right, ..]) => Some(compare(CmpOp::LtE, right)),
+        ("assertIn", [_, right, ..]) => Some(compare(CmpOp::In, right)),
+        ("assertNotIn", [_, right, ..]) => Some(compare(CmpOp::NotIn, right)),
         ("assertIsInstance", [_, _]) => {
             let mut call = call.clone();
             call.func = Box::new(Expr::Name(ast::ExprName {

@@ -392,10 +392,12 @@ impl Reader<'_, '_> {
                         self.calls(message, within, rows)?;
                     }
                 }
-                Stmt::Expr(expression) => match asserted(&expression.value) {
-                    Some(check) => self.check(&expression.value, &check, within, rows)?,
-                    None => self.calls(&expression.value, within, rows)?,
-                },
+                Stmt::Expr(expression) => {
+                    match super::super::weaker_checks::asserted(&expression.value) {
+                        Some(check) => self.check(&expression.value, &check, within, rows)?,
+                        None => self.calls(&expression.value, within, rows)?,
+                    }
+                }
                 Stmt::Pass(_) => {}
                 // The count of read calls refuses a test whose owner calls
                 // stand in a statement that is not followed.
@@ -662,35 +664,6 @@ fn looped(body: &[Stmt]) -> BTreeSet<String> {
         .filter(|(_, others)| *others == 0)
         .map(|(name, _)| name)
         .collect()
-}
-
-/// The condition that `self.assertEqual(a, b)` and its kind ask for.
-fn asserted(expression: &Expr) -> Option<Expr> {
-    let Expr::Call(call) = expression else {
-        return None;
-    };
-    let Expr::Attribute(method) = call.func.as_ref() else {
-        return None;
-    };
-    if !asserts(call) {
-        return None;
-    }
-    let compare = |op: ast::CmpOp, left: &Expr, right: &Expr| {
-        Some(Expr::Compare(ast::ExprCompare {
-            range: call.range,
-            left: Box::new(left.clone()),
-            ops: vec![op],
-            comparators: vec![right.clone()],
-        }))
-    };
-    match (method.attr.as_str(), call.args.as_slice()) {
-        ("assertEqual", [left, right, ..]) => compare(ast::CmpOp::Eq, left, right),
-        ("assertNotEqual", [left, right, ..]) => compare(ast::CmpOp::NotEq, left, right),
-        ("assertIn", [left, right, ..]) => compare(ast::CmpOp::In, left, right),
-        ("assertNotIn", [left, right, ..]) => compare(ast::CmpOp::NotIn, left, right),
-        ("assertTrue" | "assertFalse", [condition, ..]) => Some(condition.clone()),
-        _ => None,
-    }
 }
 
 /// The same value of the same type. `2 == 2.0` in Python, yet a test can tell
