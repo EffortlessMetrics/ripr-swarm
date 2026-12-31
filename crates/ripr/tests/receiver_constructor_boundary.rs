@@ -1733,6 +1733,104 @@ fn a_removed_impl_counts_unless_its_trait_is_known() -> Result<(), String> {
     Ok(())
 }
 
+/// Like [`field_class`], with extra source appended only on the new side of the diff.
+fn field_class_with_new_only_suffix(
+    template: &str,
+    before: &str,
+    after: &str,
+    suffix_in_new: &str,
+    suffix_hunk: &str,
+    body: &str,
+) -> Result<String, String> {
+    let with_suffix = format!("{template}{suffix_in_new}");
+    let changed = with_suffix.replace("{cmp}", after);
+    let line = with_suffix
+        .lines()
+        .position(|line| line.contains("{cmp}"))
+        .ok_or("no comparison in the source")?;
+    let text = with_suffix.lines().nth(line).ok_or("no comparison line")?;
+    let operator = format!(
+        "@@ -{0} +{0} @@\n-{1}\n+{2}\n",
+        line + 1,
+        text.replace("{cmp}", before),
+        text.replace("{cmp}", after),
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{operator}{suffix_hunk}"
+    );
+    let test = format!("use receiver_boundary::*;\n\n#[test]\nfn t() {{\n    {body}\n}}\n");
+    let finding = predicate_finding_with(&changed, &diff, Some(&test))?;
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no classification: {finding}"))
+}
+
+#[test]
+fn added_reexport_in_the_same_diff_does_not_block_field_boundary() -> Result<(), String> {
+    const TEMPLATE: &str = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, n: u64) -> bool {\n        {cmp}\n    }\n}\n";
+    const BODY: &str = "assert!(Quota { limit: 10 }.over(10));";
+    const PRELUDE_SUFFIX: &str = "pub mod prelude {\n    pub use super::Quota;\n}\n";
+    const PRELUDE_HUNK: &str =
+        "@@ -7,2 +7,6 @@\n     }\n }\n+pub mod prelude {\n+    pub use super::Quota;\n+}\n";
+    assert_eq!(
+        field_class_with_new_only_suffix(
+            TEMPLATE,
+            "n > self.limit",
+            "n >= self.limit",
+            PRELUDE_SUFFIX,
+            PRELUDE_HUNK,
+            BODY,
+        )?,
+        "exposed"
+    );
+    let glob_suffix = "pub mod other {\n    pub const SPARE: u64 = 1;\n}\npub mod prelude {\n    pub use super::Quota;\n    pub use super::other::*;\n}\n";
+    let glob_hunk = "@@ -7,2 +7,12 @@\n     }\n }\n+pub mod other {\n+    pub const SPARE: u64 = 1;\n+}\n+pub mod prelude {\n+    pub use super::Quota;\n+    pub use super::other::*;\n+}\n";
+    assert_ne!(
+        field_class_with_new_only_suffix(
+            TEMPLATE,
+            "n > self.limit",
+            "n >= self.limit",
+            glob_suffix,
+            glob_hunk,
+            BODY,
+        )?,
+        "exposed"
+    );
+    let rename_template = "pub struct Quota {\n    pub limit: u64,\n}\npub struct Legacy {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, n: u64) -> bool {\n        {cmp}\n    }\n}\n";
+    let rename_suffix = "pub mod api {\n    pub use super::Legacy as Quota;\n}\n";
+    let rename_hunk =
+        "@@ -11,2 +11,5 @@\n     }\n }\n+pub mod api {\n+    pub use super::Legacy as Quota;\n+}\n";
+    assert_ne!(
+        field_class_with_new_only_suffix(
+            rename_template,
+            "n > self.limit",
+            "n >= self.limit",
+            rename_suffix,
+            rename_hunk,
+            BODY,
+        )?,
+        "exposed"
+    );
+    let shadow_suffix =
+        "pub mod other {\n    pub struct Quota {\n        pub limit: u64,\n    }\n}\n";
+    let shadow_hunk = "@@ -7,2 +7,7 @@\n     }\n }\n+pub mod other {\n+    pub struct Quota { pub limit: u64 }\n+}\n";
+    let shadow_body =
+        "use receiver_boundary::other::Quota;\n\nassert!(Quota { limit: 10 }.over(10));";
+    assert_ne!(
+        field_class_with_new_only_suffix(
+            TEMPLATE,
+            "n > self.limit",
+            "n >= self.limit",
+            shadow_suffix,
+            shadow_hunk,
+            shadow_body,
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_private_import_an_inline_test_sees_is_compared() -> Result<(), String> {
     // `E` was `a::E`, which is `false`, so the test passes before and after.

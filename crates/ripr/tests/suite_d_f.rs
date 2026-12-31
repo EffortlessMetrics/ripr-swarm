@@ -66,6 +66,8 @@ mod doctest_owner_rows;
 mod doctor_cargo_toml_parse;
 #[path = "doctor_first_run_screen.rs"]
 mod doctor_first_run_screen;
+#[path = "doctor_git_timeout_probe.rs"]
+mod doctor_git_timeout_probe;
 #[path = "doctor_ignored_config_hint.rs"]
 mod doctor_ignored_config_hint;
 #[path = "doctor_json_schema.rs"]

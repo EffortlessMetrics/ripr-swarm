@@ -81,7 +81,7 @@ pub(in crate::analysis) fn unresolved_parameter_field_selector(
     let identifier = |text: &str| {
         let mut chars = text.chars();
         chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
-            && chars.all(|c| c == '_' || c.is_alphanumeric())
+            && chars.all(|c| c == '_' || crate::analysis::is_name_letter(c))
     };
     let field_text = field.name_ref()?.text().to_string();
     if !identifier(&base_text) || !identifier(&field_text) {
@@ -217,7 +217,8 @@ fn operand_is_owner_call(operand: &str, owner: &str) -> bool {
                 '(' | '[' => depth += 1,
                 ')' | ']' => depth -= 1,
                 _ if depth > 0 => {}
-                _ if ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.' | '<' | '>') => {}
+                _ if crate::analysis::is_name_letter(ch)
+                    || matches!(ch, '_' | ':' | '.' | '<' | '>') => {}
                 _ => return false,
             }
             if depth < 0 {
@@ -354,20 +355,21 @@ fn normalize_bindings(pattern: &str) -> String {
         } else if byte.is_ascii_digit() {
             let end = bytes[index..]
                 .iter()
-                .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+                .position(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'))
                 .map_or(bytes.len(), |len| index + len);
             out.push_str(&pattern[index..end]);
             index = end;
-        } else if byte.is_ascii_alphabetic() || byte == b'_' {
+        } else if (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' {
             let end = bytes[index..]
                 .iter()
-                .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+                .position(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'))
                 .map_or(bytes.len(), |len| index + len);
             let word = &pattern[index..end];
             let before = pattern[..index].trim_end();
             let after = pattern[end..].trim_start();
             let member = before.ends_with('.') || before.ends_with("::");
-            let lowercase = word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+            let lowercase =
+                word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_');
             let binding = lowercase
                 && !member
                 && !matches!(
@@ -380,7 +382,9 @@ fn normalize_bindings(pattern: &str) -> String {
             // A shorthand field (`P { x, .. }`) names the field it reads, so
             // renaming it reads another field: it is not a free binding name.
             let field_position = before
-                .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c.is_whitespace())
+                .trim_end_matches(|c: char| {
+                    crate::analysis::is_name_letter(c) || c == '_' || c.is_whitespace()
+                })
                 .ends_with(['{', ',']);
             let shorthand_field = open.last() == Some(&b'{')
                 && field_position
@@ -437,12 +441,14 @@ fn scrutinee_value_words(masked: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut index = 0usize;
     while index < bytes.len() {
-        if !(bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
+        if !((bytes[index].is_ascii_alphabetic() || !bytes[index].is_ascii())
+            || bytes[index] == b'_')
+        {
             index += if bytes[index].is_ascii_alphanumeric() {
                 // A numeric literal and its suffix (`5u64`) is not a word.
                 bytes[index..]
                     .iter()
-                    .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                    .take_while(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || **b == b'_')
                     .count()
             } else {
                 1
@@ -451,7 +457,7 @@ fn scrutinee_value_words(masked: &str) -> Vec<String> {
         }
         let end = bytes[index..]
             .iter()
-            .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+            .position(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'))
             .map_or(bytes.len(), |len| index + len);
         let word = &plain[index..end];
         let before = plain[..index].trim_end();
@@ -461,7 +467,7 @@ fn scrutinee_value_words(masked: &str) -> Vec<String> {
             && !after.starts_with("::")
             && !after.starts_with('!')
             && !matches!(word, "as" | "in" | "if" | "match" | "mut" | "ref" | "move")
-            && word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
         {
             words.push(word.to_string());
         }
@@ -562,9 +568,9 @@ fn owner_input_bindings(masked_body: &str, inputs: Vec<String>) -> Vec<String> {
     }
     let bound = |pattern: &str| -> Vec<String> {
         pattern
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .filter(|word| {
-                word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
                     && !matches!(*word, "_" | "ref" | "mut" | "if" | "true" | "false")
             })
             .map(str::to_string)
@@ -730,10 +736,9 @@ fn arm_value_is_returned(raw: &RawMatch) -> bool {
     if rest.trim() == "}" && (before.is_empty() || before.ends_with(['{', '}', ';'])) {
         return true;
     }
-    if before
-        .strip_suffix("return")
-        .is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-        && rest.trim_start().starts_with(';')
+    if before.strip_suffix("return").is_some_and(|head| {
+        !head.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+    }) && rest.trim_start().starts_with(';')
     {
         return true;
     }
@@ -777,9 +782,9 @@ fn rebinds_name(rest: &str, name: &str) -> bool {
     whole_word_offsets(rest, name).into_iter().any(|offset| {
         let before = rest[..offset].trim_end();
         let before = before.strip_suffix("mut").map_or(before, str::trim_end);
-        before
-            .strip_suffix("let")
-            .is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        before.strip_suffix("let").is_some_and(|head| {
+            !head.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+        })
     })
 }
 
@@ -792,7 +797,7 @@ fn binding_returned_by_return(rest: &str, name: &str) -> bool {
                 .trim_start()
                 .strip_prefix(name)
                 .is_some_and(|after| {
-                    !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                    !after.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
                         && after.trim_start().starts_with([';', '}'])
                 })
         })
@@ -812,7 +817,7 @@ fn contains_value_call(masked: &str) -> bool {
             return true;
         }
         let name_start = before
-            .trim_end_matches(|c: char| c == '_' || c.is_alphanumeric())
+            .trim_end_matches(|c: char| c == '_' || crate::analysis::is_name_letter(c))
             .len();
         let name = &before[name_start..];
         let method = before[..name_start].ends_with('.');
@@ -850,6 +855,7 @@ use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod workspace_names;
 pub(super) use workspace_names::WorkspaceNameMemos;
 mod literal_payload;
+pub(in crate::analysis) mod match_layout;
 mod shared_result;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
@@ -1113,6 +1119,13 @@ pub(in crate::analysis) struct ArmSelector {
     /// its own item of that name or glob-imports a module, since that
     /// `Kind::A` may be a test-side constant (#7620 review).
     uncased_inputs_trusted: bool,
+    /// Whether a test's input qualified by the scrutinee's bare type name
+    /// (`Kind::Beta`) names the owner's `Kind`. `in_workspace` clears it when
+    /// a related test file declares its own item of that name or renames an
+    /// import to it (`type Kind = Other;`, `struct Kind;`): an associated
+    /// `const Beta` there makes `Kind::Beta` a constant, whatever its case
+    /// (#20056).
+    qualified_inputs_trusted: bool,
     /// RIPR-SPEC-0229 (#6616): the value operand of each related test's admitted
     /// exact pattern pin, keyed by test file, test start line, test name,
     /// assertion line and assertion text.
@@ -1601,6 +1614,7 @@ impl ArmSelector {
             self_is_scrutinee_type,
             declared_variants: None,
             uncased_inputs_trusted: true,
+            qualified_inputs_trusted: true,
             binding,
             field_selector,
             arithmetic,
@@ -1712,6 +1726,9 @@ impl ArmSelector {
                     && test_file_may_rebind(&facts.source, type_name, &self.local_roots)
                 {
                     self.uncased_inputs_trusted = false;
+                    if test_file_names_type(&facts.source, type_name) {
+                        self.qualified_inputs_trusted = false;
+                    }
                 }
                 // #19663: the same rebinding distrust per tuple component
                 // type: a test file that may bind `Kind` itself (a struct
@@ -2788,6 +2805,15 @@ impl ArmSelector {
         {
             return ArmSelection::Unknown;
         }
+        // #20056: a test file that declares its own `Kind` (or renames an
+        // import to it) may give it a `const Beta`, so `Kind::Beta` there is
+        // a constant compared by value, not the owner's variant.
+        if !self.qualified_inputs_trusted
+            && input_qualifier(input)
+                .is_some_and(|qualifier| self.bare_scrutinee_type.as_deref() == Some(qualifier))
+        {
+            return ArmSelection::Unknown;
+        }
         // `other_crate::RenameRule::LowerCase` names a same-named type
         // outside the workspace: a path above the type must start at a
         // workspace root, like a qualified free owner call.
@@ -2863,7 +2889,7 @@ impl ArmSelector {
             let rest = head.trim_start_matches('&').trim_start();
             let rest = match rest.strip_prefix('\'') {
                 Some(lifetime) => lifetime
-                    .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    .trim_start_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
                     .trim_start(),
                 None => rest,
             };
@@ -3428,7 +3454,7 @@ fn catch_all_binding(alternative: &str) -> Option<&str> {
         .trim();
     (binding == "_"
         || is_identifier(binding)
-            && binding.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+            && binding.starts_with(|ch: char| crate::analysis::starts_value_name(ch) || ch == '_')
             && !matches!(binding, "true" | "false" | "self"))
     .then_some(binding)
 }
@@ -3681,7 +3707,7 @@ fn imported_enum_variants(
                 ch == '#' || ch == '!' || ch == '[' || ch.is_whitespace()
             });
             let name = inner
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .next()
                 .unwrap_or_default();
             matches!(name, "cfg" | "cfg_attr")
@@ -3969,7 +3995,7 @@ fn attribute_may_emit_items(attr: &ra_ap_syntax::ast::Attr) -> bool {
     let inner = text
         .trim_start_matches(|ch: char| ch == '#' || ch == '!' || ch == '[' || ch.is_whitespace());
     let name_end = inner
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(inner.len());
     let (name, rest) = inner.split_at(name_end);
     if !BUILTIN_ATTRIBUTES.contains(&name) || rest.trim_start().starts_with("::") {
@@ -3977,7 +4003,7 @@ fn attribute_may_emit_items(attr: &ra_ap_syntax::ast::Attr) -> bool {
     }
     name == "derive"
         && rest
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
             .filter(|word| !word.is_empty())
             .any(|word| !BUILTIN_DERIVES.contains(&word))
 }
@@ -4052,7 +4078,7 @@ fn declares_named_module(rest: &str) -> bool {
     let rest = rest.trim_start();
     let rest = rest.strip_prefix("r#").unwrap_or(rest);
     let end = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(rest.len());
     end > 0 && rest[end..].trim_start().starts_with([';', '{'])
 }
@@ -4064,6 +4090,23 @@ fn declares_named_module(rest: &str) -> bool {
 /// variants. A test-side `struct Kind` with `const A` makes `Kind::A` a
 /// constant, which a pattern compares by value.
 fn test_file_may_rebind(source: &str, type_name: &str, local_roots: &[String]) -> bool {
+    test_file_names_type(source, type_name)
+        || flattened_use_paths(source).iter().any(|import| {
+            let segments = import.path.split("::").collect::<Vec<_>>();
+            match (&import.alias, segments.as_slice()) {
+                (None, [.., parent, "*"]) => {
+                    *parent != type_name
+                        && !(segments.len() == 2 && local_roots.iter().any(|root| root == parent))
+                }
+                _ => false,
+            }
+        })
+}
+
+/// Whether a test file declares an item named `type_name` or renames an
+/// import to it: the two ways it certainly has its own `Kind`, unlike a glob
+/// that only may bring one in.
+fn test_file_names_type(source: &str, type_name: &str) -> bool {
     let masked = mask_comments_and_strings(source);
     let declares = whole_word_offsets(&masked, type_name)
         .into_iter()
@@ -4076,21 +4119,13 @@ fn test_file_may_rebind(source: &str, type_name: &str, local_roots: &[String]) -
             .any(|keyword| {
                 before.ends_with(keyword)
                     && !before[..before.len() - keyword.len()]
-                        .ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+                        .ends_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
             })
         });
     declares
-        || flattened_use_paths(source).iter().any(|import| {
-            let segments = import.path.split("::").collect::<Vec<_>>();
-            match (&import.alias, segments.as_slice()) {
-                (Some(alias), _) => alias == type_name,
-                (None, [.., parent, "*"]) => {
-                    *parent != type_name
-                        && !(segments.len() == 2 && local_roots.iter().any(|root| root == parent))
-                }
-                _ => false,
-            }
-        })
+        || flattened_use_paths(source)
+            .iter()
+            .any(|import| import.alias.as_deref() == Some(type_name))
 }
 
 /// Whether `node` is a file-root `use super::*`, which brings in another
@@ -4149,7 +4184,7 @@ struct VariantParts<'a> {
 fn variant_parts(text: &str) -> Option<VariantParts<'_>> {
     let text = text.trim();
     let path_end = text
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
         .unwrap_or(text.len());
     let path = &text[..path_end];
     let rest = text[path_end..].trim_start();
@@ -4223,7 +4258,7 @@ fn payload_is_irrefutable(payload: &str) -> bool {
         // `true`/`false` are literals, and a path (`limits::MAX`) is a
         // constant, not a binding: both refute.
         let is_binding = is_identifier(binding)
-            && binding.starts_with(|ch: char| ch.is_ascii_lowercase())
+            && binding.starts_with(crate::analysis::starts_value_name)
             && !matches!(binding, "true" | "false");
         !entry.contains("::")
             && (binding.is_empty() || binding == "_" || binding == ".." || is_binding)
@@ -4234,8 +4269,8 @@ fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// CamelCase only: an uppercase first letter and at least one lowercase
@@ -4821,6 +4856,19 @@ struct RawMatch {
 /// The innermost enclosing `match` head of the arm that starts on `arm_line`
 /// with its raw scrutinee text, whatever that text is.
 fn raw_enclosing_match(owner: &FunctionSummary, arm_line: usize) -> Option<RawMatch> {
+    if let Some(layout) = match_layout::owner_match_layout(owner).as_ref().as_ref()
+        && let Some(arm) = layout.arms.iter().find(|arm| arm.line == arm_line)
+    {
+        return Some(RawMatch {
+            masked: layout.masked.as_ref().to_string(),
+            source: layout.source.as_ref().to_string(),
+            arm_offset: arm.pattern_start,
+            brace: layout.brace,
+            keyword: layout.keyword,
+            scrutinee: layout.scrutinee.clone(),
+            scrutinee_source: layout.scrutinee_source.clone(),
+        });
+    }
     let relative = arm_line.checked_sub(owner.start_line)?;
     let masked = mask_comments_and_strings(&owner.body);
     let source = without_comments(&owner.body)?;
@@ -4901,6 +4949,48 @@ fn enclosing_match_reading(
     with_later_arms: bool,
     reading_references: bool,
 ) -> Option<EnclosingMatch> {
+    if let Some(layout) = match_layout::owner_match_layout(owner).as_ref().as_ref()
+        && let Some(arm_index) = layout.arm_index_for_line(arm_line)
+        && is_readable_scrutinee_shape(&layout.scrutinee, reading_references)
+    {
+        let masked = layout.masked.as_ref();
+        let earlier_patterns = layout.arms[..arm_index]
+            .iter()
+            .map(|arm| arm.pattern.clone())
+            .collect();
+        let borrow_ignored = reading_references
+            && reference_scrutinee::patterns_ignore_borrow(
+                layout.arms.iter().map(|arm| arm.pattern.as_str()),
+            );
+        let arms_from_changed = with_later_arms.then(|| {
+            layout.arms[arm_index..]
+                .iter()
+                .map(|arm| (arm.pattern.clone(), arm.body.clone()))
+                .collect()
+        });
+        let rest = masked.get(layout.arms_close + 1..);
+        let match_is_tail = rest.is_some_and(|rest| rest.trim() == "}");
+        let result_remapped = rest.is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with(|c: char| ".?[%+-*/&|^<>=!".contains(c))
+                || rest
+                    .strip_prefix("as")
+                    .is_some_and(|after| after.starts_with(char::is_whitespace))
+                || let_binding_before(&masked[..layout.keyword]).is_some_and(|name| {
+                    !binding_returned_bare(rest, &name)
+                        && !tuple_return::binding_returned_in_tuple(rest, &name)
+                })
+        });
+        return Some(EnclosingMatch {
+            scrutinee: layout.scrutinee.clone(),
+            earlier_patterns,
+            reached: match_always_runs(&masked[..layout.keyword]),
+            arms_from_changed,
+            match_is_tail,
+            result_remapped,
+            borrow_ignored,
+        });
+    }
     let RawMatch {
         masked,
         source,
@@ -5247,7 +5337,7 @@ fn earlier_arm_patterns(
 
 /// The offset just past an arm expression that starts at `from`: past its
 /// block (and an optional `,`) or past its top-level `,`.
-fn arm_expression_end(masked: &str, from: usize, end: usize) -> Option<usize> {
+pub(super) fn arm_expression_end(masked: &str, from: usize, end: usize) -> Option<usize> {
     let bytes = masked.as_bytes();
     let mut index = from;
     while index < end && bytes[index].is_ascii_whitespace() {
@@ -5288,7 +5378,7 @@ fn arm_expression_end(masked: &str, from: usize, end: usize) -> Option<usize> {
 fn input_qualifier(input: &str) -> Option<&str> {
     let input = input.trim();
     let path_end = input
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
         .unwrap_or(input.len());
     let mut segments = input[..path_end].rsplit("::");
     segments.next()?;
@@ -5301,7 +5391,7 @@ fn input_qualifier(input: &str) -> Option<&str> {
 fn input_path_root(input: &str) -> Option<&str> {
     let input = input.trim();
     let path_end = input
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
         .unwrap_or(input.len());
     let segments = input[..path_end].split("::").collect::<Vec<_>>();
     (segments.len() > 2).then(|| segments[0])
@@ -5682,7 +5772,7 @@ fn ufcs_receiver(argument: &str) -> Option<&str> {
 fn path_start(text: &str) -> usize {
     text.char_indices()
         .rev()
-        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == ':'))
+        .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == ':'))
         .map_or(0, |(index, ch)| index + ch.len_utf8())
 }
 
@@ -5691,7 +5781,7 @@ fn whole_word_offsets(text: &str, word: &str) -> Vec<usize> {
         return Vec::new();
     }
     let bytes = text.as_bytes();
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     text.match_indices(word)
         .map(|(offset, _)| offset)
         .filter(|offset| {
@@ -5760,5 +5850,7 @@ fn line_starts_of(text: &str, offsets: &[usize]) -> Vec<usize> {
     starts
 }
 
+#[cfg(test)]
+mod match_layout_tests;
 #[cfg(test)]
 mod tests;

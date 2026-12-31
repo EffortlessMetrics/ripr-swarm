@@ -2,20 +2,24 @@
 //!
 //! The tested calls all give one value, so a test that notices the edit needs
 //! another input. The search changes one argument of a tested call at a time,
-//! to nearby values and to values built from the literals of the changed line,
-//! and runs both versions. An edit that changes no result (`sum(n)` made
+//! to nearby values and to values built from the literals of the changed line
+//! and the other arguments, and runs both versions. A second round first turns
+//! one `bool` argument over, for `x > 100 or flag`. An edit that changes no result (`sum(n)` made
 //! `sum(n, 0)`) has no such input, and then the credit stays.
 
 use super::super::PythonOwner;
 use super::{Module, Run, Value};
-use rustpython_parser::{Mode, Tok, lexer::lex};
+use rustpython_parser::{
+    Mode, Tok,
+    lexer::{LexicalErrorType, lex},
+};
 
 /// The positional and the keyword arguments of one call.
 pub(super) type Arguments = (Vec<Value>, Vec<(String, Value)>);
 
 /// Tested calls the search starts from, and calls it runs in all.
 const MAX_STARTS: usize = 8;
-const MAX_RUNS: usize = 600;
+const MAX_RUNS: usize = 1200;
 /// Calls that may give no answer: a loop that never ends costs a whole run.
 const MAX_UNREAD: usize = 60;
 /// Lists inside lists that are varied.
@@ -27,7 +31,7 @@ const SHOWN: usize = 60;
 pub(super) struct TellingInput {
     /// `n == -1`.
     pub(super) input: String,
-    /// What both versions return for it.
+    /// How both versions end for it.
     pub(super) results: String,
 }
 
@@ -40,7 +44,9 @@ pub(super) fn telling_input(
     let literals = literals(changed_lines);
     let mut runs = 0;
     let mut unread = 0;
-    for (positional, keywords) in given.iter().take(MAX_STARTS) {
+    let starts: Vec<Arguments> = given.iter().take(MAX_STARTS).cloned().collect();
+    let turned: Vec<Arguments> = starts.iter().flat_map(with_a_flag_turned).collect();
+    for (positional, keywords) in starts.iter().chain(&turned) {
         for at in 0..positional.len() + keywords.len() {
             let (name, tested) = match at.checked_sub(positional.len()) {
                 None => (owner.parameters.get(at)?.name.as_str(), positional.get(at)?),
@@ -49,7 +55,21 @@ pub(super) fn telling_input(
                     (name.as_str(), value)
                 }
             };
-            for value in nearby(tested, &literals, MAX_DEPTH) {
+            // `x - y > 100`: the bound of `x` stands `y` away from the literal.
+            let others = positional
+                .iter()
+                .chain(keywords.iter().map(|(_, value)| value))
+                .enumerate()
+                .filter(|(other, _)| *other != at)
+                .filter_map(|(_, value)| match value {
+                    Value::Int(value) => Some(*value),
+                    _ => None,
+                });
+            let mut values = nearby(tested, &literals, MAX_DEPTH);
+            if let Value::Int(tested) = tested {
+                values.extend(beside(*tested, &literals, others));
+            }
+            for value in values {
                 runs += 1;
                 if runs > MAX_RUNS {
                     return None;
@@ -60,7 +80,7 @@ pub(super) fn telling_input(
                     Some(at) => keywords.get_mut(at)?.1 = value.clone(),
                 }
                 let answer = |module| {
-                    Run::new(module).call(&owner.name, positional.clone(), keywords.clone())
+                    Run::new(module).answer(&owner.name, positional.clone(), keywords.clone())
                 };
                 let (Some(before), Some(after)) = (answer(old), answer(new)) else {
                     unread += 1;
@@ -69,10 +89,12 @@ pub(super) fn telling_input(
                     }
                     continue;
                 };
-                if before.equals(&after) != Some(false) {
+                // Values that cannot be compared tell nothing.
+                if before.alike(&after, |left, right| left.equals(right) != Some(false)) {
                     continue;
                 }
-                let texts = (value.repr(), before.repr(), after.repr(), {
+                let verbs = (before.verb(), after.verb());
+                let texts = (value.repr(), before.shown(SHOWN), after.shown(SHOWN), {
                     let mut given = Vec::new();
                     given.extend(positional.iter().map(Value::repr));
                     given.extend(
@@ -94,9 +116,17 @@ pub(super) fn telling_input(
                 }
                 return Some(TellingInput {
                     input: format!("{name} == {value}"),
-                    results: format!(
-                        "`{call}` returns `{before}` with the old line and `{after}` with the new one"
-                    ),
+                    results: if verbs.0 == verbs.1 {
+                        format!(
+                            "`{call}` {} `{before}` with the old line and `{after}` with the new one",
+                            verbs.0
+                        )
+                    } else {
+                        format!(
+                            "`{call}` {} `{before}` with the old line and {} `{after}` with the new one",
+                            verbs.0, verbs.1
+                        )
+                    },
                 });
             }
         }
@@ -104,12 +134,61 @@ pub(super) fn telling_input(
     None
 }
 
+/// The call with one `bool` argument turned over, once for each it has.
+fn with_a_flag_turned((positional, keywords): &Arguments) -> Vec<Arguments> {
+    (0..positional.len() + keywords.len())
+        .filter_map(|at| {
+            let (mut positional, mut keywords) = (positional.clone(), keywords.clone());
+            let flag = match at.checked_sub(positional.len()) {
+                None => positional.get_mut(at)?,
+                Some(at) => &mut keywords.get_mut(at)?.1,
+            };
+            let Value::Bool(set) = flag else {
+                return None;
+            };
+            *set = !*set;
+            Some((positional, keywords))
+        })
+        .collect()
+}
+
+/// Integers that stand another argument away from a literal.
+fn beside(tested: i128, literals: &[Value], others: impl Iterator<Item = i128>) -> Vec<Value> {
+    let mut found = Vec::new();
+    for other in others {
+        found.push(Some(other));
+        for literal in literals {
+            if let Value::Int(literal) = literal {
+                found.extend([
+                    literal.checked_add(other),
+                    literal.checked_sub(other),
+                    other.checked_sub(*literal),
+                    literal.checked_div(other),
+                ]);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .flatten()
+        .filter(|value| *value != tested)
+        .map(Value::Int)
+        .collect()
+}
+
 /// The number and text literals of the lines.
 fn literals(lines: &[&str]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     for (token, _) in lines
         .iter()
-        .flat_map(|line| lex(line, Mode::Module))
+        .flat_map(|line| {
+            // A line can be a part of a longer statement. A closing bracket alone
+            // is skipped. Inside an open one the tokenizer returns the same error
+            // for ever at the end, so stop there (#22134).
+            lex(line, Mode::Module).take_while(
+                |token| !matches!(token, Err(error) if matches!(error.error, LexicalErrorType::Eof)),
+            )
+        })
         .flatten()
     {
         let value = match token {
@@ -198,6 +277,8 @@ fn integers(value: i128, literals: &[Value]) -> Vec<Value> {
     for literal in literals {
         if let Value::Int(literal) = literal {
             integers.extend([literal.checked_isqrt(), Some(literal / 2)]);
+            // The operand may be a tenth or a hundredth of the input.
+            integers.extend([10, 100].map(|scale| literal.checked_mul(scale)));
         }
     }
     integers.extend((3..=9).map(Some));

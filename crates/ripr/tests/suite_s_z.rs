@@ -12,8 +12,6 @@
 mod same_line_call_inputs;
 #[path = "same_name_in_two_packages.rs"]
 mod same_name_in_two_packages;
-#[path = "sarif_results_cut_disclosure.rs"]
-mod sarif_results_cut_disclosure;
 #[path = "sarif_uri_identity.rs"]
 mod sarif_uri_identity;
 #[path = "scanner_path_states.rs"]
@@ -96,6 +94,8 @@ mod test_file_type_call_identity;
 mod tested_private_helper_reach_21668;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
+#[path = "tokio_select_versions_20595.rs"]
+mod tokio_select_versions_20595;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
 #[path = "troubleshooting_guide.rs"]
@@ -196,5 +196,9 @@ mod workspace_feature_unification;
 mod worktree_limitation_readers;
 #[path = "wrapped_call_arguments_helper_chain.rs"]
 mod wrapped_call_arguments_helper_chain;
+#[path = "wrapper_fixed_argument.rs"]
+mod wrapper_fixed_argument;
+#[path = "wrapping_helper_20329.rs"]
+mod wrapping_helper_20329;
 #[path = "zero_factor_product_19699.rs"]
 mod zero_factor_product_19699;

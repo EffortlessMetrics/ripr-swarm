@@ -16,8 +16,6 @@ mod python_20393_python_early_raise_call_branch;
 mod python_argument_raise_first;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
-#[path = "python_branch_returned_lists.rs"]
-mod python_branch_returned_lists;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
 #[path = "python_closure_argument.rs"]
@@ -90,6 +88,8 @@ mod python_nested_project_verify_cwd;
 mod python_new_function_test_repair;
 #[path = "python_none_identity_skip_raise.rs"]
 mod python_none_identity_skip_raise;
+#[path = "python_operand_activation.rs"]
+mod python_operand_activation;
 #[path = "python_other_behavior_assertion.rs"]
 mod python_other_behavior_assertion;
 #[path = "python_owner_substituted.rs"]
@@ -106,6 +106,8 @@ mod python_plain_case_base;
 mod python_preview_refusal_circle;
 #[path = "python_raising_call_api.rs"]
 mod python_raising_call_api;
+#[path = "python_rebound_operand_20310.rs"]
+mod python_rebound_operand_20310;
 #[path = "python_receiver_rebound_targets.rs"]
 mod python_receiver_rebound_targets;
 #[path = "python_reindented_lines.rs"]

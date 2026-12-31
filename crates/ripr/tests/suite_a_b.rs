@@ -52,6 +52,8 @@ mod agreeing_pushed_payload;
 mod array_row_argument_step;
 #[path = "artifact_reuse_properties.rs"]
 mod artifact_reuse_properties;
+#[path = "assert_ready_20595.rs"]
+mod assert_ready_20595;
 #[path = "asserted_error_next_step.rs"]
 mod asserted_error_next_step;
 #[path = "assertion_block_depth.rs"]
@@ -112,6 +114,8 @@ mod bool_truth_table_infection;
 mod both_versions_failure_21553;
 #[path = "boundary_weak_oracle_owning_test.rs"]
 mod boundary_weak_oracle_owning_test;
+#[path = "branch_seam_crate_qualified_20682.rs"]
+mod branch_seam_crate_qualified_20682;
 #[path = "broken_manifest_limitation.rs"]
 mod broken_manifest_limitation;
 #[path = "build_env_macro_in_test.rs"]

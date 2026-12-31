@@ -553,7 +553,7 @@ impl<'a> Visit<'a> for TestsAround<'_> {
 }
 
 /// An expression without the brackets and type casts around it.
-fn unwrapped<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
+pub(super) fn unwrapped<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
     match expression {
         Expression::ParenthesizedExpression(inner) => unwrapped(&inner.expression),
         Expression::TSNonNullExpression(inner) => unwrapped(&inner.expression),

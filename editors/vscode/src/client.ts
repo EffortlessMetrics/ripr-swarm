@@ -26,7 +26,7 @@ import {
   windowsBatchShimCommandLine
 } from './serverResolver';
 import { PROBE_STDERR_LIMIT, windowsShellArguments } from './lspCompatibility';
-import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
+import { setupFilePath, hasUnsafeShellMetacharacter, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
 import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems, ANALYZABLE_PROJECT_MARKERS, NESTED_PROJECT_MARKER_MAX_DEPTH } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
 import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
@@ -50,6 +50,7 @@ import {
   firstPrRegenerationGuidance,
   firstPrTopRepairableGapLines,
   firstPrBlockedPacketLines,
+  firstPrManualReviewLines,
   firstPrSuppressedMessage,
   firstPrHasRepairPacket,
   firstPrPacketAllowsSummary,
@@ -293,6 +294,7 @@ const RIPR_CLIENT_COMMANDS: readonly string[] = [
   'ripr.copyAgentReceiptCommand',
   'ripr.copyAgentRepairCommand',
   'ripr.copyAgentVerifyCommand',
+  'ripr.copyBeforeSnapshotCommand',
   'ripr.copyContext',
   'ripr.copyCurrentRepairPacket',
   'ripr.copyFirstPrReceiptCommand',
@@ -664,6 +666,8 @@ export class RiprClientController {
    * review feedback.)
    */
   private startingPromise: Promise<void> | undefined;
+  /** Activation found no project here and nothing has started a server since. */
+  private noProjectIdle = false;
   /** In-flight start-failure toast; coalesced while `start()` awaits `startOnce`. (#5315) */
   private startFailureNotification: Promise<void> | undefined;
   /** Stale-server warnings already shown this session, so restarts do not repeat them (#13638). */
@@ -816,6 +820,7 @@ export class RiprClientController {
     if (state.roots.length === 0) {
       return;
     }
+    this.noProjectIdle = true;
     if (!this.runtime.getConfig(state.root ? vscode.Uri.file(state.root) : undefined).enabled) {
       this.updateStatus(disabledStatus());
       return;
@@ -828,6 +833,11 @@ export class RiprClientController {
       nextStep: 'Open the project root folder, or run ripr: Restart Server to start analysis here anyway (clicking the ripr status bar item does the same).'
     });
     await this.refreshSetupStatusFiles();
+  }
+
+  /** Whether the window is idle because it holds no recognized project. */
+  idleWithoutProject(): boolean {
+    return this.noProjectIdle;
   }
 
   /**
@@ -854,6 +864,7 @@ export class RiprClientController {
       return;
     }
 
+    this.noProjectIdle = false;
     this.workspaceRootState = this.resolveWorkspaceRootState();
     this.workspaceRoot = this.workspaceRootState.root;
     const config = this.runtime.getConfig(
@@ -4066,6 +4077,8 @@ function firstPrPacketStatusLines(
       ];
     case 'blocked':
       return firstPrBlockedPacketLines(packet);
+    case 'manualReview':
+      return firstPrManualReviewLines(packet);
     case 'found':
       return [
         `First PR packet: found; ${packet.relativePath} is advisory.`,
@@ -4568,7 +4581,7 @@ export function statusForRunStatus(
     startHere?: AnalysisStatusStartHere;
   } = {}
 ): RiprStatusState {
-  const status = withStartHere(presentRunStatus(runStatus, input), input.startHere);
+  const status = withStartHere(runStatus, presentRunStatus(runStatus, input), input.startHere);
   // #2962: the validated unavailable-language rows ride on every status, not
   // only the `languageNotEnabled` presentation, so Diagnose Setup still prints
   // their availability state and remediation when a stale, deferred, cache,
@@ -4585,14 +4598,19 @@ export function statusForRunStatus(
 /**
  * #21212: the Problems list is sorted by severity and line, so the topmost row
  * is often one ripr could not classify. Name the finding `ripr check` leads
- * with in front of the next step. A stale, incomplete or otherwise degraded run
- * keeps its recovery as the only step.
+ * with in front of the next step. A run that covered only part of a large
+ * change names it too, as `ripr check` does: its findings hold, and many files
+ * have one. A stale or otherwise degraded run keeps its recovery as the only
+ * step.
  */
 function withStartHere(
+  runStatus: string | undefined,
   status: RiprStatusState,
   startHere: AnalysisStatusStartHere | undefined
 ): RiprStatusState {
-  const trusted = status.kind === 'analysisReady'
+  const partial = status.kind === 'analysisLimited' && runStatus === 'limited_partial_scope';
+  const trusted = partial
+    || status.kind === 'analysisReady'
     || status.kind === 'analysisDeferred'
     || status.kind === 'analysisFiltered'
     || status.kind === 'analysisStaticLimit';
@@ -4604,7 +4622,7 @@ function withStartHere(
   ) {
     return status;
   }
-  const place = `Look at ${startHere.file}:${startHere.line} first.`;
+  const place = `Look at ${startHere.file}:${startHere.line} first${partial ? ', of the part ripr analyzed' : ''}.`;
   return { ...status, nextStep: status.nextStep ? `${place} ${status.nextStep}` : place };
 }
 

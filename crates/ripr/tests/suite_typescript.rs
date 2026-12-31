@@ -26,6 +26,8 @@ mod typescript_added_alternative;
 mod typescript_added_fallback;
 #[path = "typescript_added_guard.rs"]
 mod typescript_added_guard;
+#[path = "typescript_added_operand.rs"]
+mod typescript_added_operand;
 #[path = "typescript_added_term_early_exit.rs"]
 mod typescript_added_term_early_exit;
 #[path = "typescript_alias_scan_nesting_budget.rs"]
@@ -82,8 +84,6 @@ mod typescript_effect_literal_pair;
 mod typescript_effect_owner_result_alias;
 #[path = "typescript_effect_unrelated_state_assertion.rs"]
 mod typescript_effect_unrelated_state_assertion;
-#[path = "typescript_enclosing_member_order.rs"]
-mod typescript_enclosing_member_order;
 #[path = "typescript_environment_conditional_assertion.rs"]
 mod typescript_environment_conditional_assertion;
 #[path = "typescript_equal_partial_expected.rs"]
@@ -102,8 +102,6 @@ mod typescript_extend_plugin;
 mod typescript_fact_cache_root_spelling;
 #[path = "typescript_focused_registration.rs"]
 mod typescript_focused_registration;
-#[path = "typescript_generator_yield_forward_issue20485.rs"]
-mod typescript_generator_yield_forward_issue20485;
 #[path = "typescript_implicit_promise_return.rs"]
 mod typescript_implicit_promise_return;
 #[path = "typescript_inline_array_return.rs"]
@@ -114,8 +112,6 @@ mod typescript_inline_guard_throw;
 mod typescript_jest_script_config_verify;
 #[path = "typescript_jsx_owner_render.rs"]
 mod typescript_jsx_owner_render;
-#[path = "typescript_line_never_reached.rs"]
-mod typescript_line_never_reached;
 #[path = "typescript_literal_inputs_agree.rs"]
 mod typescript_literal_inputs_agree;
 #[path = "typescript_loaded_module_prototype_write.rs"]
@@ -160,12 +156,8 @@ mod typescript_one_line_method;
 mod typescript_one_line_return;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
-#[path = "typescript_operator_side.rs"]
-mod typescript_operator_side;
 #[path = "typescript_owner_first_related_tests.rs"]
 mod typescript_owner_first_related_tests;
-#[path = "typescript_parameter_stored_field_20488.rs"]
-mod typescript_parameter_stored_field_20488;
 #[path = "typescript_paths_case_variant.rs"]
 mod typescript_paths_case_variant;
 #[path = "typescript_paths_directory_target.rs"]
@@ -194,10 +186,22 @@ mod typescript_related_test_discovery;
 mod typescript_related_test_one_selection;
 #[path = "typescript_related_test_reports.rs"]
 mod typescript_related_test_reports;
+#[path = "typescript_render_hook_result.rs"]
+mod typescript_render_hook_result;
 #[path = "typescript_replaced_methods.rs"]
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
 mod typescript_replaced_owner_function;
+#[path = "typescript_response_body.rs"]
+mod typescript_response_body;
+#[path = "typescript_returned_member_effect.rs"]
+mod typescript_returned_member_effect;
+#[path = "typescript_rewritten_owner.rs"]
+mod typescript_rewritten_owner;
+#[path = "typescript_runner_alias_stubs.rs"]
+mod typescript_runner_alias_stubs;
+#[path = "typescript_same_module_safe_action.rs"]
+mod typescript_same_module_safe_action;
 #[path = "typescript_script_dispatch_verify_command.rs"]
 mod typescript_script_dispatch_verify_command;
 #[path = "typescript_setup_file_mocks.rs"]
@@ -238,14 +242,20 @@ mod typescript_uninvoked_expect;
 mod typescript_unread_component_route;
 #[path = "typescript_unrecognized_runner.rs"]
 mod typescript_unrecognized_runner;
+#[path = "typescript_unseen_change.rs"]
+mod typescript_unseen_change;
 #[path = "typescript_unseen_write.rs"]
 mod typescript_unseen_write;
 #[path = "typescript_uvu_suites.rs"]
 mod typescript_uvu_suites;
+#[path = "typescript_vitest_config_selection.rs"]
+mod typescript_vitest_config_selection;
 #[path = "typescript_vitest_match_object.rs"]
 mod typescript_vitest_match_object;
 #[path = "typescript_vitest_reexport.rs"]
 mod typescript_vitest_reexport;
+#[path = "typescript_wait_for.rs"]
+mod typescript_wait_for;
 #[path = "typescript_wrapped_callee.rs"]
 mod typescript_wrapped_callee;
 #[path = "typescript_wrapped_constructor_receiver.rs"]

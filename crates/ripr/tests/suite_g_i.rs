@@ -12,6 +12,8 @@
 mod gap_decision_ledger_json_schema;
 #[path = "gap_ledger_summary_buckets.rs"]
 mod gap_ledger_summary_buckets;
+#[path = "gate_guidance_coverage_warnings.rs"]
+mod gate_guidance_coverage_warnings;
 #[path = "gate_history_shapes.rs"]
 mod gate_history_shapes;
 #[path = "gate_names_config_withheld.rs"]
