@@ -200,6 +200,9 @@ mod root_default_outputs;
 #[path = "cli_smoke/pr_target_base.rs"]
 mod pr_target_base;
 // Unix only: the test installs a `#!/bin/sh` git shim with `PermissionsExt`.
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/check_git_starts.rs"]
+mod check_git_starts;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/pilot_timeout_retry.rs"]
 mod pilot_timeout_retry;

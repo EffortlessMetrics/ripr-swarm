@@ -769,7 +769,11 @@ fn stash_timeout_refusal(site: &TimeoutRefusalSite<'_>) {
 
 pub(in crate::cli) fn check(args: &[String]) -> Result<(), String> {
     // #14700: one run, so each index-level analysis-limit family prints once.
-    crate::analysis::IndexDisclosureRun::default().scope(|| check_inner(args, None))
+    // #16632: and one run asks Git once whether it tracks the cache directory,
+    // and once for the ignored-file status.
+    one_git_answer_per_run(|| {
+        crate::analysis::IndexDisclosureRun::default().scope(|| check_inner(args, None))
+    })
 }
 
 #[cfg(unix)]
@@ -777,7 +781,15 @@ pub(in crate::cli) fn check_with_interrupt_flags(
     args: &[String],
     flags: crate::cli::interrupt::InterruptFlags,
 ) -> Result<(), String> {
-    crate::analysis::IndexDisclosureRun::default().scope(|| check_inner(args, Some(flags)))
+    one_git_answer_per_run(|| {
+        crate::analysis::IndexDisclosureRun::default().scope(|| check_inner(args, Some(flags)))
+    })
+}
+
+fn one_git_answer_per_run<T>(body: impl FnOnce() -> T) -> T {
+    crate::analysis::seam_cache::with_one_answer_per_cache_base(|| {
+        crate::analysis::committed_source::with_one_read_per_run(body)
+    })
 }
 
 fn check_inner(
