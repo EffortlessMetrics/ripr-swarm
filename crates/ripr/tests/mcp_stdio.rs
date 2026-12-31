@@ -6575,6 +6575,27 @@ fn refresh_base_argument_recovers_a_repository_without_a_main_default_branch() -
         let reply = session.call_tool("bad-args", "ripr_refresh", bad.clone(), timeout)?;
         require_invalid_argument(&reply, &format!("{bad}"))?;
     }
+    // A NUL byte cannot reach Git as an argument, so the value is refused
+    // before an attempt starts and the recovery does not repeat it (#21582).
+    let reply = session.call_tool(
+        "nul-base",
+        "ripr_refresh",
+        json!({ "base": "ma\u{0}in" }),
+        timeout,
+    )?;
+    require_invalid_argument(&reply, "a base holding a NUL byte")?;
+    let failure = reply
+        .pointer("/result/structuredContent/failure")
+        .ok_or_else(|| format!("the NUL refusal lost its failure: {reply}"))?;
+    let recovery = failure["recovery"].as_str().unwrap_or_default();
+    if failure.pointer("/data/argument") != Some(&json!("base"))
+        || !recovery.starts_with("call ripr_refresh with a `base` that names a revision")
+        || failure.to_string().contains("\\u0000")
+    {
+        return Err(format!(
+            "the NUL refusal must name the argument and a step that can be followed: {failure}"
+        ));
+    }
     Ok(())
 }
 
