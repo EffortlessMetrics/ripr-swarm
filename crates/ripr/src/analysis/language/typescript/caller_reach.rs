@@ -818,6 +818,7 @@ impl<'a> CallerReachIndex<'a> {
                     name: it.name.clone(),
                     member: None,
                     owner: false,
+                    alias: false,
                     function: true,
                     thrown: place.thrown,
                 })
