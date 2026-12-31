@@ -3186,6 +3186,9 @@ the module evaluates and no assertion tells the versions apart.
   that tells it from the written module. The whole base file is not the
   alteration: in one added run with several arms, a test of one arm must not
   credit another.
+  Known limit: an added `if` with a strict `>` or `<` is never credited. Its
+  flipped module differs from the written one only at the boundary, where the
+  written module gives what the old one gave, so no assertion tells both.
 - **Old module.** The same assertion must also tell the whole old module from
   the written one: every added line of the file dropped and every removed line
   put back together. The old module must load under the same rules and give a
@@ -3212,10 +3215,13 @@ the module evaluates and no assertion tells the versions apart.
   literal declaration or an assertion of the form above that the written module
   satisfies. A related test under a conditional-registration marker refuses.
   The test file imports only runner and assertion modules and the owner's
-  module; holds no mock, spy, hook, focus or skip name (`vi`, `jest`,
-  `before*`, `only`, `skip`, `skipIf`, `runIf`, `extend` and the like),
+  module; holds no mock, stub, spy, hook, focus or skip name (`vi`, `vitest`,
+  `jest`, `stubGlobal`, `stubEnv`, `before*`, `only`, `skip`, `skipIf`, `runIf`, `extend` and the like),
   `process` or reflective global; writes or deletes no member of `Math` or
-  `Number`; and declares none of the names the case is read through. A related
+  `Number`; uses `expect`, `assert`, `vi`, `vitest`, `jest` and every other name
+  imported from a runner or assertion module only as a call or as the object of
+  a written-out member (never through a computed key, an alias or a renaming
+  binding pattern); and declares none of the names the case is read through. A related
   test with a module or setup-file mock refuses. A `vitest.config`,
   `vite.config`, `vitest.workspace` or `jest.config` file, or a `package.json`
   `jest` section, in the test file's directory or above refuses when it names

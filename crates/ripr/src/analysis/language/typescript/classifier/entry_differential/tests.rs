@@ -137,14 +137,12 @@ fn unmodeled_constructs_give_no_value() {
         "return String(a)",
         "return a.toFixed(2)",
         "return 'abc'.length",
-        "return a.toString",
         "return /x/.test(a)",
         "return a == b",
         "return a ** b",
         "return a | 0",
         "return parseInt(a, 10)",
         "return [a]",
-        "return a?.b.c",
         "throw new Error('x')",
         "try { return a } catch { return b }",
         "for (;;) { return a }",
@@ -168,11 +166,14 @@ fn unmodeled_constructs_give_no_value() {
         "return typeof a",
         "return a ?? b",
         "return a ? 1 : 2",
-        "return a?.b",
         "return { x: 1 }",
         "const { x } = a; return x",
     ] {
         assert_eq!(run(&module_with(body), "1, 2"), None, "{body}");
+    }
+    // A member of a value that has it, so reading members would be seen.
+    for body in ["return a.length", "return a?.length"] {
+        assert_eq!(run(&module_with(body), "'ab', 2"), None, "{body}");
     }
 }
 

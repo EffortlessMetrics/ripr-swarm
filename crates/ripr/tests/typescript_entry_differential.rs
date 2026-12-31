@@ -212,7 +212,7 @@ fn withheld(label: &str, findings: &[(u64, String, bool)]) {
 #[test]
 fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), String> {
     let exact = test_of(AT_BOUNDARY);
-    let cases: [(&str, String); 24] = [
+    let cases: [(&str, String); 35] = [
         (
             "another branch of the caller",
             test_of("expect(show(100, true)).toBe('100 units');"),
@@ -304,6 +304,51 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
         (
             "a callback with a context",
             exact.replace("() =>", "(context) =>"),
+        ),
+        (
+            "a matcher patched through a computed key",
+            format!("{exact}it('z', () => {{ expect['extend']({{}}); }});\n"),
+        ),
+        (
+            "a computed key on a wrapped expect",
+            format!("{exact}it('z', () => {{ (expect as any)['ext' + 'end']({{}}); }});\n"),
+        ),
+        (
+            "an aliased expect",
+            format!("{exact}it('z', () => {{ const e = expect; e['extend']({{}}); }});\n"),
+        ),
+        (
+            "a renamed context expect",
+            format!("{exact}it('z', ({{ expect: e }}) => {{ e['extend']({{}}); }});\n"),
+        ),
+        (
+            "a computed key on a context expect",
+            format!("{exact}it('z', (context) => {{ context.expect['extend']({{}}); }});\n"),
+        ),
+        (
+            "a computed key on jest",
+            format!("{exact}it('z', () => {{ jest['spyOn'](Math, 'round'); }});\n"),
+        ),
+        (
+            "a computed key on assert",
+            format!("{exact}it('z', () => {{ assert['strictEqual'] = () => {{}}; }});\n"),
+        ),
+        (
+            "a computed key on an aliased import",
+            format!("{exact}it('z', () => {{ test['on' + 'ly']('y', () => {{}}); }});\n")
+                .replace("{ expect, it }", "{ expect, it, test }"),
+        ),
+        (
+            "the exported alias of vi",
+            format!("{exact}it('z', () => {{ vitest.stubGlobal('Math', {{}}); }});\n"),
+        ),
+        (
+            "a global stub",
+            format!("{exact}it('z', () => {{ helpers.stubGlobal('Math', {{}}); }});\n"),
+        ),
+        (
+            "an environment stub",
+            format!("{exact}it('z', () => {{ helpers.stubEnv('TZ', 'UTC'); }});\n"),
         ),
     ];
     for (label, test) in cases {
