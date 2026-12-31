@@ -1220,6 +1220,7 @@ fn handlers_have_star_import(handlers: &[ast::ExceptHandler]) -> bool {
 pub(super) fn writes_namespace_dynamically(source: &str) -> bool {
     #[cfg(test)]
     SOURCE_SCANS.with(|count| count.set(count.get() + 1));
+    crate::analysis::work_counts::record_python_text_read(source.len());
     let mut previous = "";
     for token in source
         .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
