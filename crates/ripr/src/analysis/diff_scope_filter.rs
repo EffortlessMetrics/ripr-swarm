@@ -13,10 +13,26 @@ use std::path::Path;
 /// The per-run intake inputs of the diff pipeline that are not part of
 /// `AnalysisOptions`: the configured `[perl].cache_dir` whose ripr-written
 /// artifacts the intake excludes (#8751), and the operator's file scope.
-#[derive(Clone, Copy, Debug)]
 pub(crate) struct DiffIntake<'a> {
     pub(crate) perl_cache_dir: Option<&'a Path>,
     pub(crate) scope: &'a DiffScopeFilter,
+    /// Invoked on the analysis thread when the Rust workspace index is ready
+    /// (#21570). Wired from [`crate::app::WorkspaceIndexReadyBoundary`].
+    pub(crate) on_rust_workspace_index_ready:
+        Option<&'a mut dyn super::workspace_prep_progress::WorkspaceIndexReadyHook>,
+}
+
+impl std::fmt::Debug for DiffIntake<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiffIntake")
+            .field("perl_cache_dir", &self.perl_cache_dir)
+            .field("scope", &self.scope)
+            .field(
+                "on_rust_workspace_index_ready",
+                &self.on_rust_workspace_index_ready.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// Repository-relative include and exclude patterns for one analysis run.

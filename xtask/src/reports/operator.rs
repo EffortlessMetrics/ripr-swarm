@@ -237,6 +237,7 @@ fn keep_shared_loop_templates_reachable() {
         loop_commands::agent_start_command(".", "seam-id", "target/ripr/workflow"),
         editor.packet,
         editor.brief,
+        editor.before_snapshot,
         editor.after_snapshot,
         editor.verify,
         editor.receipt,

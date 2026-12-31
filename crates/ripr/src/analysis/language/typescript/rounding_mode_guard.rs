@@ -569,7 +569,7 @@ fn enumerate_calls(
             })
             .as_ref()
             .and_then(|(file, masked)| {
-                enclosing_loop_rows_in(file, masked.as_deref()?, &test.body_text)
+                enclosing_loop_rows_in(file, masked.as_deref()?, test.file_body())
             });
         let inert_text = loop_rows.as_ref().map_or(&[][..], LoopRows::inert_text);
         let key = (

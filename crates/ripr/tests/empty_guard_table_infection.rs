@@ -452,13 +452,14 @@ fn a_remainder_guard_with_a_row_on_each_side_credits_infection() -> Result<(), S
 
 #[test]
 fn a_remainder_guard_with_rows_on_one_side_stays_unknown() -> Result<(), String> {
-    for rows in [
-        [("\"ab\"", '?'), ("\"abcd\"", '?')],
-        [("\"ada\"", 'A'), ("\"b\"", 'B')],
-    ] {
-        let findings = guard_findings(EVEN, &direct(&rows))?;
-        assert!(!infection_credited(&findings), "{rows:?}: {findings:?}");
-    }
+    let odd = [("\"ada\"", 'A'), ("\"b\"", 'B')];
+    let findings = guard_findings(EVEN, &direct(&odd))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    // `is_empty()` was false for both even rows, so each tells the versions
+    // apart by itself (#21321).
+    let even = [("\"ab\"", '?'), ("\"abcd\"", '?')];
+    let findings = guard_findings(EVEN, &direct(&even))?;
+    assert!(infection_credited(&findings), "{findings:?}");
     Ok(())
 }
 
@@ -477,15 +478,26 @@ fn a_remainder_guard_no_row_lands_on_stays_unknown() -> Result<(), String> {
 
 #[test]
 fn a_remainder_of_anything_but_one_plain_length_stays_unknown() -> Result<(), String> {
-    for guard in [
-        "    if (name.len() + 1) % 2 == 0 {",
-        "    if name.trim().len() % 2 == 0 {",
-        "    if name.len() % 2 == 0 && name != \"x\" {",
-        "    if name.len() % 1 == 0 {",
-    ] {
-        let findings = guard_findings(guard, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
-        assert!(!infection_credited(&findings), "{guard}: {findings:?}");
-    }
+    // A length in a sum is evaluated at each call instead (#21321).
+    let sum = "    if (name.len() + 1) % 2 == 0 {";
+    let findings = guard_findings(sum, &direct(&[("\"ab\"", 'A'), ("\"ada\"", '?')]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    let findings = guard_findings(sum, &direct(&[("\"ab\"", 'A'), ("\"cdef\"", 'C')]))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    // Every length is a multiple of one, where `is_empty()` was false.
+    let always = "    if name.len() % 1 == 0 {";
+    let findings = guard_findings(always, &direct(&[("\"ab\"", '?')]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    // The trimmed text is evaluated at each call: `"ab"` was not empty, and
+    // its length is even.
+    let trimmed = "    if name.trim().len() % 2 == 0 {";
+    let findings = guard_findings(trimmed, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    let findings = guard_findings(trimmed, &direct(&[("\"ada\"", 'A')]))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    let joined = "    if name.len() % 2 == 0 && name != \"x\" {";
+    let findings = guard_findings(joined, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
     Ok(())
 }
 
@@ -499,9 +511,13 @@ fn a_remainder_guard_with_an_unasserted_row_stays_unknown() -> Result<(), String
 
 #[test]
 fn a_raw_string_row_is_not_read_as_its_cooked_text() -> Result<(), String> {
-    // `r"\n"` is two bytes, so both rows are even and sit on one side. Read
-    // from its first quote it would be the one-byte `"\n"` and look odd.
-    let findings = guard_findings(EVEN, &direct(&[("r\"\\n\"", '?'), ("\"ab\"", '?')]))?;
+    // `r"\n"` is two bytes, so both rows are even, where the odd guard answers
+    // as `is_empty()` did. Read from its first quote it would be the one-byte
+    // `"\n"` and look odd.
+    let findings = guard_findings(
+        "    if name.len() % 2 != 0 {",
+        &direct(&[("r\"\\n\"", '\\'), ("\"ab\"", 'A')]),
+    )?;
     assert!(!infection_credited(&findings), "{findings:?}");
     // A raw string that spells the same value cooked is still a row.
     let findings = guard_findings(EVEN, &direct(&[("r\"ab\"", '?'), ("\"ada\"", 'A')]))?;

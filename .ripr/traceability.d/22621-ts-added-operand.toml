@@ -1,0 +1,9 @@
+# Registers the added operand that only one version answers (#22621) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_added_operand.rs::an_input_only_the_new_version_answers_as_expected_earns_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/added_operand.rs",
+]
