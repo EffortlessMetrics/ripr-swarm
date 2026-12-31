@@ -2195,6 +2195,7 @@ suite('Extension Smoke', () => {
     { mode: 'auto', title: 'says why it opened the related test when nothing can be started (#18817)' },
     { mode: 'packet', title: 'adds no related-test note when it runs a repair packet' },
     { mode: 'refused', title: 'adds no related-test note when the open is refused (#18817)' },
+    { mode: 'other-stale', title: 'opens the related test when only the installed extension has stale analysis' },
   ]) {
     test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
@@ -2209,6 +2210,8 @@ suite('Extension Smoke', () => {
       const context = createControllerTestContext({ lspResult: [] });
       const collection = vscode.languages.createDiagnosticCollection('ripr-start-related-only');
       let provider: vscode.Disposable | undefined;
+      const unsavedPath = `src/start-related-only-${mode}-unsaved.rs`;
+      let unsaved: vscode.TextDocument | undefined;
       try {
         await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
         await writeWorkspaceFile(testPath, '#[test]\nfn test_wildcard() {}\n');
@@ -2251,6 +2254,20 @@ suite('Extension Smoke', () => {
         await context.controller.start();
         await waitForCodeAction(uri, diagnostic.range, (action) =>
           action.title === (packetOnly ? 'Copy repair instructions for an AI agent' : 'Write targeted test: open best related test'));
+        if (mode === 'other-stale') {
+          // An unsaved file makes the extension VS Code activated refuse the
+          // open. This test's controller has its own status, which allows it.
+          await writeWorkspaceFile(unsavedPath, 'pub fn unsaved() {}\n');
+          unsaved = await vscode.workspace.openTextDocument(workspaceFileUri(unsavedPath));
+          const edit = new vscode.WorkspaceEdit();
+          edit.insert(unsaved.uri, new vscode.Position(0, 0), '\n');
+          assert.ok(await vscode.workspace.applyEdit(edit));
+          assert.strictEqual(
+            await vscode.commands.executeCommand('ripr.openRelatedTest', { uri: testUri.toString(), line: 2 }),
+            false,
+            'control: the installed extension refuses while a file is unsaved'
+          );
+        }
         await context.controller.startCurrentRepair();
 
         const explained = context.infoMessages.filter((message) => message.startsWith('ripr has no repair to start for this spot'));
@@ -2275,9 +2292,11 @@ suite('Extension Smoke', () => {
       } finally {
         provider?.dispose();
         collection.dispose();
+        await unsaved?.save();
         await vscode.commands.executeCommand('workbench.action.closeAllEditors');
         await removeWorkspacePath(relativePath);
         await removeWorkspacePath(testPath);
+        await removeWorkspacePath(unsavedPath);
       }
     });
   }
