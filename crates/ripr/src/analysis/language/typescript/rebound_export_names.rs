@@ -134,7 +134,7 @@ pub(super) fn module_rebound_exports(statements: &[Statement<'_>]) -> ModuleRebo
 }
 
 /// Whether one write in the whole file fills the export `slot`: the top-level
-/// one that makes its owner (#23588). `code` is `source` with its strings and
+/// one that makes its owner (#23588), statement `own`. `code` is `source` with its strings and
 /// comments blanked, at the same offsets.
 ///
 /// Another name for the exported object could write the slot unseen, so each
@@ -142,18 +142,34 @@ pub(super) fn module_rebound_exports(statements: &[Statement<'_>]) -> ModuleRebo
 /// and `.slot =` may stand once, whatever is before it.
 pub(super) fn slot_is_written_once(
     statements: &[Statement<'_>],
+    own: usize,
     source: &str,
     code: &str,
     slot: &str,
 ) -> bool {
-    let whole = statements
-        .iter()
-        .filter(|statement| {
-            matches!(statement, Statement::ExpressionStatement(expression)
-                if matches!(&expression.expression, Expression::AssignmentExpression(assign)
-                    if chain_writes(assign, is_module_exports_target)))
+    let written = |statement: &Statement<'_>, target: fn(&AssignmentTarget<'_>) -> bool| {
+        matches!(statement, Statement::ExpressionStatement(expression)
+            if matches!(&expression.expression, Expression::AssignmentExpression(assign)
+                if chain_writes(assign, target)))
+    };
+    // A new whole export has to stand before the slot's own statement, and that
+    // has to write the new object: `module.exports.f = ..`, or `exports.f = ..`
+    // after `exports = module.exports = ..`.
+    let on_module = statements.get(own).is_some_and(|own| {
+        written(own, |target| {
+            matches!(target, AssignmentTarget::StaticMemberExpression(member)
+                if is_exports_object(&member.object, true))
         })
-        .count();
+    });
+    let mut whole = 0;
+    for (at, statement) in statements.iter().enumerate() {
+        if written(statement, is_module_exports_target) {
+            if at > own || !(on_module || written(statement, is_exports_identifier_target)) {
+                return false;
+            }
+            whole += 1;
+        }
+    }
     let writes = code
         .match_indices('.')
         .filter_map(|(at, _)| after_word(code[at + 1..].trim_start(), slot))

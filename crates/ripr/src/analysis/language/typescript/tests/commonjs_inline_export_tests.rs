@@ -216,6 +216,18 @@ fn an_inline_export_keeps_its_tests_beside_other_declarations() -> Result<(), St
             "const get = () => exports;\nget()['wide'] = () => 2;\n",
         ),
         (
+            "cjs-slot-whole-after",
+            "function other() {}\nmodule.exports = { wide: other };\n",
+        ),
+        (
+            "cjs-slot-whole-after-spread",
+            "function other() {}\nmodule.exports = { ...exports, wide: other };\n",
+        ),
+        (
+            "cjs-slot-whole-after-both",
+            "function other() {}\nexports = module.exports = { wide: other };\n",
+        ),
+        (
             "cjs-slot-defined",
             "const other = 1;\nObject.defineProperty(exports, 'wide', { value: () => 2 });\n",
         ),
@@ -223,6 +235,10 @@ fn an_inline_export_keeps_its_tests_beside_other_declarations() -> Result<(), St
         let found = class(label, &format!("{named}\n{tail}"))?;
         assert_ne!(found, ExposureClass::Exposed, "{label}");
     }
+    // `exports` is still the first object, which nobody loads.
+    let detached = format!("function other() {{}}\nmodule.exports = {{ wide: other }};\n{named}");
+    let found = class("cjs-slot-detached", &detached)?;
+    assert_ne!(found, ExposureClass::Exposed, "cjs-slot-detached");
     // The slot holds another function, and the declaration is not exported.
     let hidden = "function wide(n) {\n  return n + 1;\n}\n\nexports.wide = function (n) {\n  return 2;\n};\n";
     assert_eq!(

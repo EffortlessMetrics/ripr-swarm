@@ -4909,7 +4909,8 @@ export (`exports.N = function ..`) is the value of its own slot, so `N` reaches
 it whatever else the file declares (#23588). Not when the file may write the slot
 again: `.N =` stands twice, on any object, or `exports` or `module` stands where
 it can get another name (`const e = exports`, `f(exports)`, `exports[key]`,
-`app = exports = ..`).
+`app = exports = ..`), or a new whole export stands after it or leaves
+`exports` at the old object.
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
