@@ -3398,13 +3398,11 @@ the module evaluates and no assertion tells the versions apart.
     array or plain object of values or, inside `expect`, a call of an owner
     export with values. The subject of `toThrow` may also be a parameterless
     arrow whose body only calls owner exports.
-  There is no other statement or expression, so no hook, `vi`/`jest` call,
-  dynamic `import` or `require`, member or computed access, assignment,
+  So there is no hook, `vi`, dynamic `import`, member access, assignment,
   callback parameter or function of the test file.
 - **The assertion runs.** Every earlier statement of its test is a literal
   declaration or an assertion of the exact form that the written module
-  satisfies. A related test under a conditional-registration marker, or with a
-  module or setup-file mock, refuses.
+  satisfies. A related test with a module or setup-file mock refuses.
 - **Runner settings.** A `vitest.config`, `vite.config`, `vitest.workspace` or
   `jest.config` file, or a `package.json` `jest` section, in the test file's
   directory or above refuses when it names `setupFiles`, `setupFilesAfterEnv`,

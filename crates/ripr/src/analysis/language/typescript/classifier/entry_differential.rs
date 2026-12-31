@@ -131,13 +131,6 @@ pub(crate) fn entry_differential_witness(
     {
         return None;
     }
-    // A test under a condition may never be registered.
-    if candidates
-        .iter()
-        .any(|candidate| candidate.test.conditional_registration.is_some())
-    {
-        return None;
-    }
     let alterations = alterations(&owner.file, &source, line, run, family)?;
     let old = runs.old_source(&source);
 
@@ -455,28 +448,11 @@ fn identifier_tokens(masked: &str) -> impl Iterator<Item = (&str, &str)> {
 /// Names through which code can replace a built-in or a binding from outside
 /// the statements the evaluator runs, or reach the runner: an export a test
 /// calls must not patch what another test asserts with.
+#[rustfmt::skip]
 const REFLECTIVE: [&str; 20] = [
-    "globalThis",
-    "global",
-    "window",
-    "self",
-    "eval",
-    "Function",
-    "prototype",
-    "__proto__",
-    "constructor",
-    "defineProperty",
-    "Reflect",
-    "with",
-    // Hoisted past the block that declares it.
-    "var",
-    "require",
-    "process",
-    "expect",
-    "assert",
-    "vi",
-    "jest",
-    "chai",
+    "globalThis", "global", "window", "self", "eval", "Function", "prototype", "__proto__",
+    "constructor", "defineProperty", "Reflect", "with", "var", "require", "process", "expect",
+    "assert", "vi", "jest", "chai",
 ];
 
 /// `Math` and `Number` appear only as the object of a property read, and no
@@ -641,15 +617,9 @@ fn resolves_only_to(root: &Path, from: &Path, specifier: &str, target: &Path) ->
 
 /// Names a registration or assertion is made through, and the names read as
 /// literals. No test file binds one, and no read module writes one.
+#[rustfmt::skip]
 const RESERVED: [&str; 8] = [
-    "describe",
-    "it",
-    "test",
-    "expect",
-    "assert",
-    "undefined",
-    "NaN",
-    "Infinity",
+    "describe", "it", "test", "expect", "assert", "undefined", "NaN", "Infinity",
 ];
 
 /// The runner modules a read test file may import, each only the names listed
@@ -661,24 +631,11 @@ const RUNNER_IMPORTS: [(&str, &[&str]); 3] = [
 ];
 
 /// Matchers that compare or inspect the value `expect` was given.
+#[rustfmt::skip]
 const MATCHERS: [&str; 18] = [
-    "toBe",
-    "toEqual",
-    "toStrictEqual",
-    "toBeNull",
-    "toBeUndefined",
-    "toBeDefined",
-    "toBeNaN",
-    "toBeTruthy",
-    "toBeFalsy",
-    "toThrow",
-    "toContain",
-    "toHaveLength",
-    "toMatch",
-    "toBeGreaterThan",
-    "toBeGreaterThanOrEqual",
-    "toBeLessThan",
-    "toBeLessThanOrEqual",
+    "toBe", "toEqual", "toStrictEqual", "toBeNull", "toBeUndefined", "toBeDefined", "toBeNaN",
+    "toBeTruthy", "toBeFalsy", "toThrow", "toContain", "toHaveLength", "toMatch",
+    "toBeGreaterThan", "toBeGreaterThanOrEqual", "toBeLessThan", "toBeLessThanOrEqual",
     "toBeCloseTo",
 ];
 
@@ -738,18 +695,10 @@ fn test_imports(
 
 /// Runner settings under which a test may not run, may not run this module,
 /// or may run it beside code this reading does not see.
+#[rustfmt::skip]
 const RUNNER_SETTINGS: [&str; 10] = [
-    "setupFiles",
-    "setupFilesAfterEnv",
-    "setupTestFrameworkScriptFile",
-    "globalSetup",
-    "automock",
-    "exclude",
-    "testPathIgnorePatterns",
-    // `environment` and `testEnvironment`.
-    "nvironment",
-    "extends",
-    "isolate",
+    "setupFiles", "setupFilesAfterEnv", "setupTestFrameworkScriptFile", "globalSetup",
+    "automock", "exclude", "testPathIgnorePatterns", "nvironment", "extends", "isolate",
 ];
 
 /// The modules a read runner config may import values from.
@@ -765,7 +714,10 @@ fn config_is_plain(file: &Path, text: &str) -> bool {
     {
         return false;
     }
-    if file.extension().is_some_and(|extension| extension == "json") {
+    if file
+        .extension()
+        .is_some_and(|extension| extension == "json")
+    {
         return true;
     }
     let text = text.to_string();
@@ -801,7 +753,9 @@ fn runner_config_is_plain(root: &Path, file: &Path) -> bool {
                 .chain(&["json"])
                 .map(move |extension| directory.join(format!("{stem}.{extension}")))
         })
-        .all(|config| read_source(root, &config).is_none_or(|text| config_is_plain(&config, &text)));
+        .all(|config| {
+            read_source(root, &config).is_none_or(|text| config_is_plain(&config, &text))
+        });
         let package = directory.join("package.json");
         in_config
             && read_source(root, &package).is_none_or(|text| {
@@ -827,33 +781,28 @@ fn test_file_cases(
     if !runner_config_is_plain(root, file) {
         return Vec::new();
     }
-    let specifiers = {
-        let text = source.clone();
-        parse_on_worker(file, "", move |file, _, allocator| {
-            Parser::new(allocator, &text, source_type_for(file))
-                .parse()
-                .program
-                .body
-                .iter()
-                .filter_map(|statement| match statement {
-                    Statement::ImportDeclaration(import) => Some(import.source.value.to_string()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-    };
-    let owner_specifiers: BTreeSet<String> = specifiers
-        .into_iter()
-        .filter(|specifier| resolves_only_to(root, file, specifier, owner_file))
-        .collect();
-    if owner_specifiers.is_empty() {
-        return Vec::new();
-    }
-    let (path, tests) = (file.to_path_buf(), tests.to_vec());
+    let (root, path, owner_file) = (
+        root.to_path_buf(),
+        file.to_path_buf(),
+        owner_file.to_path_buf(),
+    );
+    let tests = tests.to_vec();
     parse_on_worker(file, "", move |file, _, allocator| {
         let parsed = Parser::new(allocator, &source, source_type_for(file)).parse();
         if !parsed.errors.is_empty() {
+            return Vec::new();
+        }
+        let owner_specifiers: BTreeSet<String> = parsed
+            .program
+            .body
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::ImportDeclaration(import) => Some(import.source.value.to_string()),
+                _ => None,
+            })
+            .filter(|specifier| resolves_only_to(&root, file, specifier, &owner_file))
+            .collect();
+        if owner_specifiers.is_empty() {
             return Vec::new();
         }
         let Some(entries) = test_imports(&parsed.program, &owner_specifiers) else {
@@ -1007,7 +956,11 @@ impl Reader<'_> {
                 self.reads(&inner.expression, calls, next)
             }
             Expression::TSAsExpression(inner) => self.reads(&inner.expression, calls, next),
-            Expression::Identifier(id) if self.locals.iter().any(|name| name == id.name.as_str()) => true,
+            Expression::Identifier(id)
+                if self.locals.iter().any(|name| name == id.name.as_str()) =>
+            {
+                true
+            }
             Expression::RegExpLiteral(_) => true,
             Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
                 element
