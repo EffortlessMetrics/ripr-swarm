@@ -56,6 +56,7 @@ fn a_class_that_hides_its_argument_gives_one_message() {
             "low",
         ),
         ("class Gone extends Error { message = 'low' }", "low"),
+        ("class Gone extends Error { ['message'] = 'low' }", "low"),
         (
             "class Gone extends Error { constructor(m: string) { super(m); this.message = 'low'; } }",
             "low",
@@ -168,7 +169,7 @@ fn a_class_that_cannot_be_followed_gives_nothing() {
         "class Gone extends Error { constructor(id: string) { super(id.slice(1)); } }",
         "class Gone extends Error { get message() { return 'low' } }",
         "class Gone extends Error { message: string }",
-        "class Gone extends Error { ['message'] = 'low' }",
+        "class Gone extends Error { [KEY] = 'low' }",
         "class Gone extends Error { constructor(m: string) { check(m); super(m); } }",
         "class Gone extends Error { constructor(m: string) { super(m, { cause: read() }); } }",
         "class Gone extends Error { constructor(m: string) { super(m); this.message += '!'; } }",
