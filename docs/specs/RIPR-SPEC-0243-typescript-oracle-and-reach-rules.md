@@ -3430,8 +3430,10 @@ read the call's arguments see them. The test must establish the reading:
   the line after one that leaves a call open, or in a file or config that
   sets `moduleNameMapper` or `alias`. Every `mock`, `doMock`, `unmock`,
   `setMock` or `unstable_mockModule` member in an analyzed source (and a
-  bare call of one of the last four) must be called with a string that
-  closes on its line and that names a package or one workspace file other
+  bare call of one of the last four) that is not a read of a mock
+  function's record (`fn.mock.calls`, `expect(fn.mock)`) must be called
+  with a string that starts on the line of the `(` or the next, closes on
+  its own line and names a package or one workspace file other
   than the module; a relative or `paths` specifier that names no one file
   refuses. Any other project module that exports a
   `renderHook`, a renamed or namespace import, and a declaration in the

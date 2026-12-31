@@ -59,6 +59,17 @@ fn helper_file(
         return None;
     }
     let mut candidates = vec![PathBuf::from(&base_text)];
+    // `./helpers.js` in a TypeScript project names `helpers.ts`.
+    if let Some((stem, extension)) = base_text.rsplit_once('.')
+        && ["js", "jsx", "mjs", "cjs"].contains(&extension)
+    {
+        for extension in HELPER_EXTENSIONS {
+            let candidate = PathBuf::from(format!("{stem}.{extension}"));
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+    }
     for extension in HELPER_EXTENSIONS {
         candidates.push(PathBuf::from(format!("{base_text}.{extension}")));
         candidates.push(PathBuf::from(format!("{base_text}/index.{extension}")));
@@ -230,12 +241,17 @@ fn mocked_modules(source: &str) -> Option<Vec<&str>> {
     let mut modules = Vec::new();
     for (at, _) in lower.match_indices("mock") {
         let start = source[..at]
-            .rfind(|c: char| !is_ident_char(c))
-            .map_or(0, |before| before + 1);
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !is_ident_char(*c))
+            .map_or(0, |(before, c)| before + c.len_utf8());
         let end = source[at..]
             .find(|c: char| !is_ident_char(c))
             .map_or(source.len(), |after| at + after);
-        if start > at || !MEMBERS.contains(&&source[start..end]) {
+        let Some(name) = source.get(start..end) else {
+            continue;
+        };
+        if !MEMBERS.contains(&name) {
             continue;
         }
         let before = source[..start]
@@ -246,13 +262,18 @@ fn mocked_modules(source: &str) -> Option<Vec<&str>> {
         if !member {
             // A bare `mock(..)` is anyone's function; the other names are
             // the runner's when called.
-            if &source[start..end] != "mock" && rest.starts_with('(') {
+            if name != "mock" && rest.starts_with('(') {
                 modules.push(string_argument(rest)?);
             }
             continue;
         }
         // `fn.mock.calls` reads a mock function's record.
-        if rest.starts_with('.') && !rest.starts_with("?.") && !before.ends_with('[') {
+        // `fn.mock.calls`, `spy.mock?.calls` and `expect(spy.mock)` read a
+        // mock function's record.
+        let record_read = rest.starts_with('.')
+            || rest.starts_with(')')
+            || (rest.starts_with("?.") && !rest.starts_with("?.("));
+        if record_read && !before.ends_with('[') {
             continue;
         }
         let rest = rest.strip_prefix("?.").unwrap_or(rest);
@@ -266,9 +287,9 @@ fn mocked_modules(source: &str) -> Option<Vec<&str>> {
 }
 
 /// The string literal that is the first argument of the call `rest` opens
-/// with, when it closes on the same line.
+/// with, on the line of the `(` or the next, and closed on its own line.
 fn string_argument(rest: &str) -> Option<&str> {
-    let argument = rest.strip_prefix('(')?.trim_start_matches(' ');
+    let argument = rest.strip_prefix('(')?.trim_start();
     let line = argument.lines().next()?;
     let quote = line.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
     line[1..].find(quote).map(|close| &line[1..1 + close])

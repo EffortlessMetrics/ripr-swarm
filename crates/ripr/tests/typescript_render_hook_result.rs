@@ -796,6 +796,16 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             )],
             true,
         ),
+        // A wrapped mock call, a `.js` specifier and text beyond ASCII next
+        // to the word.
+        (
+            star,
+            &[(
+                "test/other.test.ts",
+                "// the server\u{2014}mocked in e2e, \u{201c}mock\u{201d}\njest.mock(\n  '../src/other.js',\n);\ntest('other', () => {\n  const send = jest.fn();\n  expect(send.mock?.calls.length).toBe(0);\n  expect(send.mock).toBeDefined();\n});\n",
+            )],
+            true,
+        ),
         // A mock function's record and a mocked package.
         (
             star,
@@ -950,6 +960,14 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             &[(
                 "src/testing/mocks.ts",
                 "jest.mock('./missing', () => ({}));\n",
+            )],
+            false,
+        ),
+        (
+            star,
+            &[(
+                "src/testing/mocks.ts",
+                "jest.mock(\n  './helpers.js',\n  () => ({}),\n);\n",
             )],
             false,
         ),
