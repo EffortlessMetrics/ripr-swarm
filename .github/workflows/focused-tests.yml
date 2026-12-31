@@ -121,8 +121,10 @@ jobs:
       lib_selected: ${{ steps.selection.outputs.lib_selected }}
       other_selected: ${{ steps.selection.outputs.other_selected }}
     # The `other` leg measured 21 minutes of cold build plus about 23 minutes of
-    # integration tests on 2026-12-16 (#19693); the limits leave room above that.
-    timeout-minutes: 85
+    # integration tests on 2026-12-16 (#19693). By 2026-12-31 one branch needed
+    # 47 to 62 minutes, and the whole merge queue in one tree more than 70. The
+    # limits leave room above that.
+    timeout-minutes: 110
     # Same job-level profile as the required shards, so a focused pass here
     # runs the tests the way the queue will. CARGO_BUILD_JOBS is step-local, as
     # in the shards: the cache action hashes CARGO_* variables into its key.
@@ -242,7 +244,7 @@ jobs:
       # only such a file has no fault.
       - name: Run the tests the branch touches
         if: inputs.filter == 'touched'
-        timeout-minutes: 70
+        timeout-minutes: 95
         env:
           CARGO_BUILD_JOBS: "3"
           RUSTUP_AUTO_INSTALL: "0"
@@ -270,7 +272,7 @@ jobs:
       # the filter is one quoted argument that nextest parses itself.
       - name: Run the selected tests
         if: inputs.filter != 'touched'
-        timeout-minutes: 70
+        timeout-minutes: 95
         env:
           CARGO_BUILD_JOBS: "3"
           RUSTUP_AUTO_INSTALL: "0"
