@@ -5193,7 +5193,9 @@ file has the same limit. This is a recorded limit. The rows are in
   off for every crate of that package and for no other package, as long as no
   Rust source ripr reads holds a string or `quote!` tokens that spell a
   `#[path]`, a `cfg_attr` or an `include!`, which could mount a repository
-  file through the output. Inside that package a test still keeps the
+  file through the output. A string's `[path` spells one only where an attribute can
+  go on: `[path: string]` cannot (#23230,
+  `a_parameter_list_in_a_string_writes_no_mount`). Inside that package a test still keeps the
   credit it has under the expansion rule (#16197): generated code cannot
   rebind a core prelude macro silently. Any other dynamic
   expression, a missing, unreadable or oversized target, a path that

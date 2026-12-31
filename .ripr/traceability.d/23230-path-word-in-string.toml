@@ -1,0 +1,7 @@
+# `[path: ..` in a string writes no `#[path]` (#23230), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/generated_include_placement.rs::a_parameter_list_in_a_string_writes_no_mount",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin/build_output.rs"]

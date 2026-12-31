@@ -31,6 +31,12 @@ fn a_source_that_spells_a_mount_in_text_may_write_one() {
         "fn main() { write(r\"include!(\"); }",
         "fn main() { write(\"#[cfg_attr(unix, path)]\"); }",
         "fn main() { quote! { #[path = #p] mod a; } }",
+        // The rest of the attribute may come from elsewhere.
+        "fn main() { write(\"#[path\"); write(REST); }",
+        "fn main() { write(\"[path{}\"); }",
+        "fn main() { write(\"[path/**/=\"); }",
+        "fn main() { write(\"[path\\u{3d}\"); }",
+        "fn main() { write(\"[path: string] #[path\\t=\"); }",
     ] {
         assert!(may_write_mounts(source), "{source}");
     }
@@ -39,6 +45,9 @@ fn a_source_that_spells_a_mount_in_text_may_write_one() {
         "#[path = \"b.rs\"]\nmod a;\ninclude!(\"c.rs\");\n",
         "fn main() { write(\"include_str!(x) path={}\"); } // \"#[path]\"\n",
         "fn main() { quote! { std::path::Path }; }",
+        // A parameter list, an index and a slice (#23230).
+        "fn main() { write(\"def open [path: string] { }\"); }",
+        "fn main() { write(\"{original[path_end..]} [path] [path, x]\"); }",
     ] {
         assert!(!may_write_mounts(source), "{source}");
     }

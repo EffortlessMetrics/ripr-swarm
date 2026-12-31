@@ -77,7 +77,7 @@ pub(super) fn call_text<'a>(source: &'a str, masked: &str, start: usize) -> Opti
     None
 }
 
-/// Whether `source` holds a string that spells a `#[path]`, a `cfg_attr` or
+/// Whether `source` holds a string that may spell a `#[path]`, a `cfg_attr` or
 /// an `include!`, or spells a `#[path]` through macro tokens (`quote!`), so
 /// it may write a file that mounts another. `include_str!` and
 /// `include_bytes!` mount nothing.
@@ -93,9 +93,9 @@ pub(super) fn may_write_mounts(source: &str) -> bool {
         .any(|(open, close, _)| {
             source.get(open + 1..close).is_some_and(|text| {
                 let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-                ["[path", "cfg_attr", "include!"]
-                    .iter()
-                    .any(|word| compact.contains(word))
+                compact.contains("cfg_attr")
+                    || compact.contains("include!")
+                    || compact.split("[path").skip(1).any(may_go_on_as_path)
             })
         });
     in_a_string || {
@@ -112,6 +112,13 @@ pub(super) fn may_write_mounts(source: &str) -> bool {
                     .any(|word| compact.contains(word))
             })
     }
+}
+
+/// Whether an attribute that starts `[path` may go on with `rest`, the text of
+/// the string after it: the string ends there, or `=`, an escape or a format
+/// placeholder follows. A name or `:` (`def f [path: string]`) ends that.
+fn may_go_on_as_path(rest: &str) -> bool {
+    !rest.starts_with(|ch: char| ch.is_alphanumeric() || "_:,.;-])".contains(ch))
 }
 
 /// #14116: every crate root of the package whose file `parent` includes its
