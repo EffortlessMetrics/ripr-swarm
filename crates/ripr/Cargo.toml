@@ -811,6 +811,7 @@ test = [
   { name = "unindexed_guidance", path = "tests/unindexed_guidance.rs", test = false },
   { name = "unindexed_member_own_path", path = "tests/unindexed_member_own_path.rs", test = false },
   { name = "unit_struct_super_import", path = "tests/unit_struct_super_import.rs", test = false },
+  { name = "unit_success_check", path = "tests/unit_success_check.rs", test = false },
   { name = "unmoved_argument_20444", path = "tests/unmoved_argument_20444.rs", test = false },
   { name = "unobserved_change", path = "tests/unobserved_change.rs", test = false },
   { name = "unowned_literal_edit", path = "tests/unowned_literal_edit.rs", test = false },

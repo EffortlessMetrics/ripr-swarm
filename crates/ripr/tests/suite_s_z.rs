@@ -134,6 +134,8 @@ mod unindexed_guidance;
 mod unindexed_member_own_path;
 #[path = "unit_struct_super_import.rs"]
 mod unit_struct_super_import;
+#[path = "unit_success_check.rs"]
+mod unit_success_check;
 #[path = "unmoved_argument_20444.rs"]
 mod unmoved_argument_20444;
 #[path = "unobserved_change.rs"]

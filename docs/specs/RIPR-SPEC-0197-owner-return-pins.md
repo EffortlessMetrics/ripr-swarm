@@ -7540,6 +7540,31 @@ unknown.
 
 The tests are `crates/ripr/tests/constant_side_check.rs`.
 
+### A test that a check function succeeds (#22844)
+
+`Ok(())` and `Some(())` hold no value beside the success. Where the changed
+line returns one of them and every other exit of the owner is an error (or
+`None`), these unconditional checks of the owner's own call read as
+`assert_eq!(check("abc"), Ok(()))` and take each of its gates:
+
+- `assert!(check("abc").is_ok())`, `assert!(!check("abc").is_err())`;
+- `assert!(matches!(check("abc"), Ok(())))`, also with `Ok(_)`;
+- `check("abc").unwrap();` and `check("abc").expect("..");` as a statement;
+- the same on `let got = check("abc");` when only assertions use `got`;
+- `is_some`, `is_none` and `Some(_)` for an `Option<()>`.
+
+There are only two outcomes, so an old version often succeeded at the test's
+input too (`save(x)` to `save(x)?; Ok(())`). The reading needs an owner that the
+diff adds, or a diff whose one change in the owner replaces `Err(..)` (or
+`None`) with the success. In any other diff `assert_eq!(check("abc"), Ok(()))`
+is not credited either, unless the diff edits that test. With a second success
+in the owner, or a check inside a closure, branch or `catch_unwind`, nothing is
+credited.
+
+A statement that ends in `?` gives no credit, as before.
+
+The tests are `crates/ripr/tests/unit_success_check.rs`.
+
 ### A deleted early return that gives the remaining tail's value (#14936)
 
 Deleting `if x == 0 { return Vec::new(); }` from a function whose remaining
