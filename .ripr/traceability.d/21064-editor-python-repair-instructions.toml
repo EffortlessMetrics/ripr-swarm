@@ -1,0 +1,8 @@
+# The editor offers Python repair instructions when the shared validator admits the finding (#21064).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/lsp/tests.rs::python_repair_instructions_follow_the_shared_validator",
+  "crates/ripr/src/lsp/tests.rs::python_repair_instructions_keep_repository_text_on_its_own_line",
+  "editors/vscode/test/suite/extension.test.ts::copyContext copies Python repair instructions without LSP fallback",
+]

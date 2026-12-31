@@ -133,6 +133,21 @@ alone:
 - When the strongest related oracle is not exact (broad error check, smoke
   assertion, unreadable shape), or no related test row exists, the existing
   family template stands unchanged; that advice is honest for those shapes.
+- #20742 amendment: the `error_path` template names an `is_err()` check, so
+  it is emitted only while a listed related test's oracle text contains
+  `is_err`, or when no related test is listed. Otherwise (for example
+  `assert!(matches!(open(1), Err(AppError::Denied { .. })))`) the step reads
+  "Assert the exact error the change returns: its variant and any values it
+  carries." The class does not move.
+  When a listed test that calls the owner already compares a whole error of
+  the changed variant (with `assert_eq!`, or with a `matches!` pattern whose
+  payload holds only literals), and its row's miss is
+  `observation_unconfirmed`, both this template and the `return_value` step
+  "Add a test input that reaches the changed error path .." are replaced: the
+  step names that test, says ripr could not confirm that the changed line
+  returned the error there, and says to undo only this line's change and run
+  the test. The default human "Missing check" line then reads "No assertion
+  was tied to the changed value"; JSON `missing` keeps its wording.
 - Boolean owners (#15149). For an owner that declares `-> bool`,
   `assert!(owner(..))` is `assert_eq!(owner(..), true)` and
   `assert!(!owner(..))` is `assert_eq!(owner(..), false)`, so each already
@@ -237,6 +252,9 @@ fact, and it does not cover probe families outside `error_path`,
 - A finding whose strongest related assertion is a bare `assert!(r.is_err())`
   keeps the "assert the exact error variant or payload instead of only
   is_err()" advice unchanged.
+- A finding whose only related assertion checks the variant with
+  `matches!(.., Err(E::Mismatch { .. }))` asks for the variant and the values
+  it carries, and does not mention `is_err()`.
 
 ## Test Mapping
 

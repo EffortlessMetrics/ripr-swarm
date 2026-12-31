@@ -1,0 +1,61 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_raise_two_arguments_telling_match/input
+config: <cwd>/fixtures/python_raise_two_arguments_telling_match/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+INFO src/statements.py:9
+  id: probe:src_statements.py:python_preview:v1-19bbdb66
+
+Changed
+  after:          raise StatementError("wrong statement", text)
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  control (changes which code path runs)
+  owner:  python:src/statements.py::read_statement
+  gap id (for scripts): gap:python:src/statements.py:read_statement:exception_path:error_path:statementerror_wrong_statement_text
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  exposed (info, confidence 0.60)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 2 related Python test(s) found for owner `read_statement`
+  - infection yes: Changed Python error path can alter raised exception/control behavior: `raise StatementError("wrong statement", text)`
+  - propagation yes: Changed Python error path propagates through the exception/control boundary
+  - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
+  - discriminator yes: Related Python test uses an `exact_error_variant` oracle; static evidence suggests the changed behavior is discriminated
+  - local flow reaches error variant: raise StatementError("wrong statement", text) (line 9)
+  - related test tests/test_statements.py:11 test_a_statement_gives_its_value uses no oracle
+  - related test tests/test_statements.py:6 test_a_statement_needs_a_sign uses strong exact error variant oracle: pytest.raises(StatementError, match="invalid statement")
+
+Weakness
+  - Related Python test reaches `read_statement` with an `exact_error_variant` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
+
+Next step
+  Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_raise_two_arguments_telling_match/input --diff <cwd>/fixtures/python_raise_two_arguments_telling_match/diff.patch --mode fast probe:src_statements.py:python_preview:v1-19bbdb66
+  ripr context --root <cwd>/fixtures/python_raise_two_arguments_telling_match/input --diff <cwd>/fixtures/python_raise_two_arguments_telling_match/diff.patch --mode fast --at probe:src_statements.py:python_preview:v1-19bbdb66
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

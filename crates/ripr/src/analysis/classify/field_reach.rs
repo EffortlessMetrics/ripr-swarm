@@ -162,7 +162,7 @@ fn for_each_identifier<'text>(text: &'text str, mut visit: impl FnMut(&'text str
         }
         let mut end = start + ch.len_utf8();
         while let Some(&(at, next)) = chars.peek() {
-            if next.is_alphanumeric() || next == '_' {
+            if crate::analysis::is_name_letter(next) || next == '_' {
                 end = at + next.len_utf8();
                 chars.next();
             } else {

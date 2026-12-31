@@ -2,6 +2,7 @@
 //! #19942: a method owner whose method, class export or a special method is
 //! replaced where its module or package is imported.
 
+use super::super::module_parse::uncached_module_parses;
 use super::super::owners_tests::extract_owners;
 use super::mark_replaced_method_owners;
 use std::path::Path;
@@ -460,5 +461,50 @@ fn an_owner_in_a_top_level_initializer_has_no_module_name_to_match() -> Result<(
     assert!(replaced(
         "def wire(target):\n    setattr(target, \"Shop\", None)\n"
     )?);
+    Ok(())
+}
+
+/// #20592: the files a class's module imports are parsed on the workers.
+#[test]
+fn the_files_a_module_imports_are_parsed_on_the_workers() -> Result<(), String> {
+    let file = Path::new("shop.py");
+    let imports: String = (0..12).map(|index| format!("import m{index}\n")).collect();
+    let source = format!("{imports}\n\n{CLASS}");
+    let modules: Vec<(String, String)> = (0..12)
+        .map(|index| {
+            let patch = if index == 11 {
+                "import shop\nshop.Shop.is_open = None\n".to_string()
+            } else {
+                format!("x = {index}\n")
+            };
+            (format!("m{index}.py"), patch)
+        })
+        .collect();
+    let mut owners = extract_owners(file, &source);
+    let before = uncached_module_parses();
+    mark_replaced_method_owners(
+        &mut owners,
+        |_| true,
+        |path| {
+            if path == file {
+                return Some(source.as_str());
+            }
+            modules
+                .iter()
+                .find(|(name, _)| Path::new(name) == path)
+                .map(|(_, text)| text.as_str())
+        },
+    );
+    let parses = uncached_module_parses() - before;
+    assert!(
+        parses <= 1,
+        "the calling thread parsed {parses} files itself"
+    );
+    // The last file read replaces the method, so all were read.
+    let replaced = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Shop.is_open")
+        .map(|owner| owner.class_facts.replaced_at_import);
+    assert_eq!(replaced, Some(true));
     Ok(())
 }

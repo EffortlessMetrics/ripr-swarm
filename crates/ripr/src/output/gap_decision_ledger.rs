@@ -1,6 +1,9 @@
 // Operational preview markers emitted by this ledger producer. They retain
 // advisory actionability and do not extend the analyzer StaticLimitKind enum.
 pub(crate) const PYTHON_PREVIEW_STATIC_LIMIT_KIND: &str = "python_preview";
+pub(crate) const TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND: &str = "typescript_preview";
+pub(crate) const TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND: &str =
+    "typescript_repair_packet_not_delegatable";
 pub(crate) const PYTHON_REPAIR_CARD_UNAVAILABLE_STATIC_LIMIT_KIND: &str =
     "python_repair_card_unavailable";
 
@@ -2419,7 +2422,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
         policy_state: "new".to_string(),
         repairability: repairability.to_string(),
         repair_route,
-        static_limit_kind: Some("typescript_preview".to_string()),
+        static_limit_kind: Some(TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND.to_string()),
         static_limit_detail: Some(
             "TypeScript repair packets are preview advisory evidence.".to_string(),
         ),
@@ -2509,7 +2512,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
     let changed_owner = string_at(finding, &["typescript_preview_card", "owner"])
         .or_else(|| string_at(finding, &["probe", "owner"]))
         .map(ToString::to_string);
-    let static_limit_kind = "typescript_repair_packet_not_delegatable";
+    let static_limit_kind = TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND;
     let canonical_gap_id = string_at(finding, &["canonical_gap_id"])
         .map(ToString::to_string)
         .unwrap_or_else(|| {

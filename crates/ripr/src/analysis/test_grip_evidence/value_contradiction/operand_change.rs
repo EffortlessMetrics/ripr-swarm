@@ -190,6 +190,77 @@ fn baseline_text(
     }
 }
 
+/// Whether `test` compares a value that holds the call of `owner` with these
+/// arguments (a call behind a path only where the `bool` allows it), reads it whole on both versions, and finds two values:
+/// `assert_eq!(f(1, 50).1, 2)` where `f` returns `(4, 1)` and `(4, 2)`.
+/// `false` when any part of the operand or of the owner is not evaluated, so
+/// `f(1, 50).0` and `fee(n)` show nothing. `rebind_a_read_name` is the one of
+/// [`OperandFiles`].
+pub(super) fn an_asserted_operand_shows_change(
+    owner: &FunctionSummary,
+    baseline: &str,
+    test: &TestSummary,
+    call: (&[String], bool),
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
+) -> bool {
+    let current = owner.body.as_str();
+    let versions = OwnerVersions::read(current, baseline);
+    let body_owner = match versions {
+        Some(_) => None,
+        None => BodyOwner::read(current, baseline).map(Rc::new),
+    };
+    if versions.is_none() && body_owner.is_none() || rebind_a_read_name(body_owner.is_some()) {
+        return false;
+    }
+    let mut reading = Reading {
+        names: vec![owner.name.as_str()],
+        wrappers: Vec::new(),
+        owner: versions,
+        body_owner,
+        edit: None,
+        test_body: test.body.as_str(),
+        assertion: "",
+        initializers: RefCell::default(),
+        helper_ignores_argument: &|_| false,
+    };
+    test.assertions.iter().any(|assertion| {
+        reading.assertion = assertion.text.trim();
+        reading.initializers = RefCell::default();
+        let operands = deciding_operands(reading.assertion);
+        let mut holding = operands
+            .iter()
+            .filter(|operand| reading.may_hold_call(operand, 0));
+        let (Some(operand), None) = (holding.next(), holding.next()) else {
+            return false;
+        };
+        parse_operand(operand).is_some_and(|operand| {
+            reading.holds_call_with(&operand, call, 0)
+                && reading.on_both(&operand).is_some_and(|(new, old)| {
+                    new.is_evaluated() && old.is_evaluated() && !new.same(&old)
+                })
+        })
+    })
+}
+
+/// The operands of an assertion that one value of each decides: the sides of
+/// an equality, or a condition. `assert_ne!(f(1, 50), 7)` may hold for two
+/// different values.
+fn deciding_operands(assertion: &str) -> Vec<String> {
+    if let Some((asserts_inequality, sides)) = super::equality_assertion_shape(assertion) {
+        return if asserts_inequality {
+            Vec::new()
+        } else {
+            sides.into_iter().take(2).collect()
+        };
+    }
+    if let Some(sides) = crate::analysis::classify::equality_condition_operands(assertion) {
+        return Vec::from(sides);
+    }
+    super::boolean_assertion_call(assertion)
+        .map(|(condition, _)| vec![condition])
+        .unwrap_or_default()
+}
+
 /// Whether `source` declares or imports something under a name the evaluation
 /// reads by its spelling: a primitive type (`type u8 = u16;`), `Some`, `std`
 /// or `core` (`mod std { .. }`), or a trait's own `to_string` or `clone`. A
@@ -409,6 +480,20 @@ enum Operand {
 }
 
 impl Operand {
+    /// Whether every part of the value was computed.
+    fn is_evaluated(&self) -> bool {
+        match self {
+            Self::Int { .. } | Self::Bool(_) | Self::Text(_) | Self::Empty(_) => true,
+            Self::Maybe(value) => value.as_ref().is_none_or(|value| value.is_evaluated()),
+            Self::Outcome(Ok(value) | Err(value)) => value.is_evaluated(),
+            Self::List(values) | Self::Vector(values) => values.iter().all(Self::is_evaluated),
+            // Two constants may hold one value.
+            Self::Path(_) | Self::Constant(_) | Self::Unread(_) => false,
+            // A type of the crate may compare by hand, and floats round.
+            Self::Record(..) | Self::Float(_) => false,
+        }
+    }
+
     /// Whether two results of one expression are the same value. An
     /// unsuffixed literal takes the type of the value it stands beside
     /// (`Some(5).unwrap_or(5)`), so an unknown type agrees with a known one.
@@ -692,6 +777,43 @@ impl Reading<'_> {
                             .all(|read| range.contains_range(read.syntax().text_range()))
                 }),
         )
+    }
+
+    /// Whether `operand`, or the local it names, holds one call of the owner
+    /// and passes it `arguments`.
+    fn holds_call_with(
+        &self,
+        operand: &ast::Expr,
+        (arguments, by_path): (&[String], bool),
+        depth: usize,
+    ) -> bool {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        let mut calls = operand
+            .syntax()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .filter(|call| {
+                // A path may name another function unless it was resolved.
+                self.callee(call) == Some(0)
+                    && (by_path
+                        || call
+                            .expr()
+                            .is_some_and(|callee| plain_name(&callee).is_some()))
+            });
+        if let Some(call) = calls.next() {
+            let plain = |text: &str| text.split_whitespace().collect::<String>();
+            return calls.next().is_none()
+                && call.arg_list().is_some_and(|list| {
+                    list.args()
+                        .map(|argument| plain(&argument.syntax().text().to_string()))
+                        .eq(arguments.iter().map(|argument| plain(argument)))
+                });
+        }
+        local_reads(operand)
+            .filter_map(|name| parse_operand(&self.initializer(&name)?))
+            .any(|value| self.holds_call_with(&value, (arguments, by_path), depth + 1))
     }
 
     /// Whether the changed condition answers differently on the two versions
