@@ -479,6 +479,11 @@ fn verbatim_code(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\\|");
+    code_span(&text)
+}
+
+/// `text` between fences longer than any run of backticks it holds.
+fn code_span(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest + 1);
     let pad = if text.starts_with('`') || text.ends_with('`') {
@@ -492,21 +497,21 @@ fn verbatim_code(raw: &str) -> String {
 /// A limitation label as a code span. It is bounded where it is built, so it
 /// is not cut at the table-cell limit; `<` and `>` are kept as in
 /// `expression_code`. It is not in a table, so `|` is kept too: a changed
-/// `||` must not read as `//`.
+/// `||` must not read as `//`. Backticks are kept behind a longer fence, so a
+/// template literal does not read as a quoted string (#21981).
 fn label_code(raw: &str) -> String {
-    let label: Vec<char> = raw.chars().take(MAX_LABEL_CHARS).collect();
+    let label: String = raw.chars().take(MAX_LABEL_CHARS).collect();
     // `clean_for` stops at the cell limit, so the label goes through it in
     // pieces. With `Angles::Keep` no character depends on its neighbours.
-    let cleaned: String = label
-        .split(|c| *c == '|')
-        .map(|part| {
-            part.chunks(MAX_CELL_CHARS)
-                .map(|piece| clean_for(&piece.iter().collect::<String>(), Angles::Keep))
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("|");
-    format!("`{cleaned}`")
+    let mut cleaned = String::new();
+    for part in label.split_inclusive(['|', '`']) {
+        let text: Vec<char> = part.trim_end_matches(['|', '`']).chars().collect();
+        for piece in text.chunks(MAX_CELL_CHARS) {
+            cleaned.push_str(&clean_for(&piece.iter().collect::<String>(), Angles::Keep));
+        }
+        cleaned.extend(part.chars().next_back().filter(|c| matches!(c, '|' | '`')));
+    }
+    code_span(&cleaned)
 }
 
 #[cfg(test)]

@@ -23003,8 +23003,10 @@ mod changed_field_tests;
 mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
+mod class_helper_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
+mod closest_import_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
 mod collection_member_hint_tests;
@@ -23053,6 +23055,7 @@ mod gap_reach_config_tests;
 mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod handed_object_writes_tests;
 mod hook_import_tests;
 mod hook_require_tests;
 mod implementation_table_tests;
@@ -23106,6 +23109,7 @@ mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
+mod outside_guard_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_field_tests;
 mod overwritten_method_tests;
@@ -23164,6 +23168,7 @@ mod uvu_callback_shadow_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;
+mod wrapped_generic_call_tests;
 
 /// #4769: an unresolved import of a workspace package by name is a package
 /// manifest question. The limitation names that manifest instead of telling
@@ -24327,6 +24332,19 @@ fn names_are_read_after_a_wide_character() {
     assert!(!super::module_entries::hands_this_out(&format!(
         "const handler = this[type];{space}handler.call(this)"
     )));
+}
+
+/// #21281: a message outside ASCII does not hide a one-line guarded throw.
+#[test]
+fn a_guarded_throw_is_read_with_a_message_outside_ascii() {
+    use super::throw_boundary_guard::guarded_throw_operand;
+    for message in ["too big", "größer", "日本"] {
+        let line = format!("  if (n > 5) throw new RangeError(\"{message}\");");
+        assert_eq!(
+            guarded_throw_operand(&line),
+            Some(format!("new RangeError(\"{message}\")")),
+        );
+    }
 }
 
 /// #17514: a source line is cut to its length limit between two characters.

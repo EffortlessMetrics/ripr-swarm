@@ -290,6 +290,7 @@ fn listed(commands: &[FilePolicyTestCommand]) -> Vec<TestCoverageObservation> {
                 listing: active.then(|| tests.join(": test\n") + ": test\n"),
                 resolved_in_source: false,
                 package_unreached: false,
+                left_to_test_shards: false,
             }
         })
         .collect()
@@ -396,13 +397,14 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
         let observed = listed(selectors);
         let complete = rows(side, selectors, &observed)?;
         assert_eq!(complete.len(), selectors.len());
-        let mutations: [fn(&mut TestCoverageObservation); 8] = [
+        let mutations: [fn(&mut TestCoverageObservation); 9] = [
             |row| row.selector.command.push_str(" neighbor"),
             |row| row.host = FilePolicyHost::Macos,
             |row| row.selected = Some(vec![]),
             |row| row.selected = Some(vec!["duplicate".into(), "duplicate".into()]),
             |row| row.selected = Some(vec![String::new()]),
             |row| row.package_unreached = true,
+            |row| row.left_to_test_shards = true,
             |row| row.resolved_in_source = true,
             |row| row.listing = row.listing.is_none().then(String::new),
         ];

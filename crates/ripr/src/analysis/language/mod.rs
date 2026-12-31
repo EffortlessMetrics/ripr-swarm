@@ -42,6 +42,7 @@ pub(crate) mod registered_edge_evidence;
 pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
 use ripr_contract::analysis::router;
 mod rust;
+pub(in crate::analysis) use rust::is_test_support_path;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
 pub(crate) use rust::{
@@ -100,6 +101,7 @@ pub(crate) use router::{
 };
 #[cfg(test)]
 pub(crate) use rust::with_forced_diff_limit_env;
+pub(in crate::analysis) use rust::withhold_unreached_tests;
 pub(crate) use rust::{
     DiffCoverage, GeneratedRustSources, RustAdapter, changed_let_binding,
     diff_changed_rust_line_limit, diff_limit_env, is_generated_rust_file_with_patterns,

@@ -25,8 +25,10 @@ mod hook_identity;
 #[path = "local_registration.rs"]
 mod local_registration;
 use super::declaration_bindings::DeclarationBindings;
+use super::wrapped_identifier_write::wrapped_identifier_write as wrapped_write;
 use hook_identity::HookCalls;
 
+mod receiver_changes;
 mod wrapped_callee;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -526,6 +528,7 @@ fn extract_tests_expanding_suite_factories(
             &scope,
             &mut tests,
         );
+        scope.sites.extend(scope.module_setups.helpers.own_names());
         // Comments, module specifiers and call-statement name literals are
         // the only text the rebinding check skips, each at its exact AST
         // span; every other string, template and regex stays visible, so no
@@ -539,7 +542,13 @@ fn extract_tests_expanding_suite_factories(
             .map(|span| span.start as usize..span.end as usize)
             .chain(scope.names.iter().cloned())
             .collect();
-        withhold_rebound_scope_receivers(source, &masked, &scope.sites, &mut tests);
+        let replaced_on_receivers = withhold_rebound_scope_receivers(
+            &ret.program,
+            source,
+            &masked,
+            &scope.sites,
+            &mut tests,
+        );
         // File-wide lists are held once and shared by every test of the file.
         let shared_mocks: Shared<TypeScriptMockRegistration> = mocks.into();
         let named_imports = imports
@@ -728,6 +737,8 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
+        // Also in a file whose any-name marker hides the names (#22386).
+        replaced_on_receivers.add_replaced_members_to(&mut tests);
         let harmless_spies =
             super::method_replacement_guard::harmless_spy_members(&ret.program, source);
         if !harmless_spies.is_empty() {
@@ -2523,7 +2534,7 @@ enum Phase {
 
 /// What one setup statement binds a name to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ScopeValue {
+pub(super) enum ScopeValue {
     /// `let cart: Cart;`: declared here, assigned elsewhere or never.
     Declared,
     /// `new Cart()` / `new shop.Cart()`, by constructor text.
@@ -2659,17 +2670,25 @@ fn collect_scope_bindings(
                 if let BindingPattern::BindingIdentifier(identifier) = &declarator.id {
                     let value = match &declarator.init {
                         None => ScopeValue::Declared,
-                        Some(init) => constructed_value(init),
+                        Some(init) => match hooks.setups.helpers.instance(init) {
+                            Some(class) => ScopeValue::Constructed(class),
+                            None => constructed_value(init),
+                        },
                     };
                     sites.push(identifier.span.start as usize);
                     out.push((identifier.name.to_string(), value, Phase::Declaration));
                 } else {
+                    let instances = hooks.setups.helpers.destructured(declarator);
                     for identifier in declarator.id.get_binding_identifiers() {
-                        out.push((
-                            identifier.name.to_string(),
-                            ScopeValue::Other,
-                            Phase::Declaration,
-                        ));
+                        let at = identifier.span.start as usize;
+                        let value = match instances.iter().find(|(_, _, taken)| *taken == at) {
+                            Some((_, class, _)) => {
+                                sites.push(at);
+                                ScopeValue::Constructed(class.clone())
+                            }
+                            None => ScopeValue::Other,
+                        };
+                        out.push((identifier.name.to_string(), value, Phase::Declaration));
                     }
                 }
             }
@@ -3042,7 +3061,7 @@ fn may_return(stmt: &Statement<'_>, source: &str) -> bool {
     identifier_occurrences(text, "return").next().is_some()
 }
 
-fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
+pub(super) fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
     let Expression::NewExpression(new_expression) = expression.without_parentheses() else {
         return ScopeValue::Other;
     };
@@ -3059,21 +3078,21 @@ fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
 }
 
 /// Withhold every scope receiver the file could rebind in a way the syntax
-/// walk did not record. Outside comments and describe/test names, each
-/// occurrence of a credited name must be a recorded declaration or hook
-/// write, a member read (`cart.total()`, not `cart.total = ...`),
-/// `expect(cart)` or `typeof cart`; anything else (a parameter, a cast
-/// target, another declaration, an unrecorded write, text in a string an
-/// `eval` could run) may rebind it. The constructor must not be declared or
-/// written anywhere in the file either (`class Cart {}` or `function Cart()`
-/// in a hook, `const { Cart } = ...`, `shop.Cart = ...`). A file with `eval`
-/// or an escaped identifier (`\u0063art`) withholds every receiver.
+/// walk did not record: a parameter or another declaration of a credited
+/// name, an unrecorded write to it, or a call that may put other methods on
+/// the object (`receiver_changes`, #22386). The constructor must not be
+/// declared or written anywhere in the file either (`class Cart {}` or
+/// `function Cart()` in a hook, `const { Cart } = ...`, `shop.Cart = ...`). A
+/// file with `eval` or an escaped identifier (`\u0063art`) withholds every
+/// receiver. Returns the members that the file replaces one by one on a
+/// receiver that is kept.
 fn withhold_rebound_scope_receivers(
+    program: &oxc_ast::ast::Program<'_>,
     source: &str,
     masked: &[std::ops::Range<usize>],
     sites: &[usize],
     tests: &mut [TypeScriptTest],
-) {
+) -> receiver_changes::ReplacedMembers {
     let code = blank_ranges(source, masked);
     let opaque = identifier_occurrences(&code, "eval").next().is_some() || code.contains("\\u");
     let rebound: std::collections::HashSet<String> = identifier_writes(&code)
@@ -3082,6 +3101,8 @@ fn withhold_rebound_scope_receivers(
         .chain(declared_names(&code))
         .collect();
     let sites: std::collections::HashSet<usize> = sites.iter().copied().collect();
+    let changes = receiver_changes::ReceiverChanges::of_test_program(program);
+    let mut receivers = std::collections::HashSet::new();
     // Both verdicts depend on the file and the name alone, not on the test,
     // so each is computed once. A file-level binding is listed on every test,
     // and rescanning the file for it per test was cubic (#10017).
@@ -3124,18 +3145,22 @@ fn withhold_rebound_scope_receivers(
                 || *name_verdicts
                     .entry(binding.name.clone())
                     .or_insert_with(|| {
-                        identifier_occurrences(&code, &binding.name).any(|at| {
-                            !sites.contains(&at) && !is_plain_read(&code, at, &binding.name)
-                        })
+                        changes
+                            .found
+                            .get(&binding.name)
+                            .is_some_and(|found| found.iter().any(|at| !sites.contains(at)))
                     })
             {
                 binding.constructed_by = None;
+            } else {
+                receivers.insert(binding.name.clone());
             }
         }
         let rewritten = ScopeBindings::from(bindings);
         withheld.insert(identity, rewritten.clone());
         test.scope_bindings = rewritten;
     }
+    changes.replaced_on_receivers(receivers)
 }
 
 /// RIPR-SPEC-0249 / RIPR-SPEC-0250 (amended 2026-10-15): the test-local
@@ -3990,33 +4015,6 @@ pub(super) fn identifier_occurrences<'a>(
     })
 }
 
-/// `cart.x` / `cart?.x` that is not itself assigned, `expect(cart)` or
-/// `typeof cart`: reads that neither rebind the name nor replace a method.
-fn is_plain_read(code: &str, at: usize, identifier: &str) -> bool {
-    let before = code[..at].trim_end();
-    let after = code[at + identifier.len()..].trim_start();
-    let member = after.strip_prefix("?.").or_else(|| {
-        after
-            .strip_prefix('.')
-            .filter(|rest| !rest.starts_with(".."))
-    });
-    if let Some(mut member) = member {
-        // Walk the whole chain: `cart.constructor.prototype.total = ...`
-        // replaces a method as surely as `cart.total = ...`.
-        loop {
-            let end = member
-                .find(|ch: char| !(ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch)))
-                .unwrap_or(member.len());
-            let rest = member[end..].trim_start();
-            match rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) {
-                Some(next) if !next.starts_with('.') => member = next.trim_start(),
-                _ => return !assigns_next(rest),
-            }
-        }
-    }
-    (before.ends_with("expect(") && after.starts_with(')')) || before.ends_with("typeof")
-}
-
 /// `true` when `rest` starts with an assignment operator (`=`, `+=`, `??=`),
 /// not a comparison or arrow.
 fn assigns_next(rest: &str) -> bool {
@@ -4124,86 +4122,6 @@ fn global_object_member(before: &str) -> bool {
                 })
             })
         })
-}
-
-/// `true` when the identifier ending just before `rest` is written through
-/// grouping or a TypeScript wrapper: `(name) = x`, `(name)++`, `++(name)`,
-/// `name! = x`, `(name as T) = x`, `(name satisfies T) = x` and
-/// `for ((name) of xs)`. Fail-closed: the identifier counts as written when
-/// closing parentheses, a non-null `!` or an `as`/`satisfies` clause (its own
-/// parentheses balanced) stand between it and an assignment operator, update
-/// or loop keyword.
-fn wrapped_write(before: &str, rest: &str) -> bool {
-    if before.ends_with('(') {
-        let lead = before.trim_end_matches(|ch: char| ch == '(' || ch.is_whitespace());
-        if lead.ends_with("++") || lead.ends_with("--") {
-            return true;
-        }
-    }
-    let mut rest = rest;
-    let mut wrapped = false;
-    loop {
-        let trimmed = rest.trim_start();
-        if let Some(after) = trimmed.strip_prefix(')') {
-            rest = after;
-        } else if trimmed.starts_with('!') && !trimmed.starts_with("!=") {
-            rest = &trimmed[1..];
-        } else if ["as", "satisfies"].iter().any(|keyword| {
-            trimmed
-                .strip_prefix(keyword)
-                .is_some_and(|tail| tail.starts_with(|ch: char| ch.is_whitespace() || ch == '('))
-        }) {
-            let mut depth = 0usize;
-            let mut close = None;
-            for (offset, ch) in trimmed.char_indices() {
-                match ch {
-                    '(' => depth += 1,
-                    ')' if depth == 0 => {
-                        close = Some(offset);
-                        break;
-                    }
-                    ')' => depth -= 1,
-                    _ => {}
-                }
-            }
-            match close {
-                Some(close) => rest = &trimmed[close..],
-                None => return false,
-            }
-        } else {
-            break;
-        }
-        wrapped = true;
-    }
-    if !wrapped {
-        return false;
-    }
-    let rest = rest.trim_start();
-    if rest.starts_with("++") || rest.starts_with("--") {
-        return true;
-    }
-    let operator_end = rest
-        .find(|ch: char| {
-            !matches!(
-                ch,
-                '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '?' | '<' | '>'
-            )
-        })
-        .unwrap_or(rest.len());
-    let after_operator = &rest[operator_end..];
-    if after_operator.starts_with('=')
-        && !after_operator[1..].starts_with(['=', '>'])
-        && !matches!(&rest[..operator_end], "<" | ">" | "!")
-    {
-        return true;
-    }
-    ["of", "in"].iter().any(|keyword| {
-        rest.strip_prefix(keyword).is_some_and(|tail| {
-            !tail.starts_with(|ch: char| {
-                crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'
-            })
-        })
-    })
 }
 
 /// `text` with U+FEFF (JavaScript whitespace that Rust does not trim) blanked
@@ -8893,7 +8811,7 @@ fn find_conditional_assertion_credit(
             // Conditions inside `stmt` are still walked; the tail is empty,
             // so this exit is not recorded twice from there.
             find_conditional_assertion_credit(std::slice::from_ref(stmt), source, raw, sample);
-            let line = source.line_for_offset(exit.span().start as usize);
+            let line = source.line_for_offset(exit.start as usize);
             if !sample
                 .sites
                 .iter()
@@ -8903,8 +8821,8 @@ fn find_conditional_assertion_credit(
                     line,
                     snippet_for_span(
                         raw,
-                        exit.test.span().start as usize,
-                        exit.test.span().end as usize,
+                        exit.condition.span().start as usize,
+                        exit.condition.span().end as usize,
                     ),
                     true,
                 );
@@ -9111,7 +9029,7 @@ fn find_conditional_assertion_credit(
                 ) {
                     sample.record_site(
                         source.line_for_offset(for_stmt.span().start as usize),
-                        "loop over an empty array literal".to_string(),
+                        super::environment_gate::EMPTY_LOOP.to_string(),
                         true,
                     );
                 }

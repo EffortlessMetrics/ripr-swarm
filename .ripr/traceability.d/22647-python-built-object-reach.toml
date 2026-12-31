@@ -1,0 +1,12 @@
+# RIPR-SPEC-0201: a method run on a subclass or on a built object (#22647).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_test_builds_an_inheriting_class_when_the_base_method_changes_then_it_relates",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_the_inheriting_class_does_not_run_the_base_method_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_the_module_builds_the_object_when_its_helper_changes_then_the_test_relates",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_nothing_shows_that_the_test_holds_the_object_then_unrelated",
+]
+fixtures = [
+  "fixtures/python_method_run_on_a_built_object",
+]

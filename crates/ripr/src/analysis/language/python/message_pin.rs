@@ -91,6 +91,8 @@ use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
+pub(super) mod silent_argument;
+
 pub(super) mod argument_raise;
 pub(super) mod local_read;
 pub(super) mod membership;

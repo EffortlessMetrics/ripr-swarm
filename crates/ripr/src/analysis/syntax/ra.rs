@@ -1380,7 +1380,7 @@ fn declared_under_a_cfg(module: &ast::Module) -> bool {
                     return true;
                 };
                 let name = body
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '#'))
                     .next()
                     .unwrap_or_default();
                 match cfg_predicates::rust_ident_name(name) {
@@ -1500,7 +1500,9 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
     let simple = match predicate.split_once('=') {
         Some((name, value)) => {
             !name.is_empty()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
                 && value.len() >= 2
                 && value.starts_with('"')
                 && value.ends_with('"')
@@ -1510,7 +1512,7 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
             !predicate.is_empty()
                 && predicate
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
         }
     };
     simple.then(|| (predicate.to_string(), negated))
@@ -1948,6 +1950,8 @@ fn collect_body_shadow_facts(
     nested_fn_names.sort();
     nested_fn_names.dedup();
 
+    // #23064: an attribute of the function (`#[case({ let x = ..; x })]`)
+    // stands before this and binds nothing in its body.
     let body_anchor = function
         .fn_token()
         .map(|token| token.text_range().start())
@@ -1958,6 +1962,9 @@ fn collect_body_shadow_facts(
         .descendants()
         .filter_map(ast::LetStmt::cast)
     {
+        if let_stmt.syntax().text_range().start() < body_anchor {
+            continue;
+        }
         // The initializer-less `;` bound (#3728 round-5): `let flag;` has
         // no initializer, produces no binding fact, and can never shadow.
         if let_stmt.initializer().is_none() {
@@ -1994,6 +2001,7 @@ fn collect_body_shadow_facts(
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::LET_KW)
+        .filter(|token| token.text_range().start() >= body_anchor)
         .filter(|token| {
             token
                 .parent_ancestors()
@@ -2091,6 +2099,7 @@ fn collect_body_shadow_facts(
     // can impersonate a callee, so only those are recorded.
     let mut scoped = Vec::new();
     collect_scoped_pattern_bindings(function.syntax(), &|offset| offset, &mut scoped);
+    scoped.retain(|(scope, _)| scope.start() >= body_anchor);
     if !scoped.is_empty() {
         let calls = bare_calls.get_or_insert_with(|| bare_call_sites(function, &in_token_tree));
         for (scope, name) in scoped {
@@ -3023,10 +3032,10 @@ pub(crate) fn field_assignment_path(bin_expr: &ast::BinExpr) -> Option<String> {
                 let plain = name
                     .chars()
                     .next()
-                    .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+                    .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
                     && name
                         .chars()
-                        .all(|ch| ch == '_' || ch.is_ascii_alphanumeric());
+                        .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch));
                 if !plain {
                     return None;
                 }

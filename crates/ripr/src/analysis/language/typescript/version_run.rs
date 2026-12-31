@@ -151,6 +151,35 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
     })
 }
 
+/// How two equal calls compare, on the old version and on the new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResultsAlike {
+    /// `===` and `Object.is` find them equal.
+    Same,
+    /// Only a matcher that compares content does, or one that takes `NaN`.
+    ByContent,
+}
+
+/// `None` when a call with `arguments` fails or is not read to the end on
+/// either version, or returns something that holds a function.
+pub(super) fn results_alike(owner: OwnerVersions, arguments: &[String]) -> Option<ResultsAlike> {
+    judged_results(owner, arguments, None, |before, after, _| {
+        let results = [before, after];
+        if results.iter().any(|value| value.holds_function()) {
+            return None;
+        }
+        let is_same = |value: &&Value<'_>| match value {
+            Value::Num(number) => !number.is_nan(),
+            other => !other.has_identity(),
+        };
+        Some(if results.iter().all(is_same) {
+            ResultsAlike::Same
+        } else {
+            ResultsAlike::ByContent
+        })
+    })
+}
+
 /// #22431: a test may compare the same call directly, after `await`, or
 /// through `.resolves`. Only the last requires the call to return a promise
 /// or thenable. Keep all three readings in the one bounded call cache.

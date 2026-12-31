@@ -905,7 +905,9 @@ capability without failing installed-binary analysis. An additive
 `generated_workflow` advisory check appears when
 `.github/workflows/ripr.yml` installs ripr without a version (the 0.10
 template) or pins a version other than the running one; its `evidence` names
-the refresh command. When the root has a `.mcp.json`, an additive `mcp_config`
+the refresh command. An additive `pilot_output_location` advisory check appears
+when `RIPR_CACHE_DIR` waives `output_location` but `ripr pilot` would still
+refuse its default report directory under `target/ripr`. When the root has a `.mcp.json`, an additive `mcp_config`
 check reports `pass` if its `ripr` server entry specifies `ripr mcp --stdio` (what
 `ripr init --mcp` writes) and `advisory` otherwise, with `evidence` naming the
 problem; it never changes `status`, and no file means no check. A matching
@@ -1051,7 +1053,9 @@ same `canonical_next_action.v1` DTO that `ripr check --format json` embeds
 (#7258), produced by the decision the human `- Safe next action:` line follows
 rather than re-inferred for the machine document. It is present only when the
 first-command state is a precise recovery: `stop.kind` is `doctor_recovery`,
-`stop.check_name` names the failing check (`root_directory`, `config`, or
+`stop.check_name` names the failing check (`root_directory`, `config`,
+`git_head` for damaged ref metadata, `git_repository` for a bare repository or
+for a root outside Git whose `ripr pilot` report location is refused too, or
 `cargo_toml` or `output_location` for the generic failed-prerequisite case),
 `stop.recovery_route`
 is the recovery prose, `action_class` is `satisfy_prerequisite`, and `command`
@@ -12295,6 +12299,13 @@ Field contract:
   caps, or missing guidance.
 - `summary.unchanged_tests` - `true` when selected recommendations did not have
   a nearby test change in the pull request.
+- A `warnings` entry starting with `weakened_tests:` - no production Rust code
+  changed, and the named tests lost assertions or had them replaced by weaker
+  ones. An assertion that moved, or that another at least as strong in the same
+  test replaced, does not count. A deleted test file or inline test module counts
+  with all its assertions; a test switched off by an attribute (`#[ignore]`) does
+  not. `gate evaluate` repeats the entry, so the result
+  is `advisory`, not `pass`, and exits 0 (#21179).
 - `comments[]` - line-placeable advisory recommendations. These are the only
   items eligible for check annotations or inline review comments.
 - `comments[].id` - stable report-local ID derived from the seam when possible.
@@ -17504,6 +17515,10 @@ Field contract:
   selection against its source before offering it as current.
   A currently revalidated unsupported-language preflight no-action never
   consumed a ledger and does not need that digest.
+- The paths in `inputs`, `artifacts[].path`, `selected.artifact.path` and
+  `selected.source_artifact` are relative to the root when they lie inside it,
+  also when the caller passed them as absolute paths. A path outside the root,
+  or one with a `..`, keeps the caller's spelling (#22585).
 - When a Rust first-pr run lacks later inputs of the repo-exposure report,
   gap ledger, PR repair cards chain, `selected.artifact` remains the first
   recovery step and `selected.also_missing[]` names each later missing input
@@ -23717,8 +23732,16 @@ names the repository-relative parsed test file and may append
 ambiguous node is a named limitation: `state: "limited"`, an empty `seams`
 array, exit 0, and `limitation.kind` `changed_test_unresolved` (no parsed test
 matches the file or node), `changed_test_owner_unresolved` (the selected tests
-call no production owner ripr resolves), or `changed_test_owner_ambiguous`
-(two production functions share a called name). The index is built before the
+call no production owner ripr resolves, or the file still has parsed tests in
+the index but ripr can show that a default `cargo test` does not run them, such
+as an undeclared file in a subdirectory of `src/` or `tests/`, or a `[[test]]`
+target with `test = false`, `harness = false` or unmet `required-features`;
+`limitation.message` says which of the two applies), or
+`changed_test_owner_ambiguous`
+(two production functions share a called name). A file whose tests index
+composition has already left out stays `changed_test_unresolved`, for example a
+plain undeclared `src/<name>.rs` or a file only a switched-off `[lib]` or
+`[[bin]]`, an example or a bench builds (RIPR-SPEC-0123). The index is built before the
 selector resolves, so `cache` still reports the file-fact work that ran and
 the `input_fingerprint`. Without a node, all parsed
 tests in the file participate. The report returns only seams owned by uniquely resolved

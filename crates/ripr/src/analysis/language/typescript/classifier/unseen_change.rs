@@ -18,8 +18,8 @@ use super::{
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
-    versions_that_return,
+    Observed, ObservingFile, OwnerVersions, ResultsAlike, ReturnsExpected, change_is_unseen,
+    results_alike, results_differ, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -35,6 +35,10 @@ const CONTENT_MATCHERS: [&str; 8] = [
     "deepStrictEqual",
     "toMatchInlineSnapshot",
 ];
+
+pub(in super::super) fn compares_content(matcher: &str) -> bool {
+    CONTENT_MATCHERS.contains(&matcher)
+}
 
 /// How one test file names the owner, and the 1-based line of each of its
 /// observed expressions.
@@ -104,7 +108,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             let observed = Observed {
                 text: assertion.observed_expression.clone()?,
                 start: assertion.observed_start,
-                by_content: CONTENT_MATCHERS.contains(&assertion.matcher.as_str()),
+                by_content: compares_content(&assertion.matcher),
             };
             match files.iter_mut().find(|file| file.path == test.file) {
                 Some(file) => file.observed.push(observed),
@@ -246,6 +250,19 @@ pub(super) fn ts_call_tells_versions_apart(
     results_differ(called_versions(line, owner, workspace_root)?, arguments)
 }
 
+/// When two calls of `owner` with these written arguments pass as equal on
+/// both versions. The changed line comes with its number and its old text.
+/// `None` when a call may fail, or is not read to the end.
+pub(in super::super) fn ts_results_alike(
+    (number, text, old): (usize, &str, &str),
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+    workspace_root: Option<&Path>,
+) -> Option<ResultsAlike> {
+    let versions = owner_versions(number, text, old, owner, workspace_root?)?;
+    results_alike(versions, arguments)
+}
+
 /// Which version returns the value `expected` writes for a call with these
 /// written arguments (#22299). `None` when that is not read.
 pub(super) fn ts_versions_that_return(
@@ -317,7 +334,9 @@ fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
         let (head, body) = text.split_at_checked(start.min()?)?;
         let (call, reason) = body.trim_start().split_once('(')?;
         let reason = reason.split_once(')')?.0.trim();
-        let is_plain = call.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+        let is_plain = call
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '.');
         let is_skip = matches!(call.rsplit('.').next()?, "skip" | "todo" | "fixme");
         let receiver = call.split('.').next()?;
         // `(t) => {`, or `"title", t => {`.
@@ -347,6 +366,18 @@ pub(super) fn ts_another_use_may_notice(
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
 ) -> bool {
+    ts_use_beside_may_notice(owner, candidates, &[], sources, alias_map)
+}
+
+/// [`ts_another_use_may_notice`], beside the uses that a reading accounted
+/// for: each file with their text and place.
+pub(in super::super) fn ts_use_beside_may_notice(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    accounted: &[(PathBuf, Vec<(String, usize)>)],
+    sources: &HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
+) -> bool {
     let mut judged: Vec<(&Path, Vec<Read<'_>>)> = Vec::new();
     for candidate in candidates {
         let test = candidate.test;
@@ -372,6 +403,16 @@ pub(super) fn ts_another_use_may_notice(
                 start: Some(start),
                 line: test.line,
             });
+        }
+    }
+    for (path, uses) in accounted {
+        if let Some((_, all)) = judged.iter_mut().find(|(judged, _)| *judged == path) {
+            all.extend(uses.iter().map(|(text, start)| Read {
+                text,
+                start: Some(*start),
+                // Only read where the place is not known.
+                line: 1,
+            }));
         }
     }
     another_test_may_run_owner(owner, &judged, sources, alias_map)
