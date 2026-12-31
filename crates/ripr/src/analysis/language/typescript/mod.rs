@@ -155,6 +155,9 @@ mod enclosing_member;
 mod enum_member_guard;
 mod environment_gate;
 mod equal_partial_expected;
+mod erased_syntax;
+#[cfg(test)]
+mod erased_syntax_tests;
 mod error_payload_guard;
 mod exact_actual_guard;
 mod export_equals;
@@ -965,6 +968,7 @@ impl TypeScriptAdapter {
         Self::analyze_diff_with_read_limits_and_handwritten(
             options,
             changed_files,
+            &[],
             file_read_limit,
             workspace_read_budget,
             &crate::config::TypescriptLanguageConfig::default(),
@@ -977,11 +981,13 @@ impl TypeScriptAdapter {
     pub(crate) fn analyze_diff_with_handwritten_env(
         options: &AnalysisOptions,
         changed_files: &[ChangedFile],
+        renames: &[(PathBuf, PathBuf)],
         typescript_config: &crate::config::TypescriptLanguageConfig,
     ) -> Result<LanguageDiffResult, String> {
         Self::analyze_diff_with_read_limits_and_handwritten(
             options,
             changed_files,
+            renames,
             ts_file_read_limit(),
             ts_workspace_read_budget(),
             typescript_config,
@@ -996,6 +1002,7 @@ impl TypeScriptAdapter {
     pub(in crate::analysis::language::typescript) fn analyze_diff_with_read_limits_and_handwritten(
         options: &AnalysisOptions,
         changed_files: &[ChangedFile],
+        renames: &[(PathBuf, PathBuf)],
         file_read_limit: u64,
         workspace_read_budget: u64,
         typescript_config: &crate::config::TypescriptLanguageConfig,
@@ -2068,6 +2075,20 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // #20897: a cast, `!`, `satisfies` or type argument is erased, so
+            // an edit of only these runs as before.
+            let erased = source_by_normalized
+                .get(&normalized_path(&changed.path))
+                .map(|source| {
+                    erased_syntax::erased_syntax_edit(
+                        changed,
+                        source,
+                        renames,
+                        &all_owners,
+                        |line| inside_private_member_boundary(&private_boundaries, line),
+                    )
+                })
+                .unwrap_or_default();
             // Owner-extraction gap detection (#4104-A): a changed line inside
             // an owner shape the extractor does not index produces NO finding
             // below, so this bounded disclosure is the only honest signal.
@@ -2090,11 +2111,14 @@ impl TypeScriptAdapter {
                     .added_lines
                     .iter()
                     .map(|added| added.line)
-                    .filter(|line| !comment_only.contains(line))
+                    .filter(|line| {
+                        !comment_only.contains(line) && !erased.added_lines.contains(line)
+                    })
                     .chain(
                         changed
                             .removed_lines
                             .iter()
+                            .filter(|removed| !erased.removed_lines.contains(&removed.line))
                             .map(|removed| removed.new_side_line)
                             .filter(|line| {
                                 inside_private_member_boundary(&private_boundaries, *line)
@@ -2448,8 +2472,12 @@ impl TypeScriptAdapter {
                     bodiless_signatures::added_bodiless_lines(changed, &counterparts, source)
                 })
                 .unwrap_or_default();
+            if erased.whole_file {
+                continue;
+            }
             for added in &changed.added_lines {
-                if inside_private_member_boundary(&private_boundaries, added.line)
+                if erased.added_lines.contains(&added.line)
+                    || inside_private_member_boundary(&private_boundaries, added.line)
                     || bodiless_lines.contains(&added.line)
                     || separator_lines.contains(&added.line)
                 {
@@ -3012,7 +3040,9 @@ impl TypeScriptAdapter {
                 &all_owners,
                 &findings,
                 |(line, old_line), text, owner| {
-                    if inside_private_member_boundary(&private_boundaries, line) {
+                    if erased.removed_lines.contains(&old_line)
+                        || inside_private_member_boundary(&private_boundaries, line)
+                    {
                         return None;
                     }
                     // The wrapper's owner lookup is the span check only: the

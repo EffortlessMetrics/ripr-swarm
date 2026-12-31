@@ -1,0 +1,23 @@
+# Registers the erased expression syntax tests and fixture (#20897) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::edits_of_erased_expression_syntax_emit_the_same_javascript",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::edits_that_reach_the_output_keep_their_probe",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::an_import_equals_edit_keeps_every_line",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_line_that_only_moved_is_not_read_as_erased_syntax",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_run_that_brings_code_to_life_keeps_its_probe",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::uneven_runs_are_read_whole",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_blank_line_in_the_run_goes_with_the_cast",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_moved_bracket_beside_a_cast_keeps_its_probe",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_cast_run_is_dropped_beside_a_probed_change_and_a_comment",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_rename_from_javascript_keeps_its_probe",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::comparison_and_arrow_operators_do_not_pass_the_first_look",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::parentheses_around_a_function_under_a_cast_do_not_count",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::plain_javascript_is_never_read_this_way",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::only_a_run_without_another_change_is_dropped",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_cast_line_of_a_longer_expression_and_crlf_are_read",
+]
+fixtures = [
+  "fixtures/typescript_erased_syntax_edit",
+]

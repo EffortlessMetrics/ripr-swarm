@@ -578,7 +578,32 @@ parameter and return types are emitted as runtime metadata. Return types, parame
 markers, generic parameter lists, and `this` parameters are ignored. Type
 syntax inside an expression (`as`, `satisfies`, generic call arguments) and
 multi-line signature fragments are not compared this way and keep their probe,
-except as the next paragraph says.
+except as the next two paragraphs say.
+
+An edit of syntax the compiler erases inside an expression gets no finding
+either (#20897): a non-null `!`, `as T` (with `as const` and chains such as
+`as unknown as T`), `satisfies T`, `<T>x`, and explicit type arguments on
+calls, `new`, tagged templates, JSX elements and `extends`, and the type
+arguments of a bare instantiation expression (`f<T>`). Both versions of the
+file are parsed, that syntax is taken out of both trees and the trees are
+compared, so parentheses that no longer matter are equal while a change of
+precedence or value is not. When the whole file compares equal, no line of it
+is probed. Otherwise a whole unbroken run of removed and added lines is
+dropped only when undoing it inside the new version and making it inside the
+old version each leave the tree equal, and all such runs taken together do
+too. Every line of any other run keeps its probe, a cast beside a real change
+in the same run included. A run is tried only when one of its lines holds
+`!` outside `!=` and `!==`, a `<` with no space or `=` after it, or the word
+`as` or `satisfies`, and at most 32 runs of a file
+are tried; other runs keep their probes. Nothing of a file is dropped unless
+each remaining run can carry a finding of its own (an added line inside an
+owner that the changed-line filter does not ignore, or a removed line that
+gets a deleted-line finding) or leaves both versions' trees as written equal
+when undone: a moved `}` or `)` is never probed and can regroup the line that
+lost its `!`. Plain JavaScript files are never read this way, a rename from
+one included, and a version that does not parse or a file with a decorator
+anywhere, a namespace included, keeps every probe. Enum and namespace bodies
+are compared as written.
 
 The same holds for a line inside a type that is wrapped over several lines
 (`Omit<`, the key list, `>`), when the whole line belongs to an erased type both

@@ -2109,6 +2109,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                         options,
                         oracle_policy,
                         preview_changed_files,
+                        &diff_coverage.renames,
                         &language_config.typescript,
                     )
                 })
@@ -4000,10 +4001,16 @@ fn analyze_typescript_diff(
     options: &AnalysisOptions,
     oracle_policy: &OraclePolicy,
     changed_files: &[diff::ChangedFile],
+    renames: &[(std::path::PathBuf, std::path::PathBuf)],
     typescript_config: &crate::config::TypescriptLanguageConfig,
 ) -> Result<LanguageDiffResult, String> {
     let _ = oracle_policy;
-    TypeScriptAdapter::analyze_diff_with_handwritten_env(options, changed_files, typescript_config)
+    TypeScriptAdapter::analyze_diff_with_handwritten_env(
+        options,
+        changed_files,
+        renames,
+        typescript_config,
+    )
 }
 
 #[cfg(not(feature = "lang-typescript"))]
@@ -4011,6 +4018,7 @@ fn analyze_typescript_diff(
     _options: &AnalysisOptions,
     _oracle_policy: &OraclePolicy,
     _changed_files: &[diff::ChangedFile],
+    _renames: &[(std::path::PathBuf, std::path::PathBuf)],
     _typescript_config: &crate::config::TypescriptLanguageConfig,
 ) -> Result<LanguageDiffResult, String> {
     unavailable_language(LanguageId::TypeScript)
