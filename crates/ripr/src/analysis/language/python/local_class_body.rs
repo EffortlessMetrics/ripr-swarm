@@ -58,8 +58,14 @@ fn class_in_function(
     let Mod::Module(module) = parsed.as_ref() else {
         return None;
     };
-    let (name, body) = innermost_function(&module.body, at)?;
-    if named_as_owner && name != owner.name {
+    let Function {
+        name,
+        body,
+        under_block,
+    } = innermost_function(&module.body, at, false, false)?;
+    // A function under a block of another function is not an owner, so its
+    // lines are read with the function around it, as they always were.
+    if under_block || (named_as_owner && name != owner.name) {
         return None;
     }
     body.iter().find_map(|statement| match statement {
@@ -85,24 +91,42 @@ fn holds(range: rustpython_parser::text_size::TextRange, at: usize) -> bool {
     range.start().to_usize() <= at && at < range.end().to_usize()
 }
 
+struct Function<'a> {
+    name: &'a str,
+    body: &'a [Stmt],
+    /// Reached through a block (`if`, `for`, `with`, `try`) of a function
+    /// around it.
+    under_block: bool,
+}
+
 /// The innermost function whose body holds `at`, through any block and any
 /// class around it: a method of a class written inside a function is the
-/// innermost function of its own lines.
-fn innermost_function(statements: &[Stmt], at: usize) -> Option<(&str, &[Stmt])> {
+/// innermost function of its own lines. `in_function` says the statements
+/// are inside a function's body, `in_block` that they are in a block of it.
+fn innermost_function(
+    statements: &[Stmt],
+    at: usize,
+    in_function: bool,
+    in_block: bool,
+) -> Option<Function<'_>> {
     let statement = statements
         .iter()
         .find(|statement| holds(statement.range(), at))?;
     let (name, body) = match statement {
         Stmt::FunctionDef(function) => (function.name.as_str(), function.body.as_slice()),
         Stmt::AsyncFunctionDef(function) => (function.name.as_str(), function.body.as_slice()),
-        Stmt::ClassDef(class) => return innermost_function(&class.body, at),
+        Stmt::ClassDef(class) => return innermost_function(&class.body, at, false, false),
         _ => {
             return blocks(statement)
                 .into_iter()
-                .find_map(|block| innermost_function(block, at));
+                .find_map(|block| innermost_function(block, at, in_function, in_function));
         }
     };
-    innermost_function(body, at).or(Some((name, body)))
+    innermost_function(body, at, true, false).or(Some(Function {
+        name,
+        body,
+        under_block: in_block,
+    }))
 }
 
 /// The statement lists a compound statement holds, definitions aside.

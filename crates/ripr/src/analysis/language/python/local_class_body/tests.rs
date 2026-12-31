@@ -144,6 +144,13 @@ fn given_a_removed_line_then_it_is_read_in_the_old_file_under_any_function_name(
     // the removed-line reading takes the function as it stands.
     assert_eq!(class_holding(old, owner, 3), None);
     assert_eq!(removed_class_holding(old, owner, 3).as_deref(), Some("Row"));
+    // A function under a block of another function is not an owner: its
+    // lines stay with the function around it, removed or not.
+    let nested = "def describe(n):\n    if n:\n        def inner():\n            class Row:\n                extra = n + 1\n                size = 2\n\n            return getattr(Row, 'extra', 0)\n\n        return inner()\n";
+    let outer = &extract_owners(Path::new("app/rows.py"), nested)[0];
+    assert_eq!(outer.qualified_name, "describe");
+    assert_eq!(removed_class_holding(nested, outer, 5), None);
+    assert_eq!(class_holding(nested, outer, 5), None);
     // A removed plain statement of the function names no class.
     let old = "def descr(n):\n    extra = n + 1\n    class Row:\n        size = 2\n\n    return Row.size\n";
     assert_eq!(removed_class_holding(old, owner, 2), None);
