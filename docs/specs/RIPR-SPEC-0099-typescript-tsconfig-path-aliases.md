@@ -373,7 +373,8 @@ in-root join names a real directory with no sibling file module
 a directory index) when the manifest exists, else to `<dir>/index`. An
 unreadable or invalid manifest, a non-string, absolute, root-escaping or
 unresolvable `main`, a symlink, or a join that escaped the root keeps the
-lexical module (fail-closed). The alias branch is unchanged.
+lexical module (fail-closed). The alias branch is unchanged. The workspace
+root itself may be opened through a symlink (#23579).
 
 Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
 `/`, `/.` or `/..` name the directory also beside a file module of the same
