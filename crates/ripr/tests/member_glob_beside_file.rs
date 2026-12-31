@@ -40,8 +40,8 @@ diff --git a/crates/tool/src/lib.rs b/crates/tool/src/lib.rs
 +pub fn y() -> u32 { 2 }
 ";
 
-/// The class of the change in `app`, whose workspace has a `tool` with an
-/// `assert_eq!` of its own and `beside` in the globbed directory.
+/// The class of the change in `app`, whose workspace has a `tool` without the
+/// standard prelude and `beside` in the globbed directory.
 fn class(beside: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
@@ -61,11 +61,7 @@ fn class(beside: &str) -> Result<String, String> {
         ("crates/tool/Cargo.toml", manifest("tool")),
         (
             "crates/tool/src/lib.rs",
-            "mod fmt;\npub fn y() -> u32 { 2 }\n".to_string(),
-        ),
-        (
-            "crates/tool/src/fmt.rs",
-            "#![macro_use]\nmacro_rules! assert_eq { ($($t:tt)*) => {}; }\n".to_string(),
+            "#![no_implicit_prelude]\npub fn y() -> u32 { 2 }\n".to_string(),
         ),
         (beside, manifest("beside")),
         ("change.diff", DIFF.to_string()),
