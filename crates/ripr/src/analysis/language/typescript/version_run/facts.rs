@@ -99,6 +99,23 @@ impl FileFacts {
                 .all(|second| self.only_reads_through(second, depth + 1))
     }
 
+    /// Whether another file can import `name`, or a `const` that holds the
+    /// same array or object (`export const options = config`).
+    pub(super) fn hands_out(&self, name: &str) -> bool {
+        self.hands_out_through(name, 0)
+    }
+
+    fn hands_out_through(&self, name: &str, depth: usize) -> bool {
+        depth >= 4
+            || self.exported.contains(name)
+            || self
+                .second_names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .any(|second| self.hands_out_through(second, depth + 1))
+    }
+
     /// Whether no statement only calls a method of `name` (`order.close();`).
     pub(super) fn only_asks(&self, name: &str) -> bool {
         !self.commanded.contains(name)

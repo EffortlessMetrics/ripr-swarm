@@ -1,0 +1,24 @@
+{
+  "id": "typescript_cross_module_caller_equality_exposed_stays_exposed",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/ts_cross_module_caller_notices",
+  "vector": "equality_on_an_importing_caller_that_holds_on_the_changed_version_alone",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

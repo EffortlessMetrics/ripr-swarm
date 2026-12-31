@@ -98,6 +98,14 @@ fn an_equality_on_an_instance_method_notices_the_edit() -> Result<(), String> {
             class_with(passes_through),
             SEES,
         ),
+        // The test calls another method, which calls the changed one (#21401).
+        (
+            "instance-changed-method-behind-another",
+            class_with(&format!(
+                "{ITEMS}\n  label() {{ return `${{this.size()}}!`; }}"
+            )),
+            "const box = new Box(); expect(box.label()).toBe('small!');",
+        ),
     ] {
         assert_eq!(
             of_a_test(label, &class, "", body)?,
