@@ -8,11 +8,13 @@
 //! workspace does, no glob, attribute or macro of it can bring one in.
 //!
 //! Another crate cannot bring one in either. A prelude that re-exports
-//! `tokio` hands out the crate itself, and an unrelated `tokio` that a macro
-//! of another crate emits, or that a glob brings, does not compile beside
-//! `#[tokio::test]`: rustc reports the name as ambiguous (E0659). Generated
-//! code that is not in the repository stays outside what source can show,
-//! like a manifest rename.
+//! `tokio` hands out the crate itself. Where the package depends on `tokio`, an
+//! unrelated one that a macro of another crate emits, or that a glob brings,
+//! does not compile beside `#[tokio::test]`: rustc reports the name as
+//! ambiguous (E0659). What stays outside this reading, like a manifest rename:
+//! generated code that is not in the repository, an outside crate that exports
+//! its own `tokio` to a package without the real one, and a macro that takes the
+//! first part of a path in its arguments and gives that name to something else.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -59,19 +61,22 @@ fn workspace_rebinds(index: &RustIndex, syntax: &OwnerPinSyntax, krate: &str) ->
         .get_or_init(|| pasted_sources(index))
         .iter()
         .any(|source| {
-            source.contains(krate)
-                && parse_clean_source_file(source)
-                    .is_none_or(|parse| source_rebinds(parse.tree().syntax(), krate))
+            source.as_ref().is_none_or(|source| {
+                source.contains(krate)
+                    && parse_clean_source_file(source)
+                        .is_none_or(|parse| source_rebinds(parse.tree().syntax(), krate))
+            })
         })
 }
 
 /// The text of every file an `include!` of a literal path pastes and the
-/// index does not hold, and of those they paste.
-fn pasted_sources(index: &RustIndex) -> Vec<String> {
+/// index does not hold, and of those they paste. `None` stands for a file that
+/// is there and was not read, for its size or its encoding.
+fn pasted_sources(index: &RustIndex) -> Vec<Option<String>> {
     let mut seen = BTreeSet::new();
     let mut sources = Vec::new();
     for (file, facts) in index.files().iter() {
-        if facts.source.contains("include!")
+        if facts.source.contains("include")
             && let Some(tree) = index
                 .source_syntax
                 .get(index, file)
@@ -88,7 +93,7 @@ fn add_pasted_sources(
     origin: &Path,
     node: &SyntaxNode,
     seen: &mut BTreeSet<PathBuf>,
-    sources: &mut Vec<String>,
+    sources: &mut Vec<Option<String>>,
 ) {
     for call in node.descendants().filter_map(ast::MacroCall::cast) {
         let include = call
@@ -108,15 +113,26 @@ fn add_pasted_sources(
             continue;
         }
         let Some(source) = fragment_source(index, &target) else {
+            if is_in_the_checkout(index, &target) {
+                sources.push(None);
+            }
             continue;
         };
-        if source.contains("include!")
+        if source.contains("include")
             && let Some(parse) = parse_clean_source_file(&source)
         {
             add_pasted_sources(index, &target, parse.tree().syntax(), seen, sources);
         }
-        sources.push(source);
+        sources.push(Some(source));
     }
+}
+
+/// Whether `target` is there at all; one that is not is build output.
+fn is_in_the_checkout(index: &RustIndex, target: &Path) -> bool {
+    index
+        .workspace_authority
+        .as_ref()
+        .is_none_or(|authority| authority.root.join(target).symlink_metadata().is_ok())
 }
 
 /// Whether anything under `file` gives the name `krate` to something else.

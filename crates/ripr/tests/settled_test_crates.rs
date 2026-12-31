@@ -56,6 +56,7 @@ fn class(attribute: &str, beside: &str, imports: &str, helpers: &str) -> Result<
         ("src/feat.rs", &feat),
         ("src/helpers.rs", helpers),
         ("src/pasted.inc", "pub mod tokio {}\n"),
+        ("src/large.inc", &"// too long to be read\n".repeat(20_000)),
         ("change.diff", DIFF),
     ] {
         std::fs::write(scratch.0.join(file), text).map_err(|error| error.to_string())?;
@@ -135,6 +136,8 @@ fn a_workspace_that_names_something_else_keeps_the_strict_reading() -> Result<()
         "macro_rules! make { () => { pub mod tokio {} } }\nmake!();\n",
         "macro_rules! make { ($name:ident) => { pub mod $name {} } }\nmake!(tokio);\n",
         "include!(\"pasted.inc\");\n",
+        "include /* the same */ !(\"pasted.inc\");\n",
+        "include!(\"large.inc\");\n",
     ] {
         for (beside, imports) in [
             ("", "    use crate::helpers::*;"),

@@ -708,8 +708,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// #23036: per test crate, whether its name means the crate in every
     /// module of the workspace (see `settled_crates`).
     settled_crates: SyncMemo<BTreeMap<&'static str, Arc<bool>>>,
-    /// The files `include!` pastes that the index does not hold.
-    pasted_sources: OnceLock<Vec<String>>,
+    /// The files `include!` pastes that the index does not hold; `None` for one
+    /// that was not read.
+    pasted_sources: OnceLock<Vec<Option<String>>>,
     /// #21430: per (name, test file), the answer of [`unit_struct_value`],
     /// which reads every file that spells the name.
     unit_struct_values: SyncMemo<BTreeMap<(String, PathBuf), bool>>,
