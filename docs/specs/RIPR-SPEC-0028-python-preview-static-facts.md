@@ -4991,7 +4991,8 @@ through at most four files.
 
 A `try` that imports from a package the workspace does not hold, beside a
 handler or an earlier line that gives the changed module, leaves open which of
-the two runs, and so does such an `if`: the credit stays. The credit also stays
+the two runs, and so does such an `if`, or any `if` of the package with a branch
+that gives the changed module: the credit stays. The credit also stays
 when the same module is bound again (`importlib.import_module("pkg.core")`,
 `pkg.core`, `global core` with `from pkg import core`), and when a second file
 could be the imported one (`core.py` and `tests/core.py`).

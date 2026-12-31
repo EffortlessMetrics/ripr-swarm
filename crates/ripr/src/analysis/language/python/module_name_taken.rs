@@ -261,6 +261,14 @@ impl Reader<'_> {
                     .into_iter()
                     .map(|block| self.after(block, before, file, name, changed, depth))
                     .collect();
+                // A package picks its own branch for the machine it runs on
+                // (`if sys.version_info < (3, 0): from ..`).
+                let picks = depth > 0
+                    && matches!(statement, Stmt::If(branch)
+                        if !matches!(*branch.test, Expr::Constant(_)));
+                if picks && paths.contains(&Some(Held::Changed)) {
+                    return Some(Held::Changed);
+                }
                 Held::in_any(&paths)
             }
             Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {
