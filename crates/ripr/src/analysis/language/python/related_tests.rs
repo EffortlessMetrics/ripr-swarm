@@ -279,6 +279,11 @@ pub(super) fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// The run's table-reader memo (#16975).
+    pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
+        &mut self.table_readers
+    }
+
     /// The owner marked as running again inside one call, worked out once per
     /// function of the file (#20592).
     pub(super) fn marked_if_run_again(
@@ -288,11 +293,6 @@ impl<'a> RelatedCandidateMemo<'a> {
         source: Option<&str>,
     ) -> Option<PythonOwner> {
         self.run_again.marked_if_run_again(owner, owners, source)
-    }
-
-    /// The run's table-reader memo (#16975).
-    pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
-        &mut self.table_readers
     }
 
     pub(super) fn candidates(
