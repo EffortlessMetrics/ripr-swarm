@@ -523,7 +523,7 @@ fn the_old_call_comes_from_the_old_version_of_the_function() -> Result<(), Strin
             "weakly_exposed",
         ),
         (
-            format!("{head}  send(\n    n * 2,\n  );\n"),
+            format!("{head}  send(\n    n + n,\n  );\n"),
             format!("{typed}  send(n * 2);\n"),
             "weakly_exposed",
         ),

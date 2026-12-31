@@ -596,7 +596,7 @@ export const useX = () => {
   return { open };
 };",
         "'ok'",
-        r#""ok""#,
+        "`ok`",
         HOOK_TEST,
     )?;
     assert_eq!(row["classification"], "infection_unknown", "{row}");

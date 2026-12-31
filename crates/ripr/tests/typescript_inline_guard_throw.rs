@@ -527,18 +527,25 @@ fn inline_guarded_throw_needs_an_observable_message_or_class_edit() -> Result<()
     for assertion in [PIN, regex] {
         for statements in [
             cause,
-            (OLD, r#"throw new Error('no');"#),
-            (OLD, r#"throw new Error("no")"#),
-            (OLD, r#"throw new Error( "no" );"#),
-            (OLD, r#"throw (new Error("no"));"#),
             (OLD, r#"throw new Error("n" + "o");"#),
-            (OLD, r#"throw new Error("n\u006f");"#),
             (r#"throw Error("no");"#, OLD),
             (r#"throw new AError("no");"#, r#"throw new BError("no");"#),
         ] {
             let class = one_line(FUNCTION, CONDITION, statements, assertion)?;
             assert_ne!(class, "exposed", "{statements:?} {assertion}");
         }
+    }
+    // Another spelling of the same throw has no finding (RIPR-SPEC-0348 Rule 11).
+    for new in [
+        r#"throw new Error('no');"#,
+        r#"throw new Error("no")"#,
+        r#"throw new Error( "no" );"#,
+        r#"throw (new Error("no"));"#,
+        r#"throw new Error("n\u006f");"#,
+    ] {
+        let found = one_line(FUNCTION, CONDITION, (OLD, new), PIN);
+        let none = found.is_err_and(|error| error.to_string().ends_with("got 0"));
+        assert!(none, "{new}");
     }
     // A class-only edit under a pin of the message alone.
     let typed = (OLD, r#"throw new TypeError("no");"#);
