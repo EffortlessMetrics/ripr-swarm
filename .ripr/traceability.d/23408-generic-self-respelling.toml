@@ -1,0 +1,10 @@
+# `Self` for a generic type's own name is no behavior edit (#23408).
+[[extend]]
+id = "RIPR-SPEC-0348"
+tests = [
+  "crates/ripr/tests/self_type_respelling.rs::self_for_a_generic_type_seeds_no_probe_in_either_direction",
+  "crates/ripr/tests/self_type_respelling.rs::a_generic_type_that_may_be_another_one_stays_probed",
+]
+code = [
+  "crates/ripr/src/analysis/probes/self_type_respelling/generic.rs",
+]
