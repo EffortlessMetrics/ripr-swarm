@@ -11461,6 +11461,77 @@ fn rust_reads_refuse_a_related_test_changed_after_the_snapshot() -> Result<(), S
     Ok(())
 }
 
+/// #21582: a finding keeps at most 8 related-test rows. An item bound to no
+/// seam whose owner has more related tests than that cannot compare the ones
+/// outside the kept rows, so its reads say `not_checked` and the limitation
+/// document names the counts. An edit to a kept test file is still refused.
+#[test]
+fn rust_unbound_item_with_more_related_tests_than_kept_reads_not_checked() -> Result<(), String> {
+    let repo = &RUST_UNBOUND_REPO;
+    let root = repo.install("rust-unlisted-related")?;
+    let _guard = FixtureGuard { root: root.clone() };
+    for index in 1..=11 {
+        let text = format!(
+            "use mini::announce;\n\n#[test]\nfn announces_{index}() {{\n    assert_eq!(announce(7), 8);\n}}\n"
+        );
+        std::fs::write(root.join(format!("tests/more_{index}.rs")), text)
+            .map_err(|error| error.to_string())?;
+    }
+    commit_fixture(&root, "eleven more related test files")?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let id = preview_refresh(&mut session, "rust-unlisted", "committed")?;
+    let arguments = json!({ "canonical_id": id });
+    let reply = session.call_tool(
+        "unlisted-card",
+        "ripr_get_repair_card",
+        arguments.clone(),
+        PREVIEW_TIMEOUT,
+    )?;
+    // Fixture construction: the item is bound to no seam and lists 8 of 12.
+    if reply.pointer("/result/structuredContent/failure/code") != Some(&json!("seam_not_found")) {
+        return Err(format!("the item must bind no seam: {reply}"));
+    }
+    let reply = session.call_tool(
+        "unlisted-gap",
+        "ripr_get_gap",
+        arguments.clone(),
+        PREVIEW_TIMEOUT,
+    )?;
+    let gap = structured_tool_success(&reply, "ripr_get_gap")?;
+    let listed: Vec<String> = gap["item"]["related_tests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|test| test["file"].as_str().map(str::to_string))
+        .collect();
+    if listed.len() != 8 {
+        return Err(format!("the item must list 8 related tests: {gap}"));
+    }
+    if gap["item"]["source_currentness"] != json!("not_checked") {
+        return Err(format!(
+            "unlisted related tests must read not_checked: {gap}"
+        ));
+    }
+    let reply = session.call_tool(
+        "unlisted-limitation",
+        "ripr_get_top_limitation",
+        arguments,
+        PREVIEW_TIMEOUT,
+    )?;
+    let limitation = structured_tool_success(&reply, "ripr_get_top_limitation")?;
+    if !limitation["limitations"]
+        .to_string()
+        .contains("does not list (8 of 12 matched rows are kept")
+    {
+        return Err(format!("the limitation must name the counts: {limitation}"));
+    }
+    // A kept file is still compared: an edit to it refuses the reads.
+    let kept = listed.first().ok_or("no listed related test")?;
+    std::fs::write(root.join(kept), "// replaced\n").map_err(|error| error.to_string())?;
+    require_preview_reads_refused(&mut session, "unlisted-edited", &id)
+}
+
 const RUST_UNBOUND_REPO: PreviewRepo = PreviewRepo {
     source: "src/lib.rs",
     before: "pub fn announce(n: u32) -> u32 {\n    println!(\"n is {n}\");\n    n + 1\n}\n",
