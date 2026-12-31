@@ -98,7 +98,8 @@ may hide an element: no `hidden`, `aria-hidden`, `style`, `inert`,
 `aria-labelledby`, `details` or `dialog`. An accessible name is read from
 `aria-label`, one label, `alt`, or plain text; a name put together in another way
 stops the run. So does a label with a nested block, image or `aria-label`, whose
-text is not the name it gives, and the name of an `<input>` that is a button.
+text is not the name it gives, the name of an `<input>` that is a button, a button
+with a label, and a `role` that is not named by its text.
 `getByLabelText` reads the label's text alone; a label that names one element and
 holds another control, or an id used twice, stops the run.
 An element whose content React keeps off the page (`noscript`, `template`) or moves

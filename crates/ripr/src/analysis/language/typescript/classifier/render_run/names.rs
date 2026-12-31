@@ -78,6 +78,11 @@ const PLAIN: &[&str] = &[
     "u",
 ];
 
+/// The roles whose name is the text inside.
+const NAMED_BY_CONTENT: &[&str] = &[
+    "button", "checkbox", "heading", "link", "menuitem", "option", "radio", "switch", "tab",
+    "tooltip",
+];
 /// The elements besides `<input>` that a label can be for.
 const OTHER_CONTROLS: &[&str] = &[
     "button", "meter", "output", "progress", "select", "textarea",
@@ -161,6 +166,15 @@ impl<'a> PageElement<'a> {
                 .map(|alt| normalized(&alt))
                 .unwrap_or_default()),
             "button" | "a" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                // A label names a button before its own text does.
+                if self.tag == "button" && !self.labels(page)?.is_empty() {
+                    return unknown("name of a button with a label");
+                }
+                if let Some(role) = self.attribute("role")?
+                    && !NAMED_BY_CONTENT.contains(&role.as_ref())
+                {
+                    return unknown("name of an element with this role");
+                }
                 self.name_from_content(None)
             }
             _ => unknown("name of this element"),
