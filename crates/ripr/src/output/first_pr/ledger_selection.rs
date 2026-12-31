@@ -1,6 +1,6 @@
 //! Select the first actionable gap or recovery from a gap decision ledger.
 
-use super::freshness::edited_after_evidence;
+use super::freshness::{edited_after_evidence, removed_since_evidence};
 use super::gap_repair::{is_first_run_repairable_gap, top_gap_from_record};
 use super::ledger_commands::{
     available_repo_exposure, regenerate_blocked_gap_ledger_command, regenerate_gap_ledger_command,
@@ -172,7 +172,7 @@ pub(super) fn select_from_gap_ledger(
         // caller-supplied ledger: never suggest rewriting that input.
         let supplied_ledger = options.gap_ledger_explicit && options.check_output.is_none();
         if (confirmed_record.is_some() || !supplied_ledger)
-            && let Some(edited) = evidence_predates_edit(gap_ledger, root, options, &top_gap)
+            && let Some(change) = change_after_evidence(gap_ledger, root, options, &top_gap)
         {
             // #21572: a caller's own ledger that `ripr` did not build from a
             // repo-exposure report cannot be rebuilt from one: the command
@@ -184,7 +184,7 @@ pub(super) fn select_from_gap_ledger(
                 return Selection::blocked(
                     "stale_artifact",
                     format!(
-                        "The supplied gap decision ledger `{}` predates the last edit to `{edited}`, so its repair instruction may already be done; produce that ledger again the way it was made, then rerun first-pr to see whether the gap is still open.",
+                        "The supplied gap decision ledger `{}` predates {change}; produce that ledger again the way it was made, then rerun first-pr to see whether the gap is still open.",
                         display_path(Path::new(&options.gap_ledger))
                     ),
                     None,
@@ -193,7 +193,7 @@ pub(super) fn select_from_gap_ledger(
             return Selection::blocked(
                 "stale_artifact",
                 format!(
-                    "The gap decision ledger predates the last edit to `{edited}`, so its repair instruction may already be done; refresh the evidence, then rerun first-pr to see whether the gap is still open."
+                    "The gap decision ledger predates {change}; refresh the evidence, then rerun first-pr to see whether the gap is still open."
                 ),
                 // The freshness check reads the ledger input's timestamp, so
                 // the recovery must rewrite it, not only the ledger.
@@ -668,14 +668,35 @@ fn repo_exposure_latency_report_command(root: &str) -> String {
     )
 }
 
-/// A ledger records no file identity, so after the operator edits the named
-/// test, first-pr would repeat the same repair from the old ledger on every
+/// What happened to a file the selected gap names after the ledger was built,
+/// as the rest of the sentence "The gap decision ledger predates ...".
+fn change_after_evidence(
+    gap_ledger: &Value,
+    root: &Path,
+    options: &FirstPrOptions,
+    top_gap: &TopGapSelection,
+) -> Option<String> {
+    // Records for another revision may name files this worktree never had.
+    if let Some(removed) = removed_since_evidence(gap_ledger, root, top_gap)
+        && selected_head_is_live(root, options)
+    {
+        return Some(format!(
+            "the removal of `{removed}`, so its repair instruction may no longer apply"
+        ));
+    }
+    edited_file(gap_ledger, root, options, top_gap).map(|edited| {
+        format!("the last edit to `{edited}`, so its repair instruction may already be done")
+    })
+}
+
+/// Edit times are compared, not file contents: after the operator edits the
+/// named test, first-pr would repeat the same repair from the old ledger on every
 /// run (onboarding Python walk, #4227; Rust, #21572). The evidence is the
 /// input the ledger is built from together with the ledger, whichever is
 /// older: on a preview-language root the `--check-output` report when one is
 /// given (first-pr re-materializes the ledger from it on every run), and on a
 /// Rust root the repo-exposure report the ledger names.
-fn evidence_predates_edit(
+fn edited_file(
     gap_ledger: &Value,
     root: &Path,
     options: &FirstPrOptions,
