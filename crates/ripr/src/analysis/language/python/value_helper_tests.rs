@@ -635,7 +635,7 @@ fn given_a_helper_calling_the_method_name_on_a_literal_then_a_method_owner_is_no
     for tests in [
         // Controls: a built instance, and a name whose value is not known.
         "from pkg.core import Cache\n\n\ndef read_value():\n    return Cache().get(\"key\") or None\n\n\ndef test_it():\n    assert read_value() == \"key\"\n",
-        "def read_value(cache):\n    return cache.get(\"key\")\n\n\ndef test_it():\n    assert read_value(object()) == \"key\"\n",
+        "def read_value(cache):\n    return cache.get(\"key\") or None\n\n\ndef test_it():\n    assert read_value(object()) == \"key\"\n",
     ] {
         assert!(helper_evidence(tests)?, "{tests}");
     }
