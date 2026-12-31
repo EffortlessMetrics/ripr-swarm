@@ -1566,8 +1566,25 @@ This order is the existing behavior and is normative:
      name. The read is a closed allow-list: it cannot prove a substitution's
      target unrelated to the owner, so any such form keeps the limit, while
      a fixture that uses none of them (data, `setenv`, `chdir`, `tmp_path`)
-     and a patching fixture the test cannot reach keep their credit. A
-     helper a fixture calls that itself substitutes is not followed.
+     and a patching fixture the test cannot reach keep their credit.
+   - The same code is followed into the helpers of its own file (#22845):
+     `self.<name>()`, `cls.<name>()`, a method of a named class, a function of
+     the module, and a setup hook inherited from a class of the file, also
+     through `super()`. A helper that patches a literal target, or stores an
+     attribute of an imported module, keeps the limit only when the target is
+     the owner, its class, its module, or a name the test itself uses. A helper
+     that replaces what the owner depends on (`sys.platform`, `requests.get`)
+     leaves the changed line running and the credit as it was. Any other
+     substitution form in a helper keeps the limit. `setattr(self, ...)` stores a
+     field and is no substitution. Code under `if __name__ == ...` and calls
+     handed to `addCleanup` or `addfinalizer` are left out. So is a helper
+     imported from another file.
+   - A hook, a fixture, top-level code or such a helper that puts a function
+     which compares nothing in the place of an assertion keeps the limit too
+     (#22845): `<object>.assert... = lambda *args: None`, or
+     `addTypeEqualityFunc` for a built-in value type. The function compares
+     nothing when it is a lambda, a function of the file or a mock that calls
+     nothing, asserts nothing and raises nothing.
 
    - The rules above that clear a patch in the test's own body (the literal
      stand-in, the replaced callee and the name the owner cannot reach) do not
@@ -1601,7 +1618,8 @@ This order is the existing behavior and is normative:
      module, an attribute the owner names); on the test's module a name the
      test mentions; or on what runs every test (`sys.meta_path`,
      `builtins.__import__`, `runtest`). A changed `sys.path`, a second name
-     for the module (`u = utils`) and a store in a helper are not followed.
+     for the module (`u = utils`) and a store in a helper of another file are not
+     followed.
    - When the limit stays because of a store, it names the file and line of
      the store.
 
@@ -3326,6 +3344,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     control nothing.
     `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
     before the test body runs.
+    Two skips outside the setup code itself do count (#22845): one in a helper
+    of the same file that a top-level statement of the setup code calls, and one
+    in a `setUp` or `setup_method` style hook inherited from a class of the file.
+    A generator, a helper that skips only under an `if` or in a `try`, and a
+    helper or base class of another file still control nothing.
     A hook counts only for the tests it runs before (#21955): `setup_function`
     for tests outside a class, `setUp` and `setUpClass` in no class that
     pytest runs by itself (`class TestA:` without a base), and `asyncSetUp` and
