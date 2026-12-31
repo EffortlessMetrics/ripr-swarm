@@ -89,7 +89,9 @@ fn probe_change<'a>(
 /// A `CallDeletion` probe asks whether a test notices the call gone, which two
 /// versions that both hold it say nothing about, so it is asked only about a
 /// call the diff did take away (#21474) or add (#21675), itself and not in the
-/// arguments of the one the probe names.
+/// arguments of the one the probe names. `*t.lock().unwrap() = n * 2;` has no
+/// other probe than the one its `lock()` gives it, so that one is asked about the
+/// write (#23301).
 /// #21006: a changed condition is asked about too. Its finding is credited only
 /// where a test reaches the input that separates it, and without one the
 /// infection reading already says what is missing.
@@ -122,6 +124,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
             let (call, new) = (&context.probe.expression, owner.body.as_str());
             crate::analysis::classify::loses_a_call(call, old, new)
                 || crate::analysis::classify::adds_a_call(call, old, new)
+                || crate::analysis::test_grip_evidence::assigns_through_a_lock(call)
         })
     {
         return false;

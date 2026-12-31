@@ -337,6 +337,7 @@ test = [
   { name = "local_namesake_of_the_owner", path = "tests/local_namesake_of_the_owner.rs", test = false },
   { name = "local_snapshot_helper_limit", path = "tests/local_snapshot_helper_limit.rs", test = false },
   { name = "local_value_transfer_semantics", path = "tests/local_value_transfer_semantics.rs", test = false },
+  { name = "locked_write_23301", path = "tests/locked_write_23301.rs", test = false },
   { name = "loop_accumulator_call_term", path = "tests/loop_accumulator_call_term.rs", test = false },
   { name = "loop_accumulator_pin", path = "tests/loop_accumulator_pin.rs", test = false },
   { name = "loop_range_bound", path = "tests/loop_range_bound.rs", test = false },

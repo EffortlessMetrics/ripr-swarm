@@ -76,7 +76,8 @@ pub(in crate::analysis) use value_contradiction::NeutralStateOperand;
 
 pub(in crate::analysis) use value_contradiction::{
     CrateFiles, OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart,
-    asserted_operand_hides_change, rebinds_a_read_name, tests_agree_on_the_change,
+    asserted_operand_hides_change, assigns_through_a_lock, rebinds_a_read_name,
+    tests_agree_on_the_change,
 };
 
 pub(in crate::analysis) use value_contradiction::{

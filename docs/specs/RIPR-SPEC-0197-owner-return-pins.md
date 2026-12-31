@@ -7770,6 +7770,26 @@ gone, and two versions that both hold the call do not tell.
 
 The tests are `crates/ripr/tests/written_same_value_20986.rs`.
 
+### A write behind a mutex both versions agree on (#23301)
+
+`*self.t.lock().unwrap() = n * 2;` changed to `n + 2` leaves 4 on both versions
+for `n` of 2, so `assert_eq!(*b.t.lock().unwrap(), 4)` after the call reads
+`weakly_exposed`. A mutex is read as a struct with one field, and
+`lock().unwrap()`, with `expect` or `unwrap_or_else` in place of `unwrap`, as
+that field. `let mut held = self.t.lock().unwrap();` names the value until its
+block ends, and what `held` holds then is left in the mutex.
+
+The one finding on such a line is a `call_deletion`, because of its `lock()`. It
+is asked about the write, unlike the `call_deletion` of any other line.
+
+A mutex can be written through `&self` and through a second `Arc`. So the credit
+stays when the function or the test may reach the value by another name: a
+`clone()`, a local or a returned value that holds a mutex, or a reference to one.
+It also stays after `drop(held)`, with `if let Ok(held) = self.t.lock()`, and for
+an `RwLock` or a `RefCell`.
+
+The tests are `crates/ripr/tests/locked_write_23301.rs`.
+
 ### A comparison both versions return one value after (#21006)
 
 `if n > 5 || self.k > 0` changed to `if n >= 5 || self.k > 0` returns the same

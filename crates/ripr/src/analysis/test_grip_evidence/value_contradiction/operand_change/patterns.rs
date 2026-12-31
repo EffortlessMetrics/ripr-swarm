@@ -82,6 +82,10 @@ impl Reading<'_> {
                 {
                     return None;
                 }
+                // A write through one name is not seen by the other.
+                if value.holds_lock() {
+                    return None;
+                }
                 bound.push((name, value.clone()));
                 match pattern.pat() {
                     Some(inner) => self.takes(&inner, value, bound),

@@ -12,7 +12,7 @@
 
 use super::super::ResolvedOperand;
 use super::body_owner::{Body, Declared};
-use super::{BTreeMap, Operand, Reading, Scope, Version, parse_operand, plain_name};
+use super::{BTreeMap, Operand, Reading, Scope, Version, locks, parse_operand, plain_name};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, SyntaxToken, ast,
@@ -89,6 +89,10 @@ impl Reading<'_> {
     }
 
     fn bind(&self, version: Version, binding: &ast::LetStmt, names: &mut Names) -> Option<()> {
+        // A guard's name is a way to write that this does not follow.
+        if locks::opens(&binding.initializer()?).is_some() {
+            return None;
+        }
         let ast::Pat::IdentPat(pattern) = binding.pat()? else {
             return None;
         };
@@ -164,7 +168,9 @@ impl Reading<'_> {
         let mut arguments = Vec::new();
         for (position, argument) in list.args().enumerate() {
             let value = match &argument {
-                ast::Expr::RefExpr(lent) if lent.mut_token().is_some() => {
+                ast::Expr::RefExpr(lent)
+                    if lent.mut_token().is_some() || body.writes(Some(position)) =>
+                {
                     let lent = lent.expr()?;
                     if body.writes(Some(position)) {
                         places.push((position, plain_name(&lent)?));

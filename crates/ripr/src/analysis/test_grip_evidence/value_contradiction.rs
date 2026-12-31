@@ -4157,7 +4157,8 @@ use composite_tail::{CompositeTail, Step, split_projection};
 pub(in crate::analysis) use neutral_operand::NeutralStateOperand;
 pub(in crate::analysis) use operand_change::{
     CrateFiles, OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart,
-    asserted_operand_hides_change, rebinds_a_read_name, tests_agree_on_the_change,
+    asserted_operand_hides_change, assigns_through_a_lock, rebinds_a_read_name,
+    tests_agree_on_the_change,
 };
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;

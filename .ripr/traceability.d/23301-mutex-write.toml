@@ -1,0 +1,17 @@
+# A write behind a mutex after which both versions agree (#23301).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/locked_write_23301.rs::a_locked_write_both_versions_agree_on_is_not_credited",
+]
+fixtures = [
+  "fixtures/mutex_write_agreeing",
+  "fixtures/mutex_write_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/mutex_write_agreeing",
+  "fixtures/mutex_write_separating",
+]

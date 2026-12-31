@@ -298,6 +298,16 @@ impl Shape {
         &self.name
     }
 
+    /// Whether a field of the struct is a lock.
+    pub(super) fn has_lock(&self) -> bool {
+        match &self.form {
+            Form::Struct(fields) => fields
+                .values()
+                .any(|field| matches!(field, Declared::Lock(..))),
+            Form::Enum(_) => false,
+        }
+    }
+
     /// Values of this type to try an owner on, with the fields that are read.
     pub(super) fn samples(&self, seeds: &Seeds) -> Vec<Operand> {
         match &self.form {

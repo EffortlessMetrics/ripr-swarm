@@ -18,6 +18,7 @@ use super::containers::{Kind, constructor, write_entry};
 use super::early_exits::take_out;
 use super::float::{Float, Width};
 use super::formatting::formatted;
+use super::locks::{self, Guard};
 use super::patterns::{Bound, with};
 use super::types::{Named, Shape, Types, bare_name, bounded};
 use super::{
@@ -85,6 +86,8 @@ pub(super) enum Declared {
     Duration,
     /// A set or a map, by its key and value.
     Keyed(Kind, Box<Declared>, Box<Declared>),
+    /// A `Mutex` of a value.
+    Lock(Box<Declared>),
     /// A heap or a set in another order, which is not read.
     Collection,
     /// A struct whose fields are read, or an enum.
@@ -237,10 +240,18 @@ impl Body {
             return None;
         }
         let mut names = self.bound(receiver, arguments)?;
-        match self.run(reading, version, &mut names)? {
-            Exit::Returned(value) | Exit::Tail(value) => self.returned.hold_whole(value),
-            Exit::Through | Exit::Broken | Exit::Continued => None,
-        }
+        // A lock is written through `&self` too, and a returned one is the
+        // caller's under a second name.
+        let before = names
+            .values()
+            .any(Operand::holds_lock)
+            .then(|| names.clone());
+        let value = match self.run(reading, version, &mut names)? {
+            Exit::Returned(value) | Exit::Tail(value) => self.returned.hold_whole(value)?,
+            Exit::Through | Exit::Broken | Exit::Continued => return None,
+        };
+        let is_settled = before.is_none_or(|before| before == names && !value.holds_lock());
+        is_settled.then_some(value)
     }
 
     /// Run the block with the functions it declares at hand.
@@ -266,6 +277,10 @@ impl Body {
         arguments: Vec<Operand>,
     ) -> Option<Written> {
         let mut names = self.bound(receiver, arguments)?;
+        // One lock handed over twice is one value under two names.
+        if names.values().filter(|held| held.holds_lock()).count() > 1 {
+            return None;
+        }
         self.run(reading, version, &mut names)?;
         Some(Written {
             receiver: names.remove("self"),
@@ -357,6 +372,15 @@ impl Body {
                 .cloned()
                 .or_else(|| types.named(name))
         };
+        let writes_through_a_lock = locks::writes_through(&function);
+        // A returned guard is a way to write that its caller has.
+        let returns_a_guard = function.ret_type().is_some_and(|returned| {
+            let returned = returned.syntax().text().to_string();
+            returned.contains("MutexGuard")
+        });
+        if returns_a_guard {
+            return None;
+        }
         let list = function.param_list()?;
         let receiver = list.self_param();
         if receiver
@@ -378,6 +402,15 @@ impl Body {
                     ast::Type::RefType(reference) if reference.mut_token().is_some() => {
                         (Lent::Written, Declared::read(&reference.ty()?, &named))
                     }
+                    ast::Type::RefType(_) if writes_through_a_lock => {
+                        let declared = Declared::read(&ty, &named);
+                        let lent = if declared.has_lock() {
+                            Lent::Written
+                        } else {
+                            Lent::Read
+                        };
+                        (lent, declared)
+                    }
                     ty => (Lent::Read, Declared::read(&ty, &named)),
                 };
                 Some((name, lent, declared))
@@ -394,7 +427,9 @@ impl Body {
         }
         Some(Self {
             receiver: receiver.map(|receiver| {
-                if receiver.amp_token().is_some() && receiver.mut_token().is_some() {
+                if receiver.amp_token().is_some()
+                    && (receiver.mut_token().is_some() || writes_through_a_lock)
+                {
                     Lent::Written
                 } else {
                     Lent::Read
@@ -458,7 +493,17 @@ impl Declared {
             }
             Self::Keyed(kind, key, value) => key.is_typed() && (!kind.is_map() || value.is_typed()),
             Self::Tuple(parts) => parts.iter().all(Self::is_typed),
+            Self::Lock(held) => held.is_typed(),
             Self::Outcome(_) | Self::Collection | Self::Other => false,
+        }
+    }
+
+    /// Whether a value of this type is a lock, or a struct with one in a field.
+    fn has_lock(&self) -> bool {
+        match self {
+            Self::Lock(..) => true,
+            Self::Record(shape) => shape.has_lock(),
+            _ => false,
         }
     }
 
@@ -543,6 +588,7 @@ impl Declared {
                     (Some("Result"), Some(payload)) => Self::Outcome(payload),
                     (Some("Vec" | "VecDeque"), Some(payload)) => Self::List(payload),
                     (Some("Box" | "Rc" | "Arc"), Some(payload)) => *payload,
+                    (Some("Mutex"), Some(payload)) => Self::Lock(payload),
                     (Some("Cow"), _) if text.ends_with("str>") => Self::Text,
                     (Some(name), Some(key)) if let Some(kind) = Kind::named(name) => {
                         let value = || {
@@ -611,6 +657,7 @@ impl Declared {
             {
                 return None;
             }
+            (Self::Lock(held), value) => locks::closed(held.held(locks::opened(value)?, whole)?),
             (Self::Record(shape), value) => shape.hold(value, whole)?,
             (Self::Object(shapes), value) => shapes
                 .iter()
@@ -726,6 +773,7 @@ impl Declared {
                     .filter_map(|entries| kind.of(entries).map(Operand::Keyed))
                     .collect()
             }
+            Self::Lock(held) => held.samples(seeds).into_iter().map(locks::closed).collect(),
             Self::Record(shape) => shape.samples(seeds),
             Self::Object(shapes) => shapes
                 .iter()
@@ -760,6 +808,7 @@ impl Declared {
             Self::List(_) => Some(Operand::Vector(Vec::new())),
             Self::Keyed(kind, ..) => kind.of(&[]).map(Operand::Keyed),
             Self::Maybe(_) => Some(Operand::Maybe(None)),
+            Self::Lock(held) => held.default_value().map(locks::closed),
             Self::Record(shape) => shape.default_value(),
             Self::Float(width) => Float::literal(0.0, None)?.held(*width).map(Operand::Float),
             Self::Tuple(parts) => parts
@@ -778,6 +827,26 @@ impl Declared {
     }
 }
 
+/// A name that a block binds, and what it held around the block.
+struct Hidden {
+    name: String,
+    outer: Option<Operand>,
+    /// The lock whose value the name holds.
+    guard: Option<Guard>,
+}
+
+impl Hidden {
+    /// Bind `name` to `value`.
+    fn by(name: String, value: Operand, names: &mut BTreeMap<String, Operand>) -> Self {
+        let outer = names.insert(name.clone(), value);
+        Self {
+            name,
+            outer,
+            guard: None,
+        }
+    }
+}
+
 /// Run a block on the values in `names`, and leave in them what it writes. A
 /// name the block binds itself is gone after it.
 fn run(
@@ -789,11 +858,14 @@ fn run(
     let mut hidden = Vec::new();
     let exit = run_statements(reading, version, block, names, &mut hidden)
         .or_else(|| reading.exits.left().map(Exit::Returned))?;
-    for (name, outer) in hidden.into_iter().rev() {
-        match outer {
+    for Hidden { name, outer, guard } in hidden.into_iter().rev() {
+        let held = match outer {
             Some(outer) => names.insert(name, outer),
             None => names.remove(&name),
         };
+        if let Some(guard) = guard {
+            guard.close(held?, names)?;
+        }
     }
     Some(exit)
 }
@@ -803,7 +875,7 @@ fn run_statements(
     version: Version,
     block: &ast::BlockExpr,
     names: &mut BTreeMap<String, Operand>,
-    hidden: &mut Vec<(String, Option<Operand>)>,
+    hidden: &mut Vec<Hidden>,
 ) -> Option<Exit> {
     if !runs_in_place(block) {
         return None;
@@ -819,7 +891,7 @@ fn run_statements(
                 let declared = Declared::read(&item.ty()?, &|name| reading.types().named(name));
                 let value = reading.eval(&item.body()?, version, Scope::Owner(names), 0)?;
                 let name = item.name()?.text().to_string();
-                hidden.push((name.clone(), names.insert(name, declared.hold(value)?)));
+                hidden.push(Hidden::by(name, declared.hold(value)?, names));
             }
             ast::Item::Use(import) if imports_std(&import) => {}
             // Read with the body, so long as nothing is written through it.
@@ -848,6 +920,12 @@ fn run_statements(
                     }
                     continue;
                 }
+                if let Some((guard, name, value)) = Guard::of(&binding, names) {
+                    let mut bound = Hidden::by(name, value, names);
+                    bound.guard = Some(guard);
+                    hidden.push(bound);
+                    continue;
+                }
                 take_out(reading, version, &given, names);
                 let value = reading.eval(&given, version, Scope::Owner(names), 0)?;
                 let value = match binding.ty() {
@@ -866,7 +944,7 @@ fn run_statements(
                     };
                 }
                 for (name, value) in bound {
-                    hidden.push((name.clone(), names.insert(name, value)));
+                    hidden.push(Hidden::by(name, value, names));
                 }
             }
             ast::Stmt::ExprStmt(statement) => {
@@ -1296,6 +1374,12 @@ fn place_names(place: &ast::Expr) -> Option<(String, Vec<String>)> {
             fields.push(field.name_ref()?.text().to_string());
             Some((name, fields))
         }
+        ast::Expr::MethodCallExpr(_) => {
+            let (lock, field) = locks::opens(place)?;
+            let (name, mut fields) = place_names(&lock)?;
+            fields.push(field.to_string());
+            Some((name, fields))
+        }
         _ => None,
     }
 }
@@ -1491,7 +1575,7 @@ pub(super) fn standard_constructor(path: &str, arguments: &[Operand]) -> Option<
         ("Cow::Owned" | "Cow::Borrowed" | "Cow::from", [held @ Operand::Text(_)]) => {
             Some(held.clone())
         }
-        _ => constructor(path, arguments),
+        _ => locks::constructor(path, arguments).or_else(|| constructor(path, arguments)),
     }
 }
 

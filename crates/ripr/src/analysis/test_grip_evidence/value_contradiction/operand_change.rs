@@ -49,6 +49,7 @@ mod file_functions;
 mod float;
 mod formatting;
 mod linked_items;
+mod locks;
 mod part_read;
 mod patterns;
 mod receiver;
@@ -68,6 +69,7 @@ use early_exits::Exits;
 use file_functions::{Calls, FileFunctions};
 use float::Float;
 pub(in crate::analysis) use linked_items::CrateFiles;
+pub(in crate::analysis) use locks::assigns_through_a_lock;
 use patterns::{Bound, with};
 use receiver::Receiver;
 use types::Types;
@@ -1078,6 +1080,13 @@ impl Reading<'_> {
                         .or_else(|| self.types.unit(&name)),
                 }
             }
+            // The value of `*t.lock().unwrap()`, a list's too.
+            ast::Expr::PrefixExpr(prefix)
+                if prefix.op_kind() == Some(ast::UnaryOp::Deref)
+                    && prefix.expr().is_some_and(|of| locks::opens(&of).is_some()) =>
+            {
+                eval(prefix.expr())
+            }
             ast::Expr::PrefixExpr(prefix) => negate(prefix.op_kind()?, eval(prefix.expr())?),
             ast::Expr::CastExpr(cast) => {
                 let to = cast.ty()?.syntax().text().to_string();
@@ -1248,6 +1257,12 @@ impl Reading<'_> {
                 if let (Scope::Owner(_), Some(value)) = (scope, self.exits.taken(call)) {
                     return Some(value);
                 }
+                if let Some((lock, field)) = locks::opens(expr)
+                    && let Some(Operand::Record(_, mut held)) = eval(Some(lock))
+                    && let Some(value) = held.remove(field)
+                {
+                    return Some(value);
+                }
                 let name = call.name_ref()?;
                 // `.sum::<u64>()`: any other method's type argument may
                 // choose what it does.
@@ -1321,6 +1336,10 @@ impl Reading<'_> {
                     && let Some(value) = self.of_method(&receiver, name.text(), version, &arguments)
                 {
                     return value;
+                }
+                // `t.clone()` of an `Arc` is the same lock under a second name.
+                if receiver.holds_lock() {
+                    return None;
                 }
                 if let Some(value) = converted(name.text(), chosen.as_ref(), &receiver) {
                     return value;

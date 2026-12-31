@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,7 @@ pub struct Meter {
+ 
+ impl Meter {
+     pub fn record(&self, steps: i64) {
+-        *self.reading.lock().unwrap() = steps * 2;
++        *self.reading.lock().unwrap() = steps + 2;
+     }
+ }
+ 

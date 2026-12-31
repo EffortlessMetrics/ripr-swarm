@@ -72,6 +72,8 @@ mod local_namesake_of_the_owner;
 mod local_snapshot_helper_limit;
 #[path = "local_value_transfer_semantics.rs"]
 mod local_value_transfer_semantics;
+#[path = "locked_write_23301.rs"]
+mod locked_write_23301;
 #[path = "loop_accumulator_call_term.rs"]
 mod loop_accumulator_call_term;
 #[path = "loop_accumulator_pin.rs"]
