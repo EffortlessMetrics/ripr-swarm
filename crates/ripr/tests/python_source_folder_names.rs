@@ -123,6 +123,51 @@ fn a_package_in_any_source_folder_is_imported_by_its_name() -> Result<(), String
 }
 
 #[test]
+fn a_namespace_package_and_a_root_without_a_project_file_keep_the_name() -> Result<(), String> {
+    let mut lost = Vec::new();
+    let namespace_test = TEST.replace("pkg.m", "acme.pkg.m");
+    for (case, owner, files) in [
+        (
+            "a namespace package",
+            "python/acme/pkg/m.py",
+            vec![
+                ("pyproject.toml", ""),
+                ("python/acme/pkg/__init__.py", ""),
+                ("python/acme/pkg/m.py", OVER),
+                ("tests/test_m.py", namespace_test.as_str()),
+            ],
+        ),
+        (
+            "Pants, with the test beside the module",
+            "src/python/pkg/m.py",
+            vec![
+                ("pants.toml", ""),
+                ("src/python/pkg/__init__.py", ""),
+                ("src/python/pkg/m.py", OVER),
+                ("src/python/pkg/m_test.py", TEST),
+            ],
+        ),
+        (
+            "the bindings of a C++ library",
+            OWNER,
+            vec![
+                ("CMakeLists.txt", ""),
+                ("python/pkg/__init__.py", ""),
+                (OWNER, OVER),
+                ("python/tests/test_m.py", TEST),
+            ],
+        ),
+    ] {
+        let found = classes(owner, (">", ">="), &files)?;
+        if found.iter().any(|class| class != "exposed") {
+            lost.push((case, found));
+        }
+    }
+    assert_eq!(lost, Vec::new());
+    Ok(())
+}
+
+#[test]
 fn a_name_that_may_be_another_file_gives_no_credit() -> Result<(), String> {
     let mut credited = Vec::new();
     for (case, files) in [
@@ -165,14 +210,6 @@ fn a_name_that_may_be_another_file_gives_no_credit() -> Result<(), String> {
             vec![
                 ("pyproject.toml", ""),
                 ("python/__init__.py", ""),
-                ("python/pkg/__init__.py", ""),
-                (OWNER, OVER),
-                ("tests/test_m.py", TEST),
-            ],
-        ),
-        (
-            "no project file",
-            vec![
                 ("python/pkg/__init__.py", ""),
                 (OWNER, OVER),
                 ("tests/test_m.py", TEST),

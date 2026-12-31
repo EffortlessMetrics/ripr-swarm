@@ -337,19 +337,10 @@ impl ProjectNameIndex {
             })
         })
         .or_else(|| {
-            // A file of the project at the repository root needs names of its
-            // own only below a source folder.
+            // Below a source folder the repository root is the project, with
+            // or without a project file there (`pants.toml`, `CMakeLists.txt`).
             let root = PathBuf::new();
-            self.source_folder(file, &root, is_present)?;
-            let cache = &mut self.marker_cache;
-            cache
-                .entry(root.clone())
-                .or_insert_with(|| {
-                    PYTHON_PROJECT_MARKERS
-                        .iter()
-                        .any(|marker| is_present(Path::new(marker)))
-                })
-                .then_some(root)
+            self.source_folder(file, &root, is_present).map(|_| root)
         })
     }
 
@@ -381,7 +372,9 @@ impl ProjectNameIndex {
     }
 
     /// Every name `file` has in its project `root`: the project-relative ones,
-    /// and the one below its source folder.
+    /// and those below its source folder and the folders above that one, any
+    /// of which may be the import root of a namespace package
+    /// (`python/acme/a/m.py` without `acme/__init__.py` is `acme.a.m`).
     fn module_names_in(
         &mut self,
         file: &Path,
@@ -389,11 +382,14 @@ impl ProjectNameIndex {
         is_present: &mut impl FnMut(&Path) -> bool,
     ) -> Vec<String> {
         let mut names = project_relative_module_names(file, root);
-        if let Some(folder) = self.source_folder(file, root, is_present)
-            && let Some(name) = source_folder_module_name(file, &folder)
-            && !names.contains(&name)
-        {
-            names.push(name);
+        if let Some(folder) = self.source_folder(file, root, is_present) {
+            for folder in folder.ancestors().take_while(|folder| *folder != root) {
+                if let Some(name) = source_folder_module_name(file, folder)
+                    && !names.contains(&name)
+                {
+                    names.push(name);
+                }
+            }
         }
         names
     }
