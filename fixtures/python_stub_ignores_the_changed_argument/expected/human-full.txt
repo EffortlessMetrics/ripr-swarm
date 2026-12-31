@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_svc.py:6 test_price uses strong exact value oracle: assert price(api, "tea") == 10; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `price`, but the test passes a stand-in for `api.find` that gives the same answer whatever it is called with, so no assertion on the result of `price` can tell the two versions apart. Add an assertion on the argument `api.find` receives (with a mock, `assert_called_once_with(...)`)
+  - A strong Python oracle reaches `price`, but its test passes a stand-in for `api.find` that gives the same answer whatever it is called with, so no assertion on the result of `price` can tell the two versions apart. Add an assertion on the argument `api.find` receives (with a mock, `assert_called_once_with(...)`)
   - missing discriminator call includes "usd": changed Python output/log/call effect at line 2 lacks a concrete repair discriminator
 
 Next step

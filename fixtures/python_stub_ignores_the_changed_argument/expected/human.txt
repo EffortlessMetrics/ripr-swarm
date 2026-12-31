@@ -33,7 +33,7 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd
   Changed behavior: row = api.find(item, currency="usd")
-  Missing check (1 of 2): A strong Python oracle reaches `price`, but the test passes a stand-in for
+  Missing check (1 of 2): A strong Python oracle reaches `price`, but its test passes a stand-in for
     `api.find` that gives the same answer whatever it is called with, so no assertion on the result
     of `price` can tell the two versions apart. Add an assertion on the argument `api.find` receives
     (with a mock, `assert_called_once_with(...)`)

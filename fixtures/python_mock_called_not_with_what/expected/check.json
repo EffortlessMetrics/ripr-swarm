@@ -61,7 +61,7 @@
         {"kind":"call_effect","text":"client.send(user, timeout=10)","line":2}
       ],
       "evidence": ["owner: notify", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_svc.py", "suggested_test_name: test_notify_sends", "suggested_test_node_id: tests/test_svc.py::test_notify_sends", "suggested_verify_command: python -m pytest tests/test_svc.py::test_notify_sends", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_notify_sends)", "test_verify_command: python -m pytest tests/test_svc.py::test_notify_sends (test_notify_sends)", "related_test_relation: syntactic_call (test_notify_sends)", "test_oracle: exact_value strong (test_notify_sends)"],
-      "missing": ["A strong Python oracle reaches `notify`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_notify_sends` (tests/test_svc.py:6); if it still passes, check that a test runs `notify`, and add an assertion that fails when the line is wrong."],
+      "missing": ["A strong Python oracle reaches `notify`, but its test passes a stand-in for `client.send` that gives the same answer whatever it is called with, so no assertion on the result of `notify` can tell the two versions apart. Add an assertion on the argument `client.send` receives (with a mock, `assert_called_once_with(...)`)."],
       "assertion_texts": {
       },
       "activation": {

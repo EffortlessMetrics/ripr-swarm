@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_svc.py:6 test_notify_sends uses strong exact value oracle: assert notify(client, "ann") is True; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `notify`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_notify_sends` (tests/test_svc.py:6); if it still passes, check that a test runs `notify`, and add an assertion that fails when the line is wrong
+  - A strong Python oracle reaches `notify`, but its test passes a stand-in for `client.send` that gives the same answer whatever it is called with, so no assertion on the result of `notify` can tell the two versions apart. Add an assertion on the argument `client.send` receives (with a mock, `assert_called_once_with(...)`)
 
 Repair placement
   suggested file: tests/test_svc.py

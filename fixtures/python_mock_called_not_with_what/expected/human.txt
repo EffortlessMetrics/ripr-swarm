@@ -24,19 +24,19 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, and add one only if none does, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
   File: app/svc.py:2
   Language: python
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
+  Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:python:app/svc.py:notify:call_or_output_effect:side_effect:client.send_user_timeout=10
   Changed behavior: client.send(user, timeout=10)
-  Missing check: A strong Python oracle reaches `notify`, but ripr cannot tell whether it would
-    notice this change. Break the changed line and run `test_notify_sends` (tests/test_svc.py:6); if
-    it still passes, check that a test runs `notify`, and add an assertion that fails when the line
-    is wrong
+  Missing check: A strong Python oracle reaches `notify`, but its test passes a stand-in for
+    `client.send` that gives the same answer whatever it is called with, so no assertion on the
+    result of `notify` can tell the two versions apart. Add an assertion on the argument
+    `client.send` receives (with a mock, `assert_called_once_with(...)`)
   Related test: tests/test_svc.py:6 test_notify_sends (ripr could not confirm that this assertion observes the changed behavior)
   To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
   Suggested test file: tests/test_svc.py
