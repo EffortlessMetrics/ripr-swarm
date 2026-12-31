@@ -538,6 +538,33 @@ versions at every asserted input, looks past the same `include!`.
 `crates/ripr/tests/invisible_change.rs::an_unread_include_does_not_credit_inputs_where_both_versions_agree`
 covers these readings.
 
+## Amendment (#22696): an early-return guard in a block around the seam
+
+The repo view reads a seam after `if <condition> { return ..; }` as
+`activation_unknown` when every related call takes the return (#18657). It
+looked for that guard only in the innermost block around the seam, so with
+
+```rust
+if price >= 100 {
+    return 1;
+}
+if price >= 50 { 2 } else { 3 }
+```
+
+and only `cut(100)`, the `2` kept `strongly_gripped`.
+
+`guard_entry.rs::early_return_before` now looks, when the innermost block
+holds no guard, in each block around it in turn, up to the statement that
+opens the block below. A guard is a statement of its block, so everything
+written after it in that block (a later branch, loop, `match` arm or
+closure) runs only once its condition was false. The closest qualifying
+guard is the one read, as before, and every refusal of the #18657 reading
+applies unchanged.
+
+An owner that holds a nested `fn` (or names a `fn(..)` type) is read in the
+innermost block only: an item is callable from before the guard. A `return`
+inside an inner block or a closure is not a guard of the outer block.
+
 ## Amendment (#18328): a neighbour test that never names the owner does not lift the reading
 
 A related test linked only by sharing a file or a name (`same_test_file`,

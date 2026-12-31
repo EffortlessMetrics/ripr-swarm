@@ -15,9 +15,9 @@ use super::{
     COLLECT_REPAIR_PACKET_COMMAND, COLLECT_TOP_LIMITATION_COMMAND,
     COLLECT_WORKSPACE_STATUS_COMMAND, COPY_AFTER_SNAPSHOT_COMMAND, COPY_AGENT_BRIEF_COMMAND,
     COPY_AGENT_PACKET_COMMAND, COPY_AGENT_RECEIPT_COMMAND, COPY_AGENT_REPAIR_COMMAND,
-    COPY_AGENT_VERIFY_COMMAND, COPY_CONTEXT_COMMAND, COPY_SUGGESTED_ASSERTION_COMMAND,
-    COPY_TARGETED_TEST_BRIEF_COMMAND, OPEN_RELATED_TEST_COMMAND, REFRESH_COMMAND,
-    SHOW_RELATED_TEST_COMMAND,
+    COPY_AGENT_VERIFY_COMMAND, COPY_BEFORE_SNAPSHOT_COMMAND, COPY_CONTEXT_COMMAND,
+    COPY_SUGGESTED_ASSERTION_COMMAND, COPY_TARGETED_TEST_BRIEF_COMMAND, OPEN_RELATED_TEST_COMMAND,
+    REFRESH_COMMAND, SHOW_RELATED_TEST_COMMAND,
 };
 use crate::agent::loop_commands;
 use crate::analysis::ClassifiedSeam;
@@ -115,6 +115,31 @@ pub(super) fn code_action_response(
                 &title,
                 COPY_TYPESCRIPT_REPAIR_PACKET_TITLE,
                 "copy_typescript_repair_packet",
+                target,
+                diagnostic,
+                snapshot,
+            ));
+        }
+        // #21064: the same instructions for a Python finding `ripr check`
+        // offers a repair start for, also read from the published diagnostic.
+        if let Some(current) = snapshot
+            && let Some(published) = current_finding_diagnostic(params, current, diagnostic)
+            && let Some(data) = published.data.as_ref()
+            && let Some(target) =
+                python_repair_instructions_target(params, current.root.as_path(), published, data)
+        {
+            let title = if several_findings {
+                format!(
+                    "{COPY_PYTHON_REPAIR_INSTRUCTIONS_TITLE} ({})",
+                    finding_action_label(diagnostic)
+                )
+            } else {
+                COPY_PYTHON_REPAIR_INSTRUCTIONS_TITLE.to_string()
+            };
+            actions.push(copy_context_action(
+                &title,
+                COPY_PYTHON_REPAIR_INSTRUCTIONS_TITLE,
+                "copy_python_repair_instructions",
                 target,
                 diagnostic,
                 snapshot,
@@ -1228,6 +1253,21 @@ fn push_seam_actions(
         ));
     }
     actions.push(copy_agent_loop_command_action(
+        BEFORE_SNAPSHOT_COMMAND_TITLE,
+        COPY_BEFORE_SNAPSHOT_COMMAND,
+        "copy_before_snapshot_command",
+        agent_loop_command_target(
+            context.snapshot,
+            context.diagnostic,
+            context.seam,
+            "before_snapshot",
+            loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
+            commands.before_snapshot,
+        ),
+        context.diagnostic,
+        Some(context.snapshot),
+    ));
+    actions.push(copy_agent_loop_command_action(
         AFTER_SNAPSHOT_COMMAND_TITLE,
         COPY_AFTER_SNAPSHOT_COMMAND,
         "copy_after_snapshot_command",
@@ -1674,6 +1714,7 @@ const OPEN_RELATED_TEST_TITLE: &str = "Write targeted test: open best related te
 const AGENT_REPAIR_COMMAND_TITLE: &str = "Start repair: copy repair command";
 const AGENT_PACKET_COMMAND_TITLE: &str = "Agent handoff: copy packet command";
 const AGENT_BRIEF_COMMAND_TITLE: &str = "Agent handoff: copy brief command";
+const BEFORE_SNAPSHOT_COMMAND_TITLE: &str = "Before adding the test: copy before-snapshot command";
 const AFTER_SNAPSHOT_COMMAND_TITLE: &str = "Verify after test: copy after-snapshot command";
 const AGENT_VERIFY_COMMAND_TITLE: &str = "Verify after test: copy verify command";
 const AGENT_RECEIPT_COMMAND_TITLE: &str = "Review result: copy receipt command";
@@ -1685,6 +1726,8 @@ const COPY_PYTHON_REPAIR_CARD_TITLE: &str = "Copy Python repair instructions for
 const COPY_PYTHON_PYTEST_SKELETON_TITLE: &str = "Write Python test: copy pytest skeleton";
 const COPY_TYPESCRIPT_REPAIR_PACKET_TITLE: &str =
     "Copy TypeScript repair instructions for an AI agent (advisory)";
+const COPY_PYTHON_REPAIR_INSTRUCTIONS_TITLE: &str =
+    "Copy Python repair instructions for an AI agent (advisory)";
 const REFRESH_ANALYSIS_TITLE: &str = "Refresh Analysis - Saved Workspace Check";
 
 fn copy_agent_loop_command_action(
@@ -2301,6 +2344,11 @@ fn typescript_repair_packet_target(
     Some(target)
 }
 
+/// One-line rendering for repository strings copied into repair instructions.
+fn typescript_repair_single_line(text: &str) -> String {
+    crate::terminal_text::single_line(text)
+}
+
 /// The clipboard text of the TypeScript repair-instructions action, worded
 /// from the packet's own fields.
 fn typescript_repair_instructions(root: &Path, packet: &Value, verify_command: &str) -> String {
@@ -2309,38 +2357,57 @@ fn typescript_repair_instructions(root: &Path, packet: &Value, verify_command: &
     } else {
         "TypeScript"
     };
-    let list = |key: &str| -> Vec<&str> {
+    let list = |key: &str| -> Vec<String> {
         value_at(packet, &[key])
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(non_empty_string).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(non_empty_string)
+                    .map(typescript_repair_single_line)
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let mut lines = vec![
         format!("# ripr {language} repair instructions (preview, advisory)"),
-        format!("Workspace: {}", root.display()),
+        format!(
+            "Workspace: {}",
+            typescript_repair_single_line(&root.display().to_string())
+        ),
     ];
     if let Some(file) = string_at(packet, &["file"]) {
+        let file = typescript_repair_single_line(file);
         let line = value_at(packet, &["line"])
             .and_then(Value::as_u64)
             .map(|line| format!(":{line}"))
             .unwrap_or_default();
         let owner = string_at(packet, &["owner"])
-            .map(|owner| format!(" (`{owner}`)"))
+            .map(|owner| format!(" (`{}`)", typescript_repair_single_line(owner)))
             .unwrap_or_default();
         lines.push(format!("Changed code: {file}{line}{owner}"));
     }
     if let Some(missing) = string_at(packet, &["missing_discriminator"]) {
-        lines.push(format!("Missing check: {missing}"));
+        lines.push(format!(
+            "Missing check: {}",
+            typescript_repair_single_line(missing)
+        ));
     }
     if let Some(test) = string_at(packet, &["target_test"]) {
-        lines.push(format!("Related test: {test}"));
+        lines.push(format!(
+            "Related test: {}",
+            typescript_repair_single_line(test)
+        ));
     }
     let edit_surface = list("allowed_edit_surface");
     if !edit_surface.is_empty() {
         lines.push(format!("Edit only: {}", edit_surface.join(", ")));
     }
     if let Some(shape) = string_at(packet, &["assertion_shape"]) {
-        lines.push(format!("Assertion shape: {shape}"));
+        lines.push(format!(
+            "Assertion shape: {}",
+            typescript_repair_single_line(shape)
+        ));
         lines.push(
             "Use the value the code is meant to produce for that input, not the value it \
              returns now."
@@ -2351,21 +2418,29 @@ fn typescript_repair_instructions(root: &Path, packet: &Value, verify_command: &
     if !must_not_change.is_empty() {
         lines.push(String::new());
         lines.push("Do not:".to_string());
-        lines.extend(
-            must_not_change
-                .iter()
-                .map(|item| format!("- {}", item.strip_prefix("Do not ").unwrap_or(item))),
-        );
+        lines.extend(must_not_change.iter().map(|item| {
+            let plain = item
+                .strip_prefix("Do not ")
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(item.as_str());
+            format!("- {}", typescript_repair_single_line(plain))
+        }));
     }
     lines.push(String::new());
-    let verify = crate::output::python_repair_card::rooted_verify_display(
-        string_at(packet, &["verify_cwd"]),
-        verify_command,
-    );
+    let verify_cwd = string_at(packet, &["verify_cwd"]).map(typescript_repair_single_line);
+    let verify =
+        typescript_repair_single_line(&crate::output::python_repair_card::rooted_verify_display(
+            verify_cwd.as_deref(),
+            &typescript_repair_single_line(verify_command),
+        ));
     lines.push("Run from the workspace directory.".to_string());
     lines.push(format!("Verify: {verify}"));
     if let Some(receipt) = string_at(packet, &["receipt_command"]) {
-        lines.push(format!("Receipt: {receipt}"));
+        lines.push(format!(
+            "Receipt: {}",
+            typescript_repair_single_line(receipt)
+        ));
     }
     lines.push(
         "For a tracked repair attempt, commit the change, run `ripr check` in the workspace \
@@ -2376,6 +2451,130 @@ fn typescript_repair_instructions(root: &Path, packet: &Value, verify_command: &
         "This is static preview evidence, not a test result or proof of correctness.".to_string(),
     );
     lines.join("\n")
+}
+
+/// Build the LSP action target for "Copy Python repair instructions for an AI
+/// agent (advisory)" (#21064). Returns `None` unless the producer published a
+/// `python_repair_card` on this diagnostic, which it does only when the shared
+/// validator accepts the finding's record. This function renders that card; it
+/// makes no readiness decision of its own.
+fn python_repair_instructions_target(
+    params: &CodeActionParams,
+    root: &Path,
+    diagnostic: &Diagnostic,
+    data: &Value,
+) -> Option<LSPAny> {
+    if string_at(data, &["language"]) != Some("python") {
+        return None;
+    }
+    let card = data.get("python_repair_card")?;
+    let verify_command = string_at(card, &["verify", "command"])?;
+    let test_file = string_at(card, &["suggested_location", "test_file"])?;
+    // A command that spans lines cannot be copied as the one line it is
+    // shown on, and escaping it would change what it runs.
+    if !workspace_path_is_safe(root, test_file) || verify_command.chars().any(char::is_control) {
+        return None;
+    }
+
+    let mut target = copy_context_target(params, diagnostic);
+    let object = target.as_object_mut()?;
+    for (key, value) in [
+        ("label", "python_repair_instructions"),
+        ("authority_boundary", "preview_advisory_only"),
+        ("verify_command", verify_command),
+    ] {
+        object.insert(key.to_string(), Value::String(value.to_string()));
+    }
+    copy_optional_value(object, card, "canonical_gap_id");
+    object.insert(
+        "packet".to_string(),
+        Value::String(python_repair_instructions(
+            root,
+            card,
+            test_file,
+            verify_command,
+        )),
+    );
+    Some(target)
+}
+
+/// The clipboard text of the Python repair-instructions action, worded from
+/// the card's own fields. Each entry is one line: source text that spans lines
+/// is joined, so no file or test name can add an instruction of its own.
+pub(super) fn python_repair_instructions(
+    root: &Path,
+    card: &Value,
+    test_file: &str,
+    verify_command: &str,
+) -> String {
+    let mut lines = vec![
+        "# ripr Python repair instructions (preview, advisory)".to_string(),
+        format!("Workspace: {}", root.display()),
+    ];
+    if let Some(behavior) = string_at(card, &["changed_behavior"]) {
+        let owner = string_at(card, &["changed_owner"])
+            .map(|owner| format!(" (in `{owner}`)"))
+            .unwrap_or_default();
+        lines.push(format!("Changed code: {behavior}{owner}"));
+    }
+    for (label, key) in [
+        ("Missing check", "missing_discriminator"),
+        ("Current test", "current_test_evidence"),
+    ] {
+        if let Some(value) = string_at(card, &[key]) {
+            lines.push(format!("{label}: {value}"));
+        }
+    }
+    lines.push(format!("Edit only: {test_file}"));
+    if let Some(test) = string_at(card, &["suggested_location", "pytest_node_id"])
+        .or_else(|| string_at(card, &["suggested_location", "test_name"]))
+    {
+        lines.push(format!("Suggested test: {test}"));
+    }
+    if let Some(shape) = string_at(card, &["recommended_test_shape"]) {
+        lines.push(format!("Test shape: {shape}"));
+    }
+    if let Some(assertion) = string_at(card, &["suggested_assertion"]) {
+        lines.push(format!("Suggested assertion: {assertion}"));
+        lines.push(
+            "Use the value the code is meant to produce for that input, not the value it \
+             returns now."
+                .to_string(),
+        );
+    }
+    let stop_conditions: Vec<&str> = card
+        .get("stop_conditions")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(non_empty_string).collect())
+        .unwrap_or_default();
+    if !stop_conditions.is_empty() {
+        lines.push(String::new());
+        lines.extend(stop_conditions.iter().map(|item| format!("- {item}")));
+    }
+    let verify = crate::output::python_repair_card::rooted_verify_display(
+        string_at(card, &["verify", "cwd"]),
+        verify_command,
+    );
+    lines.push(String::new());
+    lines.push("Run from the workspace directory.".to_string());
+    lines.push(format!("Verify: {verify}"));
+    lines.push(
+        "For a tracked repair attempt, commit the change, run `ripr check` in the workspace \
+         and use the `ripr agent repair` command it prints."
+            .to_string(),
+    );
+    lines.push(
+        "This is static preview evidence, not a test result or proof of correctness.".to_string(),
+    );
+    lines
+        .iter()
+        .map(|line| {
+            crate::terminal_text::single_line(
+                &crate::output::related_test_miss::single_line_evidence_text(line),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn python_test_name_for_skeleton(data: &Value, route: &Value, verify_command: &str) -> String {

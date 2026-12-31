@@ -2689,7 +2689,8 @@ mod tests {
     /// invocation. Space-free arguments arrive unquoted (conditional
     /// quoting only wraps tokens that need it), so the `%1`-style
     /// comparisons below see plain values on every host. `--muse-not-found`
-    /// is exercised by passing a path that does not exist instead.
+    /// is exercised by passing a path that does not exist instead. On Unix the
+    /// stub is published through a staged rename (narrowing the writable window).
     fn write_stub_muse(root: &Path) -> Result<PathBuf, String> {
         let stub = if cfg!(windows) {
             root.join("stub-muse.cmd")
@@ -2727,18 +2728,65 @@ echo '{"error": "unsupported stub invocation"}'
 exit 2
 "#
         };
-        fs::write(&stub, body).map_err(|err| format!("write stub muse: {err}"))?;
+        if cfg!(windows) {
+            fs::write(&stub, body).map_err(|err| format!("write stub muse: {err}"))?;
+        } else {
+            publish_spawnable_shell_stub(&stub, body.as_bytes())?;
+        }
+        Ok(stub)
+    }
+
+    /// Publish a shell script at a final path via a staged sibling file.
+    ///
+    /// This narrows the fork/exec window: peers only see the destination path
+    /// after `fs::write(&staged)` returns and the rename completes. A fork
+    /// during `fs::write` can still inherit a writer on the same inode after
+    /// rename; threaded tests spawn published stubs via `muse_stub_command`
+    /// (`/bin/sh script`) instead of executing the script path directly (#21608).
+    fn publish_spawnable_shell_stub(destination: &Path, body: &[u8]) -> Result<(), String> {
+        let staged = destination.with_extension("staged");
+        let _ = fs::remove_file(&staged);
+        fs::write(&staged, body).map_err(|err| format!("stage shell stub failed: {err}"))?;
+        let staged_file = fs::File::open(&staged)
+            .map_err(|err| format!("open staged shell stub failed: {err}"))?;
+        staged_file
+            .sync_all()
+            .map_err(|err| format!("sync staged shell stub failed: {err}"))?;
+        drop(staged_file);
+        let _ = fs::remove_file(destination);
+        fs::rename(&staged, destination)
+            .map_err(|err| format!("publish shell stub failed: {err}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&stub)
-                .map_err(|err| format!("stat stub muse: {err}"))?
+            let mut permissions = fs::metadata(destination)
+                .map_err(|err| format!("stat shell stub failed: {err}"))?
                 .permissions();
             permissions.set_mode(0o755);
-            fs::set_permissions(&stub, permissions)
-                .map_err(|err| format!("chmod stub muse: {err}"))?;
+            fs::set_permissions(destination, permissions)
+                .map_err(|err| format!("chmod shell stub failed: {err}"))?;
         }
-        Ok(stub)
+        Ok(())
+    }
+
+    /// Spawn a hermetic Unix shell muse stub under threaded `cargo test`.
+    ///
+    /// Uses `/bin/sh` + script so `execve` targets the shell binary (read-only
+    /// script open), not the script inode a peer may still hold open for
+    /// writing during publication. Production `muse_command` is unchanged.
+    #[cfg(unix)]
+    fn muse_stub_command(muse: &Path, args: &[String]) -> Command {
+        if muse.extension().is_some_and(|extension| extension == "sh") {
+            let mut command = Command::new("/bin/sh");
+            command.arg(muse).args(args);
+            return command;
+        }
+        muse_command(muse, args)
+    }
+
+    #[cfg(windows)]
+    fn muse_stub_command(muse: &Path, args: &[String]) -> Command {
+        muse_command(muse, args)
     }
 
     fn base_options(
@@ -3206,6 +3254,12 @@ echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-2
 exec sleep 60
 "#;
 
+    /// Pre-MCP refusal peer for the broken-pipe probe (no script file on Unix).
+    #[cfg(unix)]
+    const PREDATES_PEER: &str = r#"echo 'ripr: unknown command "mcp". Run `ripr --help`.'
+exit 2
+"#;
+
     /// Regression for the reader/drain race: the peer's final reply must be
     /// retained in the probe evidence and reach the classification, even when
     /// the child exits before the reader forwards the line. Losing it would
@@ -3296,37 +3350,16 @@ exec sleep 60
         Ok(())
     }
 
-    /// A released pre-MCP ripr shape: it prints the `unknown command "mcp"`
-    /// refusal and exits without ever reading stdin, so the probe's request
-    /// write can land on a broken pipe.
+    /// Windows batch peer for the pre-MCP refusal probe; Unix uses
+    /// `PREDATES_PEER` inline via `inline_probe_peer` (#21608).
+    #[cfg(windows)]
     fn write_predates_stub(root: &Path) -> Result<PathBuf, String> {
-        let stub = if cfg!(windows) {
-            root.join("stub-ripr-predates.cmd")
-        } else {
-            root.join("stub-ripr-predates.sh")
-        };
-        let body: &str = if cfg!(windows) {
-            r#"@echo off
+        let stub = root.join("stub-ripr-predates.cmd");
+        let body = r#"@echo off
 echo ripr: unknown command "mcp". Run `ripr --help`.
 exit /b 2
-"#
-        } else {
-            r#"#!/bin/sh
-echo 'ripr: unknown command "mcp". Run `ripr --help`.'
-exit 2
-"#
-        };
+"#;
         fs::write(&stub, body).map_err(|err| format!("write predates stub: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&stub)
-                .map_err(|err| format!("stat predates stub: {err}"))?
-                .permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&stub, permissions)
-                .map_err(|err| format!("chmod predates stub: {err}"))?;
-        }
         Ok(stub)
     }
 
@@ -3337,10 +3370,13 @@ exit 2
     /// `terminated: "stdin write failed"` the moment the write errored.
     #[test]
     fn pre_mcp_refusal_bytes_survive_a_broken_pipe_write() -> Result<(), String> {
+        #[cfg(unix)]
+        let outcome = probe_ripr_mcp(inline_probe_peer(PREDATES_PEER))?;
+        #[cfg(windows)]
         let root = temp_root("probe-predates")?;
-        let stub = write_predates_stub(&root)?;
+        #[cfg(windows)]
         let outcome = probe_ripr_mcp(muse_command(
-            &stub,
+            &write_predates_stub(&root)?,
             &["mcp".to_string(), "--stdio".to_string()],
         ))?;
         let retained: Vec<u8> = outcome.stdout_lines.iter().flatten().copied().collect();
@@ -3362,7 +3398,96 @@ exit 2
              not from the write failure (terminated: {:?})",
             outcome.terminated
         );
+        #[cfg(windows)]
         let _ = fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    /// Threaded `cargo test` shares one process; peer threads must not see
+    /// `ETXTBSY` from published muse stubs spawned through `muse_stub_command`.
+    #[cfg(unix)]
+    #[test]
+    fn muse_shell_stubs_survive_concurrent_publish_and_spawn() -> Result<(), String> {
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let failures = Arc::new(Mutex::new(Vec::<String>::new()));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let workers = usize::min(
+            8,
+            thread::available_parallelism()
+                .map(|parallel| parallel.get())
+                .unwrap_or(4),
+        );
+        let mut handles = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            let failures = Arc::clone(&failures);
+            handles.push(thread::spawn(move || {
+                let mut iteration = 0usize;
+                while Instant::now() < deadline {
+                    iteration += 1;
+                    let root = match temp_root(&format!("stress-{worker}-{iteration}")) {
+                        Ok(root) => root,
+                        Err(err) => {
+                            if let Ok(mut lock) = failures.lock() {
+                                lock.push(err);
+                            }
+                            return;
+                        }
+                    };
+                    let muse = match write_stub_muse(&root) {
+                        Ok(muse) => muse,
+                        Err(err) => {
+                            if let Ok(mut lock) = failures.lock() {
+                                lock.push(err);
+                            }
+                            let _ = fs::remove_dir_all(&root);
+                            return;
+                        }
+                    };
+                    let output = match muse_stub_command(&muse, &["--version".to_string()]).output()
+                    {
+                        Ok(output) => output,
+                        Err(err) => {
+                            if let Ok(mut lock) = failures.lock() {
+                                lock.push(format!("spawn failed: {err}"));
+                            }
+                            let _ = fs::remove_dir_all(&root);
+                            return;
+                        }
+                    };
+                    if !output.status.success()
+                        && let Ok(mut lock) = failures.lock()
+                    {
+                        lock.push(format!(
+                            "stub failed: status {:?}, stderr {:?}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stderr)
+                        ));
+                    }
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if (stderr.contains("Text file busy") || stderr.contains("os error 26"))
+                        && let Ok(mut lock) = failures.lock()
+                    {
+                        lock.push(format!("ETXTBSY on /bin/sh spawn: {stderr}"));
+                    }
+                    let _ = fs::remove_dir_all(&root);
+                }
+            }));
+        }
+        for handle in handles {
+            if let Err(err) = handle.join() {
+                return Err(format!("stress worker panicked: {err:?}"));
+            }
+        }
+        let failures = failures
+            .lock()
+            .map_err(|err| format!("lock failures: {err}"))?;
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("concurrent muse stub stress failed: {failures:?}"))
+        }
     }
 }

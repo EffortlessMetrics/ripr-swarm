@@ -1,0 +1,12 @@
+# RIPR-SPEC-0014 and 0016: reasons for a failed gate run and skipped entries (#21195).
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/src/output/gate/tests.rs::gate_baseline_entries_that_name_no_gap_are_warned_about",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0016"
+tests = [
+  "crates/ripr/src/output/baseline_delta/tests.rs::a_failed_gate_run_is_the_reason_its_entries_were_not_judged",
+]

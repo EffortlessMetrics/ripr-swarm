@@ -42,6 +42,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod dynamic_module_import;
 mod imported_patch;
 mod module_stand_in;
 
@@ -1268,6 +1269,24 @@ pub(super) fn apply_foreign_module_attribute_writes(
             }
         }
     }
+    let mut prefix_index: Vec<(&str, Vec<&Path>)> = Vec::new();
+    for (file, writes) in writes_by_file {
+        for write in writes {
+            if write.attribute != IMPORTED_BY_LITERAL_PREFIX {
+                continue;
+            }
+            if let Some(entry) = prefix_index
+                .iter_mut()
+                .find(|(prefix, _)| *prefix == write.module.as_str())
+            {
+                if entry.1.len() < 2 && !entry.1.contains(&file.as_path()) {
+                    entry.1.push(file.as_path());
+                }
+            } else {
+                prefix_index.push((write.module.as_str(), vec![file.as_path()]));
+            }
+        }
+    }
     for test in tests {
         let modules = test_module_import_paths(&test.file);
         let mut attributes: Vec<String> = Vec::new();
@@ -1281,6 +1300,16 @@ pub(super) fn apply_foreign_module_attribute_writes(
                 }
             }
         }
+        for module in modules.iter().map(String::as_str) {
+            for (prefix, files) in &prefix_index {
+                if module_matches_import_literal_prefix(module, prefix)
+                    && files.iter().any(|file| *file != test.file.as_path())
+                {
+                    attributes.push(IMPORTED_BY_ANOTHER_FILE.to_string());
+                    break;
+                }
+            }
+        }
         if attributes.is_empty() {
             continue;
         }
@@ -1290,12 +1319,84 @@ pub(super) fn apply_foreign_module_attribute_writes(
     }
 }
 
+/// Literal `__all__` entries under each package path for star-import expansion.
+pub(super) fn package_star_export_modules<'a>(
+    sources: impl IntoIterator<Item = (&'a PathBuf, &'a String)>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    use super::reexports::literal_export_statements;
+    use super::source_facts::parse_module_result;
+    use rustpython_parser::ast::Mod;
+    let mut map = std::collections::BTreeMap::new();
+    for (path, source) in sources.into_iter() {
+        if path.file_name().and_then(|name| name.to_str()) != Some("__init__.py") {
+            continue;
+        }
+        let Ok(Mod::Module(module)) = parse_module_result(path, source) else {
+            continue;
+        };
+        let Some((_, names)) = literal_export_statements(&module.body) else {
+            continue;
+        };
+        for package in super::related_tests::owner_module_paths(path) {
+            let exports: &mut Vec<String> = map.entry(package.clone()).or_default();
+            for name in &names {
+                let submodule = format!("{package}.{name}");
+                if !exports.contains(&submodule) {
+                    exports.push(submodule);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// After per-file writes are collected, add package-star reach: `from tests
+/// import *` with `tests/__init__.py` binding `__all__ = ["test_app"]` can
+/// load `tests.test_app` the same way an explicit import (#21644).
+pub(super) fn expand_star_import_module_reach(
+    writes_by_file: &mut [(PathBuf, Vec<PythonModuleAttributeWrite>)],
+    package_star_exports: &std::collections::BTreeMap<String, Vec<String>>,
+) {
+    if package_star_exports.is_empty() {
+        return;
+    }
+    for (_, writes) in writes_by_file.iter_mut() {
+        let mut extra = Vec::new();
+        for write in writes.iter() {
+            if write.attribute != STAR_IMPORTED_BY_ANOTHER_FILE {
+                continue;
+            }
+            let Some(exports) = package_star_exports.get(&write.module) else {
+                continue;
+            };
+            for module in exports {
+                extra.push(PythonModuleAttributeWrite {
+                    module: module.clone(),
+                    attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
+                });
+            }
+        }
+        writes.extend(extra);
+        writes.sort_by(|left, right| {
+            left.module
+                .cmp(&right.module)
+                .then_with(|| left.attribute.cmp(&right.attribute))
+        });
+        writes.dedup();
+    }
+}
+
 /// Stands in a foreign attribute list for "another file imports this module".
 pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
+/// Star-import reach marker expanded through package `__all__` (#21644).
+pub(super) const STAR_IMPORTED_BY_ANOTHER_FILE: &str = "<star-imported>";
+/// Dynamic `import_module` with a literal start (`"tests." + name`) (#21644).
+pub(super) const IMPORTED_BY_LITERAL_PREFIX: &str = "<imported-prefix>";
 
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
 pub(super) fn module_attribute_writes(
+    file: &Path,
     statements: &[Stmt],
     imports: &[PythonImport],
 ) -> Vec<PythonModuleAttributeWrite> {
@@ -1311,6 +1412,7 @@ pub(super) fn module_attribute_writes(
     // no attribute write shows. Record the import under a marker no
     // identifier can equal; only readers that ask for it see it.
     let mut modules: Vec<String> = Vec::new();
+    let mut star_modules: Vec<String> = Vec::new();
     for import in imports {
         modules.push(imported_module_path(import));
         modules.push(import.source_module.clone());
@@ -1322,11 +1424,18 @@ pub(super) fn module_attribute_writes(
             modules.extend(import.names.iter().map(|alias| alias.name.to_string()));
         }
         Stmt::ImportFrom(import) => {
-            let source = import
+            let mut source = import
                 .module
                 .as_ref()
                 .map(|module| module.to_string())
                 .unwrap_or_default();
+            if source.is_empty()
+                && import.names.iter().any(|alias| alias.name.as_str() == "*")
+                && let Some(package) = star_import_source_module(file, import.level)
+            {
+                source = package;
+            }
+            let has_star = import.names.iter().any(|alias| alias.name.as_str() == "*");
             // A star import names its source module only: `*` as a module
             // would stand for every module and withhold every test's client.
             for alias in import
@@ -1335,39 +1444,40 @@ pub(super) fn module_attribute_writes(
                 .filter(|alias| alias.name.as_str() != "*")
             {
                 modules.push(alias.name.to_string());
-                modules.push(format!("{source}.{}", alias.name));
+                if !source.is_empty() {
+                    modules.push(format!("{source}.{}", alias.name));
+                }
             }
-            modules.push(source);
+            if has_star && !source.is_empty() {
+                star_modules.push(source);
+            } else if !source.is_empty() {
+                modules.push(source);
+            }
         }
         _ => {}
     });
-    // `import_module("tests.test_app")` and `__import__(..)` import by text;
-    // a name that is not a literal may be any module.
+    let dynamic_reach = dynamic_module_import::collect_dynamic_import_reach(statements, imports);
+    modules.extend(dynamic_reach.modules);
+    // `sys.modules[...]` keys and `mock.patch("module.attr")` name attribute
+    // writes; dynamic import calls are collected above in source order.
     visit_exprs_in_statements(statements, &mut |expr| {
+        modules.extend(dynamic_module_import::sys_modules_literal_keys(expr));
         let Expr::Call(call) = expr else {
             return;
         };
         let Some(func) = expr_full_name(call.func.as_ref()) else {
             return;
         };
-        let dynamic = ["import_module", "__import__"]
-            .iter()
-            .any(|name| func == *name || func.ends_with(&format!(".{name}")));
-        if dynamic {
-            modules.push(
-                call.args
-                    .first()
-                    .and_then(string_constant)
-                    .unwrap_or_else(|| "*".to_string()),
-            );
+        if (func == "patch" || func.ends_with(".patch"))
+            && let Some(path) = call
+                .args
+                .first()
+                .and_then(dynamic_module_import::concat_string_constant)
+            && let Some((module, attribute)) = dotted_module_and_attr(&path)
+        {
+            writes.push(PythonModuleAttributeWrite { module, attribute });
         }
     });
-    let last_segments: Vec<String> = modules
-        .iter()
-        .filter_map(|module| module.rsplit('.').next())
-        .map(str::to_string)
-        .collect();
-    modules.extend(last_segments);
     modules.sort();
     modules.dedup();
     for module in modules {
@@ -1378,6 +1488,24 @@ pub(super) fn module_attribute_writes(
                 attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
             });
         }
+    }
+    for module in star_modules {
+        if module.is_empty() {
+            continue;
+        }
+        writes.push(PythonModuleAttributeWrite {
+            module,
+            attribute: STAR_IMPORTED_BY_ANOTHER_FILE.to_string(),
+        });
+    }
+    for prefix in dynamic_reach.literal_prefixes {
+        if prefix.is_empty() {
+            continue;
+        }
+        writes.push(PythonModuleAttributeWrite {
+            module: prefix,
+            attribute: IMPORTED_BY_LITERAL_PREFIX.to_string(),
+        });
     }
     writes.sort_by(|left, right| {
         left.module
@@ -1393,6 +1521,38 @@ pub(super) fn module_attribute_writes(
 /// also yields the path below it, matching [`super::related_tests::owner_module_paths`].
 /// The file stem is last so `import test_pricing` in a pytest rootdir still
 /// names `tests/test_pricing.py`.
+fn module_matches_import_literal_prefix(module: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    module.starts_with(prefix) && module.len() > prefix.len()
+}
+
+fn star_import_source_module(
+    file: &Path,
+    level: Option<rustpython_parser::ast::Int>,
+) -> Option<String> {
+    let level = level.map(|level| level.to_u32())?;
+    if level == 0 {
+        return None;
+    }
+    let paths = super::related_tests::owner_module_paths(file);
+    let full = paths.first()?;
+    let mut parts: Vec<&str> = full.split('.').filter(|part| !part.is_empty()).collect();
+    if file.file_name().and_then(|name| name.to_str()) != Some("__init__.py") {
+        parts.pop()?;
+    }
+    let up = level as usize - 1;
+    if up > parts.len() {
+        return None;
+    }
+    let keep = parts.len() - up;
+    if keep == 0 {
+        return None;
+    }
+    Some(parts[..keep].join("."))
+}
+
 fn test_module_import_paths(file: &Path) -> Vec<String> {
     let paths = super::related_tests::owner_module_paths(file);
     let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
@@ -1482,7 +1642,7 @@ fn push_dotted_write(path: &str, out: &mut Vec<PythonModuleAttributeWrite>) {
     }
 }
 
-fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
+pub(super) fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
     let (module, attribute) = path.rsplit_once('.')?;
     if module.is_empty() || attribute.is_empty() {
         return None;
@@ -1490,7 +1650,7 @@ fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
     Some((module.to_string(), attribute.to_string()))
 }
 
-fn string_constant(expr: &Expr) -> Option<String> {
+pub(super) fn string_constant(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Constant(constant) => match &constant.value {
             ast::Constant::Str(text) => Some(text.clone()),
@@ -2786,5 +2946,7 @@ fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<I
         })
 }
 
+#[cfg(test)]
+mod dynamic_module_import_tests;
 #[cfg(test)]
 mod tests;
