@@ -1,0 +1,10 @@
+# The braces of a one-line function body are no destructuring pattern (#22980).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/one_line_body_tests.rs::an_assignment_in_a_one_line_body_is_no_destructured_default",
+  "crates/ripr/src/analysis/language/typescript/tests/one_line_body_tests.rs::a_changed_default_of_a_pattern_keeps_its_sentence",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]

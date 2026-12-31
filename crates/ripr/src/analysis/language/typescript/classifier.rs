@@ -5542,6 +5542,18 @@ fn ts_fallback_operand(
     tail.to_string()
 }
 
+/// Whether a `{` after `before` (literals blanked) can open a destructuring
+/// pattern. After `=>`, `)` or a keyword such as `else` it opens a block, whose
+/// `sum = sum + x` is an assignment and no default.
+fn ts_opens_pattern(before: &str) -> bool {
+    let before = before.trim_end();
+    before.is_empty()
+        || before.ends_with(['(', ',', '[', ':', '{'])
+        || ["const", "let", "var"]
+            .iter()
+            .any(|keyword| before.ends_with(keyword))
+}
+
 /// The destructured-default shape: both lines share one `{ ... }` pattern
 /// whose entries differ only in one entry's default value.
 fn ts_destructured_default_change(
@@ -5554,6 +5566,9 @@ fn ts_destructured_default_change(
         // comments (e.g. a `"}"` default) must not move the close.
         let masked = ts_mask_keeping_byte_offsets(line);
         let open = masked.find('{')?;
+        if !ts_opens_pattern(&masked[..open]) {
+            return None;
+        }
         let mut depth = 0usize;
         let mut close = None;
         for (index, ch) in masked.char_indices().skip_while(|(at, _)| *at < open) {
@@ -18319,7 +18334,7 @@ fn ts_apply_post_ladder_rules(
         verdict.discriminate_state = StageState::Weak;
         let Some(callee) = passed.callee else {
             verdict.missing = vec![format!(
-                "The change to `{}` sits inside {}, which nothing in `{}` uses, so no call of `{}` runs the changed line. Use it or delete it, then assert on what it produces.",
+                "The change to `{}` sits inside {}, which no running code of `{}` uses, so no call of `{}` runs the changed line. Use it or delete it, then assert on what it produces.",
                 context.owner.name, passed.closure, context.owner.name, context.owner.name
             )];
             return;

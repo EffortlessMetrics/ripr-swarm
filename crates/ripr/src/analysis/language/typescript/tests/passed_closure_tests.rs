@@ -16,18 +16,18 @@ fn source(body: &str) -> String {
 }
 
 fn finding(label: &str, owner: &str) -> Result<Finding, String> {
-    let line = owner
-        .lines()
-        .position(|text| text == CHANGED)
-        .map(|index| index + 1)
+    let mut lines = owner.lines().enumerate();
+    let (index, changed) = lines
+        .find(|(_, text)| text.contains(CHANGED.trim()))
         .ok_or_else(|| format!("{label}: changed line missing"))?;
+    let line = index + 1;
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/m.ts"), owner)?;
     ts_write_file(&root.join("tests/m.test.ts"), TEST)?;
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/m.ts", &[(line, CHANGED)])],
+        &[changed_with_lines("src/m.ts", &[(line, changed)])],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?
@@ -307,17 +307,37 @@ fn an_inner_function_nothing_uses_is_no_exposed_credit() -> Result<(), String> {
         (
             "closure",
             "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  sum = 3;\n",
-            "the closure `add`, which nothing in `total` uses",
+            "the closure `add`, which no running code of `total` uses",
         ),
         (
             "declaration",
             "  function add(x: number) {\n    sum = sum + x;\n  }\n  sum = 3;\n",
-            "the inner function `add`, which nothing in `total` uses",
+            "the inner function `add`, which no running code of `total` uses",
         ),
         (
             "recursion only",
             "  function add(x: number) {\n    sum = sum + x;\n    if (x > 0) add(x - 1);\n  }\n  sum = 3;\n",
-            "the inner function `add`, which nothing in `total` uses",
+            "the inner function `add`, which no running code of `total` uses",
+        ),
+        (
+            "one line",
+            "  const add = (x: number) => { sum = sum + x; };\n  sum = 3;\n",
+            "the closure `add`, which no running code of `total` uses",
+        ),
+        (
+            "each other",
+            "  const add = (x: number) => {\n    sum = sum + x;\n    if (x > 0) again(x - 1);\n  };\n  const again = (x: number) => add(x);\n  sum = 3;\n",
+            "the closure `add`, which no running code of `total` uses",
+        ),
+        (
+            "from an unused one",
+            "  function add(x: number) {\n    sum = sum + x;\n  }\n  const all = () => xs.forEach((x) => add(x));\n  sum = 3;\n",
+            "the inner function `add`, which no running code of `total` uses",
+        ),
+        (
+            "a parameter of the same name",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  sum = 3;\n  xs.forEach((add) => { sum = sum + add * 0; });\n",
+            "the closure `add`, which no running code of `total` uses",
         ),
     ] {
         let finding = finding(&format!("unused-{label}"), &source(body))?;
@@ -346,8 +366,28 @@ fn an_inner_function_something_uses_keeps_exposed() -> Result<(), String> {
             "  function add(x: number) {\n    sum = sum + x;\n  }\n  each(xs, add);\n",
         ),
         (
+            "one line",
+            "  const add = (x: number) => { sum = sum + x; };\n  xs.forEach((x) => add(x));\n",
+        ),
+        (
+            "through another one",
+            "  function add(x: number) {\n    sum = sum + x;\n  }\n  const all = () => xs.forEach((x) => add(x));\n  all();\n",
+        ),
+        (
             "stored",
             "  function add(x: number) {\n    sum = sum + x;\n  }\n  const ops = { add };\n  xs.forEach((x) => ops.add(x));\n",
+        ),
+        (
+            "beside its name in a type",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  const all = (k: (add: number) => void) => xs.forEach((x) => add(x));\n  all(() => {});\n",
+        ),
+        (
+            "beside its name in a local type",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  const all = () => {\n    interface K { m(add: number): void }\n    xs.forEach((x) => add(x));\n  };\n  all();\n",
+        ),
+        (
+            "beside its name in a block",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  const all = () => {\n    if (xs.length > 100) {\n      const add = () => 1;\n      return add();\n    }\n    return xs.forEach((x) => add(x));\n  };\n  all();\n",
         ),
     ] {
         let finding = finding(&format!("used-{label}"), &source(body))?;
