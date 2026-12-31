@@ -85,6 +85,10 @@ pub(super) fn hands_on_typing_marker<'a>(
     let facts = ModuleBindingFacts::of(source, statements);
     !facts.may_rebind(name)
         && !facts.may_assign_attribute(name)
+        // `typing.final = wrap` ahead of `from typing import final as override`.
+        && !MARKERS
+            .iter()
+            .any(|marker| facts.may_assign_attribute(marker))
         && !super::type_checking_block::workspace_may_shadow_typing(workspace)
 }
 
@@ -131,6 +135,7 @@ fn count_forms(statements: &[Stmt], name: &str, forms: &mut Forms) {
                     count_forms(&handler.body, name, forms);
                 }
                 count_forms(&attempt.orelse, name, forms);
+                count_forms(&attempt.finalbody, name, forms);
             }
             _ => {}
         }
@@ -174,11 +179,27 @@ fn only_returns_its_argument(definition: &ast::StmtFunctionDef) -> bool {
                         .iter()
                         .all(|ast::ExceptHandler::ExceptHandler(handler)| {
                             handler.name.is_none()
+                                && handler.type_.as_deref().is_none_or(names_exceptions)
                                 && matches!(handler.body.as_slice(), [Stmt::Pass(_)])
                         })
             }
             other => sets_marker_attribute(other, argument),
         })
+}
+
+/// `TypeError`, `builtins.TypeError` or a tuple of such names. Any other
+/// expression may run code, and a `yield` there makes the function a
+/// generator.
+fn names_exceptions(kind: &Expr) -> bool {
+    match kind {
+        Expr::Name(_) => true,
+        Expr::Attribute(attribute) => matches!(attribute.value.as_ref(), Expr::Name(_)),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .all(|item| !matches!(item, Expr::Tuple(_)) && names_exceptions(item)),
+        _ => false,
+    }
 }
 
 /// `method.__override__ = True`.

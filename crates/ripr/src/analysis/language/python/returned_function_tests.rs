@@ -184,6 +184,7 @@ fn given_a_typing_marker_handed_on_by_a_workspace_module_then_the_method_is_hand
         // The fallback sets what the typing modules' own marker sets.
         "try:\n    from typing import override\nexcept ImportError:\n    def override(method, /):\n        try:\n            method.__override__ = True\n        except (AttributeError, TypeError):\n            pass\n        return method\n".to_string(),
         "try:\n    from typing import override\nexcept ImportError:\n    def override(method):\n        method.__override__ = True\n        return method\n".to_string(),
+        "try:\n    from typing import override\nfinally:\n    from typing import final as override\n".to_string(),
         // Prose that names a guarded word is no code.
         format!("\"\"\"Shims for optional modules.\"\"\"\n{COMPAT}"),
         // Another function of the module does not count for the name.
@@ -229,6 +230,12 @@ fn given_a_marker_module_that_may_bind_another_function_then_the_limit_stays() {
         fallback.replace("        return method", "        method.__override__ = wrap\n        return method"),
         fallback.replace("        return method", "        other.__override__ = True\n        return method"),
         fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            return wrap\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except (yield method):\n            pass\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except pick(method):\n            pass\n        return method"),
+        // The marker is replaced in the typing module before the import.
+        "import typing\ntyping.final = wrap\nfrom typing import final as override\n".to_string(),
+        "import typing\ntyping.override = wrap\nfrom typing import override\n".to_string(),
+        "try:\n    from typing import override\nfinally:\n    override = wrap\n".to_string(),
         // An identity function of another name beside a rebinding.
         format!("{COMPAT}\ndef same(method):\n    return method\n\noverride = wrap\n"),
         // Writes behind the walk.
