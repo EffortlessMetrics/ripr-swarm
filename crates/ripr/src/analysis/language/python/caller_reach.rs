@@ -170,6 +170,8 @@ pub(super) struct CallerReachIndex<'a> {
     importers: HashMap<String, Vec<&'a PathBuf>>,
     /// Files that define pytest fixtures.
     fixture_files: Vec<&'a PathBuf>,
+    /// The `conftest.py` files that mention a patch or a mock.
+    conftests: Vec<&'a PathBuf>,
     read: RefCell<HashMap<PathBuf, Rc<ModuleNames>>>,
     /// Places that an earlier search followed to the end without a test, with
     /// the places that use each: a later search passes over them unread.
@@ -178,6 +180,8 @@ pub(super) struct CallerReachIndex<'a> {
     followed: Cell<usize>,
     /// Places followed for classes and method names read apart.
     followed_apart: Cell<usize>,
+    /// Dead ends passed over for the methods behind them.
+    passed_over: Cell<usize>,
     /// The test files that lead to a class or to a caller of a method's name,
     /// with what they use.
     class_tests: RefCell<HashMap<ClassKey, ClassTests>>,
@@ -256,10 +260,19 @@ impl<'a> CallerReachIndex<'a> {
             modules,
             importers,
             fixture_files,
+            conftests: sources
+                .iter()
+                .filter(|(file, source)| {
+                    file.file_name().is_some_and(|name| name == "conftest.py")
+                        && (source.contains("patch") || source.contains("mock"))
+                })
+                .map(|(file, _)| file)
+                .collect(),
             read: RefCell::default(),
             dead_ends: RefCell::default(),
             followed: Cell::new(0),
             followed_apart: Cell::new(0),
+            passed_over: Cell::new(0),
             class_tests: RefCell::default(),
         }
     }
@@ -290,6 +303,17 @@ impl<'a> CallerReachIndex<'a> {
         let mut methods = Vec::new();
         if let Some(found) = self.reach_together(owner, &mut methods) {
             return Some(found);
+        }
+        // Python runs a dunder method through syntax, which has a limit of its
+        // own to name.
+        if !owner.class_path.is_empty()
+            && owner
+                .qualified_name
+                .rsplit('.')
+                .next()
+                .is_some_and(is_dunder)
+        {
+            return None;
         }
         for passed in methods.iter().take(MAX_APART_METHODS) {
             match self.reach_apart(passed) {
@@ -333,11 +357,11 @@ impl<'a> CallerReachIndex<'a> {
         // A test file that calls the name itself.
         let dotted = format!(".{member}");
         for test_file in class_tests.keys() {
-            let calls = !self.patches_on_the_way(test_file, &passed.way)
-                && self
-                    .sources
-                    .get(test_file)
-                    .is_some_and(|source| source.contains(&dotted))
+            let calls = self
+                .sources
+                .get(test_file)
+                .is_some_and(|source| source.contains(&dotted))
+                && !self.patches_on_the_way(test_file, &passed.way)
                 && self.module(test_file).is_some_and(|module| {
                     let reads = |uses: &Uses| self.calls_on_some_object(&module, uses, member);
                     reads(&module.loose)
@@ -512,16 +536,31 @@ impl<'a> CallerReachIndex<'a> {
         // a method it replaces.
         let mut settled = true;
         let mut using: HashMap<Place, Using> = HashMap::new();
+        // The methods passed, nearest first: the walk is breadth first.
+        let mut passed: Vec<Place> = seen
+            .keys()
+            .filter(|place| place.member.is_some())
+            .cloned()
+            .collect();
         while let Some(place) = queue.pop_front() {
             // No test is behind it, but a method read apart may be.
             let known = self.dead_ends.borrow().get(&place).cloned();
             if let Some(known) = known {
+                // Only the nearest methods are read, and only so much is
+                // passed over in one run.
+                if passed.len() >= MAX_APART_METHODS || self.passed_over.get() >= MAX_APART_PLACES {
+                    continue;
+                }
+                // One that nothing uses costs nothing.
+                self.passed_over
+                    .set(self.passed_over.get() + usize::from(!known.is_empty()));
                 for (next, same) in known.iter() {
                     if !seen.contains_key(next) {
                         if seen.len() > MAX_PLACES {
                             return None;
                         }
                         seen.insert(next.clone(), Some((place.clone(), *same)));
+                        passed.extend(next.member.is_some().then(|| next.clone()));
                         queue.push_back(next.clone());
                     }
                 }
@@ -565,6 +604,7 @@ impl<'a> CallerReachIndex<'a> {
                                 return None;
                             }
                             seen.insert(next.clone(), Some((place.clone(), same)));
+                            passed.extend(next.member.is_some().then(|| next.clone()));
                             queue.push_back(next);
                         }
                     }
@@ -587,23 +627,7 @@ impl<'a> CallerReachIndex<'a> {
                 });
             }
         }
-        // In the order of the walk, the owner's own first.
-        let mut passed: Vec<&Place> = seen.keys().filter(|place| place.member.is_some()).collect();
-        passed.sort_by_key(|place| {
-            let mut steps = 0;
-            let mut at = seen.get(*place).and_then(Option::as_ref);
-            while let Some((from, _)) = at {
-                steps += 1;
-                at = seen.get(from).and_then(Option::as_ref);
-            }
-            (
-                steps,
-                place.file.clone(),
-                place.name.clone(),
-                place.member.clone(),
-            )
-        });
-        methods.extend(passed.into_iter().map(|place| {
+        methods.extend(passed.iter().take(MAX_APART_METHODS).map(|place| {
             let mut own: BTreeSet<String> = place.member.iter().cloned().collect();
             let mut at = seen.get(place).and_then(Option::as_ref);
             while let Some((from, true)) = at {
@@ -633,28 +657,33 @@ impl<'a> CallerReachIndex<'a> {
     }
 
     /// Whether the test file may put something else in place of a name on the
-    /// way from a method read apart to the owner. Nothing ties the test to
-    /// that way, so any mention beside a patch counts.
+    /// way from a method read apart to the owner, itself or in a `conftest.py`
+    /// above it. Nothing ties the test to that way, so any mention beside a
+    /// patch counts.
     fn patches_on_the_way(&self, test_file: &Path, way: &[Place]) -> bool {
-        let Some(source) = self
-            .sources
-            .get(test_file)
+        let above = self.conftests.iter().copied().filter(|file| {
+            file.parent()
+                .is_some_and(|folder| test_file.starts_with(folder))
+        });
+        above
+            .chain(self.sources.get_key_value(test_file).map(|(file, _)| file))
+            .filter_map(|file| self.sources.get(file))
             .filter(|source| source.contains("patch") || source.contains("mock"))
-        else {
-            return false;
-        };
-        let quoted = |name: &str| {
-            ['"', '\''].iter().any(|quote| {
-                source.contains(&format!("{quote}{name}{quote}"))
-                    || source.contains(&format!(".{name}{quote}"))
+            .any(|source| {
+                let quoted = |name: &str| {
+                    ['"', '\''].iter().any(|quote| {
+                        source.contains(&format!("{quote}{name}{quote}"))
+                            || source.contains(&format!(".{name}{quote}"))
+                    })
+                };
+                way.iter().enumerate().any(|(step, place)| {
+                    let name = written(&place.name);
+                    let between = step > 0 && step + 1 < way.len();
+                    quoted(name)
+                        || place.member.as_deref().is_some_and(quoted)
+                        || (between && has_word(source, name))
+                })
             })
-        };
-        way.iter().enumerate().any(|(step, place)| {
-            let name = written(&place.name);
-            quoted(name)
-                || place.member.as_deref().is_some_and(quoted)
-                || (step > 0 && has_word(source, name))
-        })
     }
 
     /// Whether the test file patches a name between it and the owner.

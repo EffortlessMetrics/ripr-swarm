@@ -819,6 +819,25 @@ fn given_two_changed_functions_behind_one_method_then_both_cannot_tell() -> Resu
     Ok(())
 }
 
+/// A dunder method keeps the limit that names how Python runs it.
+#[test]
+fn given_a_changed_dunder_method_then_the_apart_reading_is_not_named() -> Result<(), String> {
+    let (class, missing, related) = finding(&[
+        (
+            "core.py",
+            "class Result:\n    def __call__(self):\n        return \"NEW\"\n\n\nclass Outer:\n    def search(self):\n        return Result()\n\n\ndef parse():\n    return Outer()\n",
+        ),
+        (
+            "tests/test_core.py",
+            &OTHER_OBJECT.replace("is None", "is not None"),
+        ),
+    ])?;
+    assert_eq!(class, ExposureClass::StaticUnknown, "{missing}");
+    assert!(!missing.contains("a method named"), "{missing}");
+    assert_eq!(related, 0, "{missing}");
+    Ok(())
+}
+
 /// A method of an object that one function makes and another uses (#21884):
 /// one piece of tested code names the class, another calls the method's name
 /// on some object. ripr cannot tell, and relates no test.
@@ -835,6 +854,20 @@ fn given_a_class_named_in_one_place_and_its_method_called_in_another_then_cannot
                 (
                     "tests/test_core.py",
                     "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "parse",
+            "tests/test_core.py",
+        ),
+        (
+            "the test file patches something else",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import os\nfrom unittest.mock import patch\n\nimport core\n\n\ndef test_search():\n    with patch.object(os, \"getcwd\", return_value=\"x\"):\n        assert core.parse().search(\"d\") == \"ab\"\n",
                 ),
             ],
             "tests/test_core.py",
@@ -1027,6 +1060,21 @@ fn given_a_class_or_its_method_name_that_no_tested_code_uses_then_no_test_path()
                 (
                     "tests/test_core.py",
                     "import core\n\n\ndef test_search(monkeypatch):\n    monkeypatch.setattr(core.Result, \"search\", lambda self, name: \"x\")\n    assert core.parse().search(\"dot\") == \"x\"\n",
+                ),
+            ],
+        ),
+        (
+            "a conftest above the test patches the method",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/conftest.py",
+                    "import pytest\n\nimport core\n\n\n@pytest.fixture(autouse=True)\ndef fixed(monkeypatch):\n    monkeypatch.setattr(core.Result, \"search\", lambda self, name: \"x\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"d\") == \"x\"\n",
                 ),
             ],
         ),

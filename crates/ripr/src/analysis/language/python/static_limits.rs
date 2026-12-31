@@ -2952,7 +2952,7 @@ pub(super) fn caller_reach_limit(
                 reach.caller
             ),
             missing: format!(
-                "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but{through} `{test}` uses `{}`, whose code leads to class `{class}`, and `{called_in}` calls a method named `{method}` on some object. ripr cannot tell whether that object is a `{class}`, or whether that test would notice this change.",
+                "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but{through} `{test}` uses `{}`, whose code leads to class `{class}`, and `{called_in}` calls a method named `{method}` on some object. ripr cannot tell whether that object is an instance of `{class}`, or whether that test would notice this change.",
                 owner.qualified_name, reach.caller
             ),
         };

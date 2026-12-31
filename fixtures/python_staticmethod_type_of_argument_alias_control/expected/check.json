@@ -4,7 +4,7 @@
   "mode": "fast",
   "root": "fixtures/python_staticmethod_type_of_argument_alias_control/input",
   "config_path": "<cwd>/fixtures/python_staticmethod_type_of_argument_alias_control/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":1,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:716b9ddf85da33657ad8981687d2737588c476816b0744ad81db32251844e3aa","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -12,27 +12,15 @@
   "findings": [
     {
       "id": "probe:src_version.py:python_preview:993826eb",
-      "canonical_gap_id": "gap:python:src/version.py:Version._increment_prerelease:return_value:return_value:token+.2",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:python:src/version.py:Version._increment_prerelease:return_value:return_value:token+.2",
-        "language": "python",
-        "file": "src/version.py",
-        "owner": "Version._increment_prerelease",
-        "behavior_kind": "return_value",
-        "probe_kind": "return_value",
-        "normalized_discriminator": "token+.2"
-
-      },
-      "classification": "no_static_path",
-      "severity": "warning",
-      "confidence": 0.40,
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_version.py:python_preview:993826eb",
         "family": "return_value",
@@ -43,25 +31,24 @@
         "owner": "python:src/version.py::Version._increment_prerelease"
        },
       "ripr": {
-        "reach": {"state":"no","confidence":"low","summary":"0 related Python test(s) found for owner `_increment_prerelease`"},
-        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return token + \".2\"`"},
-        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "reach": {"state":"unknown","confidence":"low","summary":"ripr related no test to `_increment_prerelease` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established."},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim."},
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 0)"},
-        "discriminate": {"state":"no","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
+        "discriminate": {"state":"no","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
-        {"stage":"infect","state":"yes","confidence":"low"},
-        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"reach","state":"unknown","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"no","confidence":"low"},
-        {"stage":"discriminate","state":"no","confidence":"low"}
+        {"stage":"discriminate","state":"no","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach no: 0 related Python test(s) found for owner `_increment_prerelease`", "infection yes: Changed Python return expression can alter the owner return value: `return token + \".2\"`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)", "discriminator no: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches returned value: return token + \".2\" (line 8)"],
+      "evidence_path": ["reach unknown: ripr related no test to `_increment_prerelease` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established.", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)", "discriminator no: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim."],
       "flow_sinks": [
-        {"kind":"return_value","text":"return token + \".2\"","line":8}
       ],
-      "evidence": ["owner: Version._increment_prerelease", "owner_kind: class_method", "owner_decorators: staticmethod"],
-      "missing": ["ripr found no Python test that references `_increment_prerelease(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner."],
+      "evidence": ["owner: Version._increment_prerelease", "owner_kind: class_method", "owner_decorators: staticmethod", "static_limit python_transitive_reach_unresolved: `tests/test_version.py` uses `Version`, whose code leads to class `Version`, and `Version.bump_prerelease` calls a method named `_increment_prerelease`"],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `Version._increment_prerelease` directly, but `tests/test_version.py` uses `Version`, whose code leads to class `Version`, and `Version.bump_prerelease` calls a method named `_increment_prerelease` on some object. ripr cannot tell whether that object is an instance of `Version`, or whether that test would notice this change."],
       "assertion_texts": {
       },
       "activation": {
@@ -77,7 +64,7 @@
       "related_tests_total": 0,
       "related_tests": [
       ],
-      "stop_reasons": [],
+      "stop_reasons": ["transitive_reach_unresolved"],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
       "recommended_next_step": "",
@@ -85,6 +72,7 @@
       "language": "python",
       "language_status": "preview",
       "owner_kind": "class_method",
+      "static_limit_kind": "python_transitive_reach_unresolved",
       "changed_sink": "token, .2",
       "oracle_alignment": "unknown",
       "alignment_reason": "no_strong_oracle",

@@ -292,8 +292,8 @@ a definition outside the test files that has one:
 > No test calls `dot` directly, but the code of `Result.search` leads to it,
 > and `tests/test_core.py` uses `parse`, whose code leads to class `Result`,
 > and `tests/test_core.py` calls a method named `search` on some object. ripr
-> cannot tell whether that object is a `Result`, or whether that test would
-> notice this change.
+> cannot tell whether that object is an instance of `Result`, or whether that
+> test would notice this change.
 
 Nothing ties the object to the class, so this is weaker than the reading
 above: it relates no test, gives no credit and offers no repair. Code that
@@ -308,14 +308,17 @@ the method's name is called on anything there, which costs that code its
 - when the name is called only in another test file, in a test that never
   runs or in code no test reaches, or is only read (`args.search`) and never
   called, which also leaves a property out;
-- when the test file that would count mentions a patch or a mock and also
-  quotes the method's or the class's name, or mentions a name between the
-  method and the owner: nothing ties the test to that way, so any such
-  mention counts;
+- when the test file that would count, or a `conftest.py` above it, mentions
+  a patch or a mock and also quotes a name on the way from the method to the
+  changed function (both included), or mentions a name strictly between
+  them: nothing ties the test to that way, so any such mention counts;
+- when the changed function is a dunder method, which keeps the limit that
+  names how Python runs it;
 - when no test file calls the name itself and more than 24 definitions outside
   the tests do.
 
-Every changed function behind the same method gets the same answer. A dunder
+Every changed function behind the same method gets the same answer, up to
+the bounds of one run: past them the finding stays as it was. A dunder
 method follows its class as before.
 
 ### When not found
