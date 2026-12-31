@@ -161,6 +161,8 @@ fn an_item_the_crate_root_names_keeps_the_credit() -> Result<(), String> {
 fn an_item_that_may_be_another_crates_gives_no_credit() -> Result<(), String> {
     let named = format!("use gauge::Cap;\n\n{TEST}");
     let deep = format!("use gauge::fs::Cap;\n\n{TEST}");
+    let inner = named.replacen("() {\n", "() {\n    use gauge::fs::*;\n", 1);
+    assert_ne!(inner, named);
     let mut credited = Vec::new();
     for (case, file, root, test) in [
         // `gauge::Cap` is `lid::Cap` in each.
@@ -182,6 +184,12 @@ fn an_item_that_may_be_another_crates_gives_no_credit() -> Result<(), String> {
             "lib.rs",
             "pub use lid as fs;\npub use lid::*;\n",
             &deep,
+        ),
+        (
+            "a glob inside the test hides the import",
+            "lib.rs",
+            "pub use lid as fs;\npub use lid::*;\n",
+            &inner,
         ),
     ] {
         let readings = readings(file, root, test, &[])?;

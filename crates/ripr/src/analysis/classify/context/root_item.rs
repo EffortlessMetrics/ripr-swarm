@@ -55,9 +55,43 @@ fn imports_from_a_crate_root_only(index: &RustIndex, name: &str, file: &Path) ->
     });
     !imports.is_empty()
         && !written_deep
+        && !an_inner_glob_may_hide_an_import(&facts.source)
         && imports
             .iter()
             .all(|import| import.alias.is_none() && is_direct(&import.path))
+}
+
+/// Whether a block or an inner module of `source` has a glob import of names
+/// that are not already those of the file: what it brings in hides an import
+/// written further out (`use gauge::fs::*;` inside a test).
+fn an_inner_glob_may_hide_an_import(source: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .filter(|import| {
+            import
+                .syntax()
+                .parent()
+                .is_some_and(|parent| !ast::SourceFile::can_cast(parent.kind()))
+        })
+        .flat_map(|import| flattened_use_paths(&import.syntax().text().to_string()))
+        .any(|import| {
+            let Some((module, "*")) = import
+                .path
+                .rsplit_once("::")
+                .map(|(module, last)| (module, last.trim()))
+            else {
+                return false;
+            };
+            let mut segments = module.split("::").map(str::trim);
+            !matches!(segments.clone().next(), Some("std" | "core" | "alloc"))
+                && !segments.all(|segment| segment == "super")
+        })
 }
 
 /// Whether the crate root declares `name`, or names it in one `pub use` from

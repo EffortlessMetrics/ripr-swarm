@@ -1764,7 +1764,9 @@ general combinator, callback or mutation adequacy.
    it, or has one plain `pub use cap::Cap;` from the file of a module it
    mounts, and that file declares it. An explicit name hides a glob's, and a
    second one does not compile. No `cfg` may stand on any of these items, and
-   the test's file may reach the name only as `krate::Name`. The same
+   the test's file may reach the name only as `krate::Name`, with no glob
+   import in a block or an inner module that could hide it (`super::*` and
+   the standard library's aside). The same
    own-crate reading serves every consumer of the same-name import defeat
    (the reveal-side owner binding, RIPR-SPEC-0229 arm withholding and tuple
    match observations), as the root package's names already did. So
