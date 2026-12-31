@@ -1,0 +1,10 @@
+# An import inside a block of the test file reaches the changed module (#23274).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_guarded_test_imports.rs::an_import_inside_a_block_reaches_the_module",
+  "crates/ripr/tests/python_guarded_test_imports.rs::a_block_that_may_bind_something_else_earns_no_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/guarded_imports.rs",
+]

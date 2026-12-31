@@ -716,7 +716,13 @@ fn extract_source_facts_with(
         generated_machines: Vec::new(),
     };
     let module = match parse_module_result(file, source) {
-        Ok(Mod::Module(module)) => module,
+        Ok(Mod::Module(mut module)) => {
+            if is_test_file(file) {
+                module.body =
+                    super::guarded_imports::with_guarded_imports_open(source, module.body);
+            }
+            module
+        }
         Ok(_) => {
             snapshot.limitations.push(PythonSourceLimitation {
                 kind: StaticLimitKind::UnsupportedSyntax,

@@ -110,7 +110,9 @@ impl Reader<'_> {
             self.sources
                 .get(file)
                 .and_then(|source| match parse_module_result(file, source) {
-                    Ok(Mod::Module(module)) => Some(Arc::new(module.body)),
+                    Ok(Mod::Module(module)) => Some(Arc::new(
+                        super::guarded_imports::with_guarded_imports_open(source, module.body),
+                    )),
                     _ => None,
                 });
         self.bodies.insert(file.to_path_buf(), body.clone());

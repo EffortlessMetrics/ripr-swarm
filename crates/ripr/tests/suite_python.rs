@@ -50,6 +50,8 @@ mod python_export_list;
 mod python_guarded_arm_caller_rows;
 #[path = "python_guarded_rebinding_boundary.rs"]
 mod python_guarded_rebinding_boundary;
+#[path = "python_guarded_test_imports.rs"]
+mod python_guarded_test_imports;
 #[path = "python_helper_chain_reach_limit.rs"]
 mod python_helper_chain_reach_limit;
 #[path = "python_hypothesis_state_machine_registration.rs"]

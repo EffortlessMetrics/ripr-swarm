@@ -4996,6 +4996,22 @@ itself holds an import, and when another import of the file brings the changed
 function. When every import of the changed module has lost its name, no
 assertion of the file is aligned with the change.
 
+## Guarded Test Import Amendment (#23274)
+
+A module-level block of a test file that holds only imports is read as those
+imports, since a test that uses the name can only pass when they ran:
+
+- `try` with `ImportError` or `ModuleNotFoundError` handlers that pass, give an
+  imported name `None`, or import it from the same module under another path;
+- `if` without `else`, unless its test is a constant;
+- `with warnings.catch_warnings():` or `pytest.warns(..)`, also beside calls
+  that set warning filters.
+
+An `if TYPE_CHECKING:` block of imports does not run and is left out. A block
+stays as written when it binds the name to anything else, may skip the file,
+sets a flag such as `HAS_CORE = False`, or when the file asks whether the name
+was imported (`skipif(core is None)`).
+
 ## Missing branch input guidance (#10705)
 
 When every readable related call to a Python function skips a direct parameter-to-literal

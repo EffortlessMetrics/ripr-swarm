@@ -449,6 +449,7 @@ mod export_list;
 mod file_class_ancestry;
 mod forwarded_param;
 mod generated_machine;
+mod guarded_imports;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;

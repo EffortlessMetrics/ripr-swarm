@@ -473,6 +473,7 @@ test = [
   { name = "python_export_list", path = "tests/python_export_list.rs", test = false },
   { name = "python_guarded_arm_caller_rows", path = "tests/python_guarded_arm_caller_rows.rs", test = false },
   { name = "python_guarded_rebinding_boundary", path = "tests/python_guarded_rebinding_boundary.rs", test = false },
+  { name = "python_guarded_test_imports", path = "tests/python_guarded_test_imports.rs", test = false },
   { name = "python_helper_chain_reach_limit", path = "tests/python_helper_chain_reach_limit.rs", test = false },
   { name = "python_hypothesis_state_machine_registration", path = "tests/python_hypothesis_state_machine_registration.rs", test = false },
   { name = "python_imported_raise_class_sole_site", path = "tests/python_imported_raise_class_sole_site.rs", test = false },
