@@ -9182,7 +9182,12 @@ fn related_candidate<'a>(
         alias_map,
         workspace_root,
     );
-    TypeScriptRelatedCandidate::with_owner_path(test, relation, owner_path)
+    let candidate = TypeScriptRelatedCandidate::with_owner_path(test, relation, owner_path);
+    if !relation.uses_oracle() {
+        return candidate;
+    }
+    let locals = reexport_owner_call_locals(test, owner, reexport_index, alias_map, workspace_root);
+    candidate.with_second_names(locals.into_iter().filter(|local| *local != owner.name))
 }
 
 /// What a candidate with `relation` establishes about the changed owner
