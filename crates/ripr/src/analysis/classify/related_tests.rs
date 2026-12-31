@@ -4786,6 +4786,39 @@ fn use_path_names_owner(rest: &str, owner_name: &str) -> bool {
 /// adjacency manifest identity. The scan root's own manifest is the empty
 /// prefix. `None` when no discovered manifest directory covers the file:
 /// the identity is unattributable and the admit fails closed.
+/// Whether the package of `user` may name an item of the package of `target`:
+/// a path dependency of any section, dev-dependencies included, leads from one
+/// to the other, or the dependencies are not all known (#21625).
+pub(in crate::analysis) fn package_may_name(
+    adjacency: &PathDependencyAdjacency,
+    manifest_dir_prefixes: &[String],
+    user: &Path,
+    target: &Path,
+) -> bool {
+    let (Some(user), Some(target)) = (
+        nearest_manifest_identity(manifest_dir_prefixes, user),
+        nearest_manifest_identity(manifest_dir_prefixes, target),
+    ) else {
+        return true;
+    };
+    if adjacency.status() != PathDependencyGraphStatus::Complete || user == target {
+        return true;
+    }
+    let mut seen = BTreeSet::from([user.as_str()]);
+    let mut pending = vec![user.as_str()];
+    while let Some(manifest) = pending.pop() {
+        for next in adjacency.forward_neighbors(manifest).into_iter().flatten() {
+            if *next == target {
+                return true;
+            }
+            if seen.insert(next) {
+                pending.push(next);
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn nearest_manifest_identity(
     manifest_dir_prefixes: &[String],
     file: &Path,

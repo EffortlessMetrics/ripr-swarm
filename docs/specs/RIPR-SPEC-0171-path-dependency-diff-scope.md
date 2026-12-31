@@ -106,9 +106,12 @@ through the reverse path-dependency adjacency:
   another indexed package declares a type named like the method's type, the
   changed package is read once more from its own files, the selection a
   package without dependents gets, and an `exposed` finding for the same probe
-  replaces the first one. No package can name a type of one that depends on
-  it, so that reading holds whatever the dependents declare. Every other
-  finding, and every limitation of the run, stays that of the first reading.
+  replaces the first one. That second reading is taken only when no path
+  dependency, dev-dependencies included, leads from the changed package to the
+  package of the other type, directly or through further packages: with such a
+  path its tests may mean either type. Dependencies that are not all known
+  count as such a path. Every other finding, and every limitation of the run,
+  stays that of the first reading.
 
 The manifest inventory is read locally; no Cargo invocation, no registry
 metadata, and no network access is added.

@@ -140,6 +140,12 @@ fn a_test_of_the_other_type_gives_no_credit() -> Result<(), String> {
     let twin = TYPE.replace("n + 2", "n * 3");
     let of_b = TEST.replace("a::S", "b::S");
     let cyclic = manifest("a", "[dev-dependencies]\nb = { path = '../b' }\n");
+    let glob = TEST.replace("use a::S;", "use b::*;");
+    let common = TEST.replace("use a::S;", "mod common;\nuse common::*;");
+    let third = TEST.replace("use a::S;", "use c::*;");
+    let three = "[workspace]\nmembers = ['a', 'b', 'c']\nresolver = '2'\n";
+    let through = manifest("a", "[dev-dependencies]\nc = { path = '../c' }\n");
+    let hands_on = manifest("c", "[dependencies]\nb = { path = '../b' }\n");
     let weak = TEST.replace("assert_eq!(S::new().f(1), 3)", "S::new().f(1)");
     for (label, files) in [
         (
@@ -152,6 +158,34 @@ fn a_test_of_the_other_type_gives_no_credit() -> Result<(), String> {
                 ("a/Cargo.toml", cyclic.as_str()),
                 ("b/src/lib.rs", &twin),
                 ("a/tests/t.rs", &of_b),
+            ],
+        ),
+        (
+            "a's test of b's type through a glob",
+            vec![
+                ("a/Cargo.toml", cyclic.as_str()),
+                ("b/src/lib.rs", &twin),
+                ("a/tests/t.rs", &glob),
+            ],
+        ),
+        (
+            "a's test of b's type through a shared test module",
+            vec![
+                ("a/Cargo.toml", cyclic.as_str()),
+                ("b/src/lib.rs", &twin),
+                ("a/tests/common/mod.rs", "pub use b::S;\n"),
+                ("a/tests/t.rs", &common),
+            ],
+        ),
+        (
+            "a's test of b's type through a third crate",
+            vec![
+                ("Cargo.toml", three),
+                ("a/Cargo.toml", through.as_str()),
+                ("c/Cargo.toml", &hands_on),
+                ("c/src/lib.rs", "pub use b::S;\n"),
+                ("b/src/lib.rs", &twin),
+                ("a/tests/t.rs", &third),
             ],
         ),
         (

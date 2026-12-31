@@ -3094,6 +3094,19 @@ fn unsearched_reach_next_step(finding: &mut Finding) {
     );
 }
 
+/// Every manifest directory of the workspace, and the path dependencies
+/// between its packages.
+fn workspace_dependencies(
+    root: &std::path::Path,
+) -> (Vec<String>, workspace::PathDependencyAdjacency) {
+    (
+        crate::analysis::seam_cache::workspace_manifest_dir_prefixes(root),
+        workspace::PathDependencyAdjacency::build(
+            &crate::analysis::seam_cache::path_dependencies::workspace_graph_provenance(root),
+        ),
+    )
+}
+
 /// Plain-language index-scope disclosure for #5316 reach abstention.
 fn partial_index_reach_scope_note(
     mode: AnalysisMode,
@@ -4231,14 +4244,8 @@ impl RustAdapter {
         let dependency_context_applies =
             workspace_index_complete || !dependent_package_roots.is_empty();
         let (manifest_dir_prefixes, dependency_adjacency) = if dependency_context_applies {
-            let manifest_dir_prefixes =
-                crate::analysis::seam_cache::workspace_manifest_dir_prefixes(&options.root);
-            let dependency_adjacency = workspace::PathDependencyAdjacency::build(
-                &crate::analysis::seam_cache::path_dependencies::workspace_graph_provenance(
-                    &options.root,
-                ),
-            );
-            (manifest_dir_prefixes, Some(dependency_adjacency))
+            let (prefixes, adjacency) = workspace_dependencies(&options.root);
+            (prefixes, Some(adjacency))
         } else {
             (Vec::new(), None)
         };
@@ -5122,9 +5129,18 @@ impl RustAdapter {
         let owner_opt_outs = crate::analysis::owner_opt_out::rust_owner_opt_outs(&index, &findings);
 
         let shadowed_packages = if package.is_none() && options.include_unchanged_tests {
-            own_package::shadowed_packages(&index, &findings, &changed_rust_paths, |path| {
-                external_module_packages.contains_key(path)
-            })
+            let dependencies = std::cell::OnceCell::new();
+            own_package::shadowed_packages(
+                &index,
+                &findings,
+                &changed_rust_paths,
+                |path| external_module_packages.contains_key(path),
+                |user, target| {
+                    let (prefixes, adjacency) =
+                        dependencies.get_or_init(|| workspace_dependencies(&options.root));
+                    classify::package_may_name(adjacency, prefixes, user, target)
+                },
+            )
         } else {
             BTreeSet::new()
         };

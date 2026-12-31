@@ -3,9 +3,10 @@
 //! The main pass also indexes the packages that depend on the changed one. A
 //! type of theirs that shares its name with the changed method's type leaves
 //! that name with two meanings, so the changed package's own tests are no
-//! longer known to call the changed method. Nothing in the changed package can
-//! name a type of a package that depends on it, so what its own tests show is
-//! what a run over that package alone reads.
+//! longer known to call the changed method. When no dependency of the changed package,
+//! dev-dependencies included, leads to the package of that type, nothing in the
+//! changed package can name it, so what its own tests show is what a run over
+//! that package alone reads.
 
 use super::super::LanguageDiffResult;
 use crate::analysis::classify;
@@ -23,12 +24,14 @@ pub(super) fn holds(package: Option<&str>, path: &Path) -> bool {
 /// The changed packages with a finding short of `exposed` in a method whose
 /// type shares its name with a type of another indexed package. A package with
 /// a changed file for which `composed_elsewhere` holds has no reading of its
-/// own.
+/// own, nor has one whose code `may_name` that other type: its tests may mean
+/// either.
 pub(super) fn shadowed_packages(
     index: &RustIndex,
     findings: &[Finding],
     changed: &[PathBuf],
     composed_elsewhere: impl Fn(&Path) -> bool,
+    may_name: impl Fn(&Path, &Path) -> bool,
 ) -> BTreeSet<String> {
     let mut asked = BTreeSet::new();
     let mut shadowed = BTreeSet::new();
@@ -60,9 +63,10 @@ pub(super) fn shadowed_packages(
         {
             continue;
         }
-        if classify::owner_type_is_declared_outside(index, function, |file| {
+        let rivals = classify::owner_type_declared_outside(index, function, |file| {
             holds(Some(&package), file)
-        }) {
+        });
+        if !rivals.is_empty() && !rivals.iter().any(|rival| may_name(&function.file, rival)) {
             shadowed.insert(package);
         }
     }
