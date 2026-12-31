@@ -3,6 +3,7 @@
 //! oracle and boundary readers.
 
 use super::boundary::owner_call_names;
+use super::no_behavior::{CallArgShape, analyze_call_args};
 use super::source_facts::parse_module_result;
 use super::{PythonOwner, PythonTest, expr_full_name};
 use crate::domain::OwnerKind;
@@ -139,22 +140,68 @@ fn binding_mismatch(owner: &PythonOwner, call: &ast::ExprCall) -> bool {
     {
         return false;
     }
-    let params = &owner.parameters;
-    let positional = call.args.len();
-    positional > params.iter().filter(|p| !p.keyword_only).count()
-        || call.keywords.iter().any(|k| {
-            !params
-                .iter()
-                .skip(positional)
-                .any(|p| !p.positional_only && k.arg.as_deref() == Some(p.name.as_str()))
-        })
-        || params.iter().skip(positional).any(|p| {
-            p.default.is_none()
-                && !call
-                    .keywords
-                    .iter()
-                    .any(|k| k.arg.as_deref() == Some(p.name.as_str()))
-        })
+    binding_mismatch_from_shape(owner, 0, &call_arg_shape(call))
+}
+
+fn call_arg_shape(call: &ast::ExprCall) -> CallArgShape {
+    CallArgShape {
+        positional_count: call.args.len(),
+        keywords: call
+            .keywords
+            .iter()
+            .filter_map(|keyword| keyword.arg.as_ref().map(|name| name.to_string()))
+            .collect(),
+    }
+}
+
+/// Whether literal argument-list text would raise `TypeError` at call time for
+/// a function with a fixed signature (no `*args` / `**kwargs`). Fails open when
+/// the arglist shape is ambiguous or the signature is not fixed.
+pub(super) fn literal_arglist_binding_mismatch(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    skip: usize,
+    arglist: &str,
+) -> bool {
+    let Some(source) = owner_source else {
+        return false;
+    };
+    let Some(shape) = analyze_call_args(arglist) else {
+        return false;
+    };
+    if !has_fixed_signature(owner, source) {
+        return false;
+    }
+    binding_mismatch_from_shape(owner, skip, &shape)
+}
+
+fn binding_mismatch_from_shape(owner: &PythonOwner, skip: usize, shape: &CallArgShape) -> bool {
+    let params: Vec<_> = owner.parameters.iter().skip(skip).collect();
+    let positional = shape.positional_count;
+    if positional > params.iter().filter(|p| !p.keyword_only).count() {
+        return true;
+    }
+    if shape.keywords.iter().any(|name| {
+        !params
+            .iter()
+            .skip(positional)
+            .any(|p| !p.positional_only && p.name == *name)
+    }) {
+        return true;
+    }
+    if params
+        .iter()
+        .skip(positional)
+        .any(|p| p.default.is_none() && !shape.keywords.iter().any(|name| name == &p.name))
+    {
+        return true;
+    }
+    shape.keywords.iter().any(|name| {
+        params
+            .iter()
+            .enumerate()
+            .any(|(index, param)| param.name == *name && index < positional && !param.keyword_only)
+    })
 }
 
 pub(super) fn evaluation_fails(expr: &Expr, name_fails: &impl Fn(&str, bool) -> bool) -> bool {

@@ -221,8 +221,9 @@ claim-essential source proof or a material finding prevents that source
 judgment. Missing hosted evidence prevents merge readiness, not publication to
 obtain that evidence. Follow the provider's source-attestation procedure and
 the [installed review marker](MERGE_FLOW.md#review-marker-read-by-admission);
-keep evidence-only follow-ups in Conversation comments so they do not replace
-the current native review carrier.
+keep evidence-only follow-ups in the PR's one
+[record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled)
+so they do not replace the current native review carrier.
 On the author's own PR, use a `COMMENT` review with explicit disposition; the
 platform's author-review constraint is not approval.
 
@@ -380,7 +381,7 @@ has several inline test modules enabled under plain `cfg(test)`, the stub goes
 into the one that already names the owner, else the nearest one after it, else
 the nearest one before it; feature- or target-gated modules are never chosen.
 An owner behind a cfg in its own file that a plain `cargo test` build may not
-enable (a gate on the parent's `mod` declaration is refused via the declaring-module chain, #5616), or in an impl
+enable (a gate on the parent's `mod` declaration is refused via the declaring-module chain, #5616, unless a default feature switches it on, #22726), or in an impl
 local to a function body or `const` block, is refused as `owner_unsupported`.
 The expected value is a labelled `todo!()`, so the test fails until it is
 written. `--write` applies it; `--json` emits the `rust_test_stub` document.

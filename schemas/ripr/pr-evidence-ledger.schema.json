@@ -621,6 +621,25 @@
         ]
       }
     },
+    "unavailable_inputs": {
+      "description": "`inputs` keys whose named file could not be read or parsed, so nothing in the record comes from it. Absent when every named input was read.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "gate_decision",
+          "baseline_debt_delta",
+          "ripr_zero_status",
+          "pr_guidance",
+          "gap_decision_ledger",
+          "recommendation_calibration",
+          "agent_receipt",
+          "coverage",
+          "history"
+        ]
+      }
+    },
     "warnings": {
       "type": "array",
       "items": {

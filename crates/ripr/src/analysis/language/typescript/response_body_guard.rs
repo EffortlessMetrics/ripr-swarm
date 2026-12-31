@@ -593,7 +593,8 @@ fn modules_that_export(
 fn package_name(root: &Path, file: &Path) -> Option<String> {
     let relative = file.strip_prefix(root).unwrap_or(file);
     let manifest = relative.ancestors().skip(1).find_map(|directory| {
-        std::fs::read_to_string(root.join(directory).join("package.json")).ok()
+        crate::bounded_input::read_repository_artifact(root.join(directory).join("package.json"))
+            .ok()
     })?;
     let manifest: serde_json::Value = serde_json::from_str(&manifest).ok()?;
     manifest["name"].as_str().map(str::to_string)

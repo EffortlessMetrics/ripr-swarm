@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     InlineTestRegionError, InlineTestRegionRejectReason, InlineTestRegionStatus,
     authority_from_source, nearest_package_identity, read_contained_regular_file,
-    validate::validate_inline_test_region_edit,
+    split_byte_order_mark, validate::validate_inline_test_region_edit,
 };
 
 /// Before-phase capture of the selected target's one governed inline test
@@ -95,12 +95,13 @@ pub(crate) fn capture_attempt_inline_region(
             "it is a generated file (built-in naming or `languages.rust.generated_file_patterns`)",
         ));
     }
+    let (_, text) = split_byte_order_mark(&source);
     let module_name =
-        unique_governed_inline_module(&source).map_err(|reason| refusal(relative_file, reason))?;
+        unique_governed_inline_module(text).map_err(|reason| refusal(relative_file, reason))?;
     let package_identity = nearest_package_identity(root, relative_file);
     authority_from_source(
         relative_file,
-        &source,
+        text,
         &module_name,
         package_identity.clone(),
         &generated_file_patterns,
@@ -129,12 +130,18 @@ pub(crate) fn observe_attempt_inline_region(
         Ok(after) => after,
         Err(reason) => return observation(false, Some(format!("target_unreadable: {reason}"))),
     };
+    let (before_mark, before) = split_byte_order_mark(&baseline.source);
+    let (after_mark, after) = split_byte_order_mark(&after);
+    if before_mark != after_mark {
+        let reason = InlineTestRegionRejectReason::ProductionEdit;
+        return observation(false, Some(reason_label(Some(reason))));
+    }
     // Generated status was settled at capture against the configured
     // patterns. `ripr.toml` is an analysis input, and the after phase refuses
     // an attempt whose analysis inputs changed between the phases.
     let authority = match authority_from_source(
         &baseline.path,
-        &baseline.source,
+        before,
         &baseline.module_name,
         baseline.package_identity.clone(),
         &[],
@@ -142,7 +149,7 @@ pub(crate) fn observe_attempt_inline_region(
         Ok(authority) => authority,
         Err(error) => return observation(false, Some(reason_label(error.reason()))),
     };
-    let verdict = validate_inline_test_region_edit(&baseline.source, &authority, &after);
+    let verdict = validate_inline_test_region_edit(before, &authority, after);
     match verdict.status {
         InlineTestRegionStatus::Admitted => {}
         InlineTestRegionStatus::NotARepair => {
