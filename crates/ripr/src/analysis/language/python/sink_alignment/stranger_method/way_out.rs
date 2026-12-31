@@ -191,6 +191,10 @@ impl<'a> WayOut<'a> {
             if walk.lost {
                 return None;
             }
+            visit_statements(std::slice::from_ref(statement), &mut |inner| {
+                walk.raises |= raised_class(inner).is_some_and(|name| self.foreign.contains(name));
+                walk.catches |= catches_anything(inner);
+            });
             running_exprs(std::slice::from_ref(statement), &mut |expr| match expr {
                 Expr::Name(name) => self.name(name.id.as_str(), &mut walk),
                 Expr::Attribute(attribute) => {
@@ -204,7 +208,9 @@ impl<'a> WayOut<'a> {
                 _ => {}
             });
         }
-        (!walk.lost && !self.lost).then_some(walk.foreign)
+        // `except Exception as error: return str(error)` returns what was raised.
+        let caught = walk.raises && walk.catches;
+        (!walk.lost && !self.lost && !caught).then_some(walk.foreign)
     }
 
     fn name(&self, name: &str, walk: &mut Walk<'a>) {
@@ -231,7 +237,44 @@ struct Walk<'a> {
     names: BTreeSet<String>,
     attributes: BTreeSet<String>,
     foreign: BTreeSet<String>,
+    /// An imported class is raised.
+    raises: bool,
+    /// Some `except` takes any error.
+    catches: bool,
     lost: bool,
+}
+
+/// `BadParameter` of `raise BadParameter(message)`.
+fn raised_class(statement: &Stmt) -> Option<&str> {
+    let Stmt::Raise(raise) = statement else {
+        return None;
+    };
+    let class = match raise.exc.as_deref()? {
+        Expr::Call(call) => call.func.as_ref(),
+        class => class,
+    };
+    match class {
+        Expr::Name(name) => Some(name.id.as_str()),
+        _ => None,
+    }
+}
+
+fn catches_anything(statement: &Stmt) -> bool {
+    let handlers = match statement {
+        Stmt::Try(tried) => &tried.handlers,
+        Stmt::TryStar(tried) => &tried.handlers,
+        _ => return false,
+    };
+    handlers.iter().any(|handler| {
+        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+        handler.type_.as_deref().is_none_or(|class| {
+            let mut any = false;
+            walk_expr(class, &mut |inner| {
+                any |= is_named(inner, "Exception") || is_named(inner, "BaseException");
+            });
+            any
+        })
+    })
 }
 
 /// Whether `module` is a standard module that leads nowhere else.
@@ -299,6 +342,19 @@ fn running_exprs(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
                 if let Some(class) = &handler.type_ {
                     walk_expr(class, visit);
                 }
+            }
+        }
+        // The call ends there, so the error it makes is no result. An `except`
+        // that names the class reads it.
+        Stmt::Raise(raise) if raised_class(statement).is_some() => {
+            if let Some(Expr::Call(call)) = raise.exc.as_deref() {
+                let named = call.keywords.iter().map(|keyword| &keyword.value);
+                for value in call.args.iter().chain(named) {
+                    walk_expr(value, visit);
+                }
+            }
+            if let Some(cause) = &raise.cause {
+                walk_expr(cause, visit);
             }
         }
         other => visit_statement_exprs(other, visit),

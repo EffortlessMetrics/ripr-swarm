@@ -16,6 +16,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/sink_alignment/stranger_method_tests.rs::a_table_value_that_is_no_literal_keeps_its_credit",
   "crates/ripr/src/analysis/language/python/sink_alignment/stranger_method_tests.rs::a_method_that_runs_code_of_another_file_keeps_its_credit",
   "crates/ripr/src/analysis/language/python/sink_alignment/stranger_method_tests.rs::a_base_whose_other_method_leaves_the_file_is_no_evidence",
+  "crates/ripr/src/analysis/language/python/sink_alignment/stranger_method_tests.rs::raising_an_imported_error_leads_to_no_result",
   "crates/ripr/src/analysis/language/python/sink_alignment/stranger_method/quiet_imports_tests.rs::a_function_that_cannot_run_the_method_is_quiet",
   "crates/ripr/src/analysis/language/python/sink_alignment/stranger_method/quiet_imports_tests.rs::a_function_that_may_run_the_method_is_not_quiet",
 ]

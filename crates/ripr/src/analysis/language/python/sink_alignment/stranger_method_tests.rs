@@ -698,3 +698,39 @@ fn a_base_whose_other_method_leaves_the_file_is_no_evidence() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// `self.fail(..)` of click's types raises `BadParameter` of another file: the
+/// call returns nothing then, unless an `except` hands the error on.
+#[test]
+fn raising_an_imported_error_leads_to_no_result() -> Result<(), String> {
+    let raised = "        if not self.message:\n            raise Failed('q')\n        return 'q'";
+    let caught = |class: &str| {
+        format!(
+            "        try:\n            raise Failed('q')\n        except {class} as error:\n            return str(error)"
+        )
+    };
+    for (text, kept) in [
+        (raised.to_string(), false),
+        ("        raise Failed(Failed('q'))".to_string(), true),
+        (caught("ValueError"), false),
+        (caught("Exception"), true),
+        (caught("Failed"), true),
+        ("        return str(Failed('q'))".to_string(), true),
+    ] {
+        let source = format!(
+            "from other import Failed\n\n\n{OWNER}\n\nclass Outer(UsageError):\n    def format_message(self):\n{text}\n"
+        );
+        let test = body(&[
+            "message = Outer('q').format_message()",
+            "assert message == 'q'",
+        ]);
+        let found = class_from(&source, "m.py", &[], "from m import Outer", &test)?;
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(found, expected, "{text}");
+    }
+    Ok(())
+}

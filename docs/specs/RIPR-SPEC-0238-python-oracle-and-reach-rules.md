@@ -1827,8 +1827,9 @@ used by the method, by what it calls in its class or file, by a dunder method or
 by a decorator or metaclass. An imported function is no such name when it, and
 all it calls through further imports, can be read and uses no name of the changed
 file, no method of the changed name and no empty table (`format_filename` of
-click's `utils.py`). It stays as well when the file writes the method as an
-attribute.
+click's `utils.py`). Raising an imported class is none either, unless
+an `except` may take that error. The credit stays as well when the file writes
+the method as an attribute.
 
 A `pytest.mark.parametrize` table may build the object too: with rows such as
 `(click.IntRange(0, 5), "3", 3)` the parameter holds an object of another class
