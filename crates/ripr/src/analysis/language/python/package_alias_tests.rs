@@ -4,8 +4,10 @@
 //! workspaces: `tests/__init__.py` binds `import tomli as tomllib` and the
 //! test module writes `from . import tomllib`.
 
+use super::owners_tests::extract_tests;
 use super::reexport_tests::analyze_one_line;
 use super::*;
+use std::collections::HashMap;
 
 const PARSER_PY: &str =
     "def loads(text):\n    if text == \"\":\n        return {}\n    return {\"key\": text}\n";
