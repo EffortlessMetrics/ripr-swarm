@@ -1833,6 +1833,9 @@ fn macro_binding_sites_in_tree(
     // answered once per scan from the collected modules instead of a walk of
     // the whole tree per glob.
     let out_of_line_modules_resolved = std::cell::OnceCell::new();
+    let queries_logging = trusted
+        .iter()
+        .any(|name| LEVELED_LOGGING_MACROS.contains(name));
     // #21719: a crate with the `std` macro prelude keeps `format!` and `vec!`
     // as well. A public glob may also be read by a crate without it.
     let std_prelude = std::cell::OnceCell::new();
@@ -1844,9 +1847,6 @@ fn macro_binding_sites_in_tree(
                     drop_in_verified(crate::analysis::facts::drop_in::STD_MACRO_PRELUDE)
                 }))
     };
-    let queries_logging = trusted
-        .iter()
-        .any(|name| LEVELED_LOGGING_MACROS.contains(name));
     for node in &binding_free.site_nodes {
         // `extern crate other as std;` at a crate root rebinds the name for
         // every file, so a standard-root glob elsewhere cannot be trusted.
