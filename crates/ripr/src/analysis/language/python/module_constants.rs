@@ -42,6 +42,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod dynamic_module_import;
 mod imported_patch;
 mod module_stand_in;
 
@@ -267,22 +268,22 @@ pub(super) fn module_object_bindings(source: &SourceText<'_>, statements: &[Stmt
 /// when the module's bindings cannot be enumerated (a star import, a
 /// module-scope `match`, or a dynamic namespace writer), so no imported
 /// name is trusted (#14150).
-pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<String> {
+///
+/// The second list is empty unless the first is `*`: then it holds the names
+/// the walk still sees bound again, so a reader that only needs to know that
+/// some test may reach a function can tell `helper = other` from a file that
+/// merely spells `object.__setattr__` (#21238).
+pub(super) fn module_rebound_names(
+    source: &str,
+    statements: &[Stmt],
+) -> (Vec<String>, Vec<String>) {
     let facts = ModuleBindingFacts::of(source, statements);
+    let seen = facts.names_bound_again();
     if facts.opaque {
-        return vec!["*".to_string()];
+        (vec!["*".to_string()], seen)
+    } else {
+        (seen, Vec::new())
     }
-    let mut names: Vec<String> = facts
-        .counts
-        .iter()
-        .filter(|(_, count)| **count != 1)
-        .map(|(name, _)| name.clone())
-        .collect();
-    names.extend(facts.rebound.iter().cloned());
-    names.extend(facts.attributes.iter().cloned());
-    names.sort();
-    names.dedup();
-    names
 }
 
 /// Callback names in `setattr(obj, "field", callback)` that still have one
@@ -384,6 +385,15 @@ pub(super) fn module_stable_names<'a>(
                 [Expr::Name(name)] => Some(PythonModuleValue {
                     name: name.id.as_str(),
                     value: assign.value.as_ref(),
+                    offset: usize::from(assign.range.start()),
+                }),
+                _ => None,
+            },
+            // `CASES: list[tuple[int, int]] = [...]` binds as the bare form does.
+            Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
+                (Expr::Name(name), Some(value)) => Some(PythonModuleValue {
+                    name: name.id.as_str(),
+                    value,
                     offset: usize::from(assign.range.start()),
                 }),
                 _ => None,
@@ -613,7 +623,7 @@ fn without_test_bodies(source: &str, statements: &[Stmt]) -> String {
     // characters that `char::is_alphanumeric` rejects, such as `\u{2118}`) is
     // not a word of its own, so it keeps the per-name scan.
     let named_outside_its_def = {
-        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         let mut final_counts: std::collections::HashMap<&str, usize> =
             std::collections::HashMap::new();
         for word in words(&blanked) {
@@ -686,6 +696,22 @@ impl ModuleBindingFacts {
             star_import: bindings.opaque,
             opaque: bindings.opaque || writes_namespace_dynamically(source),
         }
+    }
+
+    /// Every name bound other than once at module scope, by a walrus or a
+    /// `global` declaration, or written as a module attribute. Sorted, unique.
+    fn names_bound_again(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .counts
+            .iter()
+            .filter(|(_, count)| **count != 1)
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.extend(self.rebound.iter().cloned());
+        names.extend(self.attributes.iter().cloned());
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Whether `name` is bound exactly once at module scope and nothing in
@@ -927,6 +953,19 @@ pub(super) struct PythonTestRebinding {
     /// name the module or attribute (#11424). Empty until the workspace pass.
     #[serde(default)]
     pub(super) foreign_attributes: Arc<Vec<String>>,
+    /// Changed files that print, and whose output code of this test's file may
+    /// read (`print_readers::mark_output_reads`).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) reads_output_of: Arc<Vec<PathBuf>>,
+    /// Test helpers this test's file imports, and `conftest.py` files above it,
+    /// that capture what other code prints (same pass).
+    #[serde(skip)]
+    pub(super) capturing_helpers: Arc<Vec<PathBuf>>,
+    /// Names this test's file imports whose workspace file is read and
+    /// captures no output (same pass).
+    #[serde(skip)]
+    pub(super) quiet_imports: Arc<Vec<String>>,
     /// Every name the test's file spells outside its test functions and
     /// import statements: module scope, class bodies, `setUp`, helpers
     /// (#16973 review). `None` when not read, which reads as unknown. Shared
@@ -1076,6 +1115,9 @@ pub(super) fn python_test_rebinding(
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
+        reads_output_of: Arc::default(),
+        capturing_helpers: Arc::default(),
+        quiet_imports: Arc::default(),
         outside_test_names: None,
         names_outside_read_helpers: None,
         import_parts: Arc::default(),
@@ -1238,6 +1280,24 @@ pub(super) fn apply_foreign_module_attribute_writes(
             }
         }
     }
+    let mut prefix_index: Vec<(&str, Vec<&Path>)> = Vec::new();
+    for (file, writes) in writes_by_file {
+        for write in writes {
+            if write.attribute != IMPORTED_BY_LITERAL_PREFIX {
+                continue;
+            }
+            if let Some(entry) = prefix_index
+                .iter_mut()
+                .find(|(prefix, _)| *prefix == write.module.as_str())
+            {
+                if entry.1.len() < 2 && !entry.1.contains(&file.as_path()) {
+                    entry.1.push(file.as_path());
+                }
+            } else {
+                prefix_index.push((write.module.as_str(), vec![file.as_path()]));
+            }
+        }
+    }
     for test in tests {
         let modules = test_module_import_paths(&test.file);
         let mut attributes: Vec<String> = Vec::new();
@@ -1251,6 +1311,16 @@ pub(super) fn apply_foreign_module_attribute_writes(
                 }
             }
         }
+        for module in modules.iter().map(String::as_str) {
+            for (prefix, files) in &prefix_index {
+                if module_matches_import_literal_prefix(module, prefix)
+                    && files.iter().any(|file| *file != test.file.as_path())
+                {
+                    attributes.push(IMPORTED_BY_ANOTHER_FILE.to_string());
+                    break;
+                }
+            }
+        }
         if attributes.is_empty() {
             continue;
         }
@@ -1260,12 +1330,84 @@ pub(super) fn apply_foreign_module_attribute_writes(
     }
 }
 
+/// Literal `__all__` entries under each package path for star-import expansion.
+pub(super) fn package_star_export_modules<'a>(
+    sources: impl IntoIterator<Item = (&'a PathBuf, &'a String)>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    use super::reexports::literal_export_statements;
+    use super::source_facts::parse_module_result;
+    use rustpython_parser::ast::Mod;
+    let mut map = std::collections::BTreeMap::new();
+    for (path, source) in sources.into_iter() {
+        if path.file_name().and_then(|name| name.to_str()) != Some("__init__.py") {
+            continue;
+        }
+        let Ok(Mod::Module(module)) = parse_module_result(path, source) else {
+            continue;
+        };
+        let Some((_, names)) = literal_export_statements(&module.body) else {
+            continue;
+        };
+        for package in super::related_tests::owner_module_paths(path) {
+            let exports: &mut Vec<String> = map.entry(package.clone()).or_default();
+            for name in &names {
+                let submodule = format!("{package}.{name}");
+                if !exports.contains(&submodule) {
+                    exports.push(submodule);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// After per-file writes are collected, add package-star reach: `from tests
+/// import *` with `tests/__init__.py` binding `__all__ = ["test_app"]` can
+/// load `tests.test_app` the same way an explicit import (#21644).
+pub(super) fn expand_star_import_module_reach(
+    writes_by_file: &mut [(PathBuf, Vec<PythonModuleAttributeWrite>)],
+    package_star_exports: &std::collections::BTreeMap<String, Vec<String>>,
+) {
+    if package_star_exports.is_empty() {
+        return;
+    }
+    for (_, writes) in writes_by_file.iter_mut() {
+        let mut extra = Vec::new();
+        for write in writes.iter() {
+            if write.attribute != STAR_IMPORTED_BY_ANOTHER_FILE {
+                continue;
+            }
+            let Some(exports) = package_star_exports.get(&write.module) else {
+                continue;
+            };
+            for module in exports {
+                extra.push(PythonModuleAttributeWrite {
+                    module: module.clone(),
+                    attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
+                });
+            }
+        }
+        writes.extend(extra);
+        writes.sort_by(|left, right| {
+            left.module
+                .cmp(&right.module)
+                .then_with(|| left.attribute.cmp(&right.attribute))
+        });
+        writes.dedup();
+    }
+}
+
 /// Stands in a foreign attribute list for "another file imports this module".
 pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
+/// Star-import reach marker expanded through package `__all__` (#21644).
+pub(super) const STAR_IMPORTED_BY_ANOTHER_FILE: &str = "<star-imported>";
+/// Dynamic `import_module` with a literal start (`"tests." + name`) (#21644).
+pub(super) const IMPORTED_BY_LITERAL_PREFIX: &str = "<imported-prefix>";
 
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
 pub(super) fn module_attribute_writes(
+    file: &Path,
     statements: &[Stmt],
     imports: &[PythonImport],
 ) -> Vec<PythonModuleAttributeWrite> {
@@ -1281,6 +1423,7 @@ pub(super) fn module_attribute_writes(
     // no attribute write shows. Record the import under a marker no
     // identifier can equal; only readers that ask for it see it.
     let mut modules: Vec<String> = Vec::new();
+    let mut star_modules: Vec<String> = Vec::new();
     for import in imports {
         modules.push(imported_module_path(import));
         modules.push(import.source_module.clone());
@@ -1292,11 +1435,18 @@ pub(super) fn module_attribute_writes(
             modules.extend(import.names.iter().map(|alias| alias.name.to_string()));
         }
         Stmt::ImportFrom(import) => {
-            let source = import
+            let mut source = import
                 .module
                 .as_ref()
                 .map(|module| module.to_string())
                 .unwrap_or_default();
+            if source.is_empty()
+                && import.names.iter().any(|alias| alias.name.as_str() == "*")
+                && let Some(package) = star_import_source_module(file, import.level)
+            {
+                source = package;
+            }
+            let has_star = import.names.iter().any(|alias| alias.name.as_str() == "*");
             // A star import names its source module only: `*` as a module
             // would stand for every module and withhold every test's client.
             for alias in import
@@ -1305,39 +1455,40 @@ pub(super) fn module_attribute_writes(
                 .filter(|alias| alias.name.as_str() != "*")
             {
                 modules.push(alias.name.to_string());
-                modules.push(format!("{source}.{}", alias.name));
+                if !source.is_empty() {
+                    modules.push(format!("{source}.{}", alias.name));
+                }
             }
-            modules.push(source);
+            if has_star && !source.is_empty() {
+                star_modules.push(source);
+            } else if !source.is_empty() {
+                modules.push(source);
+            }
         }
         _ => {}
     });
-    // `import_module("tests.test_app")` and `__import__(..)` import by text;
-    // a name that is not a literal may be any module.
+    let dynamic_reach = dynamic_module_import::collect_dynamic_import_reach(statements, imports);
+    modules.extend(dynamic_reach.modules);
+    // `sys.modules[...]` keys and `mock.patch("module.attr")` name attribute
+    // writes; dynamic import calls are collected above in source order.
     visit_exprs_in_statements(statements, &mut |expr| {
+        modules.extend(dynamic_module_import::sys_modules_literal_keys(expr));
         let Expr::Call(call) = expr else {
             return;
         };
         let Some(func) = expr_full_name(call.func.as_ref()) else {
             return;
         };
-        let dynamic = ["import_module", "__import__"]
-            .iter()
-            .any(|name| func == *name || func.ends_with(&format!(".{name}")));
-        if dynamic {
-            modules.push(
-                call.args
-                    .first()
-                    .and_then(string_constant)
-                    .unwrap_or_else(|| "*".to_string()),
-            );
+        if (func == "patch" || func.ends_with(".patch"))
+            && let Some(path) = call
+                .args
+                .first()
+                .and_then(dynamic_module_import::concat_string_constant)
+            && let Some((module, attribute)) = dotted_module_and_attr(&path)
+        {
+            writes.push(PythonModuleAttributeWrite { module, attribute });
         }
     });
-    let last_segments: Vec<String> = modules
-        .iter()
-        .filter_map(|module| module.rsplit('.').next())
-        .map(str::to_string)
-        .collect();
-    modules.extend(last_segments);
     modules.sort();
     modules.dedup();
     for module in modules {
@@ -1348,6 +1499,24 @@ pub(super) fn module_attribute_writes(
                 attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
             });
         }
+    }
+    for module in star_modules {
+        if module.is_empty() {
+            continue;
+        }
+        writes.push(PythonModuleAttributeWrite {
+            module,
+            attribute: STAR_IMPORTED_BY_ANOTHER_FILE.to_string(),
+        });
+    }
+    for prefix in dynamic_reach.literal_prefixes {
+        if prefix.is_empty() {
+            continue;
+        }
+        writes.push(PythonModuleAttributeWrite {
+            module: prefix,
+            attribute: IMPORTED_BY_LITERAL_PREFIX.to_string(),
+        });
     }
     writes.sort_by(|left, right| {
         left.module
@@ -1363,6 +1532,38 @@ pub(super) fn module_attribute_writes(
 /// also yields the path below it, matching [`super::related_tests::owner_module_paths`].
 /// The file stem is last so `import test_pricing` in a pytest rootdir still
 /// names `tests/test_pricing.py`.
+fn module_matches_import_literal_prefix(module: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    module.starts_with(prefix) && module.len() > prefix.len()
+}
+
+fn star_import_source_module(
+    file: &Path,
+    level: Option<rustpython_parser::ast::Int>,
+) -> Option<String> {
+    let level = level.map(|level| level.to_u32())?;
+    if level == 0 {
+        return None;
+    }
+    let paths = super::related_tests::owner_module_paths(file);
+    let full = paths.first()?;
+    let mut parts: Vec<&str> = full.split('.').filter(|part| !part.is_empty()).collect();
+    if file.file_name().and_then(|name| name.to_str()) != Some("__init__.py") {
+        parts.pop()?;
+    }
+    let up = level as usize - 1;
+    if up > parts.len() {
+        return None;
+    }
+    let keep = parts.len() - up;
+    if keep == 0 {
+        return None;
+    }
+    Some(parts[..keep].join("."))
+}
+
 fn test_module_import_paths(file: &Path) -> Vec<String> {
     let paths = super::related_tests::owner_module_paths(file);
     let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
@@ -1452,7 +1653,7 @@ fn push_dotted_write(path: &str, out: &mut Vec<PythonModuleAttributeWrite>) {
     }
 }
 
-fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
+pub(super) fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
     let (module, attribute) = path.rsplit_once('.')?;
     if module.is_empty() || attribute.is_empty() {
         return None;
@@ -1460,7 +1661,7 @@ fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
     Some((module.to_string(), attribute.to_string()))
 }
 
-fn string_constant(expr: &Expr) -> Option<String> {
+pub(super) fn string_constant(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Constant(constant) => match &constant.value {
             ast::Constant::Str(text) => Some(text.clone()),
@@ -1996,7 +2197,7 @@ fn writes_namespace_dynamically(source: &str) -> bool {
                 if !kind.is_any_fstring()
                     && !value.trim().contains(char::is_whitespace)
                     && value
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                         .any(|part| {
                             DYNAMIC_NAMESPACE_WRITERS.contains(&part)
                                 && (part != "patch" || patch_reachable)
@@ -2066,7 +2267,7 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
             // writer (review on #18337).
             Tok::String { value, .. }
                 if value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .any(names_patch_source) =>
             {
                 return true;
@@ -2194,7 +2395,7 @@ pub(super) fn watched_names_used_beyond_construction(
             Ok((token, _)) => tokens.push(token),
             Err(_) => {
                 return source
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|word| !word.is_empty() && watched(word))
                     .map(str::to_string)
                     .collect::<BTreeSet<_>>()
@@ -2234,7 +2435,7 @@ pub(super) fn watched_names_used_beyond_construction(
             }
             Tok::String { value, .. } => names.extend(
                 value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|word| !word.is_empty() && watched(word))
                     .map(str::to_string),
             ),
@@ -2709,7 +2910,7 @@ fn walrus_targets(text: &str, name: &str) -> bool {
 /// `bound_names`), and a hash order made a cached envelope differ from a fresh
 /// extraction of the same file.
 fn walrus_target_names(text: &str) -> std::collections::BTreeSet<&str> {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(":=")
         .filter_map(|(start, _)| {
             let before = text[..start].trim_end();
@@ -2732,13 +2933,13 @@ pub(super) fn mentions_identifier(text: &str, identifier: &str) -> bool {
 /// The identifier-like words of `text`, split on anything that is not
 /// alphanumeric or `_` (the same boundary [`identifier_offsets`] uses).
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 
 /// End offsets of every whole-word occurrence of `identifier` in `text`.
 fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(identifier)
         .filter_map(move |(start, _)| {
             let end = start + identifier.len();
@@ -2748,5 +2949,7 @@ fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<I
         })
 }
 
+#[cfg(test)]
+mod dynamic_module_import_tests;
 #[cfg(test)]
 mod tests;

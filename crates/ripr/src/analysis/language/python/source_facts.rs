@@ -444,7 +444,7 @@ fn find_triple_open(code: &str) -> Option<(char, usize)> {
 }
 
 fn read_framework_evidence_prefix(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    let file = crate::bounded_input::open_repository_file(path).ok()?;
     let mut buf = Vec::new();
     file.take(PYTHON_FRAMEWORK_EVIDENCE_PREFIX_BYTES + 1)
         .read_to_end(&mut buf)
@@ -741,7 +741,7 @@ fn extract_source_facts_with(
     let imports = collect_imports_from_statements(file, &module.body);
     let file_imports = super::shared_list::SharedList::from(imports.as_slice());
     snapshot.module_attribute_writes =
-        super::module_constants::module_attribute_writes(&module.body, &imports);
+        super::module_constants::module_attribute_writes(file, &module.body, &imports);
     // A plain test's calls to a same-file assertion helper read as the
     // helper's asserts (#9636); extract from the rewritten source, which keeps
     // every line number. The foreign index reads the file as written, so the
@@ -851,22 +851,39 @@ fn extract_source_facts_with(
     );
     // One list each for the module, shared by every owner of it (#20855).
     let module_objects = std::sync::Arc::new(module_object_bindings(source, &module.body));
-    let module_rebound_names = std::sync::Arc::new(super::module_constants::module_rebound_names(
-        source,
-        &module.body,
-    ));
+    let (module_rebound_names, opaque_module_rebound_names) =
+        super::module_constants::module_rebound_names(source, &module.body);
+    let module_rebound_names = std::sync::Arc::new(module_rebound_names);
+    let opaque_module_rebound_names = std::sync::Arc::new(opaque_module_rebound_names);
     let import_time_called =
         super::related_tests::import_time_calls::import_time_called_functions(&module.body);
     let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
+    let attributes_read =
+        super::related_tests::imported_module_calls::attribute_names_read(&module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
+        owner.class_facts.name_read_as_attribute = attributes_read.contains(&owner.name);
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
+        owner.class_facts.opaque_module_rebound_names = opaque_module_rebound_names.clone();
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
         owner.class_facts.literal_setattr_callback =
             owner.qualified_name == owner.name && callbacks.contains(&owner.name);
+    }
+    let class_ancestors: std::collections::BTreeMap<String, Option<std::sync::Arc<Vec<String>>>> =
+        super::file_class_ancestry::file_class_ancestors(&module.body)
+            .into_iter()
+            .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
+            .collect();
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| !owner.class_path.is_empty())
+    {
+        let class = owner.class_path.rsplit('.').next().unwrap_or_default();
+        owner.class_facts.ancestors = class_ancestors.get(class).cloned().flatten();
     }
     // #18358: a name dispatch is read only where `getattr` is the builtin.
     if snapshot
@@ -2393,7 +2410,7 @@ fn is_plain_decorator(text: &str) -> bool {
         && !head.ends_with('.')
         && head
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '.');
     if !plain_head {
         return false;
     }
@@ -2446,8 +2463,9 @@ fn is_typing_import_line(line: &str) -> bool {
     let module_import = ["import typing", "import typing_extensions"]
         .iter()
         .any(|prefix| {
-            line.strip_prefix(prefix)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            line.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+            })
         });
     (line.starts_with("from typing import")
         || line.starts_with("from typing_extensions import")
@@ -2495,7 +2513,7 @@ fn contains_word(line: &str, word: &str) -> bool {
     line.match_indices(word).any(|(start, _)| {
         let before = line[..start].chars().next_back();
         let after = line[start + word.len()..].chars().next();
-        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+        let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
         !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
     })
 }

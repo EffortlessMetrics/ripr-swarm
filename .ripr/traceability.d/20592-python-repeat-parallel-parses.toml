@@ -1,0 +1,7 @@
+# Files a repeat check parses again are parsed on the workers (#20592).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/language/python/reexports/scan_count_tests.rs::the_exporters_of_a_name_are_parsed_ahead_on_the_workers",
+  "crates/ripr/src/analysis/language/python/bool_oracle/replaced_owner_tests.rs::the_files_a_module_imports_are_parsed_on_the_workers",
+]

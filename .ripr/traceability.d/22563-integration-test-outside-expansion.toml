@@ -1,0 +1,11 @@
+# An expansion elsewhere does not refuse a discovered integration test (#22563).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_macro_crate_scope.rs::discovered_integration_test_keeps_credit_beside_another_files_expansion",
+  "crates/ripr/tests/rust_macro_crate_scope.rs::integration_test_that_takes_the_holding_crates_macros_loses_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/facts/role_composition.rs",
+]

@@ -196,7 +196,11 @@ mod typescript_uninvoked_expect;
 mod typescript_unrecognized_runner;
 #[path = "typescript_vitest_match_object.rs"]
 mod typescript_vitest_match_object;
+#[path = "typescript_wait_for.rs"]
+mod typescript_wait_for;
 #[path = "typescript_wrapped_callee.rs"]
 mod typescript_wrapped_callee;
 #[path = "typescript_wrapped_constructor_receiver.rs"]
 mod typescript_wrapped_constructor_receiver;
+#[path = "typescript_zone_callbacks.rs"]
+mod typescript_zone_callbacks;

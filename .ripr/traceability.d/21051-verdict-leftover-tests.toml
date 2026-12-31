@@ -1,0 +1,29 @@
+# Tests for wrong changes that no test noticed (#21051): the bounded language-detection walk,
+# and an inline parent module in a file that is no crate root.
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = [
+  "crates/ripr/src/config/language_detection/walk_tests.rs::each_marker_file_names_its_language",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::a_directory_named_like_a_perl_marker_is_none",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::a_link_to_a_directory_is_no_perl_file",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::a_marker_of_one_language_does_not_hide_another",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::build_dependency_and_hidden_directories_are_not_entered",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::a_spent_budget_refuses_every_further_entry",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::a_cancelled_walk_stays_stopped_and_is_not_partial",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::no_walk_reads_past_the_budget",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::each_entry_is_visited_once",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::src_is_read_when_the_root_cannot_be_listed",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::a_claimed_root_has_no_nested_python_package",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::nested_python_packages_are_bounded_in_depth_and_count",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::a_root_is_a_python_project_by_marker_file_or_source",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::a_name_that_is_no_text_does_not_end_the_python_walk",
+  "crates/ripr/src/config/language_detection/walk_tests.rs::the_doctor_inventory_leaves_a_settled_scope_alone",
+]
+code = ["crates/ripr/src/config/language_detection.rs", "crates/ripr/src/config/python.rs"]
+
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_constant_imported_by_an_inline_parent_of_a_stem_file_is_not_read_as_the_variant",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_variant_imported_by_an_inline_parent_of_a_stem_file_keeps_its_reading",
+]

@@ -1,0 +1,176 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_raise_two_arguments_shared_match/input",
+  "config_path": "<cwd>/fixtures/python_raise_two_arguments_shared_match/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:178fe8fe52b7671a9c2b238ad1d619396f906d4996ca5c32c028fbf0e3b35489","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_statements.py:python_preview:v1-19bbdb66",
+      "canonical_gap_id": "gap:python:src/statements.py:read_statement:exception_path:error_path:statementerror_wrong_statement_text",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/statements.py:read_statement:exception_path:error_path:statementerror_wrong_statement_text",
+        "language": "python",
+        "file": "src/statements.py",
+        "owner": "read_statement",
+        "behavior_kind": "exception_path",
+        "probe_kind": "error_path",
+        "normalized_discriminator": "statementerror_wrong_statement_text"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_statements.py:python_preview:v1-19bbdb66",
+        "family": "error_path",
+        "delta": "control",
+        "file": "src/statements.py",
+        "line": 9,
+        "expression": "        raise StatementError(\"wrong statement\", text)",
+        "owner": "python:src/statements.py::read_statement"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `read_statement`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python error path can alter raised exception/control behavior: `raise StatementError(\"wrong statement\", text)`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python error path propagates through the exception/control boundary."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `read_statement`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise StatementError(\"wrong statement\", text)`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches error variant: raise StatementError(\"wrong statement\", text) (line 9)", "related test tests/test_statements.py:11 test_a_statement_gives_its_value uses exact value oracle, not graded against this probe: assert read_statement(\"a=1\") == \"1\"", "related test tests/test_statements.py:6 test_a_statement_needs_a_sign uses strong exact error variant oracle: pytest.raises(StatementError, match=\"statement\")", "missing discriminator message \"wrong statement\": every strong related error assertion pins `StatementError` with a literal message pattern (`statement`) that matches the old message \"invalid statement\" and the new message \"wrong statement\" alike, so it pins only the exception class"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"raise StatementError(\"wrong statement\", text)","line":9}
+      ],
+      "evidence": ["owner: read_statement", "owner_kind: function", "missing_discriminator: message \"wrong statement\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_statements.py", "suggested_test_name: test_a_statement_needs_a_sign", "suggested_test_node_id: tests/test_statements.py::test_a_statement_needs_a_sign", "suggested_verify_command: python -m pytest tests/test_statements.py::test_a_statement_needs_a_sign", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_a_statement_gives_its_value)", "test_verify_command: python -m pytest tests/test_statements.py::test_a_statement_gives_its_value (test_a_statement_gives_its_value)", "related_test_relation: syntactic_call (test_a_statement_gives_its_value)", "test_oracle_shape: no_error_path_relevant_assertion (test_a_statement_gives_its_value)", "test_framework: pytest (test_a_statement_needs_a_sign)", "test_verify_command: python -m pytest tests/test_statements.py::test_a_statement_needs_a_sign (test_a_statement_needs_a_sign)", "related_test_relation: syntactic_call (test_a_statement_needs_a_sign)", "test_oracle: exact_error_variant strong (test_a_statement_needs_a_sign)", "test_oracle_shape: exception_assertion (test_a_statement_needs_a_sign)"],
+      "missing": ["A strong Python oracle reaches `read_statement`, but every strong related error assertion pins `StatementError` with a literal message pattern (`statement`) that matches the old message \"invalid statement\" and the new message \"wrong statement\" alike, so it pins only the exception class. Add a `match=` pattern that the old message does not satisfy."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "message \"wrong statement\"",
+            "reason": "every strong related error assertion pins `StatementError` with a literal message pattern (`statement`) that matches the old message \"invalid statement\" and the new message \"wrong statement\" alike, so it pins only the exception class",
+            "flow_sink": {"kind":"error_variant","text":"raise StatementError(\"wrong statement\", text)","line":9}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "message \"wrong statement\"",
+          "reason": "every strong related error assertion pins `StatementError` with a literal message pattern (`statement`) that matches the old message \"invalid statement\" and the new message \"wrong statement\" alike, so it pins only the exception class",
+          "flow_sink": {"kind":"error_variant","text":"raise StatementError(\"wrong statement\", text)","line":9}
+        }
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_a_statement_gives_its_value",
+          "file": "tests/test_statements.py",
+          "line": 11,
+          "oracle_strength": "unknown",
+          "oracle_kind": "exact_value",
+          "oracle": "assert read_statement(\"a=1\") == \"1\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "test_a_statement_needs_a_sign",
+          "file": "tests/test_statements.py",
+          "line": 6,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_error_variant",
+          "oracle": "pytest.raises(StatementError, match=\"statement\")",
+          "miss": "missing_exact_assertion",
+          "why": "no assertion pins `message \"wrong statement\"`"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_statements.py",
+        "suggested_test_name": "test_a_statement_needs_a_sign",
+        "suggested_test_node_id": "tests/test_statements.py::test_a_statement_needs_a_sign",
+        "verify_command": "python -m pytest tests/test_statements.py::test_a_statement_needs_a_sign",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/statements.py:read_statement:exception_path:error_path:statementerror_wrong_statement_text",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "read_statement",
+        "changed_behavior": "exception_path changed at src/statements.py:9: `raise StatementError(\"wrong statement\", text)`",
+        "current_test_evidence": "tests/test_statements.py:6 test_a_statement_needs_a_sign currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(StatementError, match=\"statement\")",
+        "missing_discriminator": "message \"wrong statement\"",
+        "recommended_test_shape": "Strengthen the existing pytest exception assertion for `message \"wrong statement\"`.",
+        "suggested_assertion": "with pytest.raises(<expected exception>): ...",
+        "suggested_location": {
+          "test_file": "tests/test_statements.py",
+          "test_name": "test_a_statement_needs_a_sign",
+          "pytest_node_id": "tests/test_statements.py::test_a_statement_needs_a_sign"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_statements.py::test_a_statement_needs_a_sign",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_error_variant",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exception assertion for the missing check `message \"wrong statement\"`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exception assertion for the missing check `message \"wrong statement\"`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "StatementError, wrong, statement, text, wrong statement",
+      "observed_sink": "pytest.raises(StatementError, match=\"statement\")",
+      "oracle_alignment": "direct",
+      "alignment_reason": "no_family_relevant_assertion",
+      "superseded_alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/statements.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/statements.py","digest":"sha256:7651b076d2a68c2ddf602b65f7facd0a5c58e3d3a69469fd40efbfbfe565dab3"},{"path":"tests/test_statements.py","digest":"sha256:fec375f37203f2dc518319710ffb3996999fcbf8b940c5c9370f85e8b51b9fb7"}]}
+}
