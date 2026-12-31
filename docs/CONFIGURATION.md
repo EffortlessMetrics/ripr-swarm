@@ -1628,7 +1628,9 @@ layout of a Laravel app, selects `typescript` in the same way as one beside
 
 Detection also turns Python on when Python packages (`pyproject.toml`,
 `setup.py`, `setup.cfg` or `pytest.ini`) sit up to three directories below the
-root, as in `libs/core/pyproject.toml`. Below a Rust, TypeScript or JavaScript
+root, as in `libs/core/pyproject.toml`. A `requirements.txt` there counts as
+well when a `manage.py` sits beside it, or a `src`, `tests` or `test` folder
+with Python source, as in `backend/requirements.txt` with `backend/tests/`. Below a Rust, TypeScript or JavaScript
 root, such as `Cargo.toml` with `python/pyproject.toml`, a package inside a
 test, fixture, example, benchmark, template, documentation or `third_party`
 directory does not count. A change that touches no Python file does not run the

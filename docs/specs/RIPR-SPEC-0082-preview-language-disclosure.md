@@ -141,7 +141,9 @@ A root with no Python marker of its own, and no Rust or TypeScript/JavaScript
 marker (`Cargo.toml`, `package.json`, `tsconfig.json`, `jsconfig.json` or their
 sources), whose subdirectories (at most three levels, skipping environment,
 cache, build and hidden directories) hold a `pyproject.toml`, `setup.py`,
-`setup.cfg` or `pytest.ini` is a Python monorepo root (#13618). `doctor` then
+`setup.cfg` or `pytest.ini`, or a `requirements.txt` beside `manage.py` or beside
+a `src`, `tests` or `test` directory with Python source (#23620), is a Python
+monorepo root (#13618). `doctor` then
 detects Python, so a Rust-only manifest check is out of scope. Unless an
 `enabled` list says otherwise, such a root also turns the Python adapter on, so
 `ripr check` at the top reads every package and its tests together, and

@@ -247,7 +247,8 @@ fn detect_python_project_bounded(root: &Path, step: &mut impl FnMut() -> bool) -
 
 /// Project-marker files that make a nested directory a Python package root.
 /// Narrower than [`PYTHON_PROJECT_MARKERS`]: `requirements.txt`, `tox.ini` and
-/// `noxfile.py` appear in docs and tooling directories that are not packages.
+/// `noxfile.py` appear in docs and tooling directories that are not packages
+/// (but see [`is_python_service_dir`]).
 pub(crate) const NESTED_PYTHON_PACKAGE_MARKERS: &[&str] =
     &["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"];
 const NESTED_PYTHON_PACKAGE_MAX_DEPTH: usize = 3;
@@ -313,15 +314,71 @@ pub(super) fn has_nested_python_product_package(
     if detect_python_project_bounded(root, step) {
         return false;
     }
-    let support = |name: &str| {
-        NESTED_PYTHON_SUPPORT_DIRS
-            .iter()
-            .any(|dir| name.eq_ignore_ascii_case(dir))
-            || super::preview_excluded::is_probable_fixture_or_data_path(Path::new(name))
-    };
     let mut found = Vec::new();
-    collect_nested_python_roots(root, Path::new(""), 1, &support, &mut found, step);
+    collect_nested_python_roots(
+        root,
+        Path::new(""),
+        1,
+        &is_nested_python_support_dir,
+        &mut found,
+        step,
+    );
     !found.is_empty()
+}
+
+/// Whether `dir` holds a service that is run from its own `requirements.txt`
+/// (#23620): Python source below a `src`, `tests` or `test` directory beside
+/// it, or Django's `manage.py`. A docs or tooling directory has none of them.
+fn is_python_service_dir(dir: &Path, step: &mut impl FnMut() -> bool) -> bool {
+    dir.join("requirements.txt").is_file()
+        && (dir.join("manage.py").is_file()
+            || PYTHON_SOURCE_DIR_MARKERS
+                .iter()
+                .any(|marker| dir_contains_python_source_bounded(&dir.join(marker), true, step)))
+}
+
+fn is_nested_python_support_dir(name: &str) -> bool {
+    NESTED_PYTHON_SUPPORT_DIRS
+        .iter()
+        .any(|dir| name.eq_ignore_ascii_case(dir))
+        || super::preview_excluded::is_probable_fixture_or_data_path(Path::new(name))
+}
+
+/// Directories the nested package walk never enters.
+fn is_nested_python_walk_skipped(name: &str) -> bool {
+    name.starts_with('.')
+        || is_python_excluded_dir_everywhere(name)
+        || super::language_detection::is_skipped_walk_dir_name(name)
+}
+
+/// Path form of [`has_nested_python_product_package`], for the editor's file
+/// events: whether `relative`, the components of a path below the root, names
+/// a file the walk would look for: a package marker, or one of the files of a
+/// service folder ([`is_python_service_dir`]). Presence-only.
+pub(crate) fn is_nested_python_detection_input(relative: &[String]) -> bool {
+    let Some((name, dirs)) = relative.split_last() else {
+        return false;
+    };
+    let is_package_dir = |dirs: &[String]| {
+        (1..=NESTED_PYTHON_PACKAGE_MAX_DEPTH).contains(&dirs.len())
+            && !dirs
+                .iter()
+                .any(|dir| is_nested_python_walk_skipped(dir) || is_nested_python_support_dir(dir))
+    };
+    if is_package_dir(dirs)
+        && (canonical_marker_name(NESTED_PYTHON_PACKAGE_MARKERS, name).is_some()
+            || canonical_marker_name(&["requirements.txt", "manage.py"], name).is_some())
+    {
+        return true;
+    }
+    is_detectable_python_source_name(name)
+        && dirs.iter().enumerate().any(|(at, dir)| {
+            python_source_dir_marker_name(dir).is_some()
+                && is_package_dir(&dirs[..at])
+                && !dirs[at + 1..]
+                    .iter()
+                    .any(|below| is_python_excluded_dir_everywhere(below))
+        })
 }
 
 fn collect_nested_python_roots(
@@ -346,18 +403,14 @@ fn collect_nested_python_roots(
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !file_type.is_dir()
-            || name.starts_with('.')
-            || is_python_excluded_dir_everywhere(name)
-            || super::language_detection::is_skipped_walk_dir_name(name)
-            || skip(name)
-        {
+        if !file_type.is_dir() || is_nested_python_walk_skipped(name) || skip(name) {
             continue;
         }
         let child = relative.join(name);
         if NESTED_PYTHON_PACKAGE_MARKERS
             .iter()
             .any(|marker| base.join(&child).join(marker).is_file())
+            || is_python_service_dir(&base.join(&child), step)
         {
             found.push(child);
         } else if depth < NESTED_PYTHON_PACKAGE_MAX_DEPTH {
