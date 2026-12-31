@@ -79,8 +79,12 @@ pub(super) fn is_named_function_call(body: &str, code: &str, at: usize, name: &s
     else {
         return true;
     };
+    let before_receiver = code[..dot_at].trim_end();
+    if before_receiver.contains(['.', '[']) {
+        return true;
+    }
     let receiver = receiver_identifier_before_dot(code, dot_at);
-    !receiver.is_some_and(|ident| obvious_local_collection_receiver(body, ident))
+    !receiver.is_some_and(|ident| obvious_local_collection_receiver(body, ident, dot_at))
 }
 
 /// The identifier immediately before `.` in `code[..dot_at]`.
@@ -96,12 +100,14 @@ fn receiver_identifier_before_dot(code: &str, dot_at: usize) -> Option<&str> {
 
 /// `true` when `ident` is bound in `body` to a fresh builtin collection the
 /// test alone owns (`const z = new Set()`), not a product under test.
-fn obvious_local_collection_receiver(body: &str, ident: &str) -> bool {
+fn obvious_local_collection_receiver(body: &str, ident: &str, use_site: usize) -> bool {
     let masked = mask_comments_and_strings_text(body);
+    let use_end = use_site.min(masked.len());
+    let mut last_fresh: Option<bool> = None;
     for keyword in ["const", "let"] {
         let mut search = 0usize;
         let marker = format!("{keyword} {ident}");
-        while let Some(at) = masked[search..].find(&marker) {
+        while let Some(at) = masked[search..use_end].find(&marker) {
             let at = search + at;
             let tail = masked[at + marker.len()..].trim_start();
             if !tail.starts_with('=') {
@@ -109,35 +115,51 @@ fn obvious_local_collection_receiver(body: &str, ident: &str) -> bool {
                 continue;
             }
             let init = tail.trim_start_matches('=').trim_start();
-            if initializes_obvious_fresh_collection(init) {
-                return true;
+            let fresh = initializes_obvious_fresh_collection(init);
+            if let Some(previous) = last_fresh
+                && previous != fresh
+            {
+                return false;
             }
+            last_fresh = Some(fresh);
             search = at + marker.len();
         }
     }
-    false
+    last_fresh == Some(true)
+}
+
+fn rest_after_balanced_delimiter(init: &str, open: u8, close: u8) -> Option<&str> {
+    let mut depth = 0i32;
+    for (index, byte) in init.bytes().enumerate() {
+        if byte == open {
+            depth += 1;
+        } else if byte == close {
+            depth -= 1;
+            if depth == 0 {
+                return init.get(index + 1..);
+            }
+        }
+    }
+    None
 }
 
 fn initializes_obvious_fresh_collection(init: &str) -> bool {
     let init = init.trim_start();
     if init.starts_with('[') {
-        return true;
+        return rest_after_balanced_delimiter(init, b'[', b']')
+            .is_some_and(|rest| rest.trim_start().is_empty());
     }
-    for prefix in [
-        "new Set(",
-        "new Set<",
-        "new Map(",
-        "new Map<",
-        "new WeakSet(",
-        "new WeakSet<",
-        "new WeakMap(",
-        "new WeakMap<",
-    ] {
-        if init.starts_with(prefix) {
-            return true;
-        }
+    let fresh_constructor = ["new WeakMap", "new WeakSet", "new Map", "new Set"]
+        .into_iter()
+        .any(|head| init.starts_with(head));
+    if !fresh_constructor {
+        return false;
     }
-    false
+    let Some(paren_at) = init.find('(') else {
+        return false;
+    };
+    rest_after_balanced_delimiter(&init[paren_at..], b'(', b')')
+        .is_some_and(|rest| rest.trim_start().is_empty())
 }
 
 /// Names of the functions inside `owner` whose text holds `line`, innermost

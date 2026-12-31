@@ -40,6 +40,42 @@ fn a_product_method_call_still_counts_as_the_enclosing_function() -> Result<(), 
 }
 
 #[test]
+fn a_property_path_to_the_product_still_counts_as_the_enclosing_function() -> Result<(), String> {
+    let body = "const z = new Set();\nconst wrapper = { z: store };\nit('applies', () => { wrapper.z.add(9); });";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
+    assert!(
+        super::is_named_function_call(body, &code, at, "add"),
+        "wrapper.z must still count even when an inner binding uses z"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shadowed_collection_binding_does_not_steal_product_credit() -> Result<(), String> {
+    let body = "const z = store;\n{ const z = new Set(); }\nz.add(9);";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find("z.add").map(|dot| dot + 2).ok_or("missing add")?;
+    assert!(
+        super::is_named_function_call(body, &code, at, "add"),
+        "contradictory bindings must not demote a product call"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_indexed_array_initializer_is_not_a_fresh_local_collection() -> Result<(), String> {
+    let body = "const z = [store][0];\nz.add(9);";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
+    assert!(
+        super::is_named_function_call(body, &code, at, "add"),
+        "[store][0] must not read as a fresh [] literal"
+    );
+    Ok(())
+}
+
+#[test]
 fn the_changed_line_is_named_by_the_functions_that_hold_it() {
     let cases: [(&str, &[&str]); 16] = [
         (
