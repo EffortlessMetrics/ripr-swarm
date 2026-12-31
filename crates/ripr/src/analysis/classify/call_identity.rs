@@ -2502,14 +2502,10 @@ fn path_attributes_climb_at_most(source: &str, climb: usize) -> bool {
             if !attribute_sets_path(&text) {
                 continue;
             }
-            let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-            let Some(value) = compact
-                .strip_prefix("#[path=\"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-            else {
+            let Some(value) = path_attribute_literal(&attr) else {
                 return false;
             };
-            if !path_value_climbs_at_most(value, climb) {
+            if !path_value_climbs_at_most(&value, climb) {
                 return false;
             }
             accepted += 1;
@@ -2524,8 +2520,30 @@ fn path_attributes_climb_at_most(source: &str, climb: usize) -> bool {
     accepted > 0 && total == accepted
 }
 
+/// The file name a `#[path = "file.rs"]` holds, its escapes read as rustc
+/// reads them.
+fn path_attribute_literal(attr: &ra_ap_syntax::ast::Attr) -> Option<String> {
+    use ra_ap_syntax::{AstNode, AstToken, ast};
+    let compact: String = attr.to_string().split_whitespace().collect();
+    if !(compact.starts_with("#[path=\"") && compact.ends_with("\"]")) {
+        return None;
+    }
+    let mut literals = attr
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| ast::String::cast(element.into_token()?));
+    let literal = literals.next()?;
+    literals.next().is_none().then_some(())?;
+    literal.value().ok().map(|value| value.into_owned())
+}
+
 pub(super) fn has_path_attribute(source: &str) -> bool {
-    let bytes = source.as_bytes();
+    if !source.contains("path") {
+        return false;
+    }
+    // A bracket in a string (`feature = "a]"`) closes no attribute.
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let bytes = masked.as_bytes();
     let skip_space = |mut at: usize| {
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
@@ -2610,11 +2628,17 @@ fn attribute_sets_path(attribute: &str) -> bool {
         .unwrap_or(name.len());
     match &name[..end] {
         "" => true,
-        "path" => name[end..].trim_start().starts_with('='),
+        "path" => crate::analysis::extract::mask_comments_and_strings(&name[end..])
+            .trim_start()
+            .starts_with('='),
+        // rustc refuses `unsafe(path = "x.rs")`, so it proves nothing.
+        "unsafe" => true,
         "cfg_attr" => {
-            crate::analysis::facts::cfg_predicates::attributes_conditionally_introduce_path([
-                format!("#[{inner}]"),
-            ])
+            let plain = name.replace("r#cfg_attr", "cfg_attr");
+            plain.contains("unsafe")
+                || crate::analysis::facts::cfg_predicates::attributes_conditionally_introduce_path(
+                    [format!("#[{plain}]")],
+                )
         }
         _ => false,
     }
@@ -2622,9 +2646,11 @@ fn attribute_sets_path(attribute: &str) -> bool {
 
 /// Whether the attribute text holds `path =` as a whole word.
 fn attribute_names_path(attribute: &str) -> bool {
+    // A comment may stand before the `=`.
+    let attribute = crate::analysis::extract::mask_comments_and_strings(attribute);
     attribute.match_indices("path").any(|(start, _)| {
         let end = start + "path".len();
-        if ident_char_before(attribute, start) {
+        if ident_char_before(&attribute, start) {
             return false;
         }
         let tail = attribute[end..].trim_start();
