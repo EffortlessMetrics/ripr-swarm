@@ -802,7 +802,7 @@ fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(),
             "import {{ expect, it, vi }} from \"vitest\";\nimport {{ enable, persist }} from \"../src/plugin\";\n{setup}\nit(\"persists\", () => {{\n  expect(persist(1)).toBe(2);\n}});\n"
         )
     };
-    let says = "`test/plugin.test.ts` calls `enable` for the whole file, outside any test.";
+    let says = "`test/plugin.test.ts` calls `enable` outside any test.";
     reached(
         "reach-setup",
         "src/plugin.ts",
@@ -832,6 +832,356 @@ fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(),
         assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
     }
     Ok(())
+}
+
+/// `beforeEach(() => { setLevel(12); })`: the tests read what it left (#21923).
+#[test]
+fn a_call_in_a_suite_or_a_hook_before_the_tests_is_named() -> Result<(), String> {
+    let level = "let level = 0;\nexport function setLevel(n: number) {\n  level = n;\n  return n + 1;\n}\nexport const getLevel = () => level;\n";
+    let around = |code: &str| {
+        format!(
+            "import {{ afterEach, beforeAll, beforeEach, describe, expect, it, vi }} from \"vitest\";\nimport {{ getLevel, setLevel }} from \"../src/level\";\n{code}\n"
+        )
+    };
+    let reads = "it(\"reads\", () => {\n  expect(getLevel()).toBe(1);\n});";
+    let run = |label: &str, code: &str| {
+        finding(
+            label,
+            "src/level.ts",
+            &[
+                ("src/level.ts", level),
+                ("test/level.test.ts", &around(code)),
+            ],
+        )
+    };
+    for (label, code) in [
+        ("hook-block", "beforeEach(() => { setLevel(1); });\nREADS"),
+        (
+            "hook-value",
+            "beforeEach(() => { const at = setLevel(1); });\nREADS",
+        ),
+        ("hook-expression", "beforeEach(() => setLevel(1));\nREADS"),
+        (
+            "hook-async",
+            "beforeAll(async () => { await setLevel(1); });\nREADS",
+        ),
+        (
+            "hook-branch",
+            "beforeEach(() => { if (vi) { setLevel(1); } });\nREADS",
+        ),
+        ("hook-handed-over", "beforeEach(setLevel);\nREADS"),
+        (
+            "hook-in-suite",
+            "describe(\"level\", () => {\n  beforeEach(() => { setLevel(1); });\n  READS\n});",
+        ),
+        (
+            "suite",
+            "describe(\"level\", () => {\n  setLevel(1);\n  READS\n});",
+        ),
+        (
+            "suite-table",
+            "describe.each([1])(\"level %i\", (n) => {\n  setLevel(n);\n  READS\n});",
+        ),
+        ("argument", "vi.stubGlobal(\"level\", setLevel(1));\nREADS"),
+    ] {
+        let finding = run(label, &code.replace("READS", reads))?;
+        assert_eq!(finding.class, UNKNOWN, "{label}");
+        assert!(
+            finding.missing.iter().any(
+                |line| line.contains("`test/level.test.ts` calls `setLevel` outside any test.")
+            ),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    for (label, code) in [
+        // The related-test graph reads a value the code around the test keeps.
+        (
+            "suite-value",
+            "describe(\"level\", () => {\n  const at = setLevel(1);\n  READS\n});",
+        ),
+        ("hook-after", "afterEach(() => { setLevel(1); });\nREADS"),
+        (
+            "hook-own-name",
+            "beforeEach(() => { const setLevel = (n: number) => n; setLevel(1); });\nREADS",
+        ),
+        (
+            "hook-own-name-around",
+            "describe(\"level\", () => {\n  const setLevel = (n: number) => n;\n  beforeEach(() => { setLevel(1); });\n  READS\n});",
+        ),
+        (
+            "hook-never-called",
+            "beforeEach(() => { vi.fn(() => setLevel(1)); });\nREADS",
+        ),
+        (
+            "hook-skipped-suite",
+            "describe.skip(\"level\", () => {\n  beforeEach(() => { setLevel(1); });\n});\nREADS",
+        ),
+        (
+            "hook-mock",
+            "vi.mock(\"../src/level\", () => ({ setLevel: () => 0, getLevel: () => 1 }));\nbeforeEach(() => { setLevel(1); });\nREADS",
+        ),
+        (
+            "hook-no-assertion",
+            "beforeEach(() => { setLevel(1); });\nit(\"reads\", () => { getLevel(); });",
+        ),
+    ] {
+        let finding = run(label, &code.replace("READS", reads))?;
+        assert_eq!(finding.class, GAP, "{label}");
+    }
+    Ok(())
+}
+
+/// Cut down from `@floating-ui/vue`, whose tests all start at a `setup` that
+/// the suite declares (#22909).
+#[test]
+fn a_function_that_a_suite_declares_leads_to_the_owner() -> Result<(), String> {
+    let run = |label: &str, suite: &str| {
+        let test = format!(
+            "import {{ beforeEach, describe, expect, it }} from \"vitest\";\nimport {{ width }} from \"../src/width\";\n{suite}\n"
+        );
+        finding(
+            label,
+            "src/width.ts",
+            &[("src/width.ts", CHANGED), ("test/width.test.ts", &test)],
+        )
+    };
+    let reads = "it(\"reads\", () => { expect(setup(1).w).toBe(2); });";
+    for (label, suite) in [
+        (
+            "suite-function",
+            "describe(\"w\", () => {\n  function setup(n: number) {\n    const w = width(n);\n    return { w };\n  }\n  READS\n});",
+        ),
+        (
+            "suite-arrow",
+            "describe(\"w\", () => {\n  const setup = (n: number) => {\n    const w = width(n);\n    return { w };\n  };\n  READS\n});",
+        ),
+        (
+            "suite-around",
+            "describe(\"w\", () => {\n  function setup(n: number) {\n    const w = width(n);\n    return { w };\n  }\n  describe(\"inner\", () => {\n    READS\n  });\n});",
+        ),
+        (
+            "suite-two-steps",
+            "describe(\"w\", () => {\n  const make = (n: number) => {\n    const w = width(n);\n    return { w };\n  };\n  const setup = (n: number) => make(n);\n  READS\n});",
+        ),
+    ] {
+        let finding = run(label, &suite.replace("READS", reads))?;
+        assert_eq!(finding.class, UNKNOWN, "{label}: {:?}", finding.missing);
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("`test/width.test.ts`") && !line.contains('#')),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    let in_hook = run(
+        "suite-hook",
+        "describe(\"w\", () => {\n  let at: { w: number };\n  const setup = (n: number) => {\n    const w = width(n);\n    return { w };\n  };\n  beforeEach(() => { at = setup(1); });\n  it(\"reads\", () => { expect(at.w).toBe(2); });\n});",
+    )?;
+    assert_eq!(in_hook.class, UNKNOWN, "{:?}", in_hook.missing);
+    let setup = "function setup(n: number) {\n    const w = width(n);\n    return { w };\n  }";
+    for (label, suite) in [
+        (
+            "suite-unused",
+            format!(
+                "describe(\"w\", () => {{\n  {setup}\n  it(\"reads\", () => {{ expect(1).toBe(1); }});\n}});"
+            ),
+        ),
+        (
+            "suite-other",
+            format!(
+                "describe(\"a\", () => {{\n  {setup}\n}});\ndescribe(\"b\", () => {{\n  const setup = (n: number) => ({{ w: 2 }});\n  {reads}\n}});"
+            ),
+        ),
+        (
+            "suite-own-name",
+            format!(
+                "describe(\"w\", () => {{\n  {setup}\n  it(\"reads\", () => {{ const setup = (n: number) => ({{ w: 2 }}); expect(setup(1).w).toBe(2); }});\n}});"
+            ),
+        ),
+        (
+            "suite-no-assertion",
+            format!(
+                "describe(\"w\", () => {{\n  {setup}\n  it(\"runs\", () => {{ setup(1); }});\n}});"
+            ),
+        ),
+    ] {
+        let finding = run(label, &suite)?;
+        assert_eq!(finding.class, GAP, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+/// `applyTransform(rename, 3)` runs `rename.apply`; cut down from the transform
+/// tests of `@xstate/codemod`.
+#[test]
+fn an_object_that_a_test_hands_to_a_helper_leads_to_the_owner() -> Result<(), String> {
+    const SOURCE: &str = "function convert(n: number): number {\n  return n + 1;\n}\nexport const rename = {\n  name: \"rename\",\n  apply(n: number) {\n    return convert(n);\n  },\n};\nexport const other = { name: \"other\", apply: (n: number) => n };\n";
+    const HELPERS: &str = "export function applyTransform(t: any, n: number) {\n  return t.apply(n);\n}\nexport const nameOf = (t: any) => t.name;\n";
+    let run = |label: &str, test: &str| {
+        let test = format!(
+            "import {{ describe, expect, it }} from \"vitest\";\nimport {{ other, rename }} from \"../src/transform\";\n{test}\n"
+        );
+        let files = [
+            ("src/transform.ts", SOURCE),
+            ("test/helpers.ts", HELPERS),
+            ("test/transform.test.ts", &test),
+        ];
+        finding(label, "src/transform.ts", &files)
+    };
+    let imported = "import { applyTransform, nameOf } from \"./helpers\";";
+    let own = "const applyTransform = (t: any, n: number) => t.apply(n);";
+    let test = "it(\"adds\", () => { expect(applyTransform(rename, 1)).toBe(2); });";
+    for (label, code) in [
+        ("handed-imported", format!("{imported}\n{test}")),
+        ("handed-own", format!("{own}\n{test}")),
+        (
+            "handed-suite",
+            format!("describe(\"t\", () => {{\n  {own}\n  {test}\n}});"),
+        ),
+        (
+            "handed-wrapped",
+            format!(
+                "{imported}\nconst applyTransforms = (n: number) => applyTransform(rename, n);\nit(\"adds\", () => {{ expect(applyTransforms(1)).toBe(2); }});"
+            ),
+        ),
+    ] {
+        let finding = run(label, &code)?;
+        assert_eq!(finding.class, UNKNOWN, "{label}: {:?}", finding.missing);
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| { line.contains("`test/transform.test.ts` uses `applyTransform") }),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    for (label, test) in [
+        (
+            "handed-name-only",
+            "it(\"names\", () => { expect(nameOf(rename)).toBe(\"rename\"); });",
+        ),
+        (
+            "handed-other",
+            "it(\"same\", () => { expect(applyTransform(other, 1)).toBe(1); expect(rename.name).toBe(\"rename\"); });",
+        ),
+        (
+            "handed-unused",
+            "const run = (n: number) => applyTransform(rename, n);\nit(\"one\", () => { expect(1).toBe(1); });",
+        ),
+        (
+            "handed-inside",
+            "it(\"own\", () => { expect(applyTransform({ apply: () => 1, uses: [rename] }, 1)).toBe(1); });",
+        ),
+    ] {
+        let finding = run(label, &format!("{imported}\n{test}"))?;
+        assert_eq!(finding.class, GAP, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+/// The first two layouts are cut down from h3 and from valibot's codemod.
+#[test]
+fn tests_that_a_helper_of_the_project_declares_are_named() -> Result<(), String> {
+    const MATRIX: &str = "import { describe, expect, it } from \"vitest\";\nexport function matrix(title: string, run: (tools: any) => void) {\n  describe(title, () => run({ it, expect }));\n}\nexport function defineTests(owner: any, inputs: number[]) {\n  for (const input of inputs) {\n    it(`adds ${input}`, () => { expect(owner(input)).toBe(input + 1); });\n  }\n}\nexport function each(owner: any, inputs: number[]) {\n  inputs.forEach((input) => owner(input));\n}\n";
+    const PERSIST: &str =
+        "import { width } from \"./width\";\nexport const persist = (n: number) => width(n);\n";
+    let run = |label: &str, test: &str| {
+        let files = [
+            ("src/width.ts", CHANGED),
+            ("src/persist.ts", PERSIST),
+            ("test/helpers.ts", MATRIX),
+            ("test/width.test.ts", test),
+        ];
+        finding(label, "src/width.ts", &files)
+    };
+    let owner = "import { width } from \"../src/width\";\n";
+    let declares =
+        "`test/width.test.ts` uses `width`, but a helper of the project declares its tests";
+    for (label, test, says) in [
+        (
+            "helper-hands-it",
+            format!(
+                "import {{ matrix }} from \"./helpers\";\n{owner}matrix(\"w\", ({{ it, expect }}) => {{\n  it(\"adds\", () => {{ expect(width(1)).toBe(2); }});\n}});\n"
+            ),
+            declares,
+        ),
+        (
+            "helper-declares",
+            format!("import {{ defineTests }} from \"./helpers\";\n{owner}defineTests(width, [1, 2]);\n"),
+            declares,
+        ),
+        (
+            "helper-through-caller",
+            "import { defineTests } from \"./helpers\";\nimport { persist } from \"../src/persist\";\ndefineTests(persist, [1, 2]);\n".to_string(),
+            "`test/width.test.ts` uses `persist`, whose code leads to it",
+        ),
+    ] {
+        reached_in_helper_tests(&run(label, &test)?, label, says);
+    }
+    for (label, test) in [
+        (
+            "helper-no-tests",
+            format!("import {{ each }} from \"./helpers\";\n{owner}each(width, [1, 2]);\n"),
+        ),
+        (
+            "helper-import-only",
+            format!(
+                "import {{ defineTests }} from \"./helpers\";\n{owner}defineTests((n: number) => n + 1, [1]);\n"
+            ),
+        ),
+        (
+            "helper-mocked",
+            format!(
+                "import {{ vi }} from \"vitest\";\nimport {{ defineTests }} from \"./helpers\";\n{owner}vi.mock(\"../src/width\");\ndefineTests(width, [1, 2]);\n"
+            ),
+        ),
+        (
+            "helper-own-stub",
+            format!(
+                "import {{ describe, expect }} from \"vitest\";\n{owner}describe(\"w\", () => {{\n  const it = (_name: string, _run: () => void) => {{}};\n  it(\"adds\", () => {{ expect(width(1)).toBe(2); }});\n}});\n"
+            ),
+        ),
+        (
+            "helper-own-describe",
+            format!(
+                "import {{ test, expect }} from \"vitest\";\n{owner}const describe = (_name: string, _run: () => void) => {{}};\nfunction register() {{\n  describe(\"w\", () => {{ test(\"adds\", () => {{ expect(width(1)).toBe(2); }}); }});\n}}\nregister();\n"
+            ),
+        ),
+        (
+            "helper-suite-parameter",
+            format!(
+                "import {{ describe, expect }} from \"vitest\";\n{owner}describe(\"w\", (it: any) => {{\n  it(\"adds\", () => {{ expect(width(1)).toBe(2); }});\n}});\n"
+            ),
+        ),
+        (
+            "helper-unknown-runner",
+            format!(
+                "import {{ it }} from \"some-runner\";\nimport {{ expect }} from \"some-assert\";\n{owner}it(\"adds\", () => {{ expect(width(1)).toBe(2); }});\n"
+            ),
+        ),
+    ] {
+        let finding = run(label, &test)?;
+        let named = finding
+            .missing
+            .iter()
+            .any(|line| line.contains("helper of the project"));
+        assert!(!named, "{label}: {:?}", finding.missing);
+        if label != "helper-unknown-runner" {
+            assert_eq!(finding.class, GAP, "{label}: {:?}", finding.missing);
+        }
+    }
+    Ok(())
+}
+
+fn reached_in_helper_tests(finding: &Finding, label: &str, says: &str) {
+    assert_eq!(finding.class, UNKNOWN, "{label}: {:?}", finding.missing);
+    let named = finding.missing.iter().any(|line| line.contains(says));
+    assert!(named, "{label}: {:?}", finding.missing);
+    assert!(finding.related_tests.is_empty(), "{label}");
 }
 
 /// A use of the class that renders nothing says nothing about its methods.

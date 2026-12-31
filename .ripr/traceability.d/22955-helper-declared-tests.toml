@@ -1,0 +1,6 @@
+# Registers the test for tests that a project's helper declares (#22955) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::tests_that_a_helper_of_the_project_declares_are_named",
+]

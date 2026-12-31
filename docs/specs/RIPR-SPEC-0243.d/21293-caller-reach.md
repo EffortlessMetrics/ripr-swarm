@@ -92,11 +92,40 @@ that name, an assignment, a string that names it in a call such as `spyOn`, or,
 in the test file and the file of the changed method, any object with a member of
 that name.
 
-A test file with an asserting test that calls the changed function in a top-level
-statement of its own, as immer's suites do with `enableMapSet()`, is named too
-(#21371), with the words "outside any test". A statement that passes a function,
-as `describe(..)` does, is no such call, and neither is one that passes the
-changed function as a value.
+A test file with an asserting test that calls the changed function outside its
+tests is named too, with the words "outside any test": in a top-level statement
+of its own, as immer's suites do with `enableMapSet()` (#21371), in the body of
+a suite, or in a `beforeEach`, `beforeAll` or `before` hook (#21923). The call
+may stand in an argument (`app.use(tag("x"))`), and the hook may be the function
+itself (`beforeEach(reset)`). A call in a function that something else has to
+run does not count, and neither does one in an `afterEach` or `afterAll` hook,
+in a suite that never runs, or of a name that the code around it binds. A value
+that a suite keeps in a declaration (`const r = width(1)`) is left to the
+related-test graph, as at top level. Passing the changed function as a value to
+any other call is no call of it. Which tests lie under the hook is not read.
+
+A function that a suite declares, `function setup() {}` or `const setup = () =>
+{}`, is followed like one at the top of the test file, for the tests of that
+suite and of the suites inside it, and for their hooks, `beforeEach(() => { at =
+setup(); })` (#22909).
+
+A test, or code around the tests, that hands an object itself to a function
+which calls a method of that parameter uses the method: `applyTransform(rename,
+3)` with `t.apply(a)` in it (#22924). The function is one of the test file or
+one it imports by name from a module of the project. A function of the test file
+that hands it on, `const lower = (code) => applyTransform(lowerActions, code)`,
+is followed too. An object inside another
+one (`{ providers: [Service] }`) and a function that only passes its parameter
+on are not followed.
+
+A test file of which ripr reads no test counts as well when a helper of the
+project declares its tests (#22955): the file calls an imported function of the
+project that holds a test with an assertion, `defineTests(transform, names)`, or
+its own `it(..)` is imported from a module of the project or handed to a callback
+by such an import, `describeMatrix("utils", (t, { it, expect }) => ..)`. A changed
+function it uses itself reads `static_unknown` with that reason. An `it` of a
+package ripr does not know is the unrecognised-runner rule's to read. A helper
+that the file declares itself may run nothing and is not counted.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter

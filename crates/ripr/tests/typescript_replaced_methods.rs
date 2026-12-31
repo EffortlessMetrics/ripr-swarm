@@ -148,9 +148,11 @@ fn related(label: &str, owner: Owner, preamble: &str, body: &str) -> Result<bool
         name,
     )?;
     // The relation and the class are read separately and must agree: a
-    // withheld relation leaves no related test and no static path.
+    // withheld relation leaves no related test and no static path, or "cannot
+    // tell" when a hook hands the receiver on (`when(s.apply(1, 2))`).
     let related = finding.related > 0;
-    if related == (finding.class == "no_static_path") {
+    let withheld = matches!(finding.class.as_str(), "no_static_path" | "static_unknown");
+    if related && finding.class == "no_static_path" || !related && !withheld {
         return Err(format!(
             "{label}: {} related tests but class {}",
             finding.related, finding.class

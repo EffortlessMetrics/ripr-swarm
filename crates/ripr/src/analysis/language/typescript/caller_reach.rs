@@ -13,14 +13,19 @@
 //!
 //! A changed method or constructor starts from its class (#21371):
 //! `Ky.create(..)`, `new Ky(..)`. A test file that calls the changed function
-//! outside any test, as immer's do with `enableMapSet()`, is named too.
+//! outside any test, as immer's do with `enableMapSet()`, is named too, also
+//! when the call stands in a suite or in a hook before the tests (#21923). A
+//! function that a suite declares is read like one of the file (#22909). A test
+//! file whose tests a helper of the project declares counts too (#22955).
 
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
+use super::owners::extract_imports_for_test_file;
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
 use super::related_tests::normalized_module_path;
 use super::source_type_for;
+use super::tests_extract::extract_mocks_from_statements;
 use super::types::{TypeScriptOwner, TypeScriptTest};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -43,8 +48,19 @@ const MAX_WORK: usize = 200_000;
 pub(crate) struct CallerReach {
     pub(crate) caller: String,
     pub(crate) test_file: PathBuf,
-    /// The test file calls the changed function itself, outside any test.
-    pub(crate) setup: bool,
+    pub(crate) how: ReachedBy,
+}
+
+/// How the test file uses the changed function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReachedBy {
+    /// Through `caller`.
+    Caller,
+    /// It calls the function itself, outside any test.
+    Setup,
+    /// It uses the function itself, in tests that a helper of the project
+    /// declares or hands `it` to, so ripr reads none of them (#22955).
+    HelperTests,
 }
 
 /// What one module declares, imports and exports, by name only.
@@ -55,9 +71,8 @@ struct ModuleNames {
     links: OnceCell<BTreeMap<String, Vec<(String, bool)>>>,
     /// What the other top-level statements use: `describe(..)` in a test file.
     loose: Uses,
-    /// What the file calls in a top-level statement that passes no function:
-    /// `enableMapSet()`, not `describe(.., () => ..)`.
-    setup: Uses,
+    /// The modules a test file mocks.
+    mocks: Vec<String>,
     supplied: Supplied,
     imports: Vec<Imported>,
     /// `export { local as exported }`; a declaration's own export is here too.
@@ -138,6 +153,8 @@ struct Declared {
     function: bool,
     /// A function that does nothing but throw.
     throws: bool,
+    /// Declares a test that asserts something.
+    has_tests: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,6 +187,23 @@ struct Uses {
     spied: BTreeSet<String>,
     /// The tests in it. What they use is not in the sets above.
     tests: Vec<TestUses>,
+    /// The functions called where this code runs by itself, `f` or `x.f` as
+    /// `(x, f)`: at top level, in a suite, in a hook before the tests.
+    started: BTreeSet<(String, Option<String>)>,
+    /// Reading a function that runs only where something calls it.
+    idle: bool,
+    /// The function read next is one the runner calls before the tests.
+    starts: bool,
+    /// Reading a hook, not only a suite.
+    hook: bool,
+    /// Reading what a suite's own function holds, not a function inside it.
+    suite: bool,
+    /// The calls that hand a name on as it is: `(run, rename)` of
+    /// `run(rename, 3)`.
+    passes: BTreeSet<(String, String)>,
+    /// The functions the suites declare, `setup` of the one at 40 as
+    /// `setup#40`. The tests use them as they do those of the file.
+    helpers: Vec<Declared>,
 }
 
 /// `root.member`, `root.a.b(via).member` or `root.member(given)`.
@@ -208,6 +242,9 @@ struct Use {
 #[derive(Clone, Debug)]
 struct TestUses {
     uses: Uses,
+    /// The name at the root of its call: `it`. For an `it` that a parameter
+    /// holds, the function that was handed the callback, else [`UNKNOWN`].
+    runner: String,
     /// It asserts something, or may.
     asserts: bool,
     /// It looks for an error, or may.
@@ -308,6 +345,8 @@ pub(crate) struct CallerReachIndex<'a> {
     /// Test files with a test that asserts something, and the modules each
     /// one mocks.
     asserting: HashMap<String, Vec<String>>,
+    /// Files with any test that ripr reads.
+    read: HashSet<String>,
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
     modules: RefCell<HashMap<String, Rc<ModuleNames>>>,
@@ -333,6 +372,10 @@ impl<'a> CallerReachIndex<'a> {
         Self {
             graph: ModuleGraph::new(inputs),
             asserting,
+            read: tests
+                .iter()
+                .map(|test| normalized_path(&test.file))
+                .collect(),
             importers: OnceCell::new(),
             modules: RefCell::default(),
             links: RefCell::default(),
@@ -390,6 +433,7 @@ impl<'a> CallerReachIndex<'a> {
         for declared in &mut names.declarations {
             let members = declared.members.iter_mut().map(|(_, uses)| uses);
             for uses in members.chain([&mut declared.uses]) {
+                declared.has_tests |= uses.tests.iter().any(|test| test.asserts);
                 for test in std::mem::take(&mut uses.tests) {
                     uses.merge_uses(test.uses);
                 }
@@ -506,7 +550,9 @@ impl<'a> CallerReachIndex<'a> {
 
     /// The nearest test that uses something whose code leads to `owner`.
     pub(crate) fn caller_reach_of(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
-        if self.asserting.is_empty() {
+        let unread =
+            |file: &PathBuf| is_test_file(file) && !self.read.contains(&normalized_path(file));
+        if self.asserting.is_empty() && !self.graph.inputs.sources.keys().any(unread) {
             return None;
         }
         let module = self.names_of(&owner.file)?;
@@ -550,7 +596,7 @@ impl<'a> CallerReachIndex<'a> {
                             tests.push((test_file, through));
                         }
                     }
-                    User::Setup(test_file) => {
+                    User::Itself(test_file, how) => {
                         used = true;
                         if !self.replaces(&test_file, &place, &seen)
                             && !self.supplies(&test_file, &place, &seen, owner)
@@ -558,7 +604,7 @@ impl<'a> CallerReachIndex<'a> {
                             return Some(CallerReach {
                                 caller: shown(&place),
                                 test_file,
-                                setup: true,
+                                how,
                             });
                         }
                     }
@@ -588,7 +634,7 @@ impl<'a> CallerReachIndex<'a> {
                 return Some(CallerReach {
                     caller: through.unwrap_or_else(|| shown(&place)),
                     test_file,
-                    setup: false,
+                    how: ReachedBy::Caller,
                 });
             }
         }
@@ -643,11 +689,13 @@ impl<'a> CallerReachIndex<'a> {
         seen: &HashMap<Place, Option<Place>>,
     ) -> bool {
         let key = normalized_path(test_file);
-        let mocks = self.asserting.get(&key).into_iter().flatten();
-        let mocks = mocks.map(|mock| self.graph.resolve(test_file, mock));
-        let mocked: Vec<Edge> = mocks.collect();
         let module = self.graph.files.get(&normalized_module_path(test_file));
         let module = module.and_then(|file| self.names_of(file));
+        let mocks = self.asserting.get(&key);
+        let mocks = mocks.or(module.as_ref().map(|module| &module.mocks));
+        let mocks = mocks.into_iter().flatten();
+        let mocks = mocks.map(|mock| self.graph.resolve(test_file, mock));
+        let mocked: Vec<Edge> = mocks.collect();
         let mut spied: BTreeSet<&str> = BTreeSet::new();
         for uses in module.iter().flat_map(|module| module.all_uses()) {
             spied.extend(uses.spied.iter().map(String::as_str));
@@ -741,6 +789,147 @@ impl<'a> CallerReachIndex<'a> {
                             && given.get(*member).copied().unwrap_or(0) > usize::from(own)
                     })
             })
+        })
+    }
+
+    /// The functions of `importer` that hand `local` itself to one that calls
+    /// `member` of it: `const lower = (code) => applyTransform(lowerActions,
+    /// code)`.
+    fn handing_on(
+        &self,
+        importer: &Importer,
+        local: &str,
+        member: &str,
+        place: &Place,
+    ) -> Vec<User> {
+        let Importer {
+            file, path, module, ..
+        } = importer;
+        let calls = |to: &String| self.calls_on_parameter(file, module, to, member);
+        let hands_on = |it: &&Declared| {
+            it.function && member != CONSTRUCTOR && passed_to(&it.uses, local).iter().any(calls)
+        };
+        let declared = module.declarations.iter().filter(hands_on);
+        declared
+            .map(|it| {
+                User::Place(Place {
+                    module: path.clone(),
+                    exported: false,
+                    name: it.name.clone(),
+                    member: None,
+                    owner: false,
+                    alias: false,
+                    function: true,
+                    thrown: place.thrown,
+                })
+            })
+            .collect()
+    }
+
+    /// The function that a test of `importer` hands `local` itself to, and
+    /// that calls `member` of what it is handed: `applyTransform(rename, 3)`
+    /// with `t.apply(a)` in it (#22924).
+    fn handed_to(
+        &self,
+        importer: &Importer,
+        local: &str,
+        member: &str,
+        place: &Place,
+    ) -> Option<String> {
+        if member == CONSTRUCTOR {
+            return None;
+        }
+        let Importer { file, module, .. } = importer;
+        let calls = |callee: &str| self.calls_on_parameter(file, module, callee, member);
+        let around = passed_to(&module.loose, local).into_iter();
+        let tests = module.loose.tests.iter().flat_map(|test| {
+            // The helper may be what asserts.
+            let notices = |callee: &String| {
+                let helper = test.helpers.get(callee);
+                test.asserts && (test.errors || !place.thrown)
+                    || helper.is_some_and(|errors| *errors || !place.thrown)
+            };
+            passed_to(&test.uses, local)
+                .into_iter()
+                .filter(notices)
+                .collect::<Vec<_>>()
+        });
+        let found = around.chain(tests).find(|callee| calls(callee))?;
+        Some(shown_name(&found).to_string())
+    }
+
+    /// Whether the function `callee`, of a test file or of a module it imports
+    /// from, calls `member` of a parameter.
+    fn calls_on_parameter(
+        &self,
+        file: &Path,
+        module: &ModuleNames,
+        callee: &str,
+        member: &str,
+    ) -> bool {
+        self.any_declared(file, module, callee, |it| {
+            let mut takes = it.uses.takes.get(member).into_iter().flatten();
+            it.function && takes.any(|take| take.run && take.root == UNKNOWN && !take.result)
+        })
+    }
+
+    /// Whether `is` holds for a declaration that `callee` stands for in `file`:
+    /// one of the file or one it imports by name.
+    fn any_declared(
+        &self,
+        file: &Path,
+        module: &ModuleNames,
+        callee: &str,
+        is: impl Fn(&Declared) -> bool,
+    ) -> bool {
+        let any = |module: &ModuleNames, name: &str| {
+            let mut named = module.declarations.iter().filter(|it| it.name == name);
+            named.any(&is)
+        };
+        if module.declarations.iter().any(|it| it.name == callee) {
+            return any(module, callee);
+        }
+        module.imports.iter().any(|import| {
+            let Some(name) = import
+                .imported
+                .as_deref()
+                .filter(|_| import.local == callee)
+            else {
+                return false;
+            };
+            let Edge::Module(helper) = self.graph.resolve(file, &import.source) else {
+                return false;
+            };
+            let helper = self.graph.files.get(&helper);
+            helper.and_then(|it| self.names_of(it)).is_some_and(|it| {
+                let mut locals = it.exports.iter().filter(|(exported, _)| exported == name);
+                locals.any(|(_, local)| any(&it, local))
+            })
+        })
+    }
+
+    /// Whether ripr reads no test of the test file `file` because a helper of
+    /// the project declares them, `defineTests(transform, names)`, or hands
+    /// out what does: `describeMatrix("utils", (t, { it, expect }) => ..)`
+    /// (#22955).
+    fn has_helper_tests(&self, file: &Path, module: &ModuleNames) -> bool {
+        if self.read.contains(&normalized_path(file)) {
+            return false;
+        }
+        // `it` of a package or a global is a runner ripr does not know, and a
+        // helper that the file declares itself may run nothing.
+        let handed_out = |name: &str| {
+            let mut imports = module.imports.iter().filter(|it| it.local == name);
+            imports
+                .any(|import| matches!(self.graph.resolve(file, &import.source), Edge::Module(_)))
+        };
+        let mut tests = module.loose.tests.iter();
+        if tests.any(|test| test.asserts && handed_out(&test.runner)) {
+            return true;
+        }
+        let mut called = module.loose.started.iter().filter(|(_, of)| of.is_none());
+        called.any(|(name, _)| {
+            handed_out(name) && self.any_declared(file, module, name, |it| it.has_tests)
         })
     }
 
@@ -895,7 +1084,9 @@ impl<'a> CallerReachIndex<'a> {
         };
         let locals = std::slice::from_ref(&import.local);
         let mut found = declarations_using(module, path, locals, member.as_deref(), place);
-        if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
+        let helper_tests = is_test_file(file) && self.has_helper_tests(file, module);
+        if helper_tests || is_test_file(file) && self.asserting.contains_key(&normalized_path(file))
+        {
             // `lib.parse(..)` runs one member of a default export, and which
             // one leads to the owner is not known here.
             let whole = matches!(import.imported.as_deref(), None | Some(DEFAULT));
@@ -911,12 +1102,26 @@ impl<'a> CallerReachIndex<'a> {
                 found.retain(|user| !module.called_for(user, &import.local));
             }
             if place.owner && module.calls_as_setup(locals, member.as_deref()) {
-                users.push(User::Setup(file.clone()));
+                users.push(User::Itself(file.clone(), ReachedBy::Setup));
             }
             if module.tests_use(locals, member.as_deref(), place) {
-                users.push(User::Test(file.clone(), None));
-            } else if let Some(through) = used_by_a_test(module, path, found) {
+                users.push(if helper_tests && place.owner {
+                    User::Itself(file.clone(), ReachedBy::HelperTests)
+                } else {
+                    User::Test(file.clone(), None)
+                });
+                return;
+            }
+            if let Some(member) = member.as_deref() {
+                found.extend(self.handing_on(importer, &import.local, member, place));
+            }
+            if let Some(through) = used_by_a_test(module, path, found) {
                 users.push(User::Test(file.clone(), Some(through)));
+            } else if let Some(helper) = member
+                .as_deref()
+                .and_then(|member| self.handed_to(importer, &import.local, member, place))
+            {
+                users.push(User::Test(file.clone(), Some(helper)));
             }
             return;
         }
@@ -942,8 +1147,9 @@ enum User {
     /// A test file, and its own declaration that stands between its tests and
     /// the place: `function Probe() { useLabel("a") }`.
     Test(PathBuf, Option<String>),
-    /// A test file that calls the changed function outside any test.
-    Setup(PathBuf),
+    /// A test file that uses the changed function itself, outside any test or
+    /// in tests ripr does not read.
+    Itself(PathBuf, ReachedBy),
     Place(Place),
 }
 
@@ -974,8 +1180,25 @@ fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<
     None
 }
 
+/// The functions that `uses` hands `local` itself to.
+fn passed_to(uses: &Uses, local: &str) -> Vec<String> {
+    let to = uses.passes.iter().filter(|(_, handed)| handed == local);
+    to.map(|(callee, _)| callee.clone()).collect()
+}
+
+/// `setup` of `setup#40`: a suite's own function carries the place of its suite.
+fn shown_name(name: &str) -> &str {
+    match name.split_once('#') {
+        Some((own, at)) if !own.is_empty() && at.bytes().all(|byte| byte.is_ascii_digit()) => own,
+        _ => name,
+    }
+}
+
 /// `name`, or `name.member`, for the message.
 fn shown(place: &Place) -> String {
+    if shown_name(&place.name) != place.name {
+        return shown_name(&place.name).to_string();
+    }
     let member = place.member.as_deref().map(plain);
     match member.filter(|member| !member.is_empty()) {
         Some(CONSTRUCTOR) => format!("new {}", place.name),
@@ -1119,6 +1342,14 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
             module.read_statement(statement);
         }
         module.supplied.visit_program(&ret.program);
+        let helpers = std::mem::take(&mut module.loose.helpers);
+        module.declarations.extend(helpers);
+        if is_test_file(file) {
+            let imports = extract_imports_for_test_file(&ret.program.body);
+            let mocks = extract_mocks_from_statements(&ret.program.body, &imports, source, file);
+            let mocks = mocks.iter().map(|mock| mock.specifier().to_string());
+            module.mocks = mocks.collect();
+        }
         Some(module)
     })
     .ok()
@@ -1145,10 +1376,20 @@ impl ModuleNames {
         named.any(|it| it.own(member).is_some())
     }
 
-    /// Whether a top-level statement calls one of `locals`, or `member` of it.
+    /// Whether code around the tests calls one of `locals`, or `member` of it
+    /// or of what is made from it: at top level, in a suite, or in a hook that
+    /// runs before the tests.
     fn calls_as_setup(&self, locals: &[String], member: Option<&str>) -> bool {
-        self.setup.has(locals, true)
-            && member.is_none_or(|it| (self.setup).takes(it, locals, &BTreeSet::new(), true, false))
+        let mut started = self.loose.started.iter();
+        let Some(member) = member else {
+            return started.any(|(name, of)| of.is_none() && locals.contains(name));
+        };
+        let made = self.made_from(locals, false);
+        started.any(|(name, of)| {
+            of.as_deref() == Some(member)
+                && name != UNKNOWN
+                && (locals.contains(name) || made.contains(name.as_str()))
+        })
     }
 
     /// Everything the code here uses, by declaration and by test.
@@ -1373,11 +1614,6 @@ impl ModuleNames {
                 }
                 if let Statement::ExpressionStatement(statement) = statement {
                     self.read_member_write(&statement.expression);
-                    if let Expression::CallExpression(call) = &statement.expression
-                        && !(call.arguments.iter()).any(|argument| function_of(argument).is_some())
-                    {
-                        self.setup.visit_expression(&call.callee);
-                    }
                 }
                 self.loose.visit_statement(statement);
             }
@@ -2073,6 +2309,9 @@ impl Uses {
         self.made.extend(other.made);
         self.tests.extend(other.tests);
         self.spied.extend(other.spied);
+        self.started.extend(other.started);
+        self.passes.extend(other.passes);
+        self.helpers.extend(other.helpers);
     }
 
     fn note(&mut self, name: &str, more: Use) {
@@ -2159,6 +2398,22 @@ impl Uses {
                 *name = format!("{name}#{at}");
             }
         };
+        self.started = std::mem::take(&mut self.started)
+            .into_iter()
+            .filter(|(name, of)| of.is_some() || !bound.contains(name))
+            .map(|(mut name, of)| {
+                own(&mut name);
+                (name, of)
+            })
+            .collect();
+        self.passes = std::mem::take(&mut self.passes)
+            .into_iter()
+            .map(|(mut callee, mut handed)| {
+                own(&mut callee);
+                own(&mut handed);
+                (callee, handed)
+            })
+            .collect();
         for takes in self.takes.values_mut() {
             *takes = std::mem::take(takes)
                 .into_iter()
@@ -2186,29 +2441,113 @@ impl Uses {
         let mut inner = Self {
             in_throw: self.in_throw,
             handed: self.handed,
+            idle: self.idle,
+            hook: self.hook,
             ..Self::default()
         };
         read(&mut inner);
         let bound = std::mem::take(&mut inner.bound);
+        let helpers: BTreeSet<String> = inner
+            .helpers
+            .iter()
+            .filter(|helper| bound.contains(&helper.name))
+            .map(|helper| helper.name.clone())
+            .collect();
         if !bound.is_empty() {
             let unknown = std::mem::take(&mut inner.unknown);
             inner.close_scope(&bound, &unknown, at);
             for test in &mut inner.tests {
                 test.uses.close_scope(&bound, &unknown, at);
+                if unknown.contains(&test.runner) {
+                    test.runner = UNKNOWN.to_string();
+                } else if bound.contains(&test.runner) {
+                    test.runner = format!("{}#{at}", test.runner);
+                }
+            }
+            for helper in &mut inner.helpers {
+                helper.uses.close_scope(&bound, &unknown, at);
+                if bound.contains(&helper.name) {
+                    helper.name = format!("{}#{at}", helper.name);
+                }
             }
         }
         for name in bound {
-            inner.names.remove(&name);
+            let own = format!("{name}#{at}");
+            let is_helper = helpers.contains(&name);
+            let used = inner.names.remove(&name);
+            if let Some(used) = used.filter(|_| is_helper) {
+                inner.names.insert(own.clone(), used);
+            }
             for test in &mut inner.tests {
                 // One that the test calls may be a helper.
                 let used = test.uses.names.remove(&name);
                 if used.is_some_and(|used| used.called) {
-                    test.helpers.insert(format!("{name}#{at}"), true);
+                    test.helpers.insert(own.clone(), true);
+                }
+                if let Some(used) = used.filter(|_| is_helper) {
+                    test.uses.names.insert(own.clone(), used);
+                }
+            }
+            for helper in &mut inner.helpers {
+                let used = helper.uses.names.remove(&name);
+                if let Some(used) = used.filter(|_| is_helper) {
+                    helper.uses.names.insert(own.clone(), used);
                 }
             }
         }
         inner.names.values_mut().for_each(|used| used.now = false);
         self.merge_uses(inner);
+    }
+
+    /// Reads the body of a function, which runs by itself only where the runner
+    /// calls it before the tests.
+    fn read_function(&mut self, at: u32, read: impl FnOnce(&mut Self)) {
+        let starts = std::mem::take(&mut self.starts);
+        let around = self.idle;
+        self.idle |= !starts;
+        let suite = starts && !self.hook;
+        self.read_scope(at, |uses| {
+            uses.suite = suite;
+            read(uses);
+        });
+        self.idle = around;
+    }
+
+    /// Reads a function that a suite declares as `name` as a declaration of its
+    /// own, so only what calls it uses what it uses (#22909). Tests in it are
+    /// tests of the suite.
+    fn read_helper(&mut self, name: &str, throws: bool, read: impl FnOnce(&mut Self)) {
+        let mut uses = uses_of(read);
+        self.tests.append(&mut uses.tests);
+        self.helpers.push(Declared {
+            name: name.to_string(),
+            uses,
+            function: true,
+            throws,
+            ..Declared::default()
+        });
+    }
+
+    /// Notes the call of `f`, or of `x.f` as `(x, f)`, in code that runs.
+    fn start(&mut self, name: &str, member: Option<&str>) {
+        if !self.idle {
+            let member = member.map(ToString::to_string);
+            self.started.insert((name.to_string(), member));
+        }
+    }
+
+    /// Reads what a suite, or a hook before the tests, is given: its function
+    /// runs by itself.
+    fn started_arguments(&mut self, arguments: &[Argument<'_>]) {
+        for argument in arguments {
+            // `beforeEach(reset)`
+            if let Argument::Identifier(name) = argument {
+                self.start(name.name.as_str(), None);
+            }
+            self.starts = function_of(argument).is_some();
+            self.visit_argument(argument);
+            self.starts = false;
+        }
     }
 
     /// Whether a name here has one of `words` in it.
@@ -2221,13 +2560,14 @@ impl Uses {
 
     /// Reads a test's body. `handed` says that the runner hands it something
     /// it could assert with.
-    fn test_body(&mut self, body: &Argument<'_>, handed: bool) {
+    fn test_body(&mut self, runner: &str, body: &Argument<'_>, handed: bool) {
         let mut uses = uses_of(|uses| uses.visit_argument(body));
         for inner in std::mem::take(&mut uses.tests) {
             uses.merge_uses(inner.uses);
         }
         let errors = uses.says(&ERRORS);
         self.tests.push(TestUses {
+            runner: runner.to_string(),
             asserts: handed || errors || uses.says(&ASSERTS),
             errors,
             helpers: BTreeMap::new(),
@@ -2525,6 +2865,18 @@ const ASSERTS: [&str; 5] = ["expect", "assert", "should", "check", "verify"];
 /// `catch` clause go by their keywords.
 const ERRORS: [&str; 6] = ["throw", "reject", "error", "catch", "fail", "status"];
 
+/// Whether `names` is a suite or a hook that runs before the tests:
+/// `describe.each(rows)(..)`, `test.beforeEach(..)`.
+fn starts_functions(names: &[&str]) -> bool {
+    match names {
+        ["beforeEach" | "beforeAll" | "before", rest @ ..] => {
+            matches!(rest, [] | ["it" | "test"])
+        }
+        [.., "describe" | "suite" | "context"] | [.., "describe", "it" | "test"] => true,
+        _ => false,
+    }
+}
+
 /// Whether `body` is a function that a test named by `names` runs, and then
 /// whether the runner hands it something. `test.describe(..)` is a suite and
 /// `test.before(..)` a hook.
@@ -2632,6 +2984,89 @@ fn never_runs(names: &[&str], call: &CallExpression<'_>) -> bool {
 }
 
 /// Types are no use of a value.
+impl Uses {
+    fn read_call<'a>(&mut self, call: &CallExpression<'a>) {
+        if matches!(call.callee, Expression::Super(_)) {
+            self.property(&format!("super.{CONSTRUCTOR}"), true);
+        }
+        let Some((names, arguments)) = callee_chain(&call.callee) else {
+            walk::walk_call_expression(self, call);
+            return;
+        };
+        if never_runs(&names, call) || matches!(names.last(), Some(&"expectTypeOf" | &"assertType"))
+        {
+            return;
+        }
+        let is_test = |argument: &Argument<'a>| test_body_kind(&names, argument).is_some();
+        if call.arguments.iter().any(is_test) {
+            self.visit_expression(&call.callee);
+            for argument in &call.arguments {
+                match test_body_kind(&names, argument) {
+                    Some(handed) => {
+                        self.test_body(names.last().copied().unwrap_or_default(), argument, handed)
+                    }
+                    None => self.visit_argument(argument),
+                }
+            }
+            return;
+        }
+        if self.looks(&names, call, arguments) {
+            return;
+        }
+        if let Some(root) = names.last() {
+            self.called(root);
+            self.start(root, (names.len() > 1).then(|| names[0]));
+        }
+        // `run().then(use, (error) => ..)`, `Promise.allSettled([run()])`.
+        if matches!(names.first(), Some(&"allSettled"))
+            || matches!(names.first(), Some(&"then")) && call.arguments.len() > 1
+        {
+            self.property("catch", true);
+        }
+        if let (
+            ["spyOn" | "replaceProperty" | "stub", ..]
+            | ["method", "mock", ..]
+            | ["replace", "sinon"],
+            [_, name, ..],
+        ) = (names.as_slice(), call.arguments.as_slice())
+        {
+            self.spied.insert(match name {
+                Argument::StringLiteral(name) => name.value.to_string(),
+                _ => "*".to_string(),
+            });
+        }
+        // The keys of an object, not what stands behind them.
+        if let (["keys" | "getOwnPropertyNames", "Object"], [Argument::Identifier(name)]) =
+            (names.as_slice(), call.arguments.as_slice())
+        {
+            self.use_name(name.name.as_str(), false, true);
+            return;
+        }
+        if matches!(names.first(), Some(&"createElement"))
+            && let Some(component) = call.arguments.first().and_then(Argument::as_expression)
+        {
+            self.renders(component);
+        }
+        let given = names_in(&call.arguments);
+        if let [callee] = names.as_slice() {
+            let callee = callee.to_string();
+            self.passes
+                .extend(given.into_iter().map(|name| (callee.clone(), name)));
+        } else {
+            self.given = given;
+        }
+        if starts_functions(&names) {
+            self.visit_expression(&call.callee);
+            let around = self.hook;
+            self.hook |= names[0].starts_with("before");
+            self.started_arguments(&call.arguments);
+            self.hook = around;
+            return;
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
 impl<'a> Visit<'a> for Uses {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         self.use_name(name.name.as_str(), true, true);
@@ -2689,72 +3124,23 @@ impl<'a> Visit<'a> for Uses {
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
         self.use_member(CONSTRUCTOR, root_of(&new.callee), true);
+        if let Expression::Identifier(class) = &new.callee {
+            self.start(class.name.as_str(), Some(CONSTRUCTOR));
+        }
         walk::walk_new_expression(self, new);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if matches!(call.callee, Expression::Super(_)) {
-            self.property(&format!("super.{CONSTRUCTOR}"), true);
-        }
-        let Some((names, arguments)) = callee_chain(&call.callee) else {
-            walk::walk_call_expression(self, call);
-            return;
-        };
-        if never_runs(&names, call) || matches!(names.last(), Some(&"expectTypeOf" | &"assertType"))
-        {
-            return;
-        }
-        let is_test = |argument: &Argument<'a>| test_body_kind(&names, argument).is_some();
-        if call.arguments.iter().any(is_test) {
-            self.visit_expression(&call.callee);
-            for argument in &call.arguments {
-                match test_body_kind(&names, argument) {
-                    Some(handed) => self.test_body(argument, handed),
-                    None => self.visit_argument(argument),
-                }
+        let before = self.tests.len();
+        self.read_call(call);
+        // `describeMatrix("utils", (t, { it }) => ..)` hands out the runner.
+        let names = callee_chain(&call.callee).map(|(names, _)| names);
+        if let Some(helper) = names.as_ref().and_then(|names| names.last()) {
+            let tests = self.tests.iter_mut().skip(before);
+            for test in tests.filter(|test| test.runner == UNKNOWN) {
+                test.runner = helper.to_string();
             }
-            return;
         }
-        if self.looks(&names, call, arguments) {
-            return;
-        }
-        if let Some(root) = names.last() {
-            self.called(root);
-        }
-        // `run().then(use, (error) => ..)`, `Promise.allSettled([run()])`.
-        if matches!(names.first(), Some(&"allSettled"))
-            || matches!(names.first(), Some(&"then")) && call.arguments.len() > 1
-        {
-            self.property("catch", true);
-        }
-        if let (
-            ["spyOn" | "replaceProperty" | "stub", ..]
-            | ["method", "mock", ..]
-            | ["replace", "sinon"],
-            [_, name, ..],
-        ) = (names.as_slice(), call.arguments.as_slice())
-        {
-            self.spied.insert(match name {
-                Argument::StringLiteral(name) => name.value.to_string(),
-                _ => "*".to_string(),
-            });
-        }
-        // The keys of an object, not what stands behind them.
-        if let (["keys" | "getOwnPropertyNames", "Object"], [Argument::Identifier(name)]) =
-            (names.as_slice(), call.arguments.as_slice())
-        {
-            self.use_name(name.name.as_str(), false, true);
-            return;
-        }
-        if matches!(names.first(), Some(&"createElement"))
-            && let Some(component) = call.arguments.first().and_then(Argument::as_expression)
-        {
-            self.renders(component);
-        }
-        if names.len() > 1 {
-            self.given = names_in(&call.arguments);
-        }
-        walk::walk_call_expression(self, call);
     }
 
     fn visit_throw_statement(&mut self, throw: &ThrowStatement<'a>) {
@@ -2788,14 +3174,21 @@ impl<'a> Visit<'a> for Uses {
             let mut from = Made::default();
             walk::walk_function(&mut from, function, flags);
             self.made.push((name.name.to_string(), from.0));
+            if self.suite {
+                let throws = only_throws(function.body.as_deref());
+                self.read_helper(name.name.as_str(), throws, |uses| {
+                    uses.visit_function(function, flags);
+                });
+                return;
+            }
         }
-        self.read_scope(function.span.start, |uses| {
+        self.read_function(function.span.start, |uses| {
             walk::walk_function(uses, function, flags);
         });
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.read_scope(arrow.span.start, |uses| {
+        self.read_function(arrow.span.start, |uses| {
             walk::walk_arrow_function_expression(uses, arrow);
         });
     }
@@ -2834,7 +3227,23 @@ impl<'a> Visit<'a> for Uses {
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if let Some(value) = &declarator.init {
-            self.visit_expression(value);
+            // `const r = width(1)` in a suite is the related-test graph's to
+            // read, as at top level.
+            let around = self.idle;
+            self.idle |= !self.hook;
+            let function = matches!(
+                value,
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            );
+            match &declarator.id {
+                BindingPattern::BindingIdentifier(name) if function && self.suite => {
+                    self.read_helper(name.name.as_str(), false, |uses| {
+                        uses.visit_expression(value);
+                    });
+                }
+                _ => self.visit_expression(value),
+            }
+            self.idle = around;
             let names = declarator.id.get_binding_identifiers();
             self.makes(names.iter().map(|name| name.name.to_string()), value);
             self.source = Some(root_of(value));

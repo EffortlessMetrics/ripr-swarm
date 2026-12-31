@@ -1,0 +1,6 @@
+# Registers the test for an object handed to a test helper (#22924) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::an_object_that_a_test_hands_to_a_helper_leads_to_the_owner",
+]
