@@ -33,13 +33,33 @@ use rustpython_parser::ast::{Mod, Ranged, Stmt};
 /// The class written directly in the body of `owner` that holds the changed
 /// `line` (1-based).
 pub(super) fn class_holding(source: &str, owner: &PythonOwner, line: usize) -> Option<String> {
+    class_in_function(source, owner, line, true)
+}
+
+/// The same for a removed line, read in the old file at its old `line`. The
+/// function may carry another name there (renamed in the same change), so
+/// the innermost function around the line is taken as it stands.
+pub(super) fn removed_class_holding(
+    old_source: &str,
+    owner: &PythonOwner,
+    line: usize,
+) -> Option<String> {
+    class_in_function(old_source, owner, line, false)
+}
+
+fn class_in_function(
+    source: &str,
+    owner: &PythonOwner,
+    line: usize,
+    named_as_owner: bool,
+) -> Option<String> {
     let at = code_offset(source, line)?;
     let parsed = parse_module_shared(&owner.file, source).ok()?;
     let Mod::Module(module) = parsed.as_ref() else {
         return None;
     };
     let (name, body) = innermost_function(&module.body, at)?;
-    if name != owner.name {
+    if named_as_owner && name != owner.name {
         return None;
     }
     body.iter().find_map(|statement| match statement {

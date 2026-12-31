@@ -204,3 +204,84 @@ fn given_a_class_under_a_block_then_the_reading_is_unchanged() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn given_a_removed_class_body_line_then_no_credit_is_given() -> Result<(), String> {
+    // The removed line stood in the class; the function is renamed in the
+    // same change, so the old file names it differently.
+    for (old_def, new_def) in [
+        ("def describe(n):", "def describe(n):"),
+        ("def descr(n):", "def describe(n):"),
+    ] {
+        let source =
+            format!("{new_def}\n    class Row:\n        size = 2\n\n    return Row.size\n");
+        let removed = "        extra = n + int(\"NEW\" == \"NEW\")";
+        let diff = if old_def == new_def {
+            format!(
+                "diff --git a/rows.py b/rows.py\n--- a/rows.py\n+++ b/rows.py\n@@ -1,6 +1,5 @@\n {new_def}\n     class Row:\n-{removed}\n         size = 2\n \n     return Row.size\n"
+            )
+        } else {
+            format!(
+                "diff --git a/rows.py b/rows.py\n--- a/rows.py\n+++ b/rows.py\n@@ -1,6 +1,5 @@\n-{old_def}\n+{new_def}\n     class Row:\n-{removed}\n         size = 2\n \n     return Row.size\n"
+            )
+        };
+        let found = check(&[("rows.py", &source), ("tests/test_rows.py", TEST)], &diff)?;
+        let removed_line: Vec<_> = found
+            .iter()
+            .filter(|(expression, _, _)| expression.contains("NEW"))
+            .collect();
+        assert_eq!(removed_line.len(), 1, "{old_def}: {found:?}");
+        let (_, class, missing) = removed_line[0];
+        assert_eq!(*class, ExposureClass::WeaklyExposed, "{old_def}: {missing}");
+        assert!(
+            missing.contains("the class `Row` written inside"),
+            "{old_def}: {missing}"
+        );
+    }
+    Ok(())
+}
+
+/// Every finding of a check of `files` under `diff`: the probe's expression,
+/// its class and what it says is missing.
+fn check(
+    files: &[(&str, &str)],
+    diff: &str,
+) -> Result<Vec<(String, ExposureClass, String)>, String> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let project = Project(std::env::temp_dir().join(format!(
+        "ripr-py-local-class-removed-{}-{}",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    )));
+    let root = &project.0;
+    for (path, text) in files {
+        let file = root.join(path);
+        if let Some(directory) = file.parent() {
+            std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&file, text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    let patch = root.join("change.diff");
+    std::fs::write(&patch, diff).map_err(|error| error.to_string())?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: root.clone(),
+            diff_file: Some(patch),
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    Ok(report
+        .findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.probe.expression.clone(),
+                finding.class.clone(),
+                finding.missing.join(" "),
+            )
+        })
+        .collect())
+}

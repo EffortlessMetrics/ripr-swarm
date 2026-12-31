@@ -132,3 +132,20 @@ fn given_an_owner_that_is_not_the_innermost_function_then_no_class_is_named() ->
     assert_eq!(class_holding(source, owner, 60), None);
     Ok(())
 }
+
+#[test]
+fn given_a_removed_line_then_it_is_read_in_the_old_file_under_any_function_name()
+-> Result<(), String> {
+    let old = "def descr(n):\n    class Row:\n        extra = n + 1\n        size = 2\n\n    return Row.size\n";
+    let new = "def describe(n):\n    class Row:\n        size = 2\n\n    return Row.size\n";
+    let owner = &extract_owners(Path::new("app/rows.py"), new)[0];
+    assert_eq!(owner.qualified_name, "describe");
+    // The old file names the function `descr`: the live reading refuses it,
+    // the removed-line reading takes the function as it stands.
+    assert_eq!(class_holding(old, owner, 3), None);
+    assert_eq!(removed_class_holding(old, owner, 3).as_deref(), Some("Row"));
+    // A removed plain statement of the function names no class.
+    let old = "def descr(n):\n    extra = n + 1\n    class Row:\n        size = 2\n\n    return Row.size\n";
+    assert_eq!(removed_class_holding(old, owner, 2), None);
+    Ok(())
+}

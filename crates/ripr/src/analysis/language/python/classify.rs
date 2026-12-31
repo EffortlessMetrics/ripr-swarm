@@ -1474,7 +1474,11 @@ fn classify_change_for_owner_inner<'a>(
         .and_then(|source| super::local_class_body::class_holding(source, owner, line))
         .or_else(|| {
             deleted_membership.and_then(|view| {
-                super::local_class_body::class_holding(view.old_source, owner, view.old_line)
+                super::local_class_body::removed_class_holding(
+                    view.old_source,
+                    owner,
+                    view.old_line,
+                )
             })
         });
     let changed_local_unread = local_class.is_some()
