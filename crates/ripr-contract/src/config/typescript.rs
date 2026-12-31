@@ -616,7 +616,7 @@ pub fn nested_typescript_detection_input<S: AsRef<str>>(
         return Some(input);
     }
     if let Some((file, directories)) = relative.split_last()
-        && directories.len() <= NESTED_PROJECT_MARKER_MAX_DEPTH
+        && (1..=NESTED_PROJECT_MARKER_MAX_DEPTH).contains(&directories.len())
         && typescript_project_marker_name(file.as_ref()).is_some()
         && directories
             .iter()
