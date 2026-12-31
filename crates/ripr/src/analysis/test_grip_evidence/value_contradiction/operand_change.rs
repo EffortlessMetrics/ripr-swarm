@@ -26,6 +26,7 @@ use super::{
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
+use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::{parse_clean_source_file_memoized, rust_nesting_refusal};
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
 use ra_ap_syntax::ast::RangeItem;
@@ -104,6 +105,9 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// The lines the diff adds or removes in the owner's file. `None` when the
     /// diff is not at hand, and no constant of the file is read then (#21014).
     pub(in crate::analysis) owner_file_changed_lines: Option<&'a [usize]>,
+    /// The files of the workspace, for the constants that stand beside a test
+    /// (#23389).
+    pub(in crate::analysis) index: Option<&'a RustIndex>,
 }
 
 impl OperandFiles<'_> {

@@ -10,6 +10,8 @@
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
+#[path = "named_input_23389.rs"]
+mod named_input_23389;
 #[path = "native_host_compiled_out_items.rs"]
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]

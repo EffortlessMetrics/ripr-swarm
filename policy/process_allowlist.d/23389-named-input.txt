@@ -1,0 +1,2 @@
+crates/ripr/tests/named_input_23389.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against isolated temp packages to prove an input named by a constant, at which both versions agree, is not credited. No shell, network, or user-repository mutation.
+crates/ripr/tests/named_input_23389.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

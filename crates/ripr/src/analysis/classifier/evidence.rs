@@ -320,6 +320,7 @@ fn ask_the_related_tests(
             old_owner,
             owner_source: owner_source(context, owner, old_owner),
             owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
+            index: Some(context.index),
         },
     })
 }
@@ -3364,6 +3365,7 @@ impl ClassifiedProbeEvidence {
                             old_owner: old_owner.as_deref(),
                             owner_source: owner_source(context, owner, old_owner.as_deref()),
                             owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
+                            index: Some(context.index),
                         };
                         change.is_some_and(|(before, after)| {
                             crate::analysis::test_grip_evidence::asserted_operand_collapses_change(

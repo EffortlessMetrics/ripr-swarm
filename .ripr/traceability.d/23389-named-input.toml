@@ -1,0 +1,17 @@
+# An input a constant beside the test names, at which both versions agree (#23389).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/named_input_23389.rs::an_input_named_beside_the_test_that_hides_the_change_is_not_credited",
+]
+fixtures = [
+  "fixtures/named_input_agreeing",
+  "fixtures/named_input_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/named_input_agreeing",
+  "fixtures/named_input_separating",
+]

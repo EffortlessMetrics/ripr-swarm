@@ -6,7 +6,7 @@
 //! module holds, and the diff leaves its lines alone: a constant the diff
 //! changes has another value on the old version.
 
-use super::super::const_argument::names_the_file_constant;
+use super::super::const_argument::{file_constant, names_the_file_constant};
 use super::body_owner::Declared;
 use super::types::Types;
 use super::{
@@ -15,9 +15,10 @@ use super::{
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use ra_ap_syntax::{
-    AstNode, SyntaxNode, SyntaxToken, ast,
+    AstNode, SyntaxKind, SyntaxNode, SyntaxToken, ast,
     ast::{HasAttrs, HasGenericParams, HasName},
 };
+use std::collections::BTreeSet;
 
 /// The constants an evaluation may read, by the path that names them: `LIMIT`,
 /// `limits::LIMIT` for one in a module of the file, or `Rate::LIMIT` for one in
@@ -52,6 +53,7 @@ impl Constants {
                 }
             }
         }
+        read.beside_the_test(owner, test, files);
         if let Some(parse) = parse_clean_source_file_memoized(&test.body) {
             let body = parse.tree();
             for (name, declared, value, item) in declared_once(body.syntax(), &Types::default()) {
@@ -67,6 +69,75 @@ impl Constants {
         }
         read
     }
+
+    /// #23389: the constants that stand beside `test`, in its module or at the
+    /// top of its own file. Both versions run with the new test, so a line of
+    /// the diff changes none of them, unless the code under test may read it.
+    fn beside_the_test(
+        &mut self,
+        owner: &FunctionSummary,
+        test: &TestSummary,
+        files: OperandFiles<'_>,
+    ) {
+        let Some(source) = files
+            .index
+            .and_then(|index| index.files().get(&test.file))
+            .map(|file| file.data().source.as_ref())
+        else {
+            return;
+        };
+        let Some(body) = parse_clean_source_file_memoized(&test.body) else {
+            return;
+        };
+        let in_owner_file = test.file == owner.file;
+        let types = if in_owner_file {
+            files.types()
+        } else {
+            Rc::default()
+        };
+        let names: BTreeSet<String> = body
+            .tree()
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == SyntaxKind::IDENT)
+            .map(|token| token.text().to_string())
+            .collect();
+        for name in names {
+            if self.0.contains_key(&name) {
+                continue;
+            }
+            let Some(item) = file_constant(test, source, &name) else {
+                continue;
+            };
+            let is_the_tests_own = if in_owner_file {
+                in_a_test_module(item.syntax())
+            } else {
+                // A function of the owner's file reads its own by the name.
+                files
+                    .owner_source
+                    .is_some_and(|owner_source| count_name_tokens(owner_source, &name) == 0)
+            };
+            if is_the_tests_own
+                && let Some((ty, value)) = item.ty().zip(item.body())
+                && let declared = Declared::read(&ty, &|name| types.named(name))
+                && declared.is_typed()
+            {
+                self.0.insert(name, (declared, value));
+            }
+        }
+    }
+}
+
+/// Whether `item` stands in a module that only a test build has.
+fn in_a_test_module(item: &SyntaxNode) -> bool {
+    item.ancestors()
+        .filter_map(ast::Module::cast)
+        .flat_map(|module| module.attrs())
+        .any(|attribute| {
+            let text = attribute.syntax().text().to_string();
+            text.split_whitespace().collect::<String>() == "#[cfg(test)]"
+        })
 }
 
 /// The constants of one file that the diff leaves alone.

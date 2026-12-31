@@ -8054,6 +8054,24 @@ loop over a value that is not read keeps the earlier reading. A `return` in a pl
 `if` among the statements of the function is left to the infection stage, which names
 the input that is missing.
 
+### An input named beside the test (#23389, #23364)
+
+`Plan::Team => seats * 2` changed to `seats * 3` gives 0 on both versions for no
+seats, so `assert_eq!(price(Plan::Team, SEATS), 0)` with `const SEATS: u32 = 0;`
+in the test module reads `weakly_exposed`, like the plain `0` does. The constant
+may stand in the test's module or at the top of the test's own file, and it may
+name the expected value too.
+
+A constant is read only when the file settles what the name means: it is declared
+once, not imported, and no macro may declare it. One in the owner's file has to
+stand in a `#[cfg(test)]` module or be untouched by the diff. One in another file
+is left alone when the owner's file spells its name too. A `static` is not read.
+
+`n as f64 >= 10.0` turns at the whole number 10, so 10 is one of the inputs the
+versions are compared on, like the 10 of `n >= 10`.
+
+The tests are `crates/ripr/tests/named_input_23389.rs`.
+
 ### Sets, maps and queues (#22920)
 
 The run on both versions holds `HashSet`, `BTreeSet`, `HashMap` and `BTreeMap` by their

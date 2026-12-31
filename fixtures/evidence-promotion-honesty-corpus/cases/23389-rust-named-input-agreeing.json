@@ -1,0 +1,25 @@
+{
+  "id": "23389-rust-named-input-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/named_input_agreeing",
+  "vector": "constant_beside_the_test_names_an_input_with_one_value_on_both_versions",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -839,8 +839,16 @@ impl Seeds {
                         }
                     }
                 } else if let Some(number) = ast::FloatNumber::cast(token.clone()) {
-                    if let Ok(value) = number.value_string().parse() {
+                    if let Ok(value) = number.value_string().parse::<f64>() {
                         keep(&mut seeds.decimals, value);
+                        // #23364: `n as f64 >= 10.0` turns at a whole number.
+                        if value.fract() == 0.0
+                            && let Ok(whole) = value.to_string().parse::<i128>()
+                        {
+                            for whole in [whole, whole + 1, whole - 1] {
+                                keep(&mut seeds.numbers, whole);
+                            }
+                        }
                     }
                 } else if let Some(letter) = ast::Char::cast(token.clone()) {
                     if let Ok(letter) = letter.value() {

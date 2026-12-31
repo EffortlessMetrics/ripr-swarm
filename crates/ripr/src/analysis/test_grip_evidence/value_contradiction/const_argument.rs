@@ -92,15 +92,17 @@ pub(super) fn with_test_file_constants(
 /// file's one constant of that name, by the rule in the module documentation.
 /// The constant's type and value are the caller's to read.
 pub(super) fn names_the_file_constant(test: &TestSummary, source: &str, name: &str) -> bool {
+    file_constant(test, source, name).is_some()
+}
+
+/// The constant of [`names_the_file_constant`].
+pub(super) fn file_constant(test: &TestSummary, source: &str, name: &str) -> Option<ast::Const> {
     if test.generated.is_some() || !is_constant_name(name) {
-        return false;
+        return None;
     }
     let reading = FileReading::of(&test.file, source);
-    reading.items.as_ref().is_some_and(|items| {
-        items
-            .test_scope(test)
-            .is_some_and(|scope| items.declaration(&scope, name).is_some())
-    })
+    let items = reading.items.as_ref()?;
+    items.declaration(&items.test_scope(test)?, name)
 }
 
 /// An identifier in const style: an upper-case letter first, then upper-case

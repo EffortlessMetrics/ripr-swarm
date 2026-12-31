@@ -48,6 +48,7 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
             old_owner: None,
             owner_source: None,
             owner_file_changed_lines: None,
+            index: None,
         },
     ))
 }
@@ -351,6 +352,7 @@ fn a_receiver_is_read_once_for_an_owner_and_its_source() -> Result<(), String> {
             old_owner: None,
             owner_source: Some(source),
             owner_file_changed_lines: None,
+            index: None,
         }
     }
     let read = |name: &str, source: &str| -> Result<_, String> {

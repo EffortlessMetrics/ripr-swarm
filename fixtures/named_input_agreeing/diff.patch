@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,7 @@ pub enum Plan {
+ pub fn price(plan: Plan, seats: u32) -> u32 {
+     match plan {
+         Plan::Free => 1,
+-        Plan::Team => seats * 2,
++        Plan::Team => seats * 3,
+     }
+ }
+ 
