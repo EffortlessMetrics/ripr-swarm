@@ -228,6 +228,16 @@ fn link_carries_no_rust(link: &Path) -> bool {
     })
 }
 
+/// The text of every `.rs` file under `directory`, or `None` when one cannot
+/// be read or the bounds of [`member_mounts`] are passed.
+pub(super) fn sources_below(directory: &Path) -> Option<Vec<String>> {
+    let mut bytes_read = 0;
+    member_sources(directory, MEMBER_FILES)?
+        .iter()
+        .map(|path| read_bounded(path, &mut bytes_read))
+        .collect()
+}
+
 /// Every `.rs` file under `member_dir`, skipping the member's own `target/`.
 /// `None` for a symlink that may carry Rust, an unlistable directory, a `.rs` entry that is not a
 /// regular file, or past [`MEMBER_FILES`].

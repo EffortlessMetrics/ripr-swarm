@@ -47,6 +47,7 @@ mod block_tail;
 mod call_term_fold;
 mod display_field;
 mod loop_range_bound;
+mod macro_use_crate;
 mod named_use;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
@@ -5865,10 +5866,11 @@ fn macro_binding_sites(
 /// Both the retained scan and per-test query use this one decision.
 fn bind_literal_macro_use_exports(
     path: &Path,
-    sites: &mut [(String, MacroBindingSite)],
+    sites: &mut Vec<(String, MacroBindingSite)>,
     index: &RustIndex,
     roots: &TargetRoots,
 ) {
+    sites.retain(|(name, site)| !macro_use_leaves_name(path, name, site, index, roots));
     for (name, site) in sites {
         let MacroBindingKind::ExternMacroUse { item, krate } = &site.kind else {
             continue;
@@ -5899,6 +5901,33 @@ fn bind_literal_macro_use_exports(
             };
         }
     }
+}
+
+/// Whether `site` is a `#[macro_use] extern crate` of a package in this
+/// repository that has no macro `name` to hand over (#23184).
+fn macro_use_leaves_name(
+    path: &Path,
+    name: &str,
+    site: &MacroBindingSite,
+    index: &RustIndex,
+    roots: &TargetRoots,
+) -> bool {
+    let MacroBindingKind::ExternMacroUse { krate, .. } = &site.kind else {
+        return false;
+    };
+    assertion_context_macros().contains(&name)
+        && roots
+            .binding_roots(path, site, index)
+            .is_some_and(|consumers| {
+                !consumers.is_empty()
+                    && consumers.iter().all(|consumer| {
+                        index
+                            .member_crates
+                            .imported_library_directory(consumer, krate)
+                            .and_then(|library| macro_use_crate::names_from(index, &library))
+                            .is_some_and(|names| !names.contains(name))
+                    })
+            })
 }
 
 /// A closed placement set is required to certify a trusted import. The
