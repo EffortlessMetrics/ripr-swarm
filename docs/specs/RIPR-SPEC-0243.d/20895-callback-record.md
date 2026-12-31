@@ -33,6 +33,14 @@ earlier reading stands.
      `value`, with at most `configurable: true`; old and new name the same
      parameter and key. Neither the file nor a relative module it loads reads
      or destructures `name` or `displayName`, a `!fn.name` guard included.
+     A loaded module with any of the computed or whole-object reads listed
+     below keeps the earlier reading too.
+
+   For a `push` onto a field, every value another module supplies (`import`,
+   `require`, and locals built from one) is only called directly, never stored
+   on a field or a member, handed on or used another way; the file has no
+   decorator, computed class member, `import(..)`, `prototype`, `__proto__` or
+   `setPrototypeOf`.
 
    For `push` and `defineProperty` the owner file also has no computed access
    other than a numeric index, no `Object.keys`/`values`/`entries`/`assign`,

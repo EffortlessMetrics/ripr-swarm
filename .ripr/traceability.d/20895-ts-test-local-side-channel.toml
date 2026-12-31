@@ -14,5 +14,6 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/callback_written_local_tests.rs::exported_array_keeps_credit",
   "crates/ripr/src/analysis/language/typescript/tests/callback_written_local_tests.rs::statement_with_two_changed_lines_keeps_credit",
   "crates/ripr/src/analysis/language/typescript/tests/callback_written_local_tests.rs::name_read_in_a_loaded_module_keeps_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/callback_written_local_tests.rs::field_reachable_through_a_foreign_method_keeps_credit",
   "fixtures/typescript_test_local_side_channel",
 ]

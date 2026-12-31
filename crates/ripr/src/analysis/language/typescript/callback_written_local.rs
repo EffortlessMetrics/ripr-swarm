@@ -25,12 +25,14 @@ use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, AssignmentTargetPropertyIdentifier,
-    AssignmentTargetPropertyProperty, BindingPattern, BindingProperty, CallExpression, Class,
-    ComputedMemberExpression, Expression, ExpressionStatement, ForInStatement, FormalParameters,
-    Function, IdentifierReference, NewExpression, ObjectAssignmentTarget, ObjectExpression,
-    ObjectPattern, ObjectPropertyKind, PropertyKind, SimpleAssignmentTarget, Statement,
-    StaticMemberExpression, TSType, TSTypeName, VariableDeclarator,
+    AccessorProperty, Argument, ArrowFunctionExpression, AssignmentExpression,
+    AssignmentTargetPropertyIdentifier, AssignmentTargetPropertyProperty, BindingPattern,
+    BindingProperty, CallExpression, Class, ComputedMemberExpression, Decorator, Expression,
+    ExpressionStatement, ForInStatement, FormalParameters, Function, IdentifierReference,
+    ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, MethodDefinition,
+    NewExpression, ObjectAssignmentTarget, ObjectExpression, ObjectPattern, ObjectPropertyKind,
+    PropertyDefinition, PropertyKind, SimpleAssignmentTarget, Statement, StaticMemberExpression,
+    TSImportEqualsDeclaration, TSType, TSTypeName, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, SourceType, Span};
@@ -477,6 +479,18 @@ struct Finder {
     /// Identifiers called as functions, with the call's offset.
     called: Vec<(String, u32)>,
     declared: HashSet<String>,
+    /// Runtime bindings another module supplies (`import`, `require`).
+    foreign: HashSet<String>,
+    references: Vec<(String, u32)>,
+    /// Offsets of identifiers that are the callee of a direct `f(..)`.
+    callees: HashSet<u32>,
+    /// Each declarator's bound names and initializer.
+    initializers: Vec<(Vec<String>, Span)>,
+    /// Values kept on an object: field initializers, `a.b = ..`.
+    stored: Vec<Span>,
+    /// Decorators, computed class members or `import(..)`: members of a
+    /// class that the source does not spell.
+    reshaped: bool,
 }
 
 impl Finder {
@@ -494,7 +508,55 @@ impl Finder {
             constructed: HashSet::new(),
             called: Vec::new(),
             declared: HashSet::new(),
+            foreign: HashSet::from(["require".to_string()]),
+            references: Vec::new(),
+            callees: HashSet::new(),
+            initializers: Vec::new(),
+            stored: Vec::new(),
+            reshaped: false,
         }
+    }
+
+    /// `true` when every value another module supplies is only ever called
+    /// directly, never kept, handed on or made a method, so none of them can
+    /// run with an instance as `this`.
+    fn foreign_values_are_only_called(&self) -> bool {
+        let mut foreign: HashSet<&str> = self.foreign.iter().map(String::as_str).collect();
+        // A local built from such a call may hold a function too.
+        loop {
+            let before = foreign.len();
+            for (bound, init) in &self.initializers {
+                let tainted = self.references.iter().any(|(name, at)| {
+                    init.start <= *at && *at < init.end && foreign.contains(name.as_str())
+                });
+                if tainted {
+                    foreign.extend(bound.iter().map(String::as_str));
+                }
+            }
+            if foreign.len() == before {
+                break;
+            }
+        }
+        self.references
+            .iter()
+            .filter(|(name, _)| foreign.contains(name.as_str()))
+            .all(|(_, at)| {
+                self.callees.contains(at)
+                    && !self
+                        .stored
+                        .iter()
+                        .any(|value| value.start <= *at && *at < value.end)
+            })
+    }
+
+    /// `true` when the class instances may gain members the file does not
+    /// spell out.
+    fn instances_may_be_reshaped(&self) -> bool {
+        self.reshaped
+            || ["prototype", "__proto__", "setPrototypeOf"]
+                .iter()
+                .any(|name| self.members.contains(*name))
+            || !self.foreign_values_are_only_called()
     }
 
     fn reads_a_debug_name(&self) -> bool {
@@ -652,6 +714,69 @@ impl<'a> Visit<'a> for Finder {
 
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         self.dynamic |= matches!(id.name.as_str(), "Reflect" | "eval");
+        self.references.push((id.name.to_string(), id.span.start));
+    }
+
+    // Type positions read no value.
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+
+    fn visit_ts_type_name(&mut self, _: &TSTypeName<'a>) {}
+
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        if import.import_kind.is_type() {
+            return;
+        }
+        for specifier in import.specifiers.iter().flatten() {
+            let local = match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(named) => {
+                    (!named.import_kind.is_type()).then_some(&named.local)
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => Some(&default.local),
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(all) => Some(&all.local),
+            };
+            if let Some(local) = local {
+                self.foreign.insert(local.name.to_string());
+            }
+        }
+    }
+
+    fn visit_ts_import_equals_declaration(&mut self, import: &TSImportEqualsDeclaration<'a>) {
+        self.foreign.insert(import.id.name.to_string());
+    }
+
+    fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
+        self.reshaped = true;
+        walk::walk_import_expression(self, import);
+    }
+
+    fn visit_decorator(&mut self, decorator: &Decorator<'a>) {
+        self.reshaped = true;
+        walk::walk_decorator(self, decorator);
+    }
+
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        self.reshaped |= method.computed;
+        walk::walk_method_definition(self, method);
+    }
+
+    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
+        self.reshaped |= property.computed;
+        if let Some(value) = &property.value {
+            self.stored.push(value.span());
+        }
+        walk::walk_property_definition(self, property);
+    }
+
+    fn visit_accessor_property(&mut self, property: &AccessorProperty<'a>) {
+        self.reshaped = true;
+        walk::walk_accessor_property(self, property);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if assignment.left.as_member_expression().is_some() {
+            self.stored.push(assignment.right.span());
+        }
+        walk::walk_assignment_expression(self, assignment);
     }
 
     fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
@@ -724,12 +849,22 @@ impl<'a> Visit<'a> for Finder {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Expression::Identifier(id) = &call.callee {
+            self.callees.insert(id.span.start);
             self.called.push((id.name.to_string(), call.span.start));
         }
         walk::walk_call_expression(self, call);
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let Some(init) = &declarator.init {
+            let bound = declarator
+                .id
+                .get_binding_identifiers()
+                .iter()
+                .map(|id| id.name.to_string())
+                .collect();
+            self.initializers.push((bound, init.span()));
+        }
         if let BindingPattern::BindingIdentifier(id) = &declarator.id {
             self.declared.insert(id.name.to_string());
         }
@@ -1024,6 +1159,7 @@ impl OwnerFile {
         // a member base, and no instance is built here to be read elsewhere.
         if field
             && (!words(code, "this").all(|at| code[at + 4..].starts_with('.'))
+                || self.facts.instances_may_be_reshaped()
                 || self.facts.members.contains("constructor")
                 || !self.facts.classes.is_disjoint(&self.facts.constructed))
         {
@@ -1136,7 +1272,7 @@ fn module_reads_a_debug_name(path: &Path, source: &str) -> bool {
         }
         let mut finder = Finder::new(u32::MAX);
         finder.visit_program(&parsed.program);
-        finder.reads_a_debug_name()
+        finder.dynamic || finder.reads_a_debug_name()
     })
     .unwrap_or(true)
 }

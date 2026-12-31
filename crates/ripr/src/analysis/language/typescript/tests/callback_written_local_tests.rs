@@ -452,7 +452,7 @@ fn push_or_message_that_may_be_read_or_throw_keeps_credit() -> Result<(), String
             message(
                 "name: string, tags?: string[], ",
                 "console.debug('reg ' + name)",
-                "console.debug('reg ' + tags!.length)",
+                "console.debug('reg ' + tags.length)",
             ),
         ),
         (
@@ -485,7 +485,69 @@ fn push_or_message_that_may_be_read_or_throw_keeps_credit() -> Result<(), String
         ),
         (
             "cwl-keep-bound-this",
-            push_edit("run() { gate.bind(null, this)(); this.hs.forEach((h) => h()) }"),
+            push_edit("run() { gate.bind(this)(); this.hs.forEach((h) => h()) }"),
+        ),
+    ];
+    let rows = rows
+        .into_iter()
+        .map(|(label, edit)| (label, edit, test_file(ORDER)))
+        .collect();
+    expect_rows(rows, ExposureClass::Exposed)
+}
+
+/// A function from elsewhere that becomes a method, or a class whose members
+/// the source does not spell, may read the pushed field.
+#[test]
+fn field_reachable_through_a_foreign_method_keeps_credit() -> Result<(), String> {
+    let with = |head: &str, member: &str| {
+        let mut edit = push_edit(member);
+        edit.source = format!("{head}{}", edit.source);
+        edit
+    };
+    let import = "import { runAll } from './run'\n";
+    expect_rows(
+        vec![(
+            "cwl-called-import",
+            with(import, "run() { runAll(this.hs) }"),
+            test_file(ORDER),
+        )],
+        ExposureClass::WeaklyExposed,
+    )?;
+    let rows = vec![
+        ("cwl-keep-import-field", with(import, "run = runAll")),
+        (
+            "cwl-keep-import-assigned",
+            with(import, "run() {}\n  constructor() { this.run = runAll }"),
+        ),
+        (
+            "cwl-keep-import-factory",
+            with("import { make } from './run'\n", "run = make()"),
+        ),
+        (
+            "cwl-keep-import-through-local",
+            with(
+                "import { make } from './run'\nconst made = make()\n",
+                "run = made",
+            ),
+        ),
+        (
+            "cwl-keep-required",
+            with("const { runAll } = require('./run')\n", "run = runAll"),
+        ),
+        (
+            "cwl-keep-prototype",
+            with(
+                "",
+                "run() {}\n  static patch(f: any) { H.prototype.run = f }",
+            ),
+        ),
+        (
+            "cwl-keep-computed-member",
+            with("const key = 'run'\n", "run() {}\n  [key]() {}"),
+        ),
+        (
+            "cwl-keep-decorator",
+            with("declare const logged: any\n", "@logged run() {}"),
         ),
     ];
     let rows = rows
@@ -550,11 +612,17 @@ fn statement_with_two_changed_lines_keeps_credit() -> Result<(), String> {
 /// A module the owner loads may order or skip callbacks by their name.
 #[test]
 fn name_read_in_a_loaded_module_keeps_credit() -> Result<(), String> {
+    let keyed = "const K = 'name'\nexport const each = (xs: any[]) => xs.filter((h) => h[K]).forEach((h) => h())\n";
     let quiet = "export const each = (xs: Array<() => void>) => xs.forEach((h) => h())\n";
     let reads = "export const each = (xs: Array<() => void>) => xs.filter((h) => h.name).forEach((h) => h())\n";
     for (label, module, want) in [
         ("cwl-quiet-module", quiet, ExposureClass::WeaklyExposed),
         ("cwl-keep-module-name-read", reads, ExposureClass::Exposed),
+        (
+            "cwl-keep-module-computed-read",
+            keyed,
+            ExposureClass::Exposed,
+        ),
     ] {
         let mut edit = defined(GET_CB, GET_EMPTY, TYPED, "run() { each(this.hs) }");
         edit.source = format!("import {{ each }} from './utils'\n{}", edit.source);
