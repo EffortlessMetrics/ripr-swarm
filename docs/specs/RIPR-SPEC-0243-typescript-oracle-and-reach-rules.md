@@ -3739,16 +3739,33 @@ read the call's arguments see them. The test must establish the reading:
   `.babelrc`) in the test's directory or above it, up to the analysis root,
   spells `testing-library` inside the value of a `moduleNameMapper`, `alias`
   or `paths` key (a whole key; a package name such as `tsconfig-paths` is
-  not one). A mapping value that is not a literal object or array there (a
-  variable, a call) refuses when the file mentions `testing-library` at
-  all. This is a text read of those names only: a pattern that matches the
+  not one). A mapping value that is not a literal object or array there is read
+  in three more forms only (#23026): a number or keyword, which is no
+  mapping; ts-jest's `pathsToModuleNameMapper(compilerOptions.paths, ..)`, alone or
+  spread into a literal, whose entries come from the `paths` of a tsconfig
+  that is read as a file of its own (the file must bind the function from the
+  `ts-jest` package and declare none of that name, and bind
+  `compilerOptions` once, from `./tsconfig`, `./tsconfig.json` or
+  `./tsconfig.base.json`, and use it in that call alone); and a name (a shorthand property included) that the
+  same file declares once as an untyped `const` with such a literal and
+  uses nowhere else. Any other value (another call, a value another file
+  exports, a name the file touches again), a literal with any other spread
+  in it, an array with an entry that is not an object or a string (`[lib]`),
+  a literal that is built on (`[].concat(more)`) and a member written or
+  called through the key (`config.alias[..] = ..`, `config.alias.push(..)`)
+  cannot be read and refuse; so does any mention of such a key in a config
+  whose comments and strings cannot be told apart from its code. This is a text read of those names only: a pattern that matches the
   package without spelling it, or a config under another name, is not seen.
 - Only assertions follow the render: the declaration binds the result alone
   (`const { result } = ..`, `const { result: hook } = ..` or `const view =
   ..`), the `renderHook` call ends its line, and every later line starts with
   `expect(` with an argument that makes no call, continues a matcher chain
   or closes one, holds one statement, and has no callback, no assignment,
-  no `++`, `--` or `delete` and no comma that joins a second expression. A returned function called
+  no `++`, `--`, `delete`, `await`, `new` or template literal, and after the
+  `expect(..)` nothing but members and calls that close on the same line
+  with no call inside their arguments (`.toBe((act(flush), 1))`,
+  `.toBe(1) || act(flush)` and `.toBe(1), act(flush)` refuse, #23026; an
+  asymmetric matcher such as `expect.any(Number)` is such a call too). A returned function called
   (`result.current.open()`), `act`, a rerender, a store written, a timer
   advance or a wait can change the hook's state between the render and the
   assertion, and a direct call does not model that, so such a test keeps its
@@ -3761,13 +3778,19 @@ read the call's arguments see them. The test must establish the reading:
   binding included), a write through `current` in any spelling (inside an
   `expect` argument too), an alias or destructure of `current`, a result or
   `current` handed to a call, an asserted expression with a call or an
-  operator in it, and a `toSatisfy` matcher, which runs the test's own
-  function on the value. Another object's `result` member and a member named
+  operator in it, a `toSatisfy`, `satisfy` or `satisfies` matcher, which runs the test's own
+  function on the value, and a throw or rejection matcher anywhere in the
+  test (a member named `rejects` or with `throw` in its name), which calls
+  the function `expect` was handed. Another object's `result` member and a member named
   `expect` are not the bound name or the assertion entry.
 - The callback holds the test's only call of the hook, and every assertion
   that reads the value compares it with a literal. A second call or a
   computed expected value (`toBe(useThing(1))`, `toBe(expected)`) is read by
   rules whose facts were taken from the test as written.
+
+Every position is read with comments and literal text blanked in place, so
+a comment between `expect(` and the read, in any script, hides nothing: all
+the reads the rule accepted are rewritten, or none is (#23026).
 
 In the rewritten view the callback's own copy of the call is dropped, so the
 rules that count a test's calls of the owner see the calls a direct test
