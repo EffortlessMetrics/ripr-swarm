@@ -311,7 +311,7 @@ pub(super) fn reads_a_member(body_text: &str, members: &[String]) -> bool {
         };
         let name: &str = member
             .trim_start_matches(spacing)
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
             .next()
             .unwrap_or("");
         members.iter().any(|member| member == name)

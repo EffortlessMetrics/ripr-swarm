@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: deleted Markdown or non-Rust binary files beside an otherwise tested change no longer clear diff-wide changed-line counts, so Display rendering credit and other before-diff readers that share the pipeline gate keep credit; deleted or binary `.rs` files still withhold (#22414).

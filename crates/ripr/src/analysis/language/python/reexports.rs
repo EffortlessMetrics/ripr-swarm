@@ -1222,7 +1222,7 @@ pub(super) fn writes_namespace_dynamically(source: &str) -> bool {
     SOURCE_SCANS.with(|count| count.set(count.get() + 1));
     let mut previous = "";
     for token in source
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|token| !token.is_empty())
     {
         if matches!(token, "globals" | "vars" | "exec" | "setattr" | "__dict__")

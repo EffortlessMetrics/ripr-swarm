@@ -45,7 +45,7 @@ pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
-pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
+pub(in crate::analysis) use both_diff_versions::{BaselineOwner, test_fails_on_both_diff_versions};
 use local_operand_alias::boundary_local_operand_parameter_index;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
 use value_contradiction::{
@@ -63,6 +63,8 @@ pub(in crate::analysis) use value_contradiction::{
     return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
     tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
 };
+
+pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
