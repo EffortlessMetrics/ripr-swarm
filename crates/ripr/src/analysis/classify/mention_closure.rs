@@ -7,9 +7,10 @@
 //! is every name that brings the item into use. A test whose body writes no
 //! marked name cannot run the owner.
 //!
-//! The reading errs towards "may run": names are bare, comments aside every
-//! identifier and string word counts, and anything it cannot read (a parse
-//! error, `include!`, a workspace proc macro) marks every test.
+//! The reading errs towards "may run": names are bare (`r#x` is `x`), comments
+//! aside every identifier and string word counts, sources discovery skips are
+//! read too (#20863), and anything it cannot read (a parse error, `include!`,
+//! a workspace proc macro) marks every test.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,7 +19,7 @@ use ra_ap_syntax::{
     ast::{self, HasAttrs, HasGenericParams, HasName},
 };
 
-use crate::analysis::facts::RustIndex;
+use crate::analysis::facts::{RustIndex, skipped_sources};
 
 /// Item macros that only declare tests, which no other test runs.
 const TEST_ITEM_MACROS: &[&str] = &["proptest", "quickcheck"];
@@ -54,13 +55,25 @@ impl MentionGraph {
         let mut graph = Self::default();
         for file in index.files().values() {
             graph.unreadable |= file.data().used_lexical_fallback;
-            let parse = SourceFile::parse(&file.data().source, Edition::CURRENT);
-            graph.unreadable |= !parse.errors().is_empty();
-            for node in parse.tree().syntax().descendants() {
-                graph.add(node);
+            graph.read(&file.data().source);
+        }
+        // A generated or otherwise skipped file is still compiled. An index
+        // with no recorded root (hand-built) has no disk to read.
+        if let Some(root) = index.workspace_root.as_deref() {
+            match skipped_sources::shared(index, root) {
+                Some(sources) => sources.iter().for_each(|source| graph.read(source)),
+                None => graph.unreadable = true,
             }
         }
         graph
+    }
+
+    fn read(&mut self, source: &str) {
+        let parse = SourceFile::parse(source, Edition::CURRENT);
+        self.unreadable |= !parse.errors().is_empty();
+        for node in parse.tree().syntax().descendants() {
+            self.add(node);
+        }
     }
 
     fn add(&mut self, node: SyntaxNode) {
@@ -97,15 +110,14 @@ impl MentionGraph {
                 let Some(declared) = ast::Enum::cast(node.clone()) else {
                     return;
                 };
-                item.keys
-                    .extend(declared.name().map(|n| n.text().to_string()));
+                item.keys.extend(declared.name().map(|n| bare(n.text())));
                 item.keys.extend(
                     declared
                         .variant_list()
                         .into_iter()
                         .flat_map(|list| list.variants())
                         .filter_map(|variant| variant.name())
-                        .map(|n| n.text().to_string()),
+                        .map(|n| bare(n.text())),
                 );
             }
             SyntaxKind::IMPL => {
@@ -123,7 +135,7 @@ impl MentionGraph {
                         .path()
                         .and_then(|path| path.segment())
                         .and_then(|segment| segment.name_ref())
-                        .map(|name| name.text().to_string()),
+                        .map(|name| bare(name.text())),
                     _ => None,
                 };
                 keys.extend(
@@ -139,7 +151,7 @@ impl MentionGraph {
                     if let ast::GenericParam::TypeParam(param) = param
                         && let Some(name) = param.name()
                     {
-                        keys.remove(name.text());
+                        keys.remove(&bare(name.text()));
                     }
                 }
                 item.unnamed_use = keys.is_empty();
@@ -161,7 +173,7 @@ impl MentionGraph {
                     .and_then(|call| call.path())
                     .and_then(|path| path.segment())
                     .and_then(|segment| segment.name_ref())
-                    .map(|name| name.text().to_string());
+                    .map(|name| bare(name.text()));
                 match name.as_deref() {
                     Some("include") => self.unreadable = true,
                     Some(name) if TEST_ITEM_MACROS.contains(&name) => return,
@@ -174,7 +186,7 @@ impl MentionGraph {
                     node.descendants()
                         .filter_map(ast::Rename::cast)
                         .filter_map(|rename| rename.name())
-                        .map(|n| n.text().to_string()),
+                        .map(|n| bare(n.text())),
                 );
                 if item.keys.is_empty() {
                     return;
@@ -201,8 +213,8 @@ impl MentionGraph {
 
     /// The names that lead to `owner` by any chain of mentions.
     pub(super) fn leading_to(&self, owner: &str) -> OwnerMentions {
-        let mut names = HashSet::from([owner.to_string()]);
-        let mut pending = vec![owner.to_string()];
+        let mut names = HashSet::from([bare(owner)]);
+        let mut pending = vec![bare(owner)];
         let mut marked = vec![false; self.items.len()];
         let mut every_test = self.unreadable;
         while let Some(name) = pending.pop() {
@@ -237,9 +249,15 @@ impl OwnerMentions {
     }
 }
 
+/// A name as [`identifiers`] splits it out of a token: a raw identifier is
+/// written without its `r#`.
+fn bare(name: &str) -> String {
+    name.strip_prefix("r#").unwrap_or(name).to_string()
+}
+
 fn name_of(item: Option<impl HasName>) -> Option<String> {
     item.and_then(|item| item.name())
-        .map(|name| name.text().to_string())
+        .map(|name| bare(name.text()))
 }
 
 /// The identifiers and string words under `node`, comments aside.

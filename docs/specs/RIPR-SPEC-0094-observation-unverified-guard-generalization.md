@@ -802,6 +802,11 @@ can show the test cannot run the owner. This holds with or without another test
 that reaches the owner. Locals the assertion reads count with their
 initializers.
 
+`ripr check` in diff mode reads the same view when it asks whether a repair can
+start, so its output changes where a proximity test's call-free assertion was
+the borrowed evidence (the reason no repair start is offered, for one), and
+only there.
+
 An assertion that calls an indexed function is not judged here. The
 other-function refusals above decide it, so a seam whose related tests are all
 proximity-only still keeps such an assertion's credit (#12434, #12600).
@@ -813,13 +818,17 @@ too), statics, constants, types, traits, `macro_rules!` definitions and `use`
 renames. A trait impl is brought into use by its type's name, because `Drop`,
 `Add`, `Display` or `Deref` run with no method named. So a function passed by
 value, a function pointer held in a struct or a `static`, a helper passed to
-`map` and an implicit trait impl keep the test's credit.
+`map` and an implicit trait impl keep the test's credit. A raw identifier is
+the same name as its plain spelling (`r#match` is `match`). Rust sources that
+file discovery skips but a `mod` can still mount (`src/generated.rs`, a
+`// @generated` file) are read the same way (#20863).
 
 Anything the reading cannot close keeps the earlier credit: the test takes
 parameters; it has a macro ripr cannot read or a parenthesized callee; it makes
 a call ripr cannot place (a test helper called by name, an unindexed free
 function, or an unindexed method while a trait method leads to the owner); the
-name walk cannot follow the owner; a source file does not parse; the workspace
+name walk cannot follow the owner; a source file does not parse, or the
+skipped sources cannot be read; the workspace
 has `include!` or a proc macro; or an item in use without being named (an item
 macro other than `proptest!` and `quickcheck!`, a blanket impl, a `ctor` or
 distributed-slice registration) writes a marked name. Names are bare, so a
@@ -832,7 +841,9 @@ Otherwise `observe` and `discriminate` read `unknown`, not `no`, so no new
 `reachable_unrevealed` claim follows.
 
 Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
-`proximity_test_that_may_run_the_owner_keeps_its_oracle`, and the honesty
+`proximity_test_that_may_run_the_owner_keeps_its_oracle`,
+`raw_identifiers_on_a_mention_chain_keep_the_oracle`,
+`a_source_discovery_skips_is_read_for_mentions`, and the honesty
 cases `rust_repo_exposure_call_free_proximity_lends_no_oracle`,
 `rust_repo_exposure_call_free_proximity_keeps_a_function_value_oracle` and
 `rust_repo_exposure_uncalled_sibling_not_promoted`.

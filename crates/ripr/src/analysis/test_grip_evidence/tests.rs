@@ -21471,7 +21471,7 @@ fn proximity_test_that_may_run_the_owner_keeps_its_oracle() -> Result<(), String
         (
             "production function value behind an out parameter",
             "pub fn fill(o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(read_word)); }",
-            "#[test] fn pins() { let mut o = Vec::new(); fill(&mut o); assert_eq!(o, [257]); }",
+            "#[test] fn pins() { let mut o = vec![]; fill(&mut o); assert_eq!(o, [257]); }",
         ),
         (
             "production function value behind a returned value",
@@ -21482,7 +21482,7 @@ fn proximity_test_that_may_run_the_owner_keeps_its_oracle() -> Result<(), String
             "Self method value",
             "pub struct P;\nimpl P { pub fn run(&self, o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(Self::word)); }\n\
              fn word(a: u8) -> u32 { read_word(a) } }",
-            "#[test] fn pins() { let mut o = Vec::new(); P.run(&mut o); assert_eq!(o, [257]); }",
+            "#[test] fn pins() { let mut o = vec![]; P.run(&mut o); assert_eq!(o, [257]); }",
         ),
         (
             "thread worker",
@@ -21581,6 +21581,95 @@ fn proximity_test_that_may_run_the_owner_keeps_its_oracle() -> Result<(), String
             }),
             "{label}: {:?}",
             full.related_tests
+        );
+    }
+    Ok(())
+}
+
+/// #12256: the source writes `r#match`, the reading splits out `match`.
+#[test]
+fn raw_identifiers_on_a_mention_chain_keep_the_oracle() -> Result<(), String> {
+    const PINS: &str =
+        "#[test] fn pins() { let mut o = vec![]; all(&mut o); assert_eq!(o, [257]); }";
+    let cases = [
+        (
+            "raw owner",
+            "pub fn r#match(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             pub fn all(o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(r#match)); }",
+        ),
+        (
+            "raw intermediate",
+            "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             fn r#loop(a: u8) -> u32 { read_word(a) }\n\
+             pub fn all(o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(r#loop)); }",
+        ),
+    ];
+    for (label, production) in cases {
+        let (full, _) = call_free_case(production, PINS, "| 256")?;
+        assert!(
+            full.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            "{label}: {:?}",
+            full.related_tests
+        );
+    }
+    // A raw name that leads elsewhere still lends nothing.
+    let (full, _) = call_free_case(
+        "pub fn r#match(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         pub fn all(o: &mut Vec<u32>) { o.push(257); }",
+        PINS,
+        "| 256",
+    )?;
+    assert!(
+        full.related_tests
+            .iter()
+            .all(|test| test.oracle_strength == OracleStrength::None),
+        "{:?}",
+        full.related_tests
+    );
+    Ok(())
+}
+
+/// #12256: discovery skips `src/generated.rs`, which a `mod` still compiles,
+/// so what it names counts as much as what an indexed file names.
+#[test]
+fn a_source_discovery_skips_is_read_for_mentions() -> Result<(), String> {
+    const SOURCE: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         mod generated;\npub use generated::*;\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n\
+         #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n";
+    for (label, body, keeps) in [
+        (
+            "names the owner",
+            "o.extend([1u8].iter().copied().map(super::read_word));",
+            true,
+        ),
+        ("names nothing", "o.push(257);", false),
+    ] {
+        let mut index = index_from_files(&[(PathBuf::from("src/lib.rs"), SOURCE)])?;
+        let root = index._fixture_root.to_path_buf();
+        index.index.workspace_root = Some(root.clone());
+        fs::write(
+            root.join("src/generated.rs"),
+            format!(
+                "pub struct G;\nimpl G {{ pub fn all(&self, o: &mut Vec<u32>) {{ {body} }} }}\n"
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+        let seam = seams
+            .iter()
+            .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains("| 256"))
+            .ok_or_else(|| format!("{label}: return seam present in {seams:?}"))?;
+        let evidence = evidence_for_seam(seam, &index);
+        assert_eq!(
+            evidence.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            keeps,
+            "{label}: {:?}",
+            evidence.related_tests
         );
     }
     Ok(())

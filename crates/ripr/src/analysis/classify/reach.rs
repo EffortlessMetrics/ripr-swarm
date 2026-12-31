@@ -379,11 +379,7 @@ fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
     let Some(root) = index.workspace_root.as_deref() else {
         return false;
     };
-    let skipped = index.skipped_rust_sources.get_or_init(|| {
-        crate::analysis::facts::skipped_sources::skipped_rust_sources(index, root)
-            .map(std::sync::Arc::from)
-    });
-    match skipped {
+    match crate::analysis::facts::skipped_sources::shared(index, root) {
         Some(sources) => any_source_names(sources, name),
         None => true,
     }

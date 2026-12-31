@@ -19,6 +19,7 @@
 use super::model::RustIndex;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Upper bound on directory entries the walk visits; a larger tree is doubt.
 /// Every entry counts, so the bound has to clear a JavaScript or Python
@@ -27,6 +28,14 @@ const WALK_ENTRY_LIMIT: usize = 500_000;
 
 /// Upper bound on the skipped text kept; more is doubt.
 const SKIPPED_TEXT_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// [`skipped_rust_sources`], read once per index.
+pub(crate) fn shared<'a>(index: &'a RustIndex, workspace_root: &Path) -> Option<&'a [String]> {
+    index
+        .skipped_rust_sources
+        .get_or_init(|| skipped_rust_sources(index, workspace_root).map(Arc::from))
+        .as_deref()
+}
 
 /// The text of every discovery-skipped `*.rs` file (any letter case) below
 /// `workspace_root` that the index does not hold. `None` is doubt: an
