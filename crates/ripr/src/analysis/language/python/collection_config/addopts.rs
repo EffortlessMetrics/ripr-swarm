@@ -17,6 +17,8 @@ use std::path::Path;
 
 /// The control for a test file outside every path `addopts` names.
 const ADDOPTS_PATH: &str = "pytest.collection(addopts path)";
+/// The control for a test that `--deselect` in `addopts` names.
+const DESELECTED: &str = "pytest.collection(--deselect)";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IgnoreKind {
@@ -90,8 +92,8 @@ const FLAG_OPTIONS: &[&str] = &[
     "--cov-append",
 ];
 
-/// Options after which a run executes no test (`--collect-only`), or reads a
-/// positional word as a package name instead of a path (`--pyargs`).
+/// Options after which a run executes no test (`--collect-only`, `--help`), or
+/// reads a positional word as a package name instead of a path (`--pyargs`).
 const UNREAD_FLAGS: &[&str] = &[
     "--co",
     "--collect-only",
@@ -99,6 +101,11 @@ const UNREAD_FLAGS: &[&str] = &[
     "--pyargs",
     "--setup-only",
     "--setup-plan",
+    "--help",
+    "--markers",
+    "--fixtures",
+    "--funcargs",
+    "--fixtures-per-test",
 ];
 
 /// One-letter options that take no value and may share a dash (`-xvs`).
@@ -170,7 +177,19 @@ impl IniRules {
                 if name == "--runxfail" {
                     self.runxfail = true;
                 }
-                if let Some(kind) = ignore_kind(&name) {
+                if name == "--deselect" {
+                    let separate = inline.is_none();
+                    let value = inline.or_else(|| words.get(index).cloned());
+                    index += usize::from(separate && value.is_some());
+                    settled = true;
+                    match value {
+                        Some(value) if !(separate && value.starts_with('-')) => {
+                            self.deselected.push(value);
+                        }
+                        // pytest stops with a usage error.
+                        _ => self.unevaluated = true,
+                    }
+                } else if let Some(kind) = ignore_kind(&name) {
                     let separate = inline.is_none();
                     let value = inline.or_else(|| {
                         let value = words.get(index).cloned();
@@ -230,7 +249,8 @@ impl IniRules {
                 }
             } else if word.starts_with('-') {
                 // `-o name=value` and `-c file` rewrite configuration.
-                if word.starts_with("-o") || word.starts_with("-c") {
+                // `-h` prints and stops.
+                if word.starts_with("-o") || word.starts_with("-c") || word == "-h" {
                     self.unevaluated = true;
                     self.config_file_override |= word.starts_with("-c");
                 }
@@ -291,5 +311,21 @@ impl IniRules {
             selected |= all.contains(&entry.as_str());
         }
         (!selected).then_some(ADDOPTS_PATH)
+    }
+
+    /// Whether `--deselect` drops the test `name` of `file`, both as pytest
+    /// writes them from its root directory. pytest compares the start of the
+    /// whole id, so `test_a.py::test_f` drops `test_f2` too (#23369).
+    pub(super) fn deselection(&self, file: &str, name: &str) -> Option<&'static str> {
+        let id = format!("{file}::{}", name.replace('.', "::"));
+        let row = format!("{id}[");
+        if self.deselected.iter().any(|prefix| id.starts_with(prefix)) {
+            return Some(DESELECTED);
+        }
+        // `test_f[2]` drops some rows of the test; which ones is not read.
+        self.deselected
+            .iter()
+            .any(|prefix| prefix.starts_with(&row))
+            .then_some(UNEVALUATED_CONFIG)
     }
 }

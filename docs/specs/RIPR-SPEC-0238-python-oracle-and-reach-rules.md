@@ -3060,8 +3060,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     A path-like word after an option the adapter does not know, a bare word
     there that names a file or directory (`--reuse-db other`), a node id
     (`test_a.py::test_b`), a path that does not exist, `--pyargs` and an option
-    that runs no test (`--collect-only`, `--setup-only`, `--setup-plan`)
-    withhold credit.
+    that runs no test (`--collect-only`, `--setup-only`, `--setup-plan`,
+    `--help`, `--markers`, `--fixtures`) withhold credit.
+    `--deselect` in `addopts` drops each test whose id starts with its value,
+    as pytest compares them (#23369): such a test takes
+    `pytest.collection(--deselect)`. A value that names one row of a
+    parametrized test (`::test_f[1]`) leaves that test unevaluated.
     An undecorated `def pytest_ignore_collect` in a conftest is run on the
     names of the test file and of each directory between it and the conftest
     (#20476). The evaluation knows the path's name, stem, suffix and text
@@ -3120,7 +3124,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     still refuses the config as unevaluated. This
     deliberately over-withholds relative to pytest, whose path-pattern match
     likely excludes nothing for `env/`; it never grants credit. Not modelled, so credit is
-    unchanged: the default `norecursedirs`, `-k`, `-m` and `--deselect`,
+    unchanged: the default `norecursedirs`, `-k` and `-m`,
     `pytest_collection_modifyitems`, and command-line arguments. Known
     limits: `testpaths` is assumed to govern collection (an invocation that
     passes explicit paths bypasses it); a function-level `__test__` is not

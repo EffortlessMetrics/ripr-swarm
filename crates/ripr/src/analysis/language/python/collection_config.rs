@@ -50,9 +50,11 @@
 //! A hook `collection_item_filter` reads in full withholds only the tests it
 //! removes.
 //!
+//! `addopts` `--deselect` drops the tests whose id starts with its value
+//! (#23369).
+//!
 //! Not modelled (credit is unchanged): the default `norecursedirs`,
-//! `--deselect` selection, positional arguments given on the command line,
-//! and plugins. Those are named limits of this pass, not claims that the
+//! positional arguments given on the command line, and plugins. Those are named limits of this pass, not claims that the
 //! tests run.
 
 mod selection;
@@ -759,11 +761,14 @@ impl DirRules {
             .as_ref()
             .is_some_and(|conftest| conftest.modify_items.is_some())
             || self.configs.iter().any(|rules| {
-                rules.marker_expression.is_some() || rules.keyword_expression.is_some()
+                rules.marker_expression.is_some()
+                    || rules.keyword_expression.is_some()
+                    || !rules.deselected.is_empty()
             })
     }
 
-    /// The reason `addopts -m` / `-k` or the conftest hook withholds `test`.
+    /// The reason `addopts -m` / `-k` / `--deselect` or the conftest hook
+    /// withholds `test`.
     /// The expressions select pytest and unittest tests alike.
     fn selection_exclusion(
         &self,
@@ -778,6 +783,9 @@ impl DirRules {
             return Some(selection::MODIFY_ITEMS);
         }
         self.configs.iter().find_map(|rules| {
+            if let Some(reason) = rules.deselection(relative, &test.qualified_name) {
+                return Some(reason);
+            }
             let marker = rules.marker_expression.as_ref().map(|expression| {
                 (
                     selection::marker_verdict(expression, test, marks, facts),
@@ -1473,6 +1481,8 @@ struct IniRules {
     /// Bare words after an option this pass does not know: the value of that
     /// option, or a path to collect.
     doubtful: Vec<String>,
+    /// The `--deselect` values of `addopts`.
+    deselected: Vec<String>,
     /// The last `-m` expression of `addopts` (pytest keeps the last one).
     marker_expression: Option<Expression>,
     /// The last `-k` expression of `addopts`.

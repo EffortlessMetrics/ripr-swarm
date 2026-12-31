@@ -1,0 +1,6 @@
+# RIPR-SPEC-0238: a test that `--deselect` in `addopts` names does not run (#23369).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::a_test_that_addopts_deselects_earns_no_credit",
+]

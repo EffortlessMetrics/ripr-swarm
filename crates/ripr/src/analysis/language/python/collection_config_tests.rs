@@ -2114,3 +2114,73 @@ fn blank_nested_pytest_ini_blocks_parent_testpaths() -> Result<(), String> {
         "blank nested pytest.ini should stop root testpaths, got {credited:?}"
     ))
 }
+
+/// Every row was run with pytest 9.1.1: the credited rows run the test, the
+/// withheld rows leave it out or stop before any test (#23369).
+#[test]
+fn a_test_that_addopts_deselects_earns_no_credit() -> Result<(), String> {
+    const DROPPED: &str = "pytest.collection(--deselect)";
+    const UNEVALUATED: &str = "pytest.collection(unevaluated config)";
+    for (at, (addopts, control)) in [
+        ("--deselect=tests/test_calc.py::test_price", Some(DROPPED)),
+        (
+            "-q --deselect tests/test_calc.py::test_price",
+            Some(DROPPED),
+        ),
+        ("--deselect=tests/test_calc.py", Some(DROPPED)),
+        ("--deselect=tests/", Some(DROPPED)),
+        // pytest compares the start of the id.
+        ("--deselect=tests/test_calc.py::test_pri", Some(DROPPED)),
+        ("--deselect=", Some(DROPPED)),
+        (
+            "--deselect=a.py --deselect=tests/test_calc.py -q",
+            Some(DROPPED),
+        ),
+        ("--deselect", Some(UNEVALUATED)),
+        ("--deselect -q tests", Some(UNEVALUATED)),
+        // Which rows of a parametrized test are left is not read.
+        (
+            "--deselect=tests/test_calc.py::test_price[1]",
+            Some(UNEVALUATED),
+        ),
+        ("-h", Some(UNEVALUATED)),
+        ("--help", Some(UNEVALUATED)),
+        ("--markers", Some(UNEVALUATED)),
+        ("--fixtures", Some(UNEVALUATED)),
+        ("--funcargs", Some(UNEVALUATED)),
+        ("--fixtures-per-test", Some(UNEVALUATED)),
+        ("--version", None),
+        ("--deselect=tests/test_calc.py::test_other", None),
+        ("--deselect=tests/test_calc.py::test_price2", None),
+        ("--deselect=test_calc.py::test_price", None),
+        ("--deselect=./tests/test_calc.py", None),
+        ("-q --deselect a.py tests", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ini = format!("[pytest]\naddopts = {addopts}\n");
+        let files = [
+            ("pytest.ini", ini.as_str()),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        let label = format!("deselect-{at}");
+        match control {
+            Some(control) => assert_withheld(&label, &files, control),
+            None => assert_credited(&label, &files),
+        }
+        .map_err(|error| format!("`{addopts}`: {error}"))?;
+    }
+    let method = "from calc import price\n\n\nclass TestPrice:\n    def test_two(self):\n        assert price(3) == 6\n";
+    assert_withheld(
+        "deselect-class",
+        &[
+            (
+                "pytest.ini",
+                "[pytest]\naddopts = --deselect=tests/test_calc.py::TestPrice::test_two\n",
+            ),
+            ("tests/test_calc.py", method),
+        ],
+        DROPPED,
+    )
+}
