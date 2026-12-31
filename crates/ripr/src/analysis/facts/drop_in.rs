@@ -731,25 +731,42 @@ pub(super) fn patches(manifest: &toml::Table, krate: &str) -> bool {
 
 /// A `.cargo/config` that can substitute a package without naming it in a
 /// way ripr resolves: a `paths` override, a `[patch]` or `[source]` table,
-/// an `include` of another config, or any mention of the crate. An
+/// an `include` of another config, or any mention of the crate outside
+/// [`SUBSTITUTES_NO_PACKAGE`]. An
 /// unreadable or unparsable config fails closed too, and so does one that is
 /// not a regular file or exceeds the metadata TOML cap: a FIFO blocked the
 /// read and a link to `/dev/zero` grew it without bound (#17514).
 pub(super) fn config_mentions(directory: &Path, krate: &str) -> bool {
-    let hyphenated = krate.replace('_', "-");
     ["config.toml", "config"].iter().any(|name| {
         match crate::bounded_input::read_metadata_toml(directory.join(".cargo").join(name)) {
-            Ok(text) => {
-                text.contains(krate)
-                    || text.contains(&hyphenated)
-                    || text.parse::<toml::Table>().map_or(true, |config| {
-                        ["paths", "patch", "source", "include"]
-                            .iter()
-                            .any(|key| config.contains_key(*key))
-                    })
-            }
+            Ok(text) => text
+                .parse::<toml::Table>()
+                .map_or(true, |config| may_substitute(config, krate)),
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         }
+    })
+}
+
+/// Tables of a Cargo configuration that name packages and never choose what
+/// code a dependency on them loads: command aliases (`xtask = "run --package
+/// xtask"`) and build profiles (`[profile.dev.package.x]`).
+const SUBSTITUTES_NO_PACKAGE: [&str; 2] = ["alias", "profile"];
+
+fn may_substitute(mut config: toml::Table, krate: &str) -> bool {
+    if ["paths", "patch", "source", "include"]
+        .iter()
+        .any(|key| config.contains_key(*key))
+    {
+        return true;
+    }
+    for table in SUBSTITUTES_NO_PACKAGE {
+        config.remove(table);
+    }
+    let krate = normalized(krate);
+    toml::to_string(&config).map_or(true, |text| {
+        normalized(&text)
+            .split(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
+            .any(|word| word == krate)
     })
 }
 

@@ -32,6 +32,8 @@ mod caller_loop_selector_limit;
 mod capabilities_command;
 #[path = "capped_findings_review_scope.rs"]
 mod capped_findings_review_scope;
+#[path = "cargo_alias_names_a_crate.rs"]
+mod cargo_alias_names_a_crate;
 #[path = "causal_delta_fixture.rs"]
 mod causal_delta_fixture;
 #[path = "causal_delta_unknown.rs"]
