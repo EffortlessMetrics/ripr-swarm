@@ -108,6 +108,27 @@ fn a_key_that_can_answer_with_the_changed_value_is_no_other_key() -> Result<(), 
 }
 
 #[test]
+fn a_changed_method_that_writes_state_can_reach_another_key() -> Result<(), String> {
+    for (value, others) in [
+        ("A() { this.B = 500 }", 0),
+        ("A: () => { codes.B = 500 }", 0),
+        ("A: () => reset(codes, 500)", 0),
+        ("A: () => { shared.total = 500 }", 0),
+        ("A: () => next++ + 500", 0),
+        ("A: (n: number) => n + 500", 1),
+        ("A() { return 500 }", 1),
+    ] {
+        let source = format!("export const codes = {{\n  {value},\n  B: 1\n}}\n");
+        let found = path(&source)?
+            .levels
+            .into_iter()
+            .flat_map(|level| level.others);
+        assert_eq!(found.count(), others, "{value}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_line_with_two_keys_or_a_built_value_has_no_path() -> Result<(), String> {
     assert!(
         path("const codes = {\n  A: 500, B: 1,\n  C: 2\n}\n")?
