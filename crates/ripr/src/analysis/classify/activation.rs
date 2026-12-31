@@ -838,8 +838,8 @@ pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
 /// integer value (#9637), or one of the owner's integer parameters, whose
 /// argument every call gives as a plain integer. The stored value is read only
 /// by the shared receiver-value authority: a tuple field from a same-crate tuple
-/// struct declared once or its unique `const fn` constructor, a named field
-/// through [`super::helper_transfer::RecordType`]. The receiver is written in the
+/// struct declared once or its unique `const fn` constructor, a field of a struct
+/// of the owner's file through [`super::helper_transfer::RecordType`]. The receiver is written in the
 /// call or bound by one immutable `let`. The comparison (`==`, or since #9637 any
 /// of `!=`, `<`, `<=`, `>`, `>=` whose pre-edit form answers differently at
 /// equality) must be the owner's whole body, because the generic diversion rule
@@ -926,14 +926,10 @@ fn receiver_constructor_boundary_facts(
     else {
         return Vec::new();
     };
-    let record = if tuple_field {
-        None
-    } else {
-        match super::helper_transfer::RecordType::read(index, &owner.file, self_ty, field) {
-            Some(record) => Some(record),
-            None => return Vec::new(),
-        }
-    };
+    let record = super::helper_transfer::RecordType::read(index, &owner.file, self_ty, field);
+    if record.is_none() && !tuple_field {
+        return Vec::new();
+    }
     let mut facts = Vec::new();
     for test in related_tests {
         let let_bound = |name: &str| {
@@ -958,12 +954,16 @@ fn receiver_constructor_boundary_facts(
             ) else {
                 continue;
             };
-            let stored = match &record {
-                Some(record) => record.stored_value(&receiver, &binding),
-                None => super::helper_transfer::receiver_tuple_field(
-                    index, test, &receiver, field, &binding,
-                ),
-            };
+            // A tuple struct built in another file is read by the older reader.
+            let stored = record
+                .as_ref()
+                .and_then(|record| record.stored_value(&receiver, &binding))
+                .or_else(|| {
+                    tuple_field.then_some(())?;
+                    super::helper_transfer::receiver_tuple_field(
+                        index, test, &receiver, field, &binding,
+                    )
+                });
             let Some(boundary_value) = boundary.value_at(&arguments, &binding) else {
                 continue;
             };
