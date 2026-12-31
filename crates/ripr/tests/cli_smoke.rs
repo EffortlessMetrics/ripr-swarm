@@ -210,6 +210,9 @@ mod pilot_wall_budget;
 #[path = "cli_smoke/portable_diff_paths.rs"]
 mod portable_diff_paths;
 #[cfg(feature = "lang-python")]
+#[path = "cli_smoke/python_changed_lines_work.rs"]
+mod python_changed_lines_work;
+#[cfg(feature = "lang-python")]
 #[path = "cli_smoke/python_related_miss.rs"]
 mod python_related_miss;
 #[cfg(feature = "lang-python")]
@@ -358,6 +361,7 @@ fn run_ripr(args: &[&str]) -> Output {
     Command::new(bin)
         .args(args)
         .env("RIPR_PROGRESS", "1")
+        .env_remove("RIPR_SUPPRESSION_POLICY")
         .output()
         .unwrap()
 }
@@ -422,6 +426,7 @@ fn spawn_command(
     if let Some(current_dir) = current_dir {
         command.current_dir(current_dir);
     }
+    command.env_remove("RIPR_SUPPRESSION_POLICY");
     for (name, value) in env {
         command.env(name, value);
     }
@@ -17067,13 +17072,12 @@ fn doctor_lists_nested_python_without_enabling_or_probing_it()
     }
     std::fs::remove_file(root.join("ripr.toml"))?;
     let defaults = doctor_json_for(root)?;
-    if json_array(&defaults, "languages")?
+    // #22769: without a ripr.toml the nested package turns Python on.
+    if !json_array(&defaults, "languages")?
         .iter()
         .any(|lang| lang == "python")
     {
-        return Err(
-            format!("nested package auto-enabled Python at the web root: {defaults}").into(),
-        );
+        return Err(format!("nested package left Python off by default: {defaults}").into());
     }
     Ok(())
 }
@@ -19929,8 +19933,8 @@ fn init_agents_writes_language_appropriate_instructions() -> Result<(), String> 
         .collect::<Vec<_>>()
         .join(" ");
     for route in [
-        "If it prints a `ripr agent repair --gap-id ...` start, run that exact command",
-        "If the start is absent or refused, use the manual loop",
+        "If the report prints a `ripr agent repair --gap-id ...` start, you may run that exact command",
+        "otherwise work by hand",
     ] {
         assert!(summary.contains(route), "preview summary lost {route:?}");
     }
@@ -20282,8 +20286,11 @@ fn init_ci_github_dry_run_prints_config_and_workflow_without_writing() -> Result
         "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\n"
     ));
     assert!(stdout.contains(
-        "  # Repository variables: Settings > Secrets and variables > Actions > Variables.\n  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
+        "  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
+    assert!(
+        stdout.contains("  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(stdout.contains("continue-on-error: true"));
     assert!(stdout.contains("RIPR_UPLOAD_SARIF"));
     assert!(stdout.contains("actions/upload-artifact@v7"));
@@ -20361,8 +20368,11 @@ fn init_ci_github_writes_non_blocking_report_workflow() -> Result<(), String> {
         "the adopter has no local CI guide; the generated header must give its public URL"
     );
     assert!(workflow.contains(
-        "  # Repository variables: Settings > Secrets and variables > Actions > Variables.\n  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
+        "  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
+    assert!(
+        workflow.contains("  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(!workspace.join("docs/CI.md").exists());
     assert!(workflow.contains("pull_request:"));
     assert!(workflow.contains("workflow_dispatch:"));
@@ -24696,7 +24706,7 @@ fn check_python_finding_without_repair_card_names_the_terminal_manual_step() -> 
     )?;
     assert_eq!(
         line,
-        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
+        "  Safe next action: inspect the related test inputs and run the focused test, then rerun `ripr check`. No repair is started for this finding (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it"
     );
     Ok(())
 }

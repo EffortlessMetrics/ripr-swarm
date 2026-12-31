@@ -45,8 +45,8 @@
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `__init__`"},
         "infect": {"state":"yes","confidence":"low","summary":"Changed Python error path can alter raised exception/control behavior: `raise ValueError(\"retries must not be negative\")`"},
         "propagate": {"state":"yes","confidence":"low","summary":"Changed Python error path propagates through the exception/control boundary."},
-        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)"},
-        "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_error_variant` oracle; static evidence suggests the changed behavior is discriminated."}
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
@@ -55,12 +55,12 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `__init__`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError(\"retries must not be negative\")`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator yes: Related Python test uses an `exact_error_variant` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches error variant: raise ValueError(\"retries must not be negative\") (line 5)", "related test tests/test_config.py:6 test_negative uses strong exact error variant oracle: pytest.raises(ValueError)"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `__init__`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError(\"retries must not be negative\")`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches error variant: raise ValueError(\"retries must not be negative\") (line 5)", "related test tests/test_config.py:6 test_negative uses strong exact value oracle: assert str(err.value) == \"retries must be non-negative\""],
       "flow_sinks": [
         {"kind":"error_variant","text":"raise ValueError(\"retries must not be negative\")","line":5}
       ],
-      "evidence": ["owner: Config.__init__", "owner_kind: method", "test_framework: pytest (test_negative)", "test_verify_command: python -m pytest tests/test_config.py::test_negative (test_negative)", "related_test_relation: constructor_call (test_negative)", "test_oracle: exact_error_variant strong (test_negative)", "test_oracle_shape: exception_assertion (test_negative)"],
-      "missing": ["Related Python test reaches `__init__` with an `exact_error_variant` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
+      "evidence": ["owner: Config.__init__", "owner_kind: method", "test_framework: pytest (test_negative)", "test_verify_command: python -m pytest tests/test_config.py::test_negative (test_negative)", "related_test_relation: module_value_call (test_negative)", "distinct_text: the project writes the compared text only on this line; `assert str(err.value) == \"retries must be non-negative\"` holds only while the line supplies it (test_negative)", "test_oracle: exact_value strong (test_negative)"],
+      "missing": ["Related Python test reaches `__init__` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
       "assertion_texts": {
       },
       "activation": {
@@ -80,12 +80,12 @@
           "file": "tests/test_config.py",
           "line": 6,
           "oracle_strength": "strong",
-          "oracle_kind": "exact_error_variant",
-          "oracle": "pytest.raises(ValueError)"
+          "oracle_kind": "exact_value",
+          "oracle": "assert str(err.value) == \"retries must be non-negative\""
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_error_variant",
+      "oracle_kind": "exact_value",
       "oracle_strength": "strong",
       "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
       "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
@@ -93,9 +93,9 @@
       "language_status": "preview",
       "owner_kind": "method",
       "changed_sink": "ValueError, retries, must, negative, retries must not be negative",
-      "observed_sink": "pytest.raises(ValueError)",
+      "observed_sink": "assert str(err.value) == \"retries must be non-negative\"",
       "oracle_alignment": "direct",
-      "alignment_reason": "strong_oracle_observes_constructor_call",
+      "alignment_reason": "strong_oracle_observes_module_value",
       "source_currentness": "candidate_current"
     }
   ],

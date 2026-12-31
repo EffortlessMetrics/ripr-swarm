@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0106"
+tests = [
+  "crates/ripr/src/analysis/syntax/ra/shadow_fact_equivalence_tests.rs::a_binding_in_an_attribute_is_not_the_functions_own",
+]

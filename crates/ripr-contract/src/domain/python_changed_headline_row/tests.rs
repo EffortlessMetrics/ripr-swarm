@@ -162,6 +162,42 @@ fn finding_with_evidence(rows: Vec<RelatedTest>, evidence: &[&str]) -> Finding {
 }
 
 #[test]
+fn uncertain_evidence_keeps_name_and_location_scope_for_equal_rows() {
+    let a = row(
+        "test_same",
+        "tests\\test_calc.py",
+        10,
+        OracleStrength::Strong,
+    );
+    let b = row(
+        "test_same",
+        "tests/test_calc.py",
+        20,
+        OracleStrength::Strong,
+    );
+    for (uncertain, line) in [
+        ("test_same) at tests/test_calc.py:10", Some(20)),
+        ("test_same) at tests/test_calc.py:20", Some(10)),
+        ("test_same) at tests/test_other.py:10", Some(10)),
+        ("test_same) at tests/test_calc.py:bad", Some(10)),
+        ("test_same)", None),
+    ] {
+        let sample = finding_with_evidence(
+            vec![a.clone(), b.clone()],
+            &[
+                "an unrelated line",
+                &format!("related_test_uncertain: same_stem ({uncertain}"),
+            ],
+        );
+        assert_eq!(
+            python_headline_related_test(&sample).map(|row| row.line),
+            line,
+            "{uncertain}"
+        );
+    }
+}
+
+#[test]
 fn an_edited_row_of_the_anchor_strength_leads_a_python_headline() {
     let python = Some(LanguageId::Python);
     assert_eq!(

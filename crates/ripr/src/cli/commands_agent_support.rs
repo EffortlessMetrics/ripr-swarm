@@ -423,12 +423,16 @@ fn agent_brief_checked_lines_from_diff(
     });
     let lines = parsed
         .changed_files
-        .into_iter()
+        .iter()
         .flat_map(|file| {
             let path = normalize_agent_brief_path(root, &file.path);
-            file.added_lines
-                .into_iter()
-                .map(move |line| AgentBriefLine::new(path.clone(), line.line))
+            // The same reading of the diff as `ripr check`: an edited
+            // function's unchanged end is no change (#16230).
+            analysis::realign_function_ends_in_tree(root, file)
+                .added_lines
+                .iter()
+                .map(|line| AgentBriefLine::new(path.clone(), line.line))
+                .collect::<Vec<_>>()
         })
         .collect();
     Ok((lines, changed_paths))

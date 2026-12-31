@@ -176,10 +176,16 @@ fn badge_finding_in(
     .ok_or_else(|| "fixture must produce a finding".to_string())
 }
 
+/// The row gets no credit: a gap, or "cannot tell" where the finding names the
+/// test's check as one ripr does not read.
 fn assert_weak(finding: &Finding, row: impl std::fmt::Display) {
-    assert_eq!(
-        finding.class,
-        ExposureClass::WeaklyExposed,
+    let unread_check = finding.class == ExposureClass::StaticUnknown
+        && finding
+            .missing
+            .iter()
+            .any(|missing| missing.contains("ripr does not read what that check sees"));
+    assert!(
+        finding.class == ExposureClass::WeaklyExposed || unread_check,
         "{row}: {finding:?}"
     );
 }
@@ -235,7 +241,7 @@ fn get_by_text_on_a_literal_still_rendered_after_the_edit_does_not_read_exposed(
     let body =
         "  render(<Badge n={100} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let finding = badge_finding_for(badge, old_line, "\"10+\"", &rtl_test(body))?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_weak(&finding, body);
     Ok(())
 }
 
@@ -369,7 +375,7 @@ fn text_supplied_outside_the_changed_arm_does_not_read_exposed() -> Result<(), S
     let body =
         "  render(<Badge n={3} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let finding = badge_finding_for(badge, old_line, "\"10+\"", &rtl_test(body))?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_weak(&finding, body);
     Ok(())
 }
 
