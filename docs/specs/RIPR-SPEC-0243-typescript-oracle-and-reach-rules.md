@@ -3375,41 +3375,57 @@ the module evaluates and no assertion tells the versions apart.
   only the owner's file, with literal arguments (literals and arithmetic on
   number literals). The written module gives exactly the expected literal
   (`Object.is`) and the altered module completes with a different value.
-  `expect` comes from `vitest`, `@jest/globals` or a global, never from another
-  module; `describe`, `it` and `test` come from a runner module under their own
-  names; no import binds `undefined`, `NaN` or `Infinity`.
-- **The assertion runs.** The test file's top level, and the body of every
-  `describe` in it, hold only imports (top level), function, type and interface
-  declarations, `const`/`let` declarations of literals, and `describe`, `it` or
-  `test` calls with a written title, a function and at most a numeric timeout.
-  Any other statement anywhere there (an `if`, loop, `switch`, `try`, block,
-  `return`, `throw`, other call, `require`, `await`, class) refuses the whole
-  file, because it could skip a registration or fail the load. The assertion is
-  a direct statement of a parameterless `it`/`test` callback reached through
-  parameterless, synchronous `describe` calls. Every earlier statement of that body is a
-  literal declaration or an assertion of the form above that the written module
-  satisfies. A related test under a conditional-registration marker refuses.
-  The test file imports only runner and assertion modules and the owner's
-  module; holds no mock, stub, spy, hook, focus or skip name (`vi`, `vitest`,
-  `jest`, `stubGlobal`, `stubEnv`, `before*`, `only`, `skip`, `skipIf`, `runIf`, `extend` and the like),
-  `process` or reflective global; writes or deletes no member of `Math` or
-  `Number`; uses `expect`, `assert`, `vi`, `vitest`, `jest` and every other name
-  imported from a runner or assertion module only as the root of a call through
-  written-out members (never through a computed key, an alias, an assignment or
-  a renaming binding pattern); and declares none of the names the case is read through. A related
-  test with a module or setup-file mock refuses. A `vitest.config`,
-  `vite.config`, `vitest.workspace` or `jest.config` file, or a `package.json`
-  `jest` section, in the test file's directory or above refuses when it names
-  `setupFiles`, `setupFilesAfterEnv`, `setupTestFrameworkScriptFile`,
-  `globalSetup`, `automock`, `exclude` or `testPathIgnorePatterns`. Other
-  runner settings, command-line flags and presets are not read here.
+- **The test file is read whole, from a whitelist.** Another test or line of the
+  file could otherwise replace a matcher or a built-in, so no name is looked
+  for: anything that is not listed here refuses the whole file.
+  - Imports are static. From `vitest` and `@jest/globals` only the named
+    bindings `describe`, `it`, `test` and `expect`, and from `node:test` only
+    `describe`, `it` and `test`, each under its own name; no default or
+    namespace import of a runner. From the owner's file named or default
+    imports, none named like a runner name, `assert`, `undefined`, `NaN` or
+    `Infinity`. No value import of any other module, relative or not: its top
+    level could patch what the test uses. `import type` is allowed.
+  - The top level and every `describe` body hold only imports (top level),
+    type and interface declarations, `const`/`let` declarations of values and
+    `describe`, `it` or `test` calls with a written title, a parameterless
+    function (synchronous for `describe`) and at most a numeric timeout.
+  - Every `it`/`test` body, not only an asserting one, holds only `const`/`let`
+    declarations of values, `const` declarations of an owner export's call,
+    and `expect(<value>)[.not].<matcher>(<value>, ..)` statements with a
+    comparing or inspecting matcher (`toBe`, `toThrow`, `toContain` and the
+    like).
+  - A value is a literal (number arithmetic included), a declared local, an
+    array or plain object of values or, inside `expect`, a call of an owner
+    export with values. The subject of `toThrow` may also be a parameterless
+    arrow whose body only calls owner exports.
+  There is no other statement or expression, so no hook, `vi`/`jest` call,
+  dynamic `import` or `require`, member or computed access, assignment,
+  callback parameter or function of the test file.
+- **The assertion runs.** Every earlier statement of its test is a literal
+  declaration or an assertion of the exact form that the written module
+  satisfies. A related test under a conditional-registration marker, or with a
+  module or setup-file mock, refuses.
+- **Runner settings.** A `vitest.config`, `vite.config`, `vitest.workspace` or
+  `jest.config` file, or a `package.json` `jest` section, in the test file's
+  directory or above refuses when it names `setupFiles`, `setupFilesAfterEnv`,
+  `setupTestFrameworkScriptFile`, `globalSetup`, `automock`, `exclude`,
+  `testPathIgnorePatterns`, `environment` or `testEnvironment`, `define`,
+  `extends` or `isolate`, or loads a value from anything but `vitest`,
+  `vitest/config`, `vite` or `jest`.
+  Known limits: command-line flags, presets and transforms, a config under
+  another name, and another test file that shares a process with this one
+  are not read.
 - **The module is closed.** Its top level holds only function declarations,
   `const` declarations of arrow functions or literals the evaluator reads,
   type declarations, type-only imports and export lists. No
   value import, computed constant, `export default`, `let`, `var`, class, enum
   or load-time statement; nothing reassigns a top-level name; `Math` and
   `Number` appear only as property reads; nothing declared at the top is named
-  `undefined`, `NaN` or `Infinity`.
+  `undefined`, `NaN` or `Infinity`. No export reaches the runner or a
+  constructor by name (`expect`, `assert`, `vi`, `jest`, `chai`,
+  `constructor`, `require`, `process`, `import(`, a reflective global).
+  Known limit: a computed string key in the owner's file that reaches one is
+  not seen.
 - **Evaluation.** Number, string, boolean, `null` and `undefined`;
   `const`/`let` declarations, blocks, `if` and `return`; `+ - * / %`,
   relational operators on numbers, `===`, `!==`, `!`, unary `-`/`+`, `&&`,

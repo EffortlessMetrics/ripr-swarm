@@ -407,7 +407,7 @@ fn a_registration_that_may_not_happen_earns_nothing() -> Result<(), String> {
         |head: &str| format!("{SUITE_IMPORTS}describe('d', () => {{\n{head}\n{case}\n}});\n");
     // Everything the reading continues past.
     let read = suite(
-        "  const k = 1;\n  let s = 'x';\n  function twice(n: number) { return n * 2; }\n  interface Shape { n: number }\n  type Name = string;\n  it('other', () => { if (k) return; });\n  describe('inner', () => {});",
+        "  const k = 1;\n  let s = 'x';\n  interface Shape { n: number }\n  type Name = string;\n  it('other', () => { const n = k; const v = show(n); expect(v).toBe('1u'); });\n  it('throws', () => { expect(() => show(1)).not.toThrow(); expect(() => { show(2); }).not.toThrow(); });\n  describe('inner', function () {});",
     );
     let findings = helper_findings(OLD, &added(), &read)?;
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
@@ -537,7 +537,7 @@ export function show(n: number): string {
 fn a_runner_setting_that_may_stop_the_test_earns_nothing() -> Result<(), String> {
     let (new, test) = (added(), test_of(AT_BOUNDARY));
     let change = diff(OLD, &new);
-    let plain = "export default { test: { environment: 'node' } };\n";
+    let plain = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { globals: true } });\n";
     let findings = findings_in(&change, &new, &test, &[("vitest.config.ts", plain)])?;
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
     for (path, contents) in [
@@ -550,6 +550,21 @@ fn a_runner_setting_that_may_stop_the_test_earns_nothing() -> Result<(), String>
             "export default { test: { exclude: ['tests/**'] } };\n",
         ),
         ("jest.config.js", "module.exports = { automock: true };\n"),
+        (
+            "vitest.config.ts",
+            "export default { test: { environment: './env.ts' } };\n",
+        ),
+        ("jest.config.js", "module.exports = { testEnvironment: 'node' };\n"),
+        (
+            "vitest.config.ts",
+            "export default { define: { 'Math.ceil': 'Math.floor' } };\n",
+        ),
+        ("vitest.config.ts", "export default { extends: './base' };\n"),
+        (
+            "vitest.config.ts",
+            "import base from './base';\nexport default base;\n",
+        ),
+        ("vitest.config.ts", "export { default } from './base';\n"),
         ("package.json", r#"{"jest":{"automock":true}}"#),
     ] {
         let findings = findings_in(&change, &new, &test, &[(path, contents)])?;
@@ -613,5 +628,63 @@ fn a_failing_assertion_in_one_file_does_not_silence_another() -> Result<(), Stri
         &[("tests/a.test.ts", &failing)],
     )?;
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    Ok(())
+}
+
+/// A sibling test or a line of the file that could patch a matcher or a
+/// built-in: the file is read from a whitelist, so each is refused without
+/// being named.
+#[test]
+fn a_file_with_anything_outside_the_whitelist_earns_nothing() -> Result<(), String> {
+    let exact = test_of(AT_BOUNDARY);
+    let sibling = |body: &str| format!("{exact}it('z', async () => {{ {body} }});\n");
+    #[rustfmt::skip]
+    let bodies = [
+        "(expect(0) as any).constructor.addMethod('toBe', function () {});",
+        "(expect(0) as any)['construc' + 'tor'].addMethod('toBe', function () {});",
+        "expect(0).constructor('x');",
+        "chai.Assertion.addMethod('toBe', function () {});",
+        "const m = await import('vitest');",
+        "await import('./patch');",
+        "require('node:assert').strictEqual = () => {};",
+        "(await import('node:assert')).default.strictEqual = () => {};",
+        "expect(() => { (expect as any).extend({}); }).not.toThrow();",
+        "expect(() => Math.random()).not.toThrow();",
+        "expect(show(Math.random())).toBe('1u');",
+        "const x = expect;",
+        "const x = { a: chai };",
+        "const o = { toString() { return 'x'; } };",
+        "expect(1).toEqual(expect.any(Number));",
+        "[1].forEach(show);",
+        "let v; v = show(1);",
+    ];
+    for body in bodies {
+        withheld(body, &helper_findings(OLD, &added(), &sibling(body))?);
+    }
+    #[rustfmt::skip]
+    let files = [
+        format!("{exact}it('z', (ctx) => {{ ctx['expect']['extend']({{}}); }});\n"),
+        format!("{exact}it('z', function (ctx) {{}});\n"),
+        format!("{exact}function helperOfTheFile() {{}}\n"),
+        format!("import {{ chai }} from 'vitest';\n{exact}"),
+        format!("import {{ vi }} from 'vitest';\n{exact}"),
+        format!("import * as V from 'vitest';\n{exact}"),
+        format!("import chai from 'chai';\n{exact}"),
+        format!("import {{ expect as e }} from 'vitest';\n{exact}"),
+        format!("import {{ setup }} from '../src/setup';\n{exact}"),
+        format!("import {{ type Setup }} from '../src/setup';\n{exact}"),
+    ];
+    for test in files {
+        withheld(&test, &helper_findings(OLD, &added(), &test)?);
+    }
+    let typed = format!("import type {{ Setup }} from '../src/setup';\n{exact}");
+    let findings = helper_findings(OLD, &added(), &typed)?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    // An export the test calls must not reach the runner either.
+    let patching = |module: &str| {
+        format!("{module}export function patch() {{ ({{}} as any).constructor; }}\n")
+    };
+    let findings = helper_findings(&patching(OLD), &patching(&added()), &exact)?;
+    uncredited("a module that reaches a constructor", &findings);
     Ok(())
 }
