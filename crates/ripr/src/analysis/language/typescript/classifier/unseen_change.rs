@@ -371,17 +371,21 @@ pub(super) fn ts_another_use_may_notice(
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
 ) -> bool {
-    ts_use_beside_may_notice(owner, candidates, &[], sources, alias_map)
+    ts_use_beside_may_notice(owner, candidates, &[], sources, alias_map, &|arguments| {
+        ts_call_tells_versions_apart(line, owner, arguments, workspace_root)
+    })
 }
 
 /// [`ts_another_use_may_notice`], beside the uses that a reading accounted
-/// for: each file with their text and place.
+/// for: each file with their text and place. `tells_apart` says whether the
+/// two versions differ on a call's arguments, where that can be read.
 pub(in super::super) fn ts_use_beside_may_notice(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     accounted: &[(PathBuf, Vec<(String, usize)>)],
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
+    tells_apart: &dyn Fn(&[String]) -> Option<bool>,
 ) -> bool {
     let mut judged: Vec<(&Path, Vec<Read<'_>>)> = Vec::new();
     for candidate in candidates {
@@ -420,9 +424,7 @@ pub(in super::super) fn ts_use_beside_may_notice(
             }));
         }
     }
-    another_test_may_run_owner(owner, &judged, sources, alias_map, &|arguments| {
-        ts_call_tells_versions_apart(line, owner, arguments, workspace_root)
-    })
+    another_test_may_run_owner(owner, &judged, sources, alias_map, tells_apart)
 }
 
 fn reads<'a>(observed: &'a [Observed], lines: &[usize]) -> Vec<Read<'a>> {
