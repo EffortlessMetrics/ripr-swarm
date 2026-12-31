@@ -38,6 +38,10 @@ const BROKEN: &str = "static LazyCell<TERA>: Tera = 1;\nfn check() { assert_eq!(
 /// with `tail`, beside the package `bench` that depends on it, when the file
 /// `path` holds `held`.
 fn class(tail: &str, path: &str, held: &str) -> Result<String, String> {
+    class_with(tail, &[(path, held)])
+}
+
+fn class_with(tail: &str, files: &[(&str, &str)]) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-unparsed-own-crate-{}-{}",
@@ -61,12 +65,14 @@ fn class(tail: &str, path: &str, held: &str) -> Result<String, String> {
         ),
         ("bench/src/lib.rs", "mod ssr;\n"),
         ("bench/src/ssr.rs", "\n"),
-        (path, held),
         (
             "change.diff",
             "diff --git a/app/src/lib.rs b/app/src/lib.rs\n--- a/app/src/lib.rs\n+++ b/app/src/lib.rs\n@@ -2 +2 @@\n-    if n > 5 { 1 } else { 0 }\n+    if n >= 5 { 1 } else { 0 }\n",
         ),
-    ] {
+    ]
+    .iter()
+    .chain(files)
+    {
         let target = scratch.0.join(name);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -153,5 +159,30 @@ fn an_unread_module_and_an_own_pin_macro_stay_in_their_crate() -> Result<(), Str
         assert_eq!(class("", SSR, held)?, "exposed", "{held}");
         assert_ne!(class(held, SSR, "\n")?, "exposed", "{held}");
     }
+    Ok(())
+}
+
+/// PyO3's `tests/ui/forbid_unsafe.rs`, a case for `trybuild` (#23307).
+#[test]
+fn a_case_that_no_crate_compiles_is_no_crate_of_the_file_it_loads() -> Result<(), String> {
+    let bare = (SSR, "#![no_implicit_prelude]\n");
+    let case = "#[path = \"../../src/ssr.rs\"]\nmod ssr;\nfn main() {}\n";
+    let runs = "#[test]\nfn ui() { cases(\"tests/ui/case.rs\"); }\n";
+    let ui = [
+        bare,
+        ("bench/tests/ui/case.rs", case),
+        ("bench/tests/run.rs", runs),
+    ];
+    assert_eq!(class_with("", &ui)?, "exposed");
+    // What the case itself binds stays there too.
+    let own = "macro_rules! assert_eq { ($($t:tt)*) => {}; }\nfn main() {}\n";
+    assert_eq!(class("", "bench/tests/ui/case.rs", own)?, "exposed");
+    // The same file, loaded by one that a macro declares in the crate of the
+    // test.
+    let mounts = "macro_rules! load { ($n:ident) => { #[macro_use] mod $n; } }\nload!(unnamed);\n";
+    let loads = "#[path = \"../../bench/src/ssr.rs\"]\nmod ssr;\n";
+    let unseen = [bare, ("app/src/unnamed.rs", loads)];
+    assert_ne!(class_with(mounts, &unseen)?, "exposed");
+    assert_ne!(class(mounts, "app/src/unnamed.rs", own)?, "exposed");
     Ok(())
 }

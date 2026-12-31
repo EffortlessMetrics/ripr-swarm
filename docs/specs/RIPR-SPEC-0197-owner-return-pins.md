@@ -5195,6 +5195,10 @@ file has the same limit. This is a recorded limit. The rows are in
   it has the name or place of a Cargo target, a source declares a module of its
   name anywhere, or a source spells that name while a macro of the workspace
   builds declarations from its arguments; then it stays workspace-wide.
+  The same holds for a file that does parse and loads others, such as a
+  compile-fail case with a `#[path]` to a file of the library: it is no crate of
+  that file, and what it binds itself stays in it (#23307,
+  `a_case_that_no_crate_compiles_is_no_crate_of_the_file_it_loads`).
   A narrowed run indexes a dependent's file that does not parse, so its crate is
   known there too. Workspace-wide
   too is any file another crate can also compile: an `include!` fragment or a module below one (a

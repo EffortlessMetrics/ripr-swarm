@@ -1,0 +1,10 @@
+# A case that no crate compiles is no crate root (#23307), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unparsed_file_own_crate.rs::a_case_that_no_crate_compiles_is_no_crate_of_the_file_it_loads",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/facts/stray_files.rs",
+]
