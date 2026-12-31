@@ -315,6 +315,18 @@ same class of the project.
 A limit moved to another value stays uncredited: its new value threw before the
 edit as well.
 
+### A limit of a `length`, or one beside other conditions (#20342)
+
+For the same operator-only edit the compared value may be `name.length` of a
+parameter. The test's argument must then be a string written with literals
+alone (`'ab'`, `'a'.repeat(50)`, a template or a `+` of these) or an array of
+literals, and its length must equal the number. The changed comparison may also
+stand beside others joined with `||` or with `&&`: each of those must be known
+from the literal arguments and leave the decision to the changed one
+(RIPR-SPEC-0027). `typeof s !== 'string' || s.length > 50` is read at a string
+of 50 characters; `isValid(s) || s.length > 50` is not. Everything above about
+the message, the class and the code after the guard holds here too.
+
 ### A positive integer guard and an inline error snapshot (#18988)
 
 For `!Number.isInteger(n) || n <= 0` changed to

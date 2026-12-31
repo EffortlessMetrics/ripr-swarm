@@ -1,0 +1,6 @@
+# A throw check at a length limit or a joined limit (#20342).
+[[extend]]
+id = "RIPR-SPEC-0097"
+tests = [
+  "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::a_length_limit_or_a_joined_limit_is_read_at_its_own_input",
+]

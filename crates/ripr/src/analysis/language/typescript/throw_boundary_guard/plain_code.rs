@@ -244,7 +244,10 @@ pub(super) fn argument_is(argument: Option<&Argument<'_>>, kind: Kind) -> bool {
     match kind {
         Kind::Any => true,
         Kind::List => matches!(value, Some(Expression::ArrayExpression(_))),
-        Kind::Number | Kind::Text => value.and_then(literal_kind) == Some(kind),
+        Kind::Text => {
+            value.is_some_and(|text| super::super::string_argument::string_value(text).is_some())
+        }
+        Kind::Number => value.and_then(literal_kind) == Some(kind),
     }
 }
 

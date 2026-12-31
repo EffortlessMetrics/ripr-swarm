@@ -474,3 +474,63 @@ fn a_message_that_the_file_holds_twice_does_not_name_this_guard() -> Result<(), 
     }
     Ok(())
 }
+
+/// #20342: the limit of a `length`, and a limit beside other conditions that
+/// the test's arguments leave open.
+#[test]
+fn a_length_limit_or_a_joined_limit_is_read_at_its_own_input() -> Result<(), Box<dyn Error>> {
+    let read = |condition: &str, starts: bool, call: &str| {
+        let on = BLOCK.replace("size <= 0", condition);
+        let off = on.replacen("<=", "<", 1);
+        let (old, new) = if starts { (&off, &on) } else { (&on, &off) };
+        edited(
+            old,
+            new,
+            &format!("expect(() => {call}).toThrow('bad');"),
+            "vitest",
+        )
+    };
+    for (condition, call, closes) in [
+        ("arr.length <= 2", "chunk('ab', 1)", true),
+        ("arr.length <= 2", "chunk('a'.repeat(2), 1)", true),
+        ("arr.length <= 2", "chunk(`${'a'.repeat(1)}b`, 1)", true),
+        ("arr.length <= 2", "chunk([1, 2], 1)", true),
+        // Two UTF-16 units.
+        ("arr.length <= 2", "chunk('\u{1F600}', 1)", true),
+        ("arr.length <= 2", "chunk('abc', 1)", false),
+        ("arr.length <= 2", "chunk('a', 1)", false),
+        ("arr.length <= 2", "chunk([1, 2, 3], 2)", false),
+        ("arr.length <= 2", "chunk('a'.repeat(n), 1)", false),
+        ("arr.length <= 2", "chunk([...xs], 1)", false),
+        ("size > 9 || size <= 0", "chunk([], 0)", true),
+        ("size > 9 || size <= 0", "chunk([], 10)", false),
+        ("size <= 0 || size > 9", "chunk([], 0)", true),
+        (
+            "typeof arr !== 'string' || arr.length <= 2",
+            "chunk('ab', 1)",
+            true,
+        ),
+        // The first condition throws on both versions.
+        (
+            "typeof arr !== 'string' || arr.length <= 2",
+            "chunk([1, 2], 1)",
+            false,
+        ),
+        ("size > 1 && arr.length <= 2", "chunk('ab', 2)", true),
+        // The first condition keeps the throw away on both versions.
+        ("size > 1 && arr.length <= 2", "chunk('ab', 1)", false),
+        // What another function answers is not read.
+        ("isOdd(size) || arr.length <= 2", "chunk('ab', 1)", false),
+        ("arr.width <= 2", "chunk('ab', 1)", false),
+    ] {
+        for starts in [true, false] {
+            let row = read(condition, starts, call)?;
+            assert_eq!(
+                row["classification"] == "exposed",
+                closes,
+                "{condition}: {call}"
+            );
+        }
+    }
+    Ok(())
+}
