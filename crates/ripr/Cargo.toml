@@ -520,6 +520,7 @@ test = [
   { name = "python_patched_class_receivers", path = "tests/python_patched_class_receivers.rs", test = false },
   { name = "python_plain_case_base", path = "tests/python_plain_case_base.rs", test = false },
   { name = "python_preview_refusal_circle", path = "tests/python_preview_refusal_circle.rs", test = false },
+  { name = "python_project_of_named_test", path = "tests/python_project_of_named_test.rs", test = false },
   { name = "python_raising_call_api", path = "tests/python_raising_call_api.rs", test = false },
   { name = "python_rebound_operand_20310", path = "tests/python_rebound_operand_20310.rs", test = false },
   { name = "python_receiver_rebound_targets", path = "tests/python_receiver_rebound_targets.rs", test = false },

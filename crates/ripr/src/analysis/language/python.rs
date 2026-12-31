@@ -2958,6 +2958,7 @@ impl PythonAdapter {
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut benchmark_files: usize = 0;
+        related_memo.tell_projects_apart_below(&options.root);
         let mut example_files: usize = 0;
         let mut examples = example_files::ExampleFiles::new(&options.root, &workspace_read.sources);
         let every_source_read = refused_files == 0
