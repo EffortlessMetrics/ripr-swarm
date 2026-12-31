@@ -885,3 +885,33 @@ fn a_class_component_counts_where_a_test_renders_it() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Cut down from minimatch, whose main function carries its class (#23608).
+#[test]
+fn a_class_that_a_function_carries_is_not_replaced() -> Result<(), String> {
+    let class = "export class Mini {\n  set = 0;\n  constructor(n: number) {\n    this.set = this.make(n);\n  }\n  make(n: number) {\n  return n + 1;\n  }\n}\nexport const mini = (n: number) => new Mini(n).set;\n";
+    let test = "import { expect, it } from \"vitest\";\nimport { mini } from \"../src/mini\";\nit(\"makes\", () => {\n  expect(mini(1)).toBe(2);\n});\n";
+    let fake = "class Fake {\n  set = 2;\n}\n";
+    for (label, tail, expected) in [
+        ("carried", "mini.Mini = Mini;\n".to_string(), UNKNOWN),
+        (
+            "carried-cast",
+            "(mini as any).Mini = Mini as any;\n".to_string(),
+            UNKNOWN,
+        ),
+        (
+            "carried-other",
+            format!("{fake}(mini as any).Mini = Fake;\n"),
+            GAP,
+        ),
+    ] {
+        let source = format!("{class}{tail}");
+        let files = [
+            ("src/mini.ts", source.as_str()),
+            ("test/mini.test.ts", test),
+        ];
+        let finding = finding(label, "src/mini.ts", &files)?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
