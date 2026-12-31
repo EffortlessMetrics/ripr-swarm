@@ -47,7 +47,7 @@ fn referrer_holds_owner_as_value(
         .any(|local| referrer.value_refs.iter().any(|held| held == local))
 }
 
-fn referrer_invocation_witness(
+pub(super) fn referrer_invocation_witness(
     referrer: &PythonOwner,
     tests: &[PythonTest],
 ) -> Option<PythonTransitiveWitness> {
