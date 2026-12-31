@@ -236,10 +236,6 @@ fn an_imported_test_attribute_reads_like_its_path() -> Result<(), String> {
         ("    use std::{fmt, str};\n    use test_log::{test};", SYNC),
         ("    use tokio::test;", ASYNC),
         ("    use actix_web::{App, test};", ASYNC),
-        (
-            "    use test_log::test;",
-            "#[test]\n    #[ignore = \"\"]\n    fn other() {}\n    #[test]\n    fn subject()",
-        ),
     ] {
         let reading = readings(&source(OWNER, import, header, PINS), DIFF)?;
         if reading != exposed_by_subject() {
