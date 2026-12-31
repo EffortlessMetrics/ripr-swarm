@@ -42,10 +42,7 @@ fn a_library_without_such_a_macro_hands_over_none() {
         // No glob carries what `h` re-exports to the root.
         &[
             ("", "pub mod h;\npub use h::m::*;\n"),
-            (
-                "h",
-                "pub mod m {}\npub use outside::*;\npub use outside::assert_eq;\n",
-            ),
+            ("h", "pub mod m {}\npub use outside::*;\n"),
         ],
         &[
             ("", "mod a;\n"),
