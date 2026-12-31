@@ -2765,11 +2765,12 @@ fn apply_rust_no_static_path_limit(
         classifier::withhold_property_macro_no_path_as_unknown(finding);
     } else if is_binary_source_path(&probe.location.file)
         && let Some(limit) = find_subprocess_binary_test(
-        index,
-        &probe.location.file,
-        property_macro_mentions.subprocess_package_filter(&probe.location.file),
-        || property_macro_mentions.always_built(index),
-    ) {
+            index,
+            &probe.location.file,
+            property_macro_mentions.subprocess_package_filter(&probe.location.file),
+            || property_macro_mentions.always_built(index),
+        )
+    {
         // A test that only another package or a `cfg` build has is no better
         // than the place where this package's own tests name the program.
         if !limit.always_built
