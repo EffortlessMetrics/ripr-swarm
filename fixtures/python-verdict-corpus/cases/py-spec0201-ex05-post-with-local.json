@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "RIPR-SPEC-0201 example 5 keeps `no_static_path` without a named limitation. Only `post` constructs `PreparedRequest`, and its local binding prevents single-return evaluation. The edit lowers the body and fails the assertion of `\"OK\"`.",
+  "reasoning": "RIPR-SPEC-0201 example 5 reads `static_unknown` and names the test file, because `post` leads from the test to the helper (#21456). Only `post` constructs `PreparedRequest`, and its local binding prevents single-return evaluation, so the test gets no credit. The edit lowers the body and fails the assertion of `\"OK\"`.",
   "labeling_observation": {
     "ripr_commit": "8f379ea2af5a",
     "full_checkout_verdict": "limited",
