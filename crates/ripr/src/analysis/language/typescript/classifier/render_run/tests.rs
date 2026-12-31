@@ -247,6 +247,22 @@ fn anything_outside_the_subset_stops_the_run() {
     ] {
         assert_eq!(run(plain, body), Err(why), "{body}");
     }
+    for (pattern, why) in [
+        ("/a.c/", "regular expression syntax"),
+        ("/a$b/", "regular expression syntax"),
+        ("/(?:)/", "regular expression syntax"),
+        ("/1/g", "regular expression flags"),
+    ] {
+        let body =
+            format!("render(<C n={{1}} />);\nexpect(screen.getByText({pattern})).toBeTruthy();");
+        assert_eq!(run(plain, &body), Err(why), "{pattern}");
+    }
+    for (text, passes) in [("1", true), ("9", false)] {
+        let body = format!(
+            "render(<C n={{1}} />);\nexpect(await screen.findByText('{text}')).toBeTruthy();"
+        );
+        assert_eq!(run(plain, &body), Ok(passes), "{text}");
+    }
 }
 
 #[test]
@@ -260,8 +276,13 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
     for setup in [
         "const unused = 1;",
         "describe('x', () => { const n = 1; it('y', () => {}); });",
+        "const rows = [{ n: 1, pick: vi.fn() }, { n: String(2), pick: () => patch() }];",
+        "const row = (n) => ({ n });\nconst rows = [row(1)];",
+        "import '@testing-library/jest-dom'; const URL = 'x'; const rows = [URL, String(1)];",
+        "describe('x', () => { const pick = vi.fn(); it.each([1, 2])('y %s', () => { patch(); }); });",
     ] {
-        assert_eq!(run_file(component, &test(setup), 5), Ok(true), "{setup}");
+        let line = 5 + setup.matches('\n').count();
+        assert_eq!(run_file(component, &test(setup), line), Ok(true), "{setup}");
     }
     for setup in [
         "vi.spyOn(Math, 'round');",
@@ -270,12 +291,187 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
         "import './patch';",
         "describe('x', () => { patch(); });",
         "describe.skip('x', () => { const made = patch(); });",
+        "describe('x', () => { const rows = [patch()]; it('y', () => {}); });",
+        "describe('x', () => { const rows = { a: [...patch()] }; it('y', () => {}); });",
+        "describe('x', () => { it('y', patch()); });",
+        "describe('x', () => { it.each([patch()])('y', () => {}); });",
+        "describe(patch(), () => {});",
+        "it.each(patch())('y', () => {});",
+        "it.each`${patch()}`('y', () => {});",
+        "it('y', patch());",
+        "patch();",
+        "const rows = [patch()];",
+        "const rows = Array.from([1], patch);",
+        "const rows = { a: n => n, b: `${patch()}` };",
+        "export const { rows } = patch();",
+        "const view = render(<C n={2} />);",
+        "beforeAll(() => { render(<C n={2} />); });",
+        "const hoisted = vi.hoisted(() => patch());",
+        "if (patch) { patch(); }",
+        "class Rows { static all = patch(); }",
+        "import 'lib/patch';",
+        "const Math = { random: () => patch() }; const rows = [Math.random()];",
+        "describe('x', () => { const rows = [String(1)]; it('y', () => {}); }); function String() { patch(); }",
+        "import { Map } from './map'; describe('x', () => { const rows = [new Map()]; });",
+        "import { describe } from './suite'; describe('x', () => {});",
+        "import { test } from 'lib/test'; test('x', () => {});",
+        "const vi = { fn: () => patch() }; const rows = [vi.fn()];",
     ] {
         assert!(run_file(component, &test(setup), 5).is_err(), "{setup}");
     }
     // The test renders the mock, which shows nothing.
     let mocked = "vi.mock('./C', () => ({ C: () => null }));";
     assert_eq!(run_file(component, &test(mocked), 5), Ok(false));
+}
+
+/// `C` compares with `S.n`, which other code may change before the test runs.
+#[test]
+fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
+    let own =
+        "const S = { n: 9 };\nexport function C({ n }) { return <b>{n > S.n ? '9+' : n}</b>; }";
+    let shared = format!("export {own}");
+    let head = HEAD.replace("{ C }", "{ C, S }");
+    let test = "it('works', () => { render(<C n={10} />); expect(screen.getByText('9+')).toBeTruthy(); });\n";
+    let run = |component: &str, head: &str, before: &str| {
+        let line = 4 + before.matches('\n').count();
+        run_file(component, &format!("{head}{before}{test}"), line)
+    };
+    let unknown = Err("object that other code may change");
+    for before in [
+        "",
+        "const patch = () => { let n = 1; n += 1; };\n",
+        "const row = { n: 1 };\nit('a', () => { render(<C {...row} />); });\n",
+    ] {
+        assert_eq!(run(own, HEAD, before), Ok(true), "{before}");
+    }
+    // The file shares `S`, and the test file takes it.
+    assert_eq!(run(&shared, HEAD, ""), Ok(true));
+    assert_eq!(run(&shared, &head, ""), Ok(true));
+    let write = "it('a', () => { S.n = 50; });\n";
+    assert_eq!(run(&shared, &head, write), unknown);
+    let star = HEAD.replace("{ C }", "* as file");
+    assert_eq!(
+        run(&shared, &star, "const C = file.C;\n"),
+        Err("missing export")
+    );
+    // The component's file writes to it.
+    for write in [
+        "S.n = 50;",
+        "S['n'] = 50;",
+        "S.n++;",
+        "delete S.n;",
+        "Object.assign(S, { n: 50 });",
+        "const same = S; same.n = 50;",
+        "window.s = S; window.s.n = 50;",
+        "[S].reduce((out, one) => { out.n = 50; return one; }, {});",
+        "for (const one of [S]) one.n = 50;",
+        "let one = {}; one = S; one.n = 50;",
+        "let one = {}; if (S) one = S; one.n = 50;",
+        "let one = {}; for (one of [S]) one.n = 50;",
+        "try { throw S; } catch (one) { one.n = 50; }",
+        "for (S.n of [50]) {}",
+        "for ([S.n] of [[50]]) {}",
+        "for ({ n: S.n } of [{ n: 50 }]) {}",
+        "for (S.n in { a: 1 }) {}",
+        "Object.assign.call(null, S, { n: 50 });",
+        "const { assign } = Object; assign(S, { n: 50 });",
+        "const put = Object.assign; put(S, { n: 50 });",
+        "Array.prototype.push.call(S, 50);",
+        "const add = [].push.bind(S); add(50);",
+        "Reflect.set(S, 'n', 50);",
+    ] {
+        let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
+        assert_eq!(run(&component, HEAD, ""), unknown, "{write}");
+    }
+    // Each file that it can reach is read, whatever name it goes by there.
+    let quiet = "export const Kid = ({ o }) => <i>{o.n}</i>;\nexport const useKid = (o) => o.n;";
+    let writes = "export const Kid = ({ o }) => { o.n = 50; return null; };\nexport const useKid = (o) => { o.n = 50; };";
+    let next = "import { put } from './put';\nexport const Kid = put;\nexport const useKid = put;";
+    for use_it in [
+        "const D = () => <Kid o={S} />;",
+        "const D = ({ o = S }) => <Kid {...o} />;",
+        "const D = () => { const o = S; useKid(o); return null; };",
+        "const Same = Kid; const D = () => <Same o={S} />;",
+        "import { cloneElement } from 'react'; const D = () => cloneElement(<Kid />, { o: S });",
+    ] {
+        let component = format!("import {{ Kid, useKid }} from './kid';\n{own}\n{use_it}");
+        let file = format!("{HEAD}{test}");
+        let run = |kid: &str| {
+            let files = [
+                ("src/C.tsx", component.as_str()),
+                ("src/C.test.tsx", file.as_str()),
+                ("src/kid.tsx", kid),
+                ("src/put.ts", "export const put = (o) => { o.n = 50; };"),
+            ];
+            let links = [
+                ("src/C.tsx", "./kid", "src/kid.tsx"),
+                ("src/kid.tsx", "./put", "src/put.ts"),
+            ];
+            run_project(&files, &[], &links, 4)
+        };
+        assert_eq!(run(quiet), Ok(true), "{use_it}");
+        assert_eq!(run(writes), unknown, "{use_it}");
+        assert_eq!(run(next), unknown, "{use_it}");
+    }
+    // Writes to values made on the spot change nothing else.
+    for write in [
+        "const out = []; out.push(1);",
+        "const box = useRef(null); box.current = 1;",
+        "[3, 1].sort();",
+        "const less = (n) => n - S.n; [3, 1].map((n) => less(n) + S.n).join(', '); less(S);",
+        "document.title = 'x';",
+        "process.env.MODE = 'x';",
+        "[1].reduce((out, n) => { out[n] = n; return out; }, {});",
+    ] {
+        let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
+        assert_eq!(run(&component, HEAD, ""), Ok(true), "{write}");
+    }
+    // An object of the test file, changed by an earlier test.
+    let plain = "export function C({ row }) { return <b>{row.n}</b>; }";
+    for (earlier, answer) in [
+        ("", Ok(true)),
+        ("it('a', () => { row.n = 2; });\n", unknown),
+    ] {
+        for suite in [false, true] {
+            let (open, close) = if suite {
+                ("describe('s', () => {\n", "});\n")
+            } else {
+                ("", "")
+            };
+            let before = format!("{HEAD}{open}const row = {{ n: 1 }};\n{earlier}");
+            let line = 1 + before.matches('\n').count();
+            let file = format!(
+                "{before}it('works', () => {{ render(<C row={{row}} />); expect(screen.getByText('1')).toBeTruthy(); }});\n{close}"
+            );
+            assert_eq!(run_file(plain, &file, line), answer, "{earlier} {suite}");
+        }
+    }
+    // The component changes the object it is given.
+    let sorting = "export function C({ row }) { return <b>{row.n}</b>; }\nexport const Other = ({ rows }) => rows.sort();";
+    let file = format!(
+        "{HEAD}const row = {{ n: 1 }};\nit('works', () => {{ render(<C row={{row}} />); expect(screen.getByText('1')).toBeTruthy(); }});\n"
+    );
+    assert_eq!(run_file(sorting, &file, 5), unknown);
+}
+
+#[test]
+fn what_the_component_file_runs_when_it_loads_is_read() {
+    let body = "render(<C n={1} />);\nexpect(screen.getByText('1').textContent).toBe('1');";
+    let file =
+        |more: &str| format!("{more}\nexport function C({{ n }}) {{ return <b>{{n}}</b>; }}");
+    for more in [
+        "import { cva } from 'class-variance-authority';\nconst box = cva('p-2');",
+        "const twice = (n) => n * 2;\nconst four = twice(2);",
+    ] {
+        assert_eq!(run(&file(more), body), Ok(true), "{more}");
+    }
+    for more in [
+        "import { patch } from './patch';\nconst rows = [patch()];",
+        "import { patch } from '@/patch';\nconst rows = patch();",
+        "for (const key of ['a']) { document.title = key; }",
+    ] {
+        assert!(run(&file(more), body).is_err(), "{more}");
+    }
 }
 
 #[test]
@@ -600,6 +796,10 @@ fn orders(component: &str, setup: &str, head: &str, body: &str) -> Result<bool, 
             ("src/Row.tsx", ROW),
             ("setup.ts", setup),
             (
+                "src/prime.ts",
+                "import useOrders from '../api/orders';\nexport const prime = () => useOrders.mockReturnValue({ data: [] });",
+            ),
+            (
                 "api/orders.ts",
                 "export default function useOrders() { return { data: [] }; }",
             ),
@@ -609,6 +809,8 @@ fn orders(component: &str, setup: &str, head: &str, body: &str) -> Result<bool, 
             ("src/C.tsx", "./Row", "src/Row.tsx"),
             ("src/C.tsx", "../api/orders", "api/orders.ts"),
             ("src/C.test.tsx", "../api/orders", "api/orders.ts"),
+            ("src/C.test.tsx", "./prime", "src/prime.ts"),
+            ("src/prime.ts", "../api/orders", "api/orders.ts"),
             ("src/C.tsx", "i18n", ""),
             ("setup.ts", "i18n", ""),
         ],
@@ -650,6 +852,20 @@ fn a_mock_that_cannot_be_worked_out_stops_the_run() {
     assert_eq!(
         orders(ORDERS, SETUP, &earlier, left),
         Err("mock result set by another test")
+    );
+    // `clearAllMocks` keeps a queued result, and a helper may set one.
+    let queued = format!(
+        "{MOCKED}\ntest('earlier', () => {{ useOrders.mockReturnValueOnce({{ data: [] }}); }});"
+    );
+    assert_eq!(
+        orders(ORDERS, SETUP, &queued, &shown),
+        Err("mock result used once")
+    );
+    let helped =
+        format!("import {{ prime }} from './prime';\n{MOCKED}\ntest('earlier', () => prime());");
+    assert_eq!(
+        orders(ORDERS, SETUP, &helped, &shown),
+        Err("mock result set by another file")
     );
     // React may render more often than the run does.
     let counted = format!("{TWO}expect(useOrders).toHaveBeenCalledTimes(1);");
@@ -747,28 +963,234 @@ fn sets_and_maps_hold_what_javascript_holds() {
     }
 }
 
-/// `log` lives as long as the file, so the second test finds what the first
-/// one left there.
+/// `log` lives as long as the file, so another test may have changed it.
 #[test]
-fn a_list_shared_with_an_earlier_test_stops_the_run() {
-    for (made, add, count) in [
-        ("new Set<string>()", "add", "size"),
-        ("[] as string[]", "push", "length"),
+fn a_set_or_map_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
+    let changed = Err("object that other code may change");
+    for (made, used, answer) in [
+        ("new Set(['a'])", "{log.size}", Ok(true)),
+        ("new Map([['a', 1]])", "{log.get('a')}", Ok(true)),
+        ("new Set()", "{log.add('a').size}", changed),
+        ("new Map()", "{log.set('a', 1).size}", changed),
+        ("new Set(['a'])", "{log.size}{fill(log)}", changed),
     ] {
         let component = format!(
-            "export const log = {made};\nexport function C({{ name }}: {{ name: string }}) {{\n  log.{add}(name);\n  return <i>{{log.{count}}}</i>;\n}}"
+            "const log = {made};\nconst fill = (one) => {{ one.clear(); return null; }};\nexport function C() {{\n  return <i>{used}</i>;\n}}"
         );
-        let test = "it('works', () => {\n  const { container } = render(<C name=\"a\" />);\n  expect(container.textContent).toBe('1');\n});\n";
-        let alone = format!("{HEAD}{test}");
-        let line = HEAD.lines().count() + 1;
-        assert_eq!(run_file(&component, &alone, line), Ok(true), "{made}");
-        let after = format!("{alone}it('earlier no more', () => {{}});\n");
-        assert_eq!(run_file(&component, &after, line), Ok(true), "{made}");
-        let second = format!("{HEAD}it('earlier', () => {{ render(<C name=\"b\" />); }});\n{test}");
+        let component = match used.contains("fill") {
+            true => component,
+            false => component.replace("one.clear(); ", ""),
+        };
+        let check =
+            "const { container } = render(<C />);\nexpect(container.textContent).toBe('1');";
+        assert_eq!(run(&component, check), answer, "{made} {used}");
+    }
+}
+
+/// The name an input gets from its label is more than the label's text: names
+/// inside it count, blocks add spaces, and a button shows its own value.
+#[test]
+fn an_input_is_named_by_a_label_of_plain_text_only() {
+    let nested = Err("name from nested elements");
+    let own = Err("name of an input");
+    let value = Err("name of an input button");
+    for (label, input, name, named) in [
+        ("<label htmlFor=\"m\">Mail</label>", "", "Mail", Ok(true)),
+        (
+            "<label htmlFor=\"m\"><b>Mail</b></label>",
+            "",
+            "Mail",
+            Ok(true),
+        ),
+        ("<label>Mail <input /></label>", "none", "Mail", Ok(true)),
+        (
+            "<label><input /><span>Mail</span></label>",
+            "none",
+            "Mail",
+            Ok(true),
+        ),
+        (
+            "<label><span>Mail <input /></span></label>",
+            "none",
+            "Post",
+            Ok(false),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail <span aria-label=\"required\">*</span></label>",
+            "",
+            "Mail *",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\"><img alt=\"Mail\" /></label>",
+            "",
+            "Mail",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\"><div>First</div><div>Name</div></label>",
+            "",
+            "First Name",
+            nested,
+        ),
+        (
+            "<label>First<input />Name</label>",
+            "none",
+            "FirstName",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\">Mail <input type=\"hidden\" /></label>",
+            "",
+            "Mail",
+            Err("control inside a label for another"),
+        ),
+        (
+            "<label htmlFor=\"m\" aria-label=\"Mail\">Post</label>",
+            "",
+            "Post",
+            own,
+        ),
+        (
+            "<label htmlFor=\"m\" title=\"Mail\">Post</label>",
+            "",
+            "Post",
+            own,
+        ),
+        (
+            "<label htmlFor=\"m\">Send</label>",
+            "type=\"submit\"",
+            "Send",
+            value,
+        ),
+    ] {
+        let input = match input {
+            "none" => String::new(),
+            more => format!("<input id=\"m\" {more} />"),
+        };
+        let source = format!("export function C() {{\n  return <main>{label}{input}</main>;\n}}");
+        let role = match input.contains("submit") {
+            true => "button",
+            false => "textbox",
+        };
+        let check =
+            format!("expect(screen.getByRole('{role}', {{ name: '{name}' }})).toBeEnabled();");
         assert_eq!(
-            run_file(&component, &second, line + 1),
-            Err("list or collection shared with another test"),
-            "{made}"
+            run(&source, &format!("render(<C />);\n{check}")),
+            named,
+            "{source} {check}"
         );
+    }
+    // `getByLabelText` reads the text alone.
+    let source = "export function C() {\n  return <main><label htmlFor=\"m\">Mail <span aria-label=\"required\">*</span></label><input id=\"m\" /></main>;\n}";
+    let check = "render(<C />);\nexpect(screen.getByLabelText('Mail *')).toBeEnabled();";
+    assert_eq!(run(source, check), Ok(true));
+}
+
+#[test]
+fn text_that_react_keeps_off_the_page_stops_the_run() {
+    for (part, answer) in [
+        (
+            "<noscript>Mail</noscript>",
+            Err("element that is not on the page"),
+        ),
+        (
+            "<title>Mail</title>",
+            Err("element that is not on the page"),
+        ),
+        ("<svg><title>Mail</title></svg>", Ok(true)),
+    ] {
+        let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+        let check = "render(<C />);\nexpect(screen.getByText('Mail')).toBeInTheDocument();";
+        assert_eq!(run(&source, check), answer, "{part}");
+    }
+}
+
+#[test]
+fn a_label_leads_to_the_control_the_page_gives_it() {
+    let another = Err("control inside a label for another");
+    for (part, count, answer) in [
+        (
+            "<label htmlFor=\"m\">Mail <input id=\"m\" /></label>",
+            1,
+            Ok(true),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail</label><input id=\"m\" type=\"hidden\" />",
+            0,
+            Ok(true),
+        ),
+        (
+            "<label htmlFor=\"z\">Mail <input /></label><input id=\"z\" />",
+            2,
+            another,
+        ),
+        ("<label htmlFor=\"z\">Mail <input /></label>", 0, another),
+        (
+            "<label>Mail<output>a</output><input /></label>",
+            1,
+            Err("control inside a label"),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail</label><input id=\"m\" /><input id=\"m\" />",
+            1,
+            Err("id used twice"),
+        ),
+    ] {
+        let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+        let check = format!(
+            "render(<C />);\nexpect(screen.queryAllByLabelText('Mail')).toHaveLength({count});"
+        );
+        assert_eq!(run(&source, &check), answer, "{part}");
+    }
+}
+
+#[test]
+fn a_label_outside_the_searched_part_still_counts() {
+    for part in [
+        "<label htmlFor=\"m\">Mail</label><p data-testid=\"b\"><input id=\"m\" /></p>",
+        "<label data-testid=\"b\">Mail <input /></label>",
+    ] {
+        for query in ["LabelText('Mail')", "Role('textbox', { name: 'Mail' })"] {
+            let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+            let test = format!(
+                "import {{ render, screen, within }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ C }} from './C';\nit('works', () => {{\nrender(<C />);\nexpect(within(screen.getByTestId('b')).queryBy{query}).toBeNull();\n}});\n"
+            );
+            assert_eq!(run_file(&source, &test, 4), Ok(false), "{part} {query}");
+        }
+    }
+}
+
+#[test]
+fn a_label_or_a_role_may_name_a_button_or_heading_another_way() {
+    let labelled = Err("name of a button with a label");
+    for (part, role, answer) in [
+        (
+            "<label>Help <button>B</button></label>",
+            "button",
+            Err("control inside a label"),
+        ),
+        (
+            "<label htmlFor=\"b\">Help</label><button id=\"b\">B</button>",
+            "button",
+            labelled,
+        ),
+        (
+            "<label htmlFor=\"c\">Help</label><button id=\"b\">B</button>",
+            "button",
+            Ok(false),
+        ),
+        (
+            "<h2 role=\"alert\">B</h2>",
+            "alert",
+            Err("name of an element with this role"),
+        ),
+        ("<button role=\"tab\">B</button>", "tab", Ok(false)),
+    ] {
+        let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+        let check = format!(
+            "render(<C />);\nexpect(screen.queryAllByRole('{role}', {{ name: 'B' }})).toHaveLength(0);"
+        );
+        assert_eq!(run(&source, &check), answer, "{part}");
     }
 }

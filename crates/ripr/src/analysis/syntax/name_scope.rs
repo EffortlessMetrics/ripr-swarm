@@ -269,6 +269,9 @@ fn scoped_function_in_tree(
     fn_line: usize,
     fn_name: &str,
 ) -> Option<(ast::Fn, NameScopes)> {
+    crate::analysis::work_counts::record_rust_text_read(usize::from(
+        tree.syntax().text_range().len(),
+    ));
     let mut functions = tree.syntax().descendants().filter_map(|node| {
         let function = ast::Fn::cast(node)?;
         let token = function.fn_token()?;
@@ -656,6 +659,9 @@ pub(crate) struct TreeScopeIndex {
 
 impl TreeScopeIndex {
     pub(crate) fn new(tree: &ast::SourceFile, line_index: &LineIndex) -> Self {
+        crate::analysis::work_counts::record_rust_text_read(usize::from(
+            tree.syntax().text_range().len(),
+        ));
         let mut functions: HashMap<(String, usize), Vec<TextRange>> = HashMap::new();
         let mut modules = HashMap::new();
         let mut invocations: HashMap<usize, usize> = HashMap::new();
@@ -1089,7 +1095,7 @@ fn token_tree_mentions_off_root(body: &SyntaxNode, name: &str) -> bool {
     let is_segment = |text: &str| {
         text.chars()
             .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
     };
     let separator_at = |at: usize| tokens.get(at).is_some_and(|text| text == "::");
     tokens.iter().enumerate().any(|(at, text)| {

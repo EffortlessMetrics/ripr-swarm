@@ -550,9 +550,6 @@ impl<'a> Machine<'a> {
         name: &str,
         arguments: Vec<Val<'a>>,
     ) -> Run<Val<'a>> {
-        if matches!(name, "push" | "reverse" | "sort") {
-            self.may_change(&Val::Arr(Rc::clone(held)))?;
-        }
         let values = held.borrow().clone();
         let first = arguments.first().cloned();
         let each = |machine: &mut Self, index: usize, value: &Val<'a>| match &first {

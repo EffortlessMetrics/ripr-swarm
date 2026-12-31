@@ -187,6 +187,7 @@ impl<'a> Machine<'a> {
                 if let Some(mock) = self.mocks.get_mut(at) {
                     mock.made = Some(made.clone());
                 }
+                self.outlives_tests(&made, 0, "vi.mock");
                 made
             }
             (None, None) => return unknown("automatic module mock"),
@@ -208,6 +209,13 @@ impl<'a> Machine<'a> {
         let result = body(self)?;
         (self.in_test, self.rendering) = held;
         Ok(result)
+    }
+
+    /// Whether file `index` imports a mock or a project file as `from`. The file
+    /// is one of the run's from here on.
+    pub(super) fn is_seen(&mut self, index: usize, from: &str) -> Run<bool> {
+        Ok(self.mock_of(index, from)?.is_some()
+            || matches!(self.target(index, from)?, Target::Module(_)))
     }
 
     fn target(&mut self, index: usize, from: &str) -> Run<Target> {
@@ -247,7 +255,9 @@ impl<'a> Machine<'a> {
         if let Some(found) = self.modules.iter().position(|module| module.file == *file) {
             return Ok(Target::Module(found));
         }
-        self.read_module(file).map(Target::Module)
+        let read = self.read_module(file)?;
+        self.outside_test(|machine| machine.on_load(read))?;
+        Ok(Target::Module(read))
     }
 
     /// Adds a file that is already read to the modules of the run.

@@ -170,9 +170,10 @@ impl<'a> Machine<'a> {
         let Some(wanted) = arguments.first() else {
             return unknown("query without an argument");
         };
-        let roots: Vec<&PageElement<'a>> = match within {
+        let page: Vec<&PageElement<'a>> = self.tree.roots.iter().map(|root| &root.page).collect();
+        let roots = match within {
             Some(path) => vec![self.page_element(path)?],
-            None => self.tree.roots.iter().map(|root| &root.page).collect(),
+            None => page.clone(),
         };
         let name = match arguments.get(1) {
             None => None,
@@ -216,11 +217,11 @@ impl<'a> Machine<'a> {
                         };
                         element.has_role(role)?
                             && match &name {
-                                Some(name) => answers(name, &element.accessible_name(root)?)?,
+                                Some(name) => answers(name, &element.accessible_name(&page)?)?,
                                 None => true,
                             }
                     }
-                    "LabelText" => element.is_labelled(root, wanted)?,
+                    "LabelText" => element.is_labelled(&page, wanted)?,
                     _ => return unknown("query"),
                 };
                 if answered {

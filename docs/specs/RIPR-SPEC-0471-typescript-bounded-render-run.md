@@ -104,24 +104,46 @@ A role query is answered for the common roles, and only when nothing on the page
 may hide an element: no `hidden`, `aria-hidden`, `style`, `inert`,
 `aria-labelledby`, `details` or `dialog`. An accessible name is read from
 `aria-label`, one label, `alt`, or plain text; a name put together in another way
-stops the run.
+stops the run. So does a label with a nested block, image or `aria-label`, whose
+text is not the name it gives, the name of an `<input>` that is a button, a button
+with a label, and a `role` that is not named by its text.
+`getByLabelText` reads the label's text alone; a label that names one element and
+holds another control, or an id used twice, stops the run.
+An element whose content React keeps off the page (`noscript`, `template`) or moves
+to its head (`title`, `meta`, `link`) stops the run too.
 
 A mock answers with what this test, or a hook around it, told it to return. When
 only another test of the file gives it a result, or a component calls it and the
 test counts the calls, the run stops: the order of tests and the number of renders
-are not known.
+are not known. A result queued with `mockReturnValueOnce` anywhere in the test
+file, or set by another file the run can reach, stops the run too, since a mock
+of the whole file may still hold it.
 A render that writes a variable from outside it, such as `renders++` in the test, stops
 the run for the same reason.
 
 Anything else stops the run without an answer: another hook, an import of
 a package outside the lists above, a module with top-level effects, an
-`import "./patch"` for its effects, a write to a `let` of the module, an event
+`import "./patch"` or `import "lib/patch"` for its effects (style sheets and
+known libraries are fine), a call of `Math`, `describe`, `vi` or the like in a
+file that gives that name to other code, a write to a `let` of the module, an event
 inside `act`, a state update outside `act`, a user action that is not awaited, a
 module mock without a factory, inside a function, or of React or the page itself, a
 queued result such as `mockReturnValueOnce`, a promise, a test file that spies, sets
 timers or names `document`, a suite whose body calls anything but tests and hooks, a
 `findBy` query that is not awaited, a test that reaches no assertion. Only the module
 mocks of a runner setup file are read.
+
+An object or array of a module or a suite exists before the test starts, so
+code that runs earlier may have changed it: another test, a hook, a table, a
+first value such as `const rows = [patch()]`. The run reads such an object as
+written only when no file that may be handed it writes to an object it did not
+just make. Starting from the test file and the component's file, those are the
+files behind every import, up to an import that is only the tag of an element
+that names no value, such as `<Check size="2" />`. When a file exports the
+object, the files behind such tags count too. A package outside a short list of
+libraries that leave their arguments alone may write. Otherwise the run stops.
+Strings, numbers and booleans in a `const` stay known. A page rendered before
+the tests, in a module, a suite body or `beforeAll`, stops the run too.
 
 The run is bounded: 20,000 steps, 64 nested calls, 16 related tests for a line,
 32 other files and 64 KiB for a file. Past a bound it gives no answer.
@@ -144,7 +166,9 @@ other, and an extracted assertion sits in the statement that fails, that
 assertion is an `exact_value` / `strong` oracle and a `weakly_exposed` or
 `static_unknown` result reads `exposed`. The missing line and the evidence line
 `typescript_render_run` name the test and the assertion. One such test is
-enough; the other tests need no answer. A named static limit keeps the verdict.
+enough; the other tests need no answer. That test and that assertion are shown
+first, also when another assertion of the test is stronger. Two assertions on
+the lines that fail are not told apart, and neither is credited. A named static limit keeps the verdict.
 
 Rule 1 also gives its missing line to a result that was `weakly_exposed`
 already.
@@ -185,7 +209,7 @@ already.
   examples 1 and 2 through `ripr check`, and `typescript_render_credit` and
   `typescript_render_other_arm` examples 4 and 5; the honesty corpus holds all
   four.
-- `crates/ripr/tests/typescript_render_credit.rs` holds the shapes that must not
+- `crates/ripr/tests/typescript_jsx_render_credit.rs` holds the shapes that must not
   be credited.
 
 ## Implementation Mapping
@@ -194,7 +218,10 @@ already.
   modules and test files; `render_run/eval.rs`: expressions and statements;
   `render_run/react.rs`: components; `render_run/dom.rs`: queries and matchers;
   `render_run/files.rs`: other files and module mocks;
-  `render_run/library.rs`: known functions; `render_run/keyed.rs`: `Set` and `Map`; `render_run/value.rs`: values.
+  `render_run/library.rs`: known functions; `render_run/value.rs`: values;
+  `render_run/keyed.rs`: `Set` and `Map`;
+  `render_run/quiet.rs`: code outside the test; `render_run/shared.rs`: objects
+  that outlive a test.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `ts_render_reading` (both rules).
 

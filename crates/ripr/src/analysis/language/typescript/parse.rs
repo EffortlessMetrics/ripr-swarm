@@ -229,6 +229,7 @@ pub(crate) fn unsupported_syntax_finding(
         superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -332,6 +333,7 @@ pub(crate) fn enum_member_finding(
         superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -399,6 +401,8 @@ where
     let owned_file = file.to_path_buf();
     let owned_source = source.to_string();
     let (reply, outcome) = std::sync::mpsc::channel();
+    // The worker outlives this run, so each job brings the run's snapshot.
+    let overlay = crate::analysis::committed_source::current_overlay();
     let job: WorkerJob = Box::new(move |retired: &std::sync::Mutex<bool>| {
         #[cfg(test)]
         let _sink = parse_job_sink::enter(job_sink);
@@ -406,8 +410,11 @@ where
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
             let allocator = Allocator::default();
-            let source = super::vitest_reexport::with_vitest_imports(&owned_file, &owned_source);
-            analyze(&owned_file, &source, &allocator)
+            crate::analysis::committed_source::with_overlay(overlay, || {
+                let source =
+                    super::vitest_reexport::with_vitest_imports(&owned_file, &owned_source);
+                analyze(&owned_file, &source, &allocator)
+            })
         }));
         if result.is_err() {
             // Retire before replying: the caller's next parse must see this
@@ -809,7 +816,8 @@ pub(crate) fn max_expression_nesting_estimate_with(source: &str, jsx: bool) -> u
                             index += 1;
                         } else if expression_position(prev, last_word)
                             && next.is_some_and(|n| {
-                                n.is_ascii_alphabetic() || matches!(n, b'>' | b'_' | b'$')
+                                (n.is_ascii_alphabetic() || !n.is_ascii())
+                                    || matches!(n, b'>' | b'_' | b'$')
                             })
                         {
                             jsx_open = jsx_open.saturating_add(1);
@@ -965,7 +973,13 @@ fn expression_position(prev: Option<u8>, last_word: LastWord) -> bool {
         Some(b')') | Some(b']') | Some(b'}') => false,
         Some(b'"') | Some(b'\'') | Some(b'`') => false,
         Some(b'/') => false,
-        Some(byte) if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' => false,
+        Some(byte)
+            if (byte.is_ascii_alphanumeric() || !byte.is_ascii())
+                || byte == b'_'
+                || byte == b'$' =>
+        {
+            false
+        }
         // Operators, openers, and punctuation are expression positions.
         Some(_) => true,
     }

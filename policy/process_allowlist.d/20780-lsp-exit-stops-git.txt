@@ -1,0 +1,1 @@
+crates/ripr/tests/lsp_exit_stops_git.rs|Command::new|3|lsp-exit-stops-git|#20780: Linux integration test commits a fixture in its own temp folder with git, starts the built ripr lsp --stdio through sh with a stalled git stand-in on PATH, ends the session, and stops any process it recorded; no network.

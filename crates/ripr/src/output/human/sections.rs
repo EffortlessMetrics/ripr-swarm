@@ -205,6 +205,7 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
         ) || infection_reach_limit
+            || crate::output::next_step::partial_reach_search(finding)
             || untraced_reach_weak_finding(finding))
             && finding.activation.missing_discriminators.is_empty())
     {
@@ -507,6 +508,7 @@ fn render_finding_digest_block(
         }
     }
     if let Some(test) = crate::output::related_test_miss::headline_related_test_for_finding(finding)
+        .map(|headline| named_test::named_by_the_action(finding).unwrap_or(headline))
     {
         // #4320: the digest shows only the first related-test row; carry the
         // total so the reader knows how much reaching-test evidence exists
@@ -549,9 +551,10 @@ fn render_finding_digest_block(
         .unwrap_or_default();
         out.push_str(&format!(
             "  {label}: {}:{} {}{why}\n",
-            display_path(&test.file),
+            crate::output::path::prose_path_text(&display_path(&test.file)),
             test.line,
-            test.name
+            // A test title is repository text: it stays on this row (#17514).
+            crate::output::path::prose_path_text(&test.name)
         ));
         // #21212: an unknown the reader can settle by running one test.
         if test.miss == Some(RelatedTestMiss::ObservationUnconfirmed) {
@@ -1093,7 +1096,10 @@ fn render_finding_block(
         severity.to_ascii_uppercase(),
         // The shared finding-location owner (#5996): the header line an
         // agent joins against check JSON, MCP items and LSP packets.
-        crate::analysis::finding_location_text(root, &finding.probe.location.file),
+        crate::output::path::prose_path_text(&crate::analysis::finding_location_text(
+            root,
+            &finding.probe.location.file
+        )),
         finding.probe.location.line
     ));
     // #4321: name the finding this block carries, so a reader routed here by
@@ -1147,7 +1153,11 @@ fn render_finding_block(
         plain_delta(&finding.probe.delta),
     ));
     if let Some(owner) = &finding.probe.owner {
-        out.push_str(&format!("  owner:  {owner}\n"));
+        // An owner symbol can carry its file's name.
+        out.push_str(&format!(
+            "  owner:  {}\n",
+            crate::output::path::prose_path_text(&owner.0)
+        ));
     }
     if let Some(gap) = &finding.canonical_gap {
         out.push_str(&format!(
@@ -1222,6 +1232,7 @@ fn render_finding_block(
         }
     }
 
+    let partial_search = crate::output::next_step::partial_reach_search(finding);
     let stop_reasons = finding.effective_stop_reasons();
     if !stop_reasons.is_empty() {
         out.push_str("\nStop reasons:\n");
@@ -1232,6 +1243,11 @@ fn render_finding_block(
                 reason.describe(),
                 reason.as_str()
             ));
+            // A proc-macro abstention can accompany a stopped search.
+            // Preserve its own guidance instead of prescribing a test.
+            if *reason == crate::domain::StopReason::StaticProbeUnknown && partial_search {
+                continue;
+            }
             // A gap-evidence stop always rides a named static limitation, whose
             // `Next:` line is specific; the generic stop-reason line would
             // compete with it.
@@ -1270,13 +1286,21 @@ fn render_finding_block(
                     static_limit_kind.next_step_for_language(finding.language),
                 )
             });
+        // An incomplete search has its own explanation and rerun advice.
+        // The default helper-path remedy would prescribe a test here.
+        let description = match finding.missing.first() {
+            Some(cause) if partial_search => std::borrow::Cow::Borrowed(cause.as_str()),
+            _ => description,
+        };
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",
             static_limit_kind.as_str(),
             description
         ));
-        out.push_str(&format!("  Next: {next}\n"));
+        if !partial_search {
+            out.push_str(&format!("  Next: {next}\n"));
+        }
     }
 
     // RIPR-SPEC-0115/0117: when a Rust reach limitation (on a no_static_path
@@ -1647,7 +1671,10 @@ fn push_typescript_preview_card(
         "  authority: {} ({}/{})\n",
         card.authority_boundary, card.language, card.language_status
     ));
-    out.push_str(&format!("  owner: {}\n", card.owner));
+    out.push_str(&format!(
+        "  owner: {}\n",
+        crate::output::path::prose_path_text(&card.owner)
+    ));
     if let Some(owner_kind) = &card.owner_kind {
         out.push_str(&format!("  owner kind: {owner_kind}\n"));
     }
@@ -1655,7 +1682,9 @@ fn push_typescript_preview_card(
     if let Some(test) = &card.related_test {
         out.push_str(&format!(
             "  related test: {}:{} {}\n",
-            test.file, test.line, test.name
+            crate::output::path::prose_path_text(&test.file),
+            test.line,
+            crate::output::path::prose_path_text(&test.name)
         ));
     }
     out.push_str(&format!(
@@ -1872,12 +1901,19 @@ pub(crate) fn push_typescript_repair_packet_field_note(
                     .map(|l| l.to_string())
                     .unwrap_or_else(|| "?".to_string());
                 let owner = anchor.owner.as_deref().unwrap_or("unknown");
-                out.push_str(&format!("  source: {owner} at {file}:{line}\n"));
+                out.push_str(&format!(
+                    "  source: {} at {}:{line}\n",
+                    crate::output::path::prose_path_text(owner),
+                    crate::output::path::prose_path_text(file)
+                ));
             }
             // Related test + oracle from repair_route
             if let Some(route) = &record.repair_route {
                 if let Some(related) = &route.related_test {
-                    out.push_str(&format!("  related test: {related}\n"));
+                    out.push_str(&format!(
+                        "  related test: {}\n",
+                        crate::output::path::prose_path_text(related)
+                    ));
                 }
                 if let Some(shape) = &route.assertion_shape {
                     out.push_str(&format!("  oracle: {shape}\n"));
@@ -2095,6 +2131,9 @@ fn partial_path_hint(ripr: &RiprEvidence) -> &'static str {
     }
 }
 
+/// Hint for a finding reached only by formatting a test-helper-built value
+/// (#5334, RIPR-SPEC-0297): reach evidence only, so it names no weak oracle.
+const HELPER_VALUE_REACH_ONLY_HINT: &str = "a related test formats a helper-built value, but ripr cannot tell whether its assertion observes this change";
 /// Hint for a callee-only finding (#7003): its reach evidence disclaims
 /// owner invocation, so the hint must not claim a reaching test. It agrees
 /// with the reach line printed beneath it (F5-10) the way the
@@ -2193,7 +2232,11 @@ fn classification_hint(
     }
     match class {
         ExposureClass::WeaklyExposed => {
-            if reveal.discriminate.state == StageState::Weak {
+            if reveal.discriminate.summary == crate::analysis::HELPER_VALUE_REACH_ONLY {
+                // #5334: the assertion may well observe the change, so do
+                // not say that it does not.
+                Some(HELPER_VALUE_REACH_ONLY_HINT.to_string())
+            } else if reveal.discriminate.state == StageState::Weak {
                 // #4381: the shared missing-discriminator sentence lives in
                 // output::gap_vocabulary; quote the constant, never re-type it.
                 Some(crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE.to_string())
@@ -2277,6 +2320,7 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
 }
 
 mod changed_statement;
+mod named_test;
 
 #[cfg(test)]
 mod classification_hint_tests;

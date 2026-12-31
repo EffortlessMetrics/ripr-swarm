@@ -183,14 +183,31 @@ impl<'a> TestBody<'a> {
     pub(super) fn observed(&self, assertion: &TypeScriptAssertion) -> Option<Observed> {
         let observed = assertion.observed_expression.as_deref()?;
         let source = without_whitespace(observed);
-        if let Some(found) = self
+        let same: Vec<&Observed> = self
             .facts
             .checks
             .iter()
-            .rev()
-            .find(|check| check.source == source)
-        {
-            return Some(found.clone());
+            .filter(|check| check.source == source)
+            .collect();
+        // Two checks may look at the same text and differ in the matcher.
+        let place = self
+            .test
+            .assertions
+            .iter()
+            .filter(|other| {
+                other
+                    .observed_expression
+                    .as_deref()
+                    .is_some_and(|other| without_whitespace(other) == source)
+            })
+            .enumerate()
+            .find(|(_, other)| std::ptr::eq(*other, assertion));
+        let found = match place {
+            Some((place, _)) if place < same.len() => same.get(place),
+            _ => same.last(),
+        };
+        if let Some(found) = found {
+            return Some((*found).clone());
         }
         let alone = format!("expect({observed}).toBe();");
         let mut facts = BodyFacts::read(&self.test.file, &alone, &self.owner_names)?;
@@ -391,22 +408,23 @@ fn owner_names(
             default_reaches |= entry.exported_as_default;
         }
     }
+    // Another module may export the same name as the owner's.
+    let from_owner = |import: &TypeScriptImport| {
+        import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    };
+    let imported_from_owner = |name: &str| {
+        test.imports_in_file
+            .iter()
+            .any(|import| import.imported.as_deref() == Some(name) && from_owner(import))
+    };
     let locals: Vec<String> = test
         .imports_in_file
         .iter()
         .filter(|import| match import.imported.as_deref() {
-            Some("default") | None => {
-                default_reaches
-                    && !import.namespace
-                    && import_source_matches_owner(
-                        import,
-                        &test.file,
-                        owner,
-                        alias_map,
-                        workspace_root,
-                    )
+            Some("default") | None => default_reaches && !import.namespace && from_owner(import),
+            Some(imported) => {
+                names.contains(imported) && (from_owner(import) || !imported_from_owner(imported))
             }
-            Some(imported) => names.contains(imported),
         })
         .map(|import| import.local.clone())
         .collect();

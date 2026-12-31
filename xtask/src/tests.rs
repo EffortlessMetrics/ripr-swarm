@@ -6749,6 +6749,28 @@ fn non_rust_programming_policy_requires_retention_rule() {
         )
         .is_some_and(|reason| reason.contains("#6545"))
     );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal/input/version.go"
+        )
+        .is_some_and(|reason| reason.contains("#6547"))
+    );
+    assert!(
+        non_rust_programming_retention_reason("fixtures/go-judged-corpus/upstream/x/version.go")
+            .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/input/nested/version.go"
+        )
+        .is_none()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/upstream/x/nested/input/version.go"
+        )
+        .is_none()
+    );
     assert!(non_rust_programming_retention_reason("fixtures/other/subject.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/go-judged-corpus/input/x.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust-extra.sh").is_none());
@@ -8372,6 +8394,43 @@ fn windows_absolute_path_tokens_preserve_separator_boundaries_and_unicode() {
 }
 
 #[test]
+fn windows_absolute_path_tokens_skip_rust_escapes_after_one_letter_names() {
+    // #22521: Python source held in Rust strings, as in the four reported
+    // test files. None of these is a drive root.
+    for line in [
+        r#"    "if m:\n        return 1","#,
+        r#"let source = "def f(x):\n    if x:\n        pass\n";"#,
+        r#""    if a:\n","#,
+        r#""class P:\n\\n""#,
+        r#"    if a:\t pass"#,
+        r#"end r:\r"#,
+        r#"nul z:\0"#,
+    ] {
+        assert!(windows_absolute_path_tokens(line).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn windows_absolute_path_tokens_keep_paths_that_start_like_escapes() {
+    let users = concat!("C:", "\\Users\\steven\\x");
+    let new_folder = concat!("P:", "\\new-folder");
+    let temp = concat!("F:", "/Temp");
+    let escaped = concat!("C:", "\\\\Users\\\\me");
+    let tab_dir = concat!("D:", "\\tmp\\out");
+    let line = format!("{users} {new_folder} {temp} \"{escaped}\" {tab_dir};");
+    assert_eq!(
+        windows_absolute_path_tokens(&line),
+        vec![
+            users.to_string(),
+            new_folder.to_string(),
+            temp.to_string(),
+            escaped.to_string(),
+            tab_dir.to_string(),
+        ]
+    );
+}
+
+#[test]
 fn windows_absolute_path_tokens_keep_empty_roots_and_distinct_paths() {
     let first = concat!("C:", "/");
     let second = concat!("Z:", "\\");
@@ -8942,6 +9001,10 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             "needs a non-numeric glibc version that the ${GLIBC_FLOOR} floor cannot bound\"\n            exit 1\n          fi",
             "if grep -v -x -E '[0-9][0-9.]*' glibc-need-names.txt; then",
             "      - name: Verify Linux glibc floor\n        if: runner.os == 'Linux'\n",
+            "      - name: Start the extracted Linux binary at the glibc floor\n        if: runner.os == 'Linux'\n",
+            "test \"${floor_glibc}\" = \"glibc 2.34\"",
+            "test \"${findings}\" -gt 0",
+            "target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json\n",
             "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
             "CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:",
             "if exist %SystemRoot%\\System32\\vcruntime140.dll exit 3",
@@ -9033,6 +9096,18 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
                 "cargo xtask release-server-archive",
                 "cargo build --release -p ripr",
             ),
+        ),
+        (
+            "dropped native closure receipt",
+            workflow.replacen(
+                "            target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json\n",
+                "",
+                1,
+            ),
+        ),
+        (
+            "Linux floor start on a newer system",
+            workflow.replacen("\"glibc 2.34\"", "\"glibc 2.41\"", 1),
         ),
         (
             "newer glibc runner",
@@ -31915,7 +31990,7 @@ jobs:
       - run: cargo xtask check-static-language
       - run: cargo policy preflight
       - run: cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight
-      - run: cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
+      - run: cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}
       - name: Required Rust gates
         run: |
           cargo fmt --check
@@ -31958,7 +32033,7 @@ jobs:
             "check-agent-skills",
         ),
         (
-            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}",
             "ci-policy",
         ),
     ] {
@@ -50965,7 +51040,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         python
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(python.context.refresh_available);
     assert!(!python.context.agent_packet_command_available);
@@ -50982,7 +51057,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         typescript
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(typescript.context.refresh_available);
     assert!(!typescript.context.agent_packet_command_available);
@@ -54842,11 +54917,20 @@ fn reusable_rust_workflow_text() -> Result<String, String> {
 /// - longest build step: 774s (shard 4);
 /// - longest test step: 494s (shard 4).
 ///
+/// The required shards are divided by kind of target since #22530. In its first
+/// queue runs (52800504490, 52801824912, 52804216783; 2026-12-30) the longest
+/// test step took 2171s (shard 2) and the slowest legitimate test 356s
+/// (`xtask::agent_documentation_contract::
+/// agent_guides_match_candidate_help_and_reject_wrong_flags`). Their longest
+/// build step was over 1100s but has its own limit, so only the analytics job
+/// still counts a build.
+///
 /// Refresh them from a green run's `nextest-*` artifacts when the suite grows;
 /// the cap and the window are read live, so only the measurements are pinned.
 const NEXTEST_CI_MEASURED_BUILD_SECONDS: u64 = 774;
 const NEXTEST_CI_MEASURED_TEST_PHASE_SECONDS: u64 = 494;
-const NEXTEST_CI_SLOWEST_LEGITIMATE_TEST_SECONDS: u64 = 210;
+const NEXTEST_CI_MEASURED_SHARD_TEST_SECONDS: u64 = 2171;
+const NEXTEST_CI_SLOWEST_LEGITIMATE_TEST_SECONDS: u64 = 356;
 
 /// Parse a nextest duration string (`"120s"`, `"10m"`, `"10h"`) into seconds.
 fn parse_nextest_duration_seconds(raw: &str) -> Result<u64, String> {
@@ -54983,7 +55067,7 @@ fn check_nextest_hang_window_budget(config: &str, shard_workflow: &str) -> Resul
     for (name, window) in std::iter::once(("ci profile".to_string(), window)).chain(overrides) {
         for (phase, measured) in [
             ("build", NEXTEST_CI_MEASURED_BUILD_SECONDS),
-            ("test phase", NEXTEST_CI_MEASURED_TEST_PHASE_SECONDS),
+            ("test phase", NEXTEST_CI_MEASURED_SHARD_TEST_SECONDS),
         ] {
             let bound = window + measured;
             if bound >= cap {
@@ -55042,8 +55126,23 @@ fn nextest_hang_window_fits_the_shard_step_budget() -> Result<(), String> {
     check_nextest_hang_window_budget(&config, &shard_workflow)
 }
 
-const SAMPLE_SHARD_WORKFLOW_40M: &str =
-    "      - name: Required Rust tests\n        timeout-minutes: 40\n";
+const SAMPLE_SHARD_WORKFLOW: &str =
+    "      - name: Required Rust tests\n        timeout-minutes: 60\n";
+
+/// A test that hangs at the end of a slow run must still be named before the
+/// step ends, so the former 40 minutes no longer fit the measured test phase.
+#[test]
+fn a_shard_step_cap_below_the_measured_phase_and_a_late_hang_is_refused() {
+    let config = include_str!("../../.config/nextest.toml");
+    for (minutes, fits) in [(40, false), (55, false), (60, true)] {
+        let workflow = SAMPLE_SHARD_WORKFLOW.replace("60", &minutes.to_string());
+        assert_eq!(
+            check_nextest_hang_window_budget(config, &workflow).is_ok(),
+            fits,
+            "{minutes} minutes"
+        );
+    }
+}
 
 #[test]
 fn nextest_ci_hang_windows_reads_dotted_key_override() -> Result<(), String> {
@@ -55062,7 +55161,7 @@ slow-timeout.terminate-after = 10
         overrides,
         vec![("override test(=dotted_keys)".to_string(), 360_000)]
     );
-    let err = check_nextest_hang_window_budget(oversized, SAMPLE_SHARD_WORKFLOW_40M)
+    let err = check_nextest_hang_window_budget(oversized, SAMPLE_SHARD_WORKFLOW)
         .expect_err("oversized dotted-key override must fail budget check");
     assert!(
         err.contains("test(=dotted_keys)") && err.contains("360000s"),
@@ -55083,7 +55182,7 @@ slow-timeout.terminate-after = 2
         ok_overrides,
         vec![("override test(=dotted_keys_ok)".to_string(), 1200)]
     );
-    check_nextest_hang_window_budget(in_budget, SAMPLE_SHARD_WORKFLOW_40M)
+    check_nextest_hang_window_budget(in_budget, SAMPLE_SHARD_WORKFLOW)
 }
 
 #[test]
@@ -55101,7 +55200,7 @@ filter = 'test(=quoted_key)'
         overrides,
         vec![("override test(=quoted_key)".to_string(), 360_000)]
     );
-    let err = check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)
+    let err = check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW)
         .expect_err("oversized quoted-key override must fail budget check");
     assert!(
         err.contains("test(=quoted_key)") && err.contains("360000s"),
@@ -55126,7 +55225,7 @@ slow-timeout = { period = "120s", terminate-after = 10 } # keep
         overrides,
         vec![("override test(=commented)".to_string(), 1200)]
     );
-    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)
+    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW)
 }
 
 #[test]
@@ -55163,7 +55262,7 @@ junit.store-success-output = true
         overrides.is_empty(),
         "expected no overrides, got {overrides:?}"
     );
-    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)
+    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW)
 }
 
 #[test]
@@ -55181,7 +55280,7 @@ slow-timeout = { period = "600s", terminate-after = 10 }
         overrides,
         vec![("override test(=oversized_inline)".to_string(), 6000)]
     );
-    let err = check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)
+    let err = check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW)
         .expect_err("oversized inline override must fail budget check");
     assert!(
         err.contains("test(=oversized_inline)") && err.contains("6000s"),
@@ -55291,7 +55390,7 @@ fn required_ci_policy_invocation_count(workflow: &str) -> usize {
             matches!(
                 *line,
                 "cargo xtask ci-policy"
-                    | "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy"
+                    | "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}"
             )
         })
         .count()
@@ -55300,7 +55399,7 @@ fn required_ci_policy_invocation_count(workflow: &str) -> usize {
 #[test]
 fn ci_policy_invocation_count_requires_one_exact_workflow_command() {
     let workflow = include_str!("../../.github/workflows/rust-gates.yml");
-    let measured = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+    let measured = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
     assert_eq!(workflow.matches(measured).count(), 1);
     assert_eq!(required_ci_policy_invocation_count(workflow), 1);
     let canonical = workflow.replace(measured, "cargo xtask ci-policy");
@@ -56365,6 +56464,10 @@ fn ci_policy_dispatch_and_catalog_expand_the_existing_policy_owner() -> Result<(
     assert_eq!(
         XtaskCommand::parse(["ci-policy".to_string()]),
         XtaskCommand::CiPolicy
+    );
+    assert_eq!(
+        XtaskCommand::parse(["ci-policy", "--covered-by-in-test-shards"].map(str::to_string)),
+        XtaskCommand::CiPolicyBesideTestShards
     );
     assert!(matches!(
         XtaskCommand::parse(["ci-policy".to_string(), "--skip".to_string()]),

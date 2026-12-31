@@ -170,7 +170,7 @@ fn spells_word(text: &str, name: &str) -> bool {
         return false;
     }
     crate::analysis::extract::mask_comments_and_strings(text)
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| word == name)
 }
 
@@ -423,7 +423,11 @@ fn authority_views(root: &Path, relative: &Path) -> Option<Vec<String>> {
     let path = root.join(relative);
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => {
-            let text = crate::bounded_input::read_metadata_toml(&path).ok()?;
+            let text = crate::bounded_input::read_metadata_toml_with_limit(
+                &path,
+                crate::bounded_input::MAX_METADATA_TOML_BYTES,
+            )
+            .ok()?;
             if !views.contains(&text) {
                 views.push(text);
             }
@@ -798,7 +802,7 @@ fn declared_and_never_set(script: &str) -> BTreeSet<String> {
         return none;
     }
     let code = crate::analysis::extract::mask_comments_and_strings(script);
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut printlns_spelled = 0usize;
     let mut cursor = 0;
     while let Some(found) = code[cursor..].find(is_word) {

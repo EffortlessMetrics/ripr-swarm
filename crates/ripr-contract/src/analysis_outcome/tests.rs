@@ -747,8 +747,34 @@ fn limitation_text_and_affected_counts_are_bounded() -> Result<(), String> {
         AnalysisRecovery::new(AnalysisRecoveryKind::Retry, too_long.clone()),
         "maximum",
     )?;
+    // #22854: a producer's long detail is cut, because it can quote the user's
+    // code. The same text in a serialized outcome is still refused.
+    let unit = "\u{e9}";
+    for (length, cut) in [
+        (MAX_ANALYSIS_LIMITATION_DETAIL_CHARS, false),
+        (MAX_ANALYSIS_LIMITATION_DETAIL_CHARS + 1, true),
+        (MAX_ANALYSIS_LIMITATION_DETAIL_CHARS * 40, true),
+    ] {
+        let stored = limitation(AnalysisLimitationKind::ProducerFailure)?
+            .with_detail(format!(" {} ", unit.repeat(length)))?;
+        let detail = stored.bounded_detail.clone().unwrap_or_default();
+        assert_eq!(detail.chars().count(), MAX_ANALYSIS_LIMITATION_DETAIL_CHARS);
+        assert!(detail.starts_with(unit), "{detail}");
+        assert_eq!(detail.ends_with("..."), cut, "{length}: {detail}");
+        outcome(
+            AnalysisOutcomeKind::PartialWithLimitations,
+            AnalysisOutcomeCounts::default(),
+            vec![stored],
+        )?;
+    }
+    let mut unbounded = limitation(AnalysisLimitationKind::ProducerFailure)?;
+    unbounded.bounded_detail = Some(too_long);
     expect_error(
-        limitation(AnalysisLimitationKind::ProducerFailure)?.with_detail(too_long),
+        outcome(
+            AnalysisOutcomeKind::PartialWithLimitations,
+            AnalysisOutcomeCounts::default(),
+            vec![unbounded],
+        ),
         "maximum",
     )?;
     expect_error(

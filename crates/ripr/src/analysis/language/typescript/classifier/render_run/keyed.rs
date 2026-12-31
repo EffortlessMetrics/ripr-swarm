@@ -1,4 +1,4 @@
-//! `Set` and `Map` of the render run, and what a test file makes only once.
+//! `Set` and `Map` of the render run.
 use super::value::{Scope, Val, list};
 use super::{Machine, Run, unknown};
 use oxc_ast::ast::{Expression, NewExpression};
@@ -96,9 +96,7 @@ impl<'a> Machine<'a> {
             let at = |index: usize| pair.get(index).cloned().unwrap_or(Val::Undefined);
             held.put(at(0), at(1));
         }
-        let made = Val::Keyed(Rc::new(held));
-        self.note_made_once(&made);
-        Ok(made)
+        Ok(Val::Keyed(Rc::new(held)))
     }
 
     pub(super) fn keyed_method(
@@ -108,9 +106,6 @@ impl<'a> Machine<'a> {
         arguments: Vec<Val<'a>>,
     ) -> Run<Val<'a>> {
         let this = Val::Keyed(Rc::clone(held));
-        if matches!(name, "add" | "set" | "delete" | "clear") {
-            self.may_change(&this)?;
-        }
         let mut arguments = arguments.into_iter();
         let key = arguments.next().unwrap_or(Val::Undefined);
         Ok(match name {
@@ -150,25 +145,5 @@ impl<'a> Machine<'a> {
             }
             _ => return unknown("collection method"),
         })
-    }
-
-    /// Remembers a value that the test file makes before its tests run.
-    pub(super) fn note_made_once(&mut self, value: &Val<'a>) {
-        if !self.in_test {
-            self.made_once.push(value.clone());
-        }
-    }
-
-    /// An earlier test may have changed what the file makes only once.
-    pub(super) fn may_change(&self, value: &Val<'a>) -> Run<()> {
-        if self.follows_a_test
-            && self
-                .made_once
-                .iter()
-                .any(|held| held.strictly_equals(value))
-        {
-            return unknown("list or collection shared with another test");
-        }
-        Ok(())
     }
 }

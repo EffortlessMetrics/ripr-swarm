@@ -322,7 +322,7 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
         Err(TestStubError::Ambiguous { .. })
     ));
     assert_eq!(
-        stub_route_seam_choice(&root, field),
+        stub_route_mcp_projection(&root, field, None).0,
         StubRouteSeamChoice::SeamId(retries.id().as_str().to_string())
     );
     // Unresolved ambiguity: an expression that narrows to neither field
@@ -331,7 +331,7 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
     let mut unnarrowed = field.clone();
     unnarrowed.probe.expression = "retries: 5, verbose: false".to_string();
     assert_eq!(
-        stub_route_seam_choice(&root, &unnarrowed),
+        stub_route_mcp_projection(&root, &unnarrowed, None).0,
         StubRouteSeamChoice::Unrunnable
     );
     for finding in output.findings.iter().filter(|finding| {
@@ -350,7 +350,7 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
         .is_ok()
         {
             assert_eq!(
-                stub_route_seam_choice(&root, finding),
+                stub_route_mcp_projection(&root, finding, None).0,
                 StubRouteSeamChoice::Location
             );
         }
@@ -638,15 +638,20 @@ fn limited_journey_hidden_unique_stub_is_not_projected() -> Result<(), String> {
     // routes without a classified-inventory lookup.
     assert_eq!(hidden.probe.family.as_str(), "return_value");
     let mut index = None;
-    let direct = stub_route_for_finding(&root, &config, hidden, &mut index)
+    let direct = stub_route_for_finding(&root, &config, hidden, None, &mut index)
         .ok_or("the hidden subject must independently resolve")?;
     assert!(matches!(direct.decision, StubRouteDecision::Stub { .. }));
     let original_count = INVENTORY_ENTRY_FACTS_CALLS.with(|count| count.replace(0));
     let mut selected_index = None;
+    let changed = output
+        .analysis_outcome
+        .as_ref()
+        .and_then(|outcome| outcome.changed_lines.as_ref());
     let selected_route = stub_route_for_finding(
         &root,
         &config,
         selected.ok_or("missing selected subject")?,
+        changed,
         &mut selected_index,
     )
     .ok_or("selected subject must keep its full route")?;
@@ -2275,6 +2280,103 @@ fn package_outside_default_members_names_only_an_excluded_root_package() -> Resu
     assert_eq!(
         package_outside_default_members(root, Path::new("Cargo.toml")),
         None
+    );
+    Ok(())
+}
+
+#[test]
+fn suggested_new_test_run_command_selects_the_owning_package() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\"crates/a\", \"crates/b\"]\ndefault-members = [\"crates/b\"]\n",
+    )
+    .map_err(|err| format!("root manifest: {err}"))?;
+    for rel in [
+        "crates/a/Cargo.toml",
+        "crates/b/Cargo.toml",
+        "backend/only/Cargo.toml",
+    ] {
+        let path = root_path.join(rel);
+        std::fs::create_dir_all(path.parent().ok_or("manifest parent")?)
+            .map_err(|err| format!("create parent: {err}"))?;
+        let name = rel.replace(['/', '.'], "_");
+        std::fs::write(
+            &path,
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .map_err(|err| format!("write {rel}: {err}"))?;
+    }
+
+    for (test_file, expected) in [
+        (
+            "tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        (
+            "./tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        (
+            "././tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        (
+            "crates/a/tests/t.rs",
+            "cargo test --manifest-path crates/a/Cargo.toml wrap_boundary_test",
+        ),
+        (
+            "backend/only/tests/t.rs",
+            "cargo test --manifest-path backend/only/Cargo.toml wrap_boundary_test",
+        ),
+        (
+            "backend/only/src/lib.rs",
+            "cargo test --manifest-path backend/only/Cargo.toml wrap_boundary_test",
+        ),
+        // A non-standard root subdirectory still belongs to the root package.
+        (
+            "orphan/tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        // Parent escape is never turned into a shell manifest path.
+        ("../outside/tests/t.rs", "cargo test wrap_boundary_test"),
+    ] {
+        assert_eq!(
+            suggested_new_test_run_command(root_path, test_file, "wrap_boundary_test"),
+            expected,
+            "{test_file}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn suggested_new_test_run_command_omits_p_when_defaults_name_root_or_none_exist()
+-> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\".\"]\ndefault-members = [\".\"]\n",
+    )
+    .map_err(|err| format!("root manifest: {err}"))?;
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "tests/t.rs", "t_one"),
+        "cargo test --manifest-path Cargo.toml t_one"
+    );
+
+    // A virtual workspace manifest at root is not a package: fallback.
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\"]\n",
+    )
+    .map_err(|err| format!("virtual manifest: {err}"))?;
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "tests/t.rs", "t_one"),
+        "cargo test t_one"
     );
     Ok(())
 }

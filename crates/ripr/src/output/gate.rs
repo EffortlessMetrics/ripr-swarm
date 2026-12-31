@@ -11,7 +11,7 @@ mod structured_acknowledgements;
 use super::gap_decision_ledger::{self, GapRecord};
 use super::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
 use crate::domain::DeltaAttribution;
-use baseline_match::{BaselineIndex, BaselineMatch, match_baseline};
+use baseline_match::{BaselineIndex, BaselineMatch, BaselineRelocationContext, match_baseline};
 use causal::CausalDeltaAuthority;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
@@ -27,7 +27,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,10 @@ pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate block
 /// The warning that marks a calibrated-gate block caused by a changed file
 /// missing from the working tree the analysis read (#17231).
 pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
+
+/// The warning that marks a calibrated-gate block caused by guidance that was
+/// read from files other than the head commit's (#21184).
+pub(crate) const HEAD_UNBOUND_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the PR guidance was not shown to be read from the head commit: a gap in that commit can be missing from it, so the listed decisions are not evidence that the change is tested; check out the head commit with no uncommitted changes to tracked files and rerun, or run in a mode that does not block on unjudged changes";
 
 /// The warning that marks a calibrated-gate block caused by the review cap
 /// dropping seams that a card would place on a changed line (#21204).
@@ -212,12 +216,6 @@ pub(crate) fn build_gate_decision_report_for(
         "agent_receipt",
         &mut warnings,
     );
-    warn_for_optional_json(
-        &input.root,
-        input.mutation_calibration.as_ref(),
-        "mutation_calibration",
-        &mut warnings,
-    );
 
     let recommendation_calibration =
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
@@ -232,9 +230,16 @@ pub(crate) fn build_gate_decision_report_for(
     // #19107: a receipt that is not bound to its head commit is disclosed
     // here, which also keeps the status off `pass`: a clean result read from
     // other files is not a clean result for that commit.
+    // #21184: in calibrated-gate it also blocks, by the rule for a changed file
+    // nobody judged. The other modes keep the warning.
+    let mut head_unbound_blocking = 0usize;
     if let Some(producer) = producer_subject_from_pr_guidance(&pr_guidance)
         && let Some(limitation) = producer.worktree_limitation
     {
+        if input.mode == GateMode::CalibratedGate {
+            head_unbound_blocking = 1;
+            warnings.push(HEAD_UNBOUND_BLOCK_WARNING.to_string());
+        }
         warnings.push(limitation.warning(&producer.head_sha));
     }
     let causal_subject = causal_delta_subject(&input.root, &pr_guidance);
@@ -340,6 +345,7 @@ pub(crate) fn build_gate_decision_report_for(
         }
         None => None,
     };
+    let mut judged_beside_ledger = false;
     let candidates = if config_errors.is_empty() {
         if let Some(records) = gap_ledger.as_ref() {
             let mut candidates = candidates_from_gap_ledger(records);
@@ -352,6 +358,15 @@ pub(crate) fn build_gate_decision_report_for(
             // ledger, and the warning keeps the result off `pass`.
             let from_guidance = guidance_candidates_outside_ledger(&pr_guidance, &candidates);
             warnings.extend(unrecorded_guidance_warning(&from_guidance));
+            // A review rendered from a ledger leaves out ledger records only,
+            // and the ledger supplies those itself (#21622). It is the ledger
+            // of this run as long as no finding is missing from it.
+            let rendered_from_ledger = pr_guidance
+                .pointer("/analysis_scope/scope")
+                .and_then(Value::as_str)
+                == Some("gap_ledger_artifact");
+            judged_beside_ledger = !from_guidance.unrecorded.is_empty()
+                || !(from_guidance.declined.is_empty() || rendered_from_ledger);
             // The declined records would be second, `not_applicable` decisions
             // for the findings the guidance candidates now decide.
             let mut index = 0;
@@ -371,7 +386,7 @@ pub(crate) fn build_gate_decision_report_for(
     // Issue #9301 F2: disclose which files the candidate source analyzed. A
     // diff-scoped review-comments document evaluates only the changed files,
     // so a baseline entry elsewhere is not evidence of resolution.
-    let analysis_scope = if config_errors.is_empty() {
+    let mut analysis_scope = if config_errors.is_empty() {
         match gap_ledger.as_ref() {
             Some(records) => {
                 let mut scope = crate::output::review_comments::gap_ledger_analysis_scope_json(
@@ -387,6 +402,7 @@ pub(crate) fn build_gate_decision_report_for(
                     "parser_declined_files",
                     "absent_changed_files",
                     super::review_comments::CONFIG_EXCLUDED_FILES,
+                    super::review_comments::GITATTRIBUTES_EXCLUDED_FILES,
                     super::review_comments::CONFIG_CHANGED_FILES,
                     "excluded_languages",
                     "diff_review_file_counts",
@@ -396,6 +412,18 @@ pub(crate) fn build_gate_decision_report_for(
                         .and_then(|scope| scope.get(key))
                     {
                         scope[key] = disclosed.clone();
+                    }
+                }
+                // #21681: findings judged from the guidance are cut short by
+                // the review's own limits, ledger or not. When the ledger
+                // decides every finding, those limits left nothing out.
+                if judged_beside_ledger {
+                    for key in REVIEW_LIMIT_KEYS {
+                        if let Some(disclosed) =
+                            pr_guidance.pointer(&format!("/analysis_scope/{key}"))
+                        {
+                            scope[key] = disclosed.clone();
+                        }
                     }
                 }
                 Some(scope)
@@ -431,11 +459,23 @@ pub(crate) fn build_gate_decision_report_for(
     } else {
         None
     };
+    // Cap omissions are disclosed from the guidance document itself and must
+    // warn even when baseline or other inputs left `config_errors` nonempty
+    // (#21622). When a gap ledger is present it already supplies gate
+    // candidates; render-cap omissions in the accompanying guidance artifact
+    // are display-only and must not count as unjudged seams (#21622).
+    if gap_ledger.is_none() && pr_guidance.is_object() {
+        disclose_cap_omitted_seams_from_guidance_suppressed(&mut analysis_scope, &pr_guidance);
+    }
     // #14082: a changed file the parser declined yields no seams, and a seam
     // withheld as a static limitation never becomes a candidate, so zero
     // candidates from either is not a clean result. The warnings keep the
     // top-level status off `pass` and reach the Markdown warnings section.
     let mut unjudged_blocking = 0usize;
+    let trust_producer_scope_statements = producer_scope_statements_trusted(&pr_guidance);
+    if let Some(warning) = pr_guidance_producer_build_warning(&pr_guidance) {
+        warnings.push(warning);
+    }
     if let Some(scope) = analysis_scope.as_ref() {
         let declined = parser_declined_scope_warning(scope);
         // #14485: calibrated-gate is the mode whose job is to stop a merge, so
@@ -463,20 +503,26 @@ pub(crate) fn build_gate_decision_report_for(
         // clean result either.
         warnings.extend(super::review_comments::config_scope_warnings(scope));
         warnings.extend(static_limited_scope_warning(scope));
+        // #20315: changed-line `ripr check` findings the seam route did not
+        // project are suppressed candidates; name them so the run says why.
+        // With a gap ledger the decisions come from its records, so those
+        // rows are not listed as suppressed decisions.
+        if input.gap_ledger.is_none() {
+            warnings.extend(unprojected_check_findings_warning(&pr_guidance));
+        }
         // #12940: a review stopped by its budget listed only changed-line and
         // changed-owner seams; warning-only like the static limitation, since
-        // the changed lines themselves were judged. With a gap ledger the
-        // scope is the ledger's, which owns candidates and coverage, so the
-        // review's stop is deliberately not carried over.
+        // the changed lines themselves were judged. With a gap ledger this
+        // applies only when a finding was judged from the review (#21681).
         warnings.extend(budget_stopped_scope_warning(scope));
         // #21204: the review lists at most its cap of seams, and the gate
         // judges only what is listed. A seam the cap dropped from a changed
         // line got no decision, so a blocking gap can be among the dropped
         // ones. Never a silent result: a warning in every mode, and a block in
         // calibrated-gate by the rule for an unparsed or absent file. With a
-        // gap ledger the candidates are the ledger's and are not capped, so
+        // gap ledger that decides every finding (#21681),
         // the review's count is not carried into that scope.
-        let capped = cap_omitted_scope_warning(scope);
+        let capped = cap_omitted_scope_warning(scope, trust_producer_scope_statements);
         if capped.is_some() && input.mode == GateMode::CalibratedGate {
             unjudged_blocking = 1;
             warnings.push(CAP_BLOCK_WARNING.to_string());
@@ -492,6 +538,9 @@ pub(crate) fn build_gate_decision_report_for(
             .into_iter()
             .map(str::to_string),
     );
+    // #21186: a tag and a branch share the name of `--base` or `--head`, so the
+    // review may have compared other commits than the user meant.
+    warnings.extend(ambiguous_name_warnings(&pr_guidance).map(str::to_string));
     let policy = GatePolicy {
         mode: input.mode,
         threshold: DEFAULT_THRESHOLD.to_string(),
@@ -500,10 +549,14 @@ pub(crate) fn build_gate_decision_report_for(
     };
     let gate_root = display_path(&input.root);
     let today = crate::output::suppressions::current_iso_date();
+    // #21179: a change that only takes assertions out of tests has no changed
+    // behavior to judge. It never blocks, and it never reads as `pass`.
+    warnings.extend(weakened_tests_warnings(&pr_guidance).map(str::to_string));
     let legacy_acknowledgement_label = acknowledgement_label(&policy, &labels);
     let mut acknowledgement_match_counters = structured_acknowledgements::MatchCounters::default();
     let structured_loaded = structured_acknowledgements.is_some();
-    let baseline_matches = match_baseline(&candidates, &baseline);
+    let baseline_relocation = BaselineRelocationContext::new(&input.root);
+    let baseline_matches = match_baseline(&candidates, &baseline, &baseline_relocation);
     let mut decisions = candidates
         .iter()
         .zip(&baseline_matches)
@@ -546,6 +599,13 @@ pub(crate) fn build_gate_decision_report_for(
             ));
         }
     }
+    warnings.extend(policy_entry_warnings(
+        &decisions,
+        structured_acknowledgements.as_ref(),
+        &pr_guidance,
+        &gate_root,
+        &today,
+    ));
     let summary = summarize_decisions(&decisions);
     let new_unsuppressed = compute_new_unsuppressed(
         &decisions,
@@ -570,7 +630,7 @@ pub(crate) fn build_gate_decision_report_for(
         &warnings,
         &config_errors,
         input.mode,
-        exception_blocking + unjudged_blocking,
+        exception_blocking + unjudged_blocking + head_unbound_blocking,
     )
     .to_string();
     Ok(GateDecisionReport {
@@ -842,6 +902,55 @@ fn read_baseline(
     input::read_baseline_impl(input, warnings, config_errors, consumed)
 }
 
+/// Counts `suppressed[]` cards the review renderer dropped past its cap (#21622).
+fn count_summary_cap_suppressed(pr_guidance: &Value) -> u64 {
+    let count = pr_guidance
+        .get("suppressed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("reason").and_then(Value::as_str) == Some("summary_cap"))
+        .count();
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+/// When the producer did not record `cap_omitted_seams` but the guidance
+/// document lists cap-suppressed cards, disclose the count on the scope the
+/// gate reports and warns from (#21622). Never overrides an existing
+/// `cap_omitted_seams` key, so scope and `suppressed[]` cannot double-count.
+fn disclose_cap_omitted_seams_from_guidance_suppressed(
+    analysis_scope: &mut Option<Value>,
+    pr_guidance: &Value,
+) {
+    let count = count_summary_cap_suppressed(pr_guidance);
+    if count == 0 {
+        return;
+    }
+    match analysis_scope {
+        Some(scope) if scope.get("cap_omitted_seams").is_some() => {}
+        Some(scope) => {
+            if let Some(object) = scope.as_object_mut() {
+                object.insert("cap_omitted_seams".to_string(), Value::Number(count.into()));
+                if !object.contains_key("cap_omitted_seams_may_include_changed_lines") {
+                    object.insert(
+                        "cap_omitted_seams_may_include_changed_lines".to_string(),
+                        Value::Bool(true),
+                    );
+                }
+            }
+        }
+        None => {
+            let mut object = serde_json::Map::new();
+            object.insert("cap_omitted_seams".to_string(), Value::Number(count.into()));
+            object.insert(
+                "cap_omitted_seams_may_include_changed_lines".to_string(),
+                Value::Bool(true),
+            );
+            *analysis_scope = Some(Value::Object(object));
+        }
+    }
+}
+
 fn candidates_from_pr_guidance(value: &Value) -> Vec<GateCandidate> {
     let mut candidates = Vec::new();
     for source in ["comments", "summary_only"] {
@@ -864,6 +973,14 @@ fn candidates_from_pr_guidance(value: &Value) -> Vec<GateCandidate> {
     }
     candidates
 }
+
+/// The `analysis_scope` members that say what a review left unjudged.
+const REVIEW_LIMIT_KEYS: [&str; 4] = [
+    "cap_omitted_seams",
+    "cap_omitted_seams_may_include_changed_lines",
+    "static_limited_omitted_seams",
+    "budget_stopped_seams",
+];
 
 /// The PR-guidance findings the gate judges from the guidance although a gap
 /// ledger was supplied in the same run.
@@ -930,17 +1047,42 @@ fn guidance_candidates_outside_ledger(
         declined_reason: None,
         declined_records: Vec::new(),
     };
-    for (source, suppressed) in [
+    let sources = [
         ("comments", false),
         ("summary_only", false),
         ("suppressed", true),
-    ] {
-        for item in pr_guidance
+    ];
+    let items_of = |source: &str| {
+        pr_guidance
             .get(source)
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
+    };
+    let finding_seams: BTreeSet<String> = sources
+        .iter()
+        .flat_map(|(source, suppressed)| {
+            items_of(source)
+                .filter_map(|item| candidate_from_guidance_item(source, item, *suppressed).seam_id)
+        })
+        .collect();
+    let record_seams: BTreeSet<&str> = ledger_candidates
+        .iter()
+        .filter_map(|record| record.seam_id.as_deref())
+        .collect();
+    // #22086: one function can hold the same comparison twice, and then two
+    // seams share one canonical gap. A record for the other of the two does
+    // not name this finding. Two seam ids alone do not show that, because an
+    // edit moves a seam: either the ledger has a record for this finding's own
+    // seam, or the record's seam is another finding here.
+    let names_the_other_seam = |finding: &GateCandidate, record: &GateCandidate| {
+        let (Some(own), Some(other)) = (&finding.seam_id, &record.seam_id) else {
+            return false;
+        };
+        own != other && (record_seams.contains(own.as_str()) || finding_seams.contains(other))
+    };
+    for (source, suppressed) in sources {
+        for item in items_of(source) {
             let candidate = candidate_from_guidance_item(source, item, suppressed);
             // Match on the item's own gap id even where the candidate
             // withholds it.
@@ -949,8 +1091,9 @@ fn guidance_candidates_outside_ledger(
                 .iter()
                 .enumerate()
                 .filter(|(_, record)| {
-                    names_same_gap(&candidate, record)
-                        || (item_gap_id.is_some() && item_gap_id == record.gap_id)
+                    !names_the_other_seam(&candidate, record)
+                        && (names_same_gap(&candidate, record)
+                            || (item_gap_id.is_some() && item_gap_id == record.gap_id))
                 })
                 .collect();
             let Some((_, first)) = records.first() else {
@@ -1024,6 +1167,58 @@ fn unrecorded_guidance_warning(outside: &GuidanceOutsideLedger) -> Option<String
     ))
 }
 
+/// What the policy files say about the decisions beyond the decisions
+/// themselves (#21201): an acknowledgement past its `review_after` date, a
+/// ledger row that names a blocking gap but was not applied to it, and an
+/// expired suppression when something blocks. None changes a decision.
+fn policy_entry_warnings(
+    decisions: &[GateDecision],
+    ledger: Option<&structured_acknowledgements::StructuredAcknowledgementLedger>,
+    pr_guidance: &Value,
+    gate_root: &str,
+    today: &str,
+) -> Vec<String> {
+    let mut warnings = BTreeSet::new();
+    for decision in decisions {
+        if let (Some(id), Some(date)) = (
+            decision.policy.acknowledgement_id.as_deref(),
+            decision.policy.acknowledgement_review_after.as_deref(),
+        ) && date <= today
+        {
+            warnings.insert(format!(
+                "acknowledgement `{id}` was due for review on {date} and still applies; review it, then move `review_after` or remove the row"
+            ));
+        }
+        if decision.decision == "blocking"
+            && let Some(ledger) = ledger
+            && let Some(canonical) = decision.canonical_gap_id.as_deref()
+        {
+            warnings.extend(ledger.rows_not_applied(
+                canonical,
+                decision.seam_id.as_deref(),
+                decision.repair_route.changed_behavior.as_deref(),
+                gate_root,
+            ));
+        }
+    }
+    if decisions
+        .iter()
+        .any(|decision| decision.decision == "blocking")
+    {
+        warnings.extend(
+            pr_guidance
+                .get("warnings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|warning| warning.get("message").and_then(Value::as_str))
+                .filter(|message| message.starts_with("expired exposure_gap suppression "))
+                .map(str::to_string),
+        );
+    }
+    warnings.into_iter().collect()
+}
+
 fn candidates_from_gap_ledger(records: &[GapRecord]) -> Vec<GateCandidate> {
     records.iter().map(candidate_from_gap_record).collect()
 }
@@ -1087,6 +1282,13 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         .and_then(Value::as_str)
         .or_else(|| item.get("suppression_reason").and_then(Value::as_str))
         .map(ToOwned::to_owned);
+    // #21201: a policy-suppressed item names its policy file and entry, and
+    // keeps its class.
+    let policy_suppression = (suppressed
+        && suppression_reason.as_deref()
+            == Some(super::review_comments::SUPPRESSED_BY_POLICY_REASON))
+    .then_some(item);
+    let suppression_detail = policy_suppression.and_then(|item| string_field(item.get("message")));
     let summary_reason = string_field(item.get("summary_reason"));
     let why_not_actionable = (route_facts.gap_state.as_deref() == Some("static_limitation"))
         .then(|| string_field(item.get("why_not_actionable")))
@@ -1100,7 +1302,10 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         check_gap_id: check_gap_id_from_card(item),
         seam_id: route_facts.seam_id.clone(),
         gap_state: route_facts.gap_state.clone(),
-        static_class: route_facts.classification.clone(),
+        static_class: route_facts
+            .classification
+            .clone()
+            .or_else(|| policy_suppression.and_then(|item| string_field(item.get("class")))),
         severity: string_field(item.get("severity")),
         placement,
         missing_discriminator: route_facts.missing_discriminator.clone(),
@@ -1125,6 +1330,7 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         configured_off: suppression_reason.as_deref()
             == Some(crate::app::agent_brief::SEVERITY_OFF_CHANGED_GAP_REASON),
         suppression_reason,
+        suppression_detail,
         summary_reason,
         why_not_actionable,
         gap_ledger_gate_candidate: false,
@@ -1208,6 +1414,7 @@ fn candidate_from_gap_record(record: &GapRecord) -> GateCandidate {
         // records. The ledger has no explicit configured-off fact to carry.
         configured_off: false,
         suppression_reason: (record.policy_state == "suppressed").then(|| "suppressed".to_string()),
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: gate_candidate,
@@ -1277,6 +1484,7 @@ fn gate_decision(
             gate_root,
             candidate.canonical_gap_id.as_deref(),
             candidate.seam_id.as_deref(),
+            candidate.route_facts.changed_behavior.as_deref(),
             legacy_acknowledgement_label,
             structured_loaded,
         )
@@ -1643,6 +1851,9 @@ fn gate_reason(
     {
         return super::review_comments::PACKAGE_ROOT_RECOVERY.to_string();
     }
+    if let Some(detail) = candidate.suppression_detail.as_deref() {
+        return detail.to_string();
+    }
     if candidate.suppressed || candidate.configured_off {
         return format!(
             "configured-hidden or suppressed candidate preserved as `{}`",
@@ -1790,6 +2001,18 @@ fn gate_reason(
             && context.mutation_calibration.confidence_effect == "keeps_advisory" =>
         {
             "imported mutation calibration keeps this candidate advisory".to_string()
+        }
+        // #21194: this mode blocks a new gap only on supporting calibration, so
+        // say that none was found for it and which inputs carry it.
+        _ if context.mode == GateMode::CalibratedGate
+            && !context.recommendation_calibration.available
+            && !context.mutation_calibration.available =>
+        {
+            "new gap stays advisory: calibrated-gate blocks a gap only when calibration \
+             supports it, and no calibration result was supplied for this one; pass \
+             `--recommendation-calibration PATH` or `--mutation-calibration PATH`, or use \
+             `--mode baseline-check` to block every new gap"
+                .to_string()
         }
         _ => "candidate remains advisory under current policy inputs".to_string(),
     }
@@ -1941,6 +2164,50 @@ fn absent_changed_scope_warning(scope: &Value) -> Option<String> {
     })
 }
 
+/// Whether `analysis_scope` statements whose meaning can change across ripr
+/// builds may be taken at face value (#21666). Guidance without a
+/// `run_receipt` is unchanged legacy input (fixtures and minimal tests).
+fn producer_scope_statements_trusted(pr_guidance: &Value) -> bool {
+    let Some(receipt) = pr_guidance.get("run_receipt") else {
+        return true;
+    };
+    match receipt
+        .get("analyzer_version")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+    {
+        Some(producer) => producer == crate::build_identity::cache_identity(),
+        None => false,
+    }
+}
+
+/// Warn when saved guidance was written by another build or predates build
+/// identity on the receipt (#21666).
+fn pr_guidance_producer_build_warning(pr_guidance: &Value) -> Option<String> {
+    let receipt = pr_guidance.get("run_receipt")?;
+    let evaluator = crate::build_identity::cache_identity();
+    match receipt
+        .get("analyzer_version")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+    {
+        None => Some(format!(
+            "PR guidance run_receipt carries no analyzer_version (producing build identity); \
+             this gate evaluates with `{evaluator}`, so analysis_scope statements that depend on \
+             producer build semantics are not established; regenerate the guidance with the \
+             same ripr build you use for `ripr gate evaluate`, or run `ripr gate check` to write \
+             and evaluate in one command"
+        )),
+        Some(producer) if producer == evaluator => None,
+        Some(producer) => Some(format!(
+            "PR guidance producer build `{producer}` differs from the evaluating build \
+             `{evaluator}`; analysis_scope statements that depend on producer build semantics \
+             are not established; regenerate the guidance with the same ripr build you use for \
+             `ripr gate evaluate`, or run `ripr gate check` to write and evaluate in one command"
+        )),
+    }
+}
+
 /// The gate warning for an analysis scope that discloses reviewed-scope seams
 /// withheld as static limitations (`static_limited_omitted_seams`, present
 /// only when nonzero): ripr could not judge them, so they are not blocking
@@ -1967,6 +2234,24 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
     })
 }
 
+/// The gate warning for `suppressed` rows that carry a check finding id and
+/// no seam: `ripr check` reported them and review guidance has no entry for
+/// them (#20315). Seam rows are counted by [`static_limited_scope_warning`].
+fn unprojected_check_findings_warning(pr_guidance: &Value) -> Option<String> {
+    let count = pr_guidance["suppressed"]
+        .as_array()?
+        .iter()
+        .filter(|row| row["reason"] == "static_limitation" && row["id"].is_string())
+        .count();
+    (count > 0).then(|| {
+        format!(
+            "{count} changed-line finding(s) from `ripr check` have no review guidance; they are \
+             listed as suppressed decisions, are not blocking candidates, and are not evidence \
+             that the changes are tested; inspect them in the `ripr check` output"
+        )
+    })
+}
+
 /// The gate warning for a review-comments scope whose cap dropped seams
 /// (`cap_omitted_seams`, #21204). The gate judges only the listed seams, so a
 /// dropped seam got no decision. Silent when the key is absent (a scope that
@@ -1977,12 +2262,19 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
 /// another line of its function did, and the producer's statement covers
 /// both. A count that is not a non-negative integer warns too, and so does a
 /// statement that is not a boolean.
-fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
+fn cap_omitted_scope_warning(
+    scope: &Value,
+    trust_producer_scope_statements: bool,
+) -> Option<String> {
     let value = scope.get("cap_omitted_seams")?;
     let may_include_changed_lines = scope.get("cap_omitted_seams_may_include_changed_lines");
     Some(match value.as_u64() {
         Some(0) => return None,
-        Some(_) if may_include_changed_lines == Some(&Value::Bool(false)) => return None,
+        Some(_) if trust_producer_scope_statements
+            && may_include_changed_lines == Some(&Value::Bool(false)) =>
+        {
+            return None
+        }
         Some(count) if may_include_changed_lines.is_none_or(|statement| statement.is_boolean()) => {
             format!(
                 "analysis_scope lists cap_omitted_seams: {count} seam(s) in the reviewed scope \
@@ -2006,12 +2298,24 @@ fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
     })
 }
 
+/// Prefix of the scope disclosure copied into `report.warnings` when cap
+/// omissions must surface (#21204). The notice is read back from that list so
+/// mismatched producer builds (#21666) keep stderr and inline detail aligned.
+const CAP_OMISSION_DISCLOSURE_PREFIX: &str = "analysis_scope lists cap_omitted_seams:";
+
 /// The warning for seams the review cap left out of the gate input (#21204),
-/// read from the report's own scope by the rule that wrote the warning. The
-/// CLI prints it on stderr, so a run that exits 0 does not keep it only in
-/// the written report.
+/// read from the warnings the evaluator already recorded. The CLI prints it
+/// on stderr, so a run that exits 0 does not keep it only in the written
+/// report.
 pub(crate) fn gate_decision_cap_omission_notice(report: &GateDecisionReport) -> Option<String> {
-    cap_omitted_scope_warning(report.analysis_scope.as_ref()?)
+    report
+        .warnings
+        .iter()
+        .find(|warning| {
+            warning.starts_with(CAP_OMISSION_DISCLOSURE_PREFIX)
+                || warning.starts_with("analysis_scope has a malformed cap_omitted_seams")
+        })
+        .cloned()
 }
 
 /// The gate warning for a review-comments scope whose second stage stopped
@@ -2059,6 +2363,18 @@ fn preview_unlisted_warnings(pr_guidance: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// The guidance document's warnings about a `--base` or `--head` name that is
+/// both a tag and a branch.
+fn ambiguous_name_warnings(pr_guidance: &Value) -> impl Iterator<Item = &str> {
+    pr_guidance
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning["message"].as_str())
+        .filter(|message| crate::app::ambiguous_revision::is_ambiguous_name_warning(message))
+}
+
 fn top_level_status(
     summary: &GateSummary,
     warnings: &[String],
@@ -2086,6 +2402,19 @@ fn has_advisory_evidence(summary: &GateSummary, warnings: &[String]) -> bool {
         || summary.suppressed > 0
         || summary.unknown_confidence > 0
         || !warnings.is_empty()
+}
+
+/// The guidance document's warning about tests that lost assertions.
+fn weakened_tests_warnings(pr_guidance: &Value) -> impl Iterator<Item = &str> {
+    pr_guidance
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning["message"].as_str())
+        .filter(|message| {
+            super::review_comments::test_weakening::is_weakened_tests_warning(message)
+        })
 }
 
 /// Whether a report reads `advisory` only because visible-only mode never
@@ -2733,6 +3062,8 @@ fn display_path(path: &Path) -> String {
     }
 }
 
+#[cfg(test)]
+mod summary_cap_warning_tests;
 #[cfg(test)]
 mod tests;
 

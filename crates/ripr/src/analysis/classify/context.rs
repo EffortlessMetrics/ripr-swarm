@@ -60,6 +60,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #9871: the same-file functions that read the changed constant when the
     /// probe declares one and tests were related through them.
     pub const_readers: Vec<&'a FunctionSummary>,
+    /// The related tests only a helper-built value connects (#5334).
+    pub helper_value_only: Vec<&'a TestSummary>,
     /// RIPR-SPEC-0048: what evaluating the changed constant through those
     /// readers showed; `None` when any part was unreadable.
     pub const_flow: Option<super::ConstFlow>,
@@ -84,6 +86,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// constant equals the candidate owner's whole-body constant tail, so no
     /// pin on the owner's return discriminates it. Only withholds credit.
     pub deleted_guard_agreement: Option<super::DeletedGuardAgreement>,
+    /// #21007: the probe's line changed nothing but the text of a panic, and
+    /// no related test reads that text. Only withholds credit.
+    pub unread_panic_text: bool,
     /// #15104: a test may run some other function in place of the owner (a
     /// `cfg` gate on it, its enclosing items, file or module chain, or a
     /// same-path `cfg` twin), read by the shared base-owner gate decision
@@ -95,6 +100,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// owner through a generic entry's trait dispatch. No hop is shown to
     /// hand the owner's result to the asserted value, so propagation abstains.
     pub generic_dispatch_only_reach: bool,
+    /// #5330: the related tests reach the owner only through the method that
+    /// delegates to it under its own name. That edge is reach only.
+    pub namesake_delegation_only_reach: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
     /// stop reason and withholds a ruled-out reach (`no_static_path`) as
@@ -139,9 +147,13 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// from the new line in the threshold alone. `None` keeps
     /// [`Self::probe`].
     pub moved_threshold_probe: Option<Probe>,
+    /// #20308: the threshold moved, and no input tells the versions apart.
+    pub moved_threshold_agrees: bool,
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// Whether the diff adds the owner, so no old body gave a value (#22220).
+    pub owner_is_added: bool,
     /// #20375: the diff of the owner's file. `None` when it is not at hand.
     pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
     /// #20375: the files the diff changes. `None` when they are not at hand.
@@ -153,6 +165,10 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// added line with no positional replacement or a removed line that
     /// replaces nothing, so its old text is not shown.
     pub owner_old_body: Option<String>,
+    /// #19793: the owner's whole text before the diff, rebuilt the same way
+    /// through its last line, when the diff changes more than the probe's
+    /// line. The inner `None` means the diff does not show all of it.
+    pub owner_whole_old_body: Option<Option<String>>,
     /// #19572: no diff line after the probe's field line changed inside the
     /// owner, so the rebuilt old owner's suffix matches the new one.
     pub owner_suffix_unchanged: bool,
@@ -200,6 +216,40 @@ pub(in crate::analysis) struct ProbeContext<'a> {
 }
 
 impl<'a> ProbeContext<'a> {
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line: the rebuilt text
+    /// up to that line ([`Self::owner_old_body`]) with nothing changed after
+    /// it.
+    ///
+    /// `None` lets a reader swap the probe's old line into the new owner. For
+    /// an owner with a `let` whose other lines changed too, that mix is no
+    /// version of it, so an empty text stands for an old owner that is not
+    /// shown: it folds to nothing and settles nothing.
+    pub(in crate::analysis) fn whole_old_owner(&self) -> Option<&str> {
+        self.owner_old_body
+            .as_deref()
+            .filter(|_| self.owner_suffix_unchanged)
+            .or_else(|| {
+                let mixed = self.owner_whole_old_body.is_some()
+                    && self.owner_fn.is_some_and(|owner| {
+                        super::contains_as_whole_word(owner.body.as_str(), "let")
+                    });
+                mixed.then_some("")
+            })
+    }
+
+    /// #19793: the old owner a baseline fold may read.
+    pub(in crate::analysis) fn baseline_owner(
+        &self,
+    ) -> crate::analysis::test_grip_evidence::BaselineOwner<'_> {
+        use crate::analysis::test_grip_evidence::BaselineOwner;
+        match &self.owner_whole_old_body {
+            None => BaselineOwner::ProbeLineSwapped,
+            Some(Some(old)) => BaselineOwner::Whole(old),
+            Some(None) => BaselineOwner::NotShown,
+        }
+    }
+
     pub(in crate::analysis) fn new(
         probe: &'a Probe,
         owner_fn: Option<&'a FunctionSummary>,
@@ -230,6 +280,7 @@ impl<'a> ProbeContext<'a> {
             diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
+            helper_value_only: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
             workspace_root: None,
@@ -238,8 +289,10 @@ impl<'a> ProbeContext<'a> {
             from_str_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
+            unread_panic_text: false,
             owner_may_be_swapped: false,
             generic_dispatch_only_reach: false,
+            namesake_delegation_only_reach: false,
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,
@@ -253,10 +306,13 @@ impl<'a> ProbeContext<'a> {
             arm_value_flow: None,
             owner_sole_change: None,
             moved_threshold_probe: None,
+            moved_threshold_agrees: false,
             owner_file_changed_lines: None,
+            owner_is_added: false,
             owner_file_diff: None,
             changed_files: None,
             owner_old_body: None,
+            owner_whole_old_body: None,
             owner_suffix_unchanged: false,
             owner_old_whole_body: None,
             byte_peek_change: None,
@@ -320,6 +376,11 @@ impl<'a> ProbeContext<'a> {
     }
 
     pub(in crate::analysis) fn owner_may_be_reached_unseen(&self, owner: &FunctionSummary) -> bool {
+        // An omitted file can name the owner itself or enter any caller
+        // further up its chain. Only a complete index can rule both out.
+        if !self.workspace_complete {
+            return true;
+        }
         match self.unseen_reach_names {
             Some(names) => names.may_be_entered_unseen(owner, self.index),
             None => super::owner_may_be_reached_unseen(owner, self.index),
@@ -470,7 +531,8 @@ impl<'a> ProbeContext<'a> {
 /// Crate names whose imports bind the owner for a test in `file`: the
 /// root manifest's `package_names`, plus the names under which the
 /// test's crate imports the owner's workspace-member library, read from
-/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5), and those of a
+/// second workspace library that re-exports the type `callee`.
 pub(in crate::analysis) fn owner_import_crate_names<'i>(
     index: &'i RustIndex,
     owner_fn: Option<&FunctionSummary>,
@@ -488,7 +550,13 @@ pub(in crate::analysis) fn owner_import_crate_names<'i>(
             std::borrow::Cow::Borrowed(&index.package_names)
         };
     };
-    let member = index.member_crates.import_names(file, &owner_root);
+    let mut member = index.member_crates.import_names(file, &owner_root);
+    member.extend(super::call_identity::libraries_handing_on_type(
+        index,
+        &owner_root,
+        file,
+        callee,
+    ));
     // A `pub use` of a foreign item under the callee's name means the
     // import may bind that item instead of the owner.
     if member.iter().all(|name| index.package_names.contains(name))
