@@ -819,6 +819,13 @@ pub(crate) fn stub_was_args(was: Option<&str>) -> String {
     was.map_or_else(String::new, |was| format!(" --was {}", shell_arg(was)))
 }
 
+/// True when `token` can be pasted into a shell command unquoted.
+fn shell_safe_token(token: &str) -> bool {
+    !token
+        .chars()
+        .any(|c| c.is_whitespace() || "'\"`$\\;&|<>()*?[]{}!#~".contains(c))
+}
+
 impl FindingNavigation {
     pub(crate) fn legacy() -> Self {
         Self {
@@ -992,6 +999,22 @@ impl FindingNavigation {
             shell_arg(seam_id),
             stub_was_args(was)
         )
+    }
+
+    /// The manual stub route MCP refusal guidance prints (#11622).
+    pub(crate) fn agent_stub_refusal_command(
+        &self,
+        stub_route: Option<&(String, usize, &str)>,
+        stub_seam_id: Option<&str>,
+        was: Option<&str>,
+    ) -> Option<String> {
+        match (stub_route, stub_seam_id) {
+            (Some(_), Some(id)) if shell_safe_token(id) => Some(self.stub_seam_command(id, was)),
+            (Some((file, line, family)), None) if shell_safe_token(file) => {
+                Some(self.stub_command(file, *line, family, was))
+            }
+            _ => None,
+        }
     }
 
     /// The `ripr check --json` command that lists finding ids for the same

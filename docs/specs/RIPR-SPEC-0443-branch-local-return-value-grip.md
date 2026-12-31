@@ -426,7 +426,10 @@ decide its value: a comment, a blank line, a `println!`-family, `log::` or
 `tracing::` print whose arguments make no call, or a plain `let` that neither
 the old tail nor the new owner names.
 Such a change is read as the one-line change it is: the old tail, written on
-one line, is compared with the new one at the tested inputs. An old tail that
+one line, is compared with the new one at the tested inputs. It takes the line
+number it has once the other removed lines are gone, so a reader that rebuilds
+the old file finds the old function there, also when a kept line stands
+between the tail and a removed line below it (#21972). An old tail that
 picks its value in an `if`, a `match`, a closure or a block with statements is
 not read, so propagation stays unknown.
 A trailing comment on the tail (`amount /* unchanged */`) is not part of the
@@ -562,6 +565,33 @@ these hold:
 
 Otherwise every related test is kept and the prior reading stands. At least
 one kept test must remain.
+
+## Amendment (#22622): the guard readings read a package-path call
+
+The repo view has two readings beside the branch gate above: a seam inside
+an `if` block that no related call enters (#18636), and a seam after
+`if <condition> { return ..; }` whose return every related call takes
+(#18657). Both report `activation_unknown` and name the block. They read a
+test's calls as `owner(..)`, so an integration test that spelled the call
+`pkg::owner(100)` was unreadable, and the value after the guard kept
+`strongly_gripped`.
+
+`classify/activation/package_path_call.rs` now hands those two readings the
+test with the path written bare, when all of these hold:
+
+- `own_crate_qualified_owner_path` establishes the path for this test, the
+  authority the #20682 gate uses;
+- every mention of the owner's name in the test's code is exactly that path
+  (a mention in a comment or string is not code).
+
+A bare call beside the path, a path through a renamed or shadowed crate, or
+the path used as a value leaves the test read as written, so the prior
+reading stands. The helper and re-entry refusals of the two readings apply
+unchanged. Diff-mode readings are not touched.
+
+A value in one `if` branch that only a package-path call skips therefore
+reads `activation_unknown` where #20682 left it `weakly_gripped`, the same
+as for the bare call. Neither is `strongly_gripped`.
 
 ## Test Mapping
 

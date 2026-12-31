@@ -108,13 +108,26 @@ fn render_working_tree_disclosure(out: &mut String, output: &CheckOutput, bounde
         return;
     }
     let ignored = if crate::output::analyzed_revisions::is_working_tree_read(output) {
-        if !untracked_disclosed
-            && let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
-                &output.untracked_working_tree_source_paths,
+        if !untracked_disclosed {
+            let reading = untracked_reading(output);
+            if let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
+                &reading.rest,
                 escape_terminal_display,
-            )
-        {
-            out.push_str(&format!("\nNote: {message}\n"));
+            ) {
+                out.push_str(&format!("\nNote: {message}\n"));
+                if reading.rest_may_hold_tests {
+                    out.push_str(&format!(
+                        "Note: {}.\n",
+                        crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+                    ));
+                }
+            }
+            if let Some(message) = crate::output::analyzed_revisions::untracked_tests_read_message(
+                &reading,
+                escape_terminal_display,
+            ) {
+                out.push_str(&format!("\nNote: {message}\n"));
+            }
         }
         crate::output::analyzed_revisions::working_tree_ignored_message(
             &output.ignored_working_tree_source_paths,
@@ -793,27 +806,65 @@ fn untracked_header_line(output: &CheckOutput, bounded: bool) -> Option<String> 
     if !has_untracked_header(output) || (!bounded && !output.unanalyzed_working_tree) {
         return None;
     }
-    let untracked = &output.untracked_working_tree_source_paths;
-    let noun = if untracked.len() == 1 {
-        "file"
-    } else {
-        "files"
-    };
-    let listing = crate::output::analyzed_revisions::name_paths(untracked, escape_terminal_display);
-    let header = format!(
-        "untracked: {} {noun} not analyzed ({listing})",
-        untracked.len()
-    );
-    if !bounded {
-        return Some(format!(
-            "{header}; run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+    // #20437: a file whose tests this run read is named apart, never as
+    // "not analyzed" beside a result its test decided.
+    let reading = untracked_reading(output);
+    let untracked = &reading.rest;
+    let noun = |count: usize| if count == 1 { "file" } else { "files" };
+    let mut lines = String::new();
+    if !untracked.is_empty() {
+        let listing =
+            crate::output::analyzed_revisions::name_paths(untracked, escape_terminal_display);
+        let mut header = format!(
+            "untracked: {} {} not analyzed ({listing})",
+            untracked.len(),
+            noun(untracked.len())
+        );
+        if reading.rest_may_hold_tests {
+            header = format!(
+                "untracked: {} {} not analyzed as changed code ({listing}); {}",
+                untracked.len(),
+                noun(untracked.len()),
+                crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+            );
+        }
+        if !bounded {
+            lines.push_str(&format!(
+                "{header}; run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+            ));
+        } else if untracked_repair_in_start_here(output) {
+            lines.push_str(&format!("{header}\n"));
+        } else {
+            lines.push_str(&format!("{header}; {}\n", untracked_repair(output)));
+        }
+    }
+    if !reading.read.is_empty() {
+        let listing =
+            crate::output::analyzed_revisions::name_paths(&reading.read, escape_terminal_display);
+        lines.push_str(&format!(
+            "untracked tests read: {} {} ({listing}); their tests {} these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n",
+            reading.read.len(),
+            noun(reading.read.len()),
+            crate::output::analyzed_revisions::UNTRACKED_READ_VERB
         ));
     }
-    if untracked_repair_in_start_here(output) {
-        Some(format!("{header}\n"))
-    } else {
-        Some(format!("{header}; {}\n", untracked_repair(output)))
+    Some(lines)
+}
+
+/// How this run used its untracked files. Only a working-tree read relates
+/// tests from files Git does not hold; any other read used none of them.
+fn untracked_reading(output: &CheckOutput) -> crate::output::analyzed_revisions::UntrackedReading {
+    if !crate::output::analyzed_revisions::is_working_tree_read(output) {
+        return crate::output::analyzed_revisions::UntrackedReading {
+            read: Vec::new(),
+            rest: output.untracked_working_tree_source_paths.clone(),
+            rest_may_hold_tests: false,
+        };
     }
+    crate::output::analyzed_revisions::untracked_reading(
+        &output.findings,
+        &output.untracked_working_tree_source_paths,
+    )
 }
 
 /// Name the analyzed base and head (RIPR-SPEC-0116 amendment): a live
@@ -1196,7 +1247,14 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
         }
     }
     let mut named_not_analyzed_printed = false;
-    for limitation in &outcome.limitations {
+    // #20297: a limitation that names one file is about this change more often
+    // than a project-wide count. On a project with 521 example tests that ripr
+    // does not index, that count hid the two changed files it had skipped.
+    let (named, project_wide): (Vec<_>, Vec<_>) = outcome
+        .limitations
+        .iter()
+        .partition(|limitation| limitation.path.is_some());
+    for limitation in named.into_iter().chain(project_wide) {
         // Plain words lead; on the full surface the schema tokens follow in
         // parentheses so the line still greps against JSON and docs (#4323).
         // The bounded surface drops the tokens (#8165).
@@ -1792,6 +1850,9 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
             "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
         )
     };
+    if s.no_static_path > 0 && s.changed_rust_files > 0 {
+        note.push_str(&no_path_note::unread_workspace_packages(&output.root));
+    }
     // #6340: name the tests ripr cannot link to a Rust change. Human output
     // only; the verdict and every other format are unchanged.
     if s.no_static_path > 0

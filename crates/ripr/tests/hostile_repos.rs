@@ -995,11 +995,11 @@ fn fifo_mcp_configs_are_refused_by_init() -> Result<(), String> {
 }
 
 /// A tracked source file replaced by a FIFO in the working tree is never
-/// opened under `--committed`, and the run says it is incomplete rather than
-/// reporting a clean zero.
+/// opened under `--committed`: the run answers for the committed bytes
+/// (#21936), and must not report a clean zero.
 #[cfg(unix)]
 #[test]
-fn fifo_replacing_a_tracked_source_is_an_incomplete_committed_run() -> Result<(), String> {
+fn fifo_replacing_a_tracked_source_keeps_the_committed_findings() -> Result<(), String> {
     let scratch = Scratch::new("fifo-tracked")?;
     let root = scratch.path.join("r");
     repo(&root, change_lib)?;
@@ -1007,9 +1007,9 @@ fn fifo_replacing_a_tracked_source_is_an_incomplete_committed_run() -> Result<()
     plant_fifo(&root.join("src/lib.rs"))?;
     let ran = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
     assert_sane(&ran, "FIFO tracked lib.rs")?;
-    if ran.code != Some(0) || !ran.stdout.contains("not a clean result") {
+    if ran.code != Some(0) || !ran.stdout.contains("Summary: 1 changed behavior checked") {
         return Err(format!(
-            "expected an incomplete, not clean, committed run\n{:?}\n{}\n{}",
+            "expected the findings of the committed bytes\n{:?}\n{}\n{}",
             ran.code, ran.stdout, ran.stderr
         ));
     }
@@ -3338,7 +3338,8 @@ fn control_bytes_in_names_and_config_never_reach_github_output_stderr_or_command
     // The committed-history run names the deleted tracked file in a stderr
     // notice; `--committed` pins that source (#5997 made the dirty tree the
     // default, which no longer reaches the notice).
-    let deleted = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    let verbose = ["-v", "check", "--base", "main", "--committed"];
+    let deleted = ripr(&root, &verbose, &[])?;
     assert_sane(&deleted, "check --committed with a deleted hostile file")?;
     if leaks(&deleted.stdout) || leaks(&deleted.stderr) {
         return Err(format!("deleted-file notice leaked\n{:?}", deleted.stderr));
@@ -3628,7 +3629,9 @@ fn assert_unreadable_unchanged_rust_path_is_disclosed(
             eprintln!("permission control unavailable: this user can read a mode-000 path");
             return Ok(());
         }
-        let ran = ripr(&root, &["check", "--base", "main"], &[])?;
+        // The file is new, so only a working-tree run asks for it (#21936).
+        let mode = ["--worktree", "--committed"][usize::from(locked.is_dir())];
+        let ran = ripr(&root, &["check", mode, "--base", "main"], &[])?;
         assert_found_change(&ran, name)?;
         let relative = locked
             .strip_prefix(&root)
@@ -3644,7 +3647,7 @@ fn assert_unreadable_unchanged_rust_path_is_disclosed(
                 ran.stdout, ran.stderr
             ));
         }
-        let json = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+        let json = ripr(&root, &["check", mode, "--base", "main", "--json"], &[])?;
         for needle in [
             "\"kind\":\"partial_with_limitations\"",
             "\"kind\":\"language_scope_unsupported\"",

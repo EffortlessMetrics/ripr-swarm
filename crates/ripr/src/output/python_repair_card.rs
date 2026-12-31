@@ -1091,7 +1091,18 @@ fn field_assertion(missing_discriminator: &str) -> String {
                 "Assert the observed instance field directly, e.g. `assert <instance>.{field} == {rhs}`."
             );
         }
-        if lhs.contains('.') {
+        // The producer's own name for what the changed function returns.
+        if lhs.starts_with("result.") {
+            return format!("Assert the object field directly: `assert {missing_discriminator}`.");
+        }
+        // #22539: the receiver is a name of the changed code. The test may
+        // hold the object under another name, or something else under this one.
+        if let Some((receiver, field)) = lhs.split_once('.') {
+            if is_python_identifier(receiver) {
+                return format!(
+                    "Assert the field on the test's own object, e.g. `assert <object>.{field} == {rhs}`; `{receiver}` is its name in the changed code."
+                );
+            }
             return format!("Assert the object field directly: `assert {missing_discriminator}`.");
         }
     }

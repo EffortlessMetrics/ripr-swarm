@@ -1,12 +1,12 @@
 use super::evidence::{AssertionRefusalNote, ClassifiedProbeEvidence};
 use crate::analysis::classify::{
-    ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, OwnerPinSyntax, ProbeContext,
-    asserted_error_next_step, body_contains_owner_call, bool_owner_exact_result_next_step,
-    ensure_unknown_stop_reason, exact_error_variant, exact_oracle_gap_next_step,
-    is_free_function_call_at, is_partial_eq_method, missing_evidence, oracle_crediting_relations,
-    recommended_next_step, recommended_next_step_with_boundary, self_comparison_next_step,
-    shared_owner_call_identity, stop_reasons, targeted_name_is_alias, whole_word_offsets,
-    wrapper_error_seam_expression,
+    ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, HELPER_VALUE_REACH_ONLY,
+    HELPER_VALUE_REACH_ONLY_NEXT_STEP, OwnerPinSyntax, ProbeContext, asserted_error_next_step,
+    body_contains_owner_call, bool_owner_exact_result_next_step, ensure_unknown_stop_reason,
+    exact_error_variant, exact_oracle_gap_next_step, is_free_function_call_at,
+    is_partial_eq_method, missing_evidence, oracle_crediting_relations, recommended_next_step,
+    recommended_next_step_with_boundary, self_comparison_next_step, shared_owner_call_identity,
+    stop_reasons, targeted_name_is_alias, whole_word_offsets, wrapper_error_seam_expression,
 };
 use crate::analysis::extract::mask::mask_comments_and_strings;
 use crate::analysis::rust_index::TestSummary;
@@ -325,6 +325,12 @@ pub(in crate::analysis) fn build_finding_with_origins(
         Some(format!(
             "Add a test that calls the changed code with an input that selects the arm `{arm}` and asserts its result."
         ))
+    } else if class == ExposureClass::WeaklyExposed
+        && evidence.discriminate.summary == HELPER_VALUE_REACH_ONLY
+    {
+        // #5334: the related assertion may already be exact; ask for the
+        // input, not for a stronger assertion.
+        Some(HELPER_VALUE_REACH_ONLY_NEXT_STEP.to_string())
     } else if evidence
         .discriminate
         .summary
@@ -576,6 +582,7 @@ pub(in crate::analysis) fn build_finding_with_origins(
         // explicit unknown (#3280).
         source_currentness: crate::domain::SourceCurrentness::UnresolvedSubject,
         base_line: None,
+        base_file: None,
     };
     let receipt =
         origins.and_then(|_| crate::value_origins::ValueOrigins::prepare(&finding, files));
