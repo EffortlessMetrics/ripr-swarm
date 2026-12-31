@@ -5531,21 +5531,21 @@ fn owner_pin_assertions_with_matches(
                 && !(is_test_function(&function)
                     && always_failing::always_failing_statement(&body, COMPARISON_NESTED_MACROS)
                         .is_some());
-        // #20164: a `return` or `?` inside a closure that does not hold the
-        // assertion cannot skip it, so that one refusal is read past here,
-        // with every later gate applied again.
-        let branch_held = (is_test_function(&function)
-            && !is_test_case_function(&function)
-            && match &refusal {
-                None => true,
-                Some(AssertionContextRefusal::ClosureExit) => {
-                    ladder_reading(trusted, true).is_none()
-                        && always_failing::always_failing_statement(&body, &[]).is_none()
-                }
-                Some(_) => false,
-            })
-        .then(|| branch_held_facts(&function, &process_names, source, &lines))
-        .flatten();
+        // #20164, #23518: a `return` or `?` inside a closure that does not
+        // hold the assertion cannot skip it, so that one refusal is read past
+        // here, with every later gate applied again. [`eager_path`] refuses
+        // the assertions such a closure holds.
+        let refusal = refusal.filter(|refusal| {
+            !(matches!(refusal, AssertionContextRefusal::ClosureExit)
+                && is_test_function(&function)
+                && !is_test_case_function(&function)
+                && ladder_reading(trusted, true).is_none()
+                && always_failing::always_failing_statement(&body, &[]).is_none())
+        });
+        let branch_held =
+            (is_test_function(&function) && !is_test_case_function(&function) && refusal.is_none())
+                .then(|| branch_held_facts(&function, &process_names, source, &lines))
+                .flatten();
         if let (Some(refusal), false) = (&refusal, comparison_clean) {
             // Only test functions are queried (`#[test]`, `#[tokio::test]`);
             // a refused helper still counts toward duplicate detection. A
@@ -5977,7 +5977,8 @@ fn branch_held_before_any_exit(
             })
 }
 
-/// The earliest return from this function or root statement that diverges.
+/// The earliest return from this function (not from a closure in it) or root
+/// statement that diverges.
 fn first_execution_exit(
     body: &ast::BlockExpr,
     function: &ast::Fn,
@@ -5992,6 +5993,7 @@ fn first_execution_exit(
                 .ancestors()
                 .find(|node| {
                     ast::Fn::can_cast(node.kind())
+                        || ast::ClosureExpr::can_cast(node.kind())
                         || ast::BlockExpr::cast(node.clone())
                             .is_some_and(|block| block.async_token().is_some())
                 })
@@ -8472,6 +8474,9 @@ fn admitted_assertions(
                         if construct == MODEL_CHECK_CLOSURE {
                             return AssertionContextRefusal::ModelCheckClosure;
                         }
+                        if construct == EXITING_CLOSURE {
+                            return AssertionContextRefusal::ClosureExit;
+                        }
                         match (construct == EARLIER_RETURN)
                             .then(|| sole_return_guard(function))
                             .flatten()
@@ -8819,6 +8824,7 @@ pub(crate) fn err_return_guard_key(condition: &str) -> String {
 }
 
 const EARLIER_RETURN: &str = "a block that an earlier `return` can skip";
+const EXITING_CLOSURE: &str = "a closure that can return early";
 const MODEL_CHECK_CLOSURE: &str = "a closure a model-checking runner calls";
 
 /// The condition of `if <condition> { return; }` when that `return` is the
@@ -11390,6 +11396,13 @@ pub(crate) fn qualified_drop_in_root(path: &str) -> Option<&str> {
     DROP_IN_ASSERTION_CRATES.contains(&root).then_some(root)
 }
 
+/// Whether `node` holds a `return` or `?`, its own or a nested closure's.
+fn holds_an_exit(node: &SyntaxNode) -> bool {
+    node.descendants().any(|inner| {
+        ast::ReturnExpr::can_cast(inner.kind()) || ast::TryExpr::can_cast(inner.kind())
+    })
+}
+
 /// `Ok` when the invocation runs on every execution of the test body;
 /// otherwise the construct that may skip it, phrased for a reader.
 fn eager_path(
@@ -11422,6 +11435,10 @@ fn eager_path(
             return Ok(());
         }
         if let Some(closure) = ast::ClosureExpr::cast(parent.clone()) {
+            // #23518: an exit of the closure may skip what the closure holds.
+            if holds_an_exit(closure.syntax()) {
+                return Err(EXITING_CLOSURE);
+            }
             // `thread::scope` calls its closure once on this thread and
             // re-raises its panic, so it adds no closure of its own to count.
             // So does a function of this file that only runs its closure (#9080).
