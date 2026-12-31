@@ -56,9 +56,10 @@ projections over the shared application authorities:
   snapshot already holds instead of re-running the check pipeline: the
   witness and finding ID through the shared owner-discriminated
   `witness_from_findings` binding (a gap id shared with a sibling owner never
-  credits this seam), the live repository head through the same
+  credits this seam), the repository head through the same
   `git rev-parse HEAD` the CLI producer runs (the card's semantic identity
-  binds the head, so a snapshot-cached spelling would remint the digest), the
+  binds the head), accepted only when it equals the snapshot's analyzed head
+  (below), the
   portable workspace identity through the same
   `workspace_identity_for` derivation, the most recent repair-attempt
   manifest through the same `latest_attempt_for_seam` inventory, the rendered
@@ -97,6 +98,14 @@ and the builder independently rejects one the gate would not expose. The
 wire card keeps `next_action: null` with an unavailable instruction exactly
 like the CLI surface.
 
+Each refresh records the commit `HEAD` named when its analysis run started
+(`AnalysisSnapshot::analyzed_head`). The card is omitted when the live head
+differs from it, or when it could not be recorded: the snapshot's evidence is
+never joined to a commit the run did not start from. A HEAD move during the
+run therefore omits that snapshot's cards, and a client without file watching
+gets them back with the next refresh. The omission carries no reason on the
+wire; no card-absence disclosure surface exists.
+
 When a bound finding and its seam both report no static test path, the
 seam's Start repair action, hover and context packet withhold the start
 unless the saved-workspace producer established that the changed owner
@@ -124,7 +133,9 @@ producer.
   omission outside a git workspace, the assembled wire card inside a real
   repository (schema version, seam subject, live-head binding matching
   `git rev-parse HEAD`, nine detail references, unavailable instruction with
-  `next_action: null`, and the ratified item/byte bounds), the
+  `next_action: null`, and the ratified item/byte bounds), omission after a
+  HEAD move with no refresh or during the run (and for an unrecorded analyzed
+  head), unchanged card identity on a detached analyzed head, the
   witness-bound card (finding identity, fix-site instruction, `ripr explain`
   detail route, and the shared next-action gate), stale-diagnostic
   suppression, and the bounded hover section in both repository and
@@ -135,16 +146,6 @@ producer.
 
 ## Known Limitations / Residuals
 
-- **Live-head binding window.** The card's semantic identity binds the head
-  resolved at request time, but the completed snapshot does not retain the
-  analyzed HEAD as producer-owned provenance (its input identity records the
-  resolved *base*, not the analyzed head). Between a HEAD move and the
-  completed refresh (`.git/HEAD` is already a watched diagnostics input,
-  #4896) the card can therefore bind new-head identity to snapshot evidence.
-  Closing this exactly needs analyzed-head provenance plumbed through the
-  refresh pipeline — a new snapshot field and a suppression comparison —
-  recorded here as residual for that authority change, not papered over by a
-  renderer-side guess.
 - **Witness scope: editor vs CLI input sets.** Both surfaces bind the witness
   through the same owner-discriminated `witness_from_findings` matcher, but
   the input sets differ by design: the LSP snapshot's findings come from the
@@ -204,6 +205,8 @@ producer.
 - `crates/ripr/src/lsp/repair_card.rs` unit tests cover the hover-section
   rendering contract over an assembled card fixture.
 - `crates/ripr/src/lsp/tests.rs`
+  `seam_repair_card_is_withheld_after_head_moves_without_a_refresh`,
+  `analyzed_head_is_the_head_at_the_start_of_the_analysis_run`,
   `seam_code_actions_include_the_assembled_repair_card_in_a_git_workspace`,
   `seam_repair_card_binds_a_finding_witness_in_a_git_workspace`,
   `repair_card_action_fails_closed_outside_a_git_workspace`,
@@ -223,6 +226,7 @@ producer.
 | `crates/ripr/src/lsp/repair_card.rs` | snapshot-authority card assembly (fail-closed), bounded hover section, tests |
 | `crates/ripr/src/lsp/actions.rs` | `copy_repair_card` action construction over the advertised `ripr.copyContext` command |
 | `crates/ripr/src/lsp/hover.rs` | seam-hover `## Repair card` section wiring |
+| `crates/ripr/src/lsp/diagnostics.rs`, `crates/ripr/src/lsp/state.rs` | capture and retain the analyzed head on the snapshot |
 | `crates/ripr/src/app/repair_card_handoff.rs` | `witness_from_findings` extraction (CLI path refactored onto it), `workspace_identity_for` / `latest_attempt_for_seam` crate visibility |
 | `editors/vscode/src/client.ts` | `repair_card` direct-copy label in `copyContext` |
 

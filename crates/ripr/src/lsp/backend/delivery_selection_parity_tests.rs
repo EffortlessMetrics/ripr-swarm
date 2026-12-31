@@ -49,6 +49,7 @@ fn parity_workspace_diagnostics(
                 &LspAnalysisConfig::default(),
             ),
         ),
+        analyzed_head: None,
         base: Some("origin/main".to_string()),
         mode: crate::app::Mode::Draft,
         refresh: crate::lsp::state::RefreshMetadata::default(),

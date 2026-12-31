@@ -78,6 +78,7 @@ fn snapshot_with_selection(selection: Option<DiagnosticDeliverySelection>) -> An
         root: PathBuf::from("/workspace"),
         rust_consumed_sources: Default::default(),
         input_identity: None,
+        analyzed_head: None,
         base: Some("main".to_string()),
         mode: crate::app::Mode::Draft,
         refresh: RefreshMetadata {

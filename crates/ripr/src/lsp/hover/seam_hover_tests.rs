@@ -276,6 +276,7 @@ fn sample_snapshot(mode: Mode) -> AnalysisSnapshot {
         root: PathBuf::from("/workspace"),
         rust_consumed_sources: Default::default(),
         input_identity: None,
+        analyzed_head: None,
         base: None,
         mode,
         refresh: super::super::state::RefreshMetadata::default(),

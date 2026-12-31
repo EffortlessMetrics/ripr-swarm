@@ -56,13 +56,18 @@ pub(super) fn seam_repair_card(
     );
     let root = snapshot.root.as_path();
     let seam_id = entry.seam.id().as_str().to_string();
-    // The card's semantic identity binds the live repository head (the digest
-    // input carries the snapshot block), so the editor must resolve the same
-    // head the CLI producer would, not a snapshot-cached spelling.
+    // The card's semantic identity binds the repository head (the digest
+    // input carries the snapshot block), so the editor resolves the same head
+    // the CLI producer would. The evidence beside it came from the snapshot's
+    // analyzed head: a moved or unrecorded analyzed head fails closed rather
+    // than joining older evidence to a newer commit.
     let repository_head = git_output(root, &["rev-parse", "HEAD"])
         .ok()?
         .trim()
         .to_string();
+    if snapshot.analyzed_head.as_deref() != Some(repository_head.as_str()) {
+        return None;
+    }
     let workspace_identity = workspace_identity_for(entry, readiness).ok()?;
     let attempt = latest_attempt_for_seam(root, &seam_id).ok()?;
     // The editor card binds the same producer facts as the CLI handoff: the

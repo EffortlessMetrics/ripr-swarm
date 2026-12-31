@@ -2008,6 +2008,10 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     progress_sink: Option<&dyn crate::app::AnalysisProgressSink>,
 ) -> Result<WorkspaceDiagnostics, WorkspaceAnalysisFailure> {
     let input = config.check_input(root);
+    // #4668: read before any evidence, so a HEAD move during the run leaves
+    // the snapshot naming the older head and head-bound projections withheld.
+    let analyzed_head =
+        crate::analysis::resolve_base_commit(root, Some("HEAD"), Some(config.git_timeout));
     // Saved-workspace authority (#3183): editor refreshes analyze the live
     // tracked working tree, including staged and unstaged bytes that the
     // client has persisted, through the same canonical path as
@@ -2383,6 +2387,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         root,
         rust_consumed_sources: consumed_sources,
         input_identity: None,
+        analyzed_head,
         base,
         mode,
         refresh: RefreshMetadata::generated_now(),
@@ -3352,6 +3357,7 @@ fn git_timeout_limited_diagnostics(
         root: root.to_path_buf(),
         rust_consumed_sources: Default::default(),
         input_identity: None,
+        analyzed_head: None,
         base: config.base_ref.clone(),
         mode: config.mode.clone(),
         refresh: RefreshMetadata::generated_now(),
@@ -3464,6 +3470,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
         root: root.to_path_buf(),
         rust_consumed_sources: Default::default(),
         input_identity: None,
+        analyzed_head: None,
         base: config.base_ref.clone(),
         mode: config.mode.clone(),
         refresh: RefreshMetadata::generated_now(),

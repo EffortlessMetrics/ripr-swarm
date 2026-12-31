@@ -43,6 +43,7 @@ fn snapshot_for_outcome(
         root: PathBuf::from("C:").join("repo"),
         rust_consumed_sources: Default::default(),
         input_identity: None,
+        analyzed_head: None,
         base: Some("main".to_string()),
         mode: crate::app::Mode::Draft,
         refresh: RefreshMetadata::default(),

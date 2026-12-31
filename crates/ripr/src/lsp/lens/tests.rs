@@ -175,6 +175,7 @@ fn make_snapshot_with_findings(root: &str, findings: Vec<Finding>) -> AnalysisSn
         root: PathBuf::from(root),
         rust_consumed_sources: Default::default(),
         input_identity: None,
+        analyzed_head: None,
         base: None,
         mode: Mode::Draft,
         refresh: RefreshMetadata::default(),
