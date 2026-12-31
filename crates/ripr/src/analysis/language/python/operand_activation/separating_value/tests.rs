@@ -9,10 +9,9 @@ fn a_separating_number_is_one_where_the_two_comparisons_differ() {
         ("n > 5", "n < 5", Some(("n", 4))),
         ("n == 3", "n == 4", Some(("n", 4))),
         ("n == 3", "n != 3", Some(("n", 3))),
-        ("len(s) > 0", "len(s) >= 0", Some(("len(s)", 0))),
-        ("self.n < -1", "self.n <= -1", Some(("self.n", -1))),
-        // Zero is the last length on either side.
-        ("len(s) >= 0", "len(s) > -1", None),
+        ("n < - 1", "n <= - 1", Some(("n", -1))),
+        ("n > 0", "n > - 5", Some(("n", -4))),
+        ("n > - m", "n >= - m", None),
         ("n > 100", "m >= 100", None),
         ("n > low", "n >= low", None),
         ("n + 1 > 5", "n + 1 >= 5", None),

@@ -17,7 +17,6 @@ pub(super) fn separating_number<'a>(old: &'a str, new: &str) -> Option<(&'a str,
         .into_iter()
         .flat_map(|number| [Some(number), number.checked_sub(1), number.checked_add(1)])
         .flatten()
-        .filter(|number| *number >= 0 || !value.starts_with("len("))
         .find(|number| old.holds(*number) != new.holds(*number))
         .map(|number| (value, number))
 }
@@ -40,33 +39,22 @@ impl Comparison<'_> {
     }
 }
 
-/// `name <operator> number`, where the name may be dotted or in `len(..)`.
+/// `name <operator> number`, in the spelling of an operand: one space between
+/// tokens, so a negative number is `- 1`.
 fn comparison(text: &str) -> Option<(&str, Comparison<'_>)> {
     let mut words = text.split_whitespace();
-    let (value, operator, number) = (words.next()?, words.next()?, words.next()?);
-    let named = value
-        .strip_prefix("len(")
-        .and_then(|rest| rest.strip_suffix(')'))
-        .unwrap_or(value);
-    let is_name = !matches!(named, "True" | "False" | "None")
-        && named.split('.').all(|part| {
-            !part.is_empty()
-                && !part.starts_with(|first: char| first.is_ascii_digit())
-                && part
-                    .chars()
-                    .all(|letter| letter.is_alphanumeric() || letter == '_')
-        });
-    (words.next().is_none()
-        && is_name
-        && matches!(operator, "<" | "<=" | ">" | ">=" | "==" | "!="))
-    .then_some(())?;
-    Some((
-        value,
-        Comparison {
-            operator,
-            number: number.parse().ok()?,
-        },
-    ))
+    let (value, operator) = (words.next()?, words.next()?);
+    let number: i64 = match words.next()? {
+        "-" => words.next()?.parse::<i64>().ok()?.checked_neg()?,
+        number => number.parse().ok()?,
+    };
+    let is_name = !matches!(value, "True" | "False" | "None")
+        && !value.starts_with(|first: char| first.is_ascii_digit())
+        && value
+            .chars()
+            .all(|letter| letter.is_alphanumeric() || letter == '_');
+    (words.next().is_none() && is_name && matches!(operator, "<" | "<=" | ">" | ">=" | "==" | "!="))
+        .then_some((value, Comparison { operator, number }))
 }
 
 #[cfg(test)]

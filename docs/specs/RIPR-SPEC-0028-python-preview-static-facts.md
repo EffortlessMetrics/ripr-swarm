@@ -4104,9 +4104,9 @@ existing reading, since a test may hand its object to code of another module.
 Where only
 truth matters and an operand is not a bool, the advice asks for inputs where
 exactly one of the two operands is true.
-When both operands compare the same name, dotted name or `len(name)` with a
-whole number, the advice names a number at which they differ instead:
-`total > 100` to `total >= 100` asks for a `total` of 100 (#23265).
+When both operands compare the same plain name with a whole number, the advice
+names a number at which they differ instead: `total > 100` to `total >= 100`
+asks for a `total` of 100 (#23265).
 The rule only withholds: a mixed chain, a conditional expression, an operand
 it cannot read on the way, or no resolved call at all, leaves the reading to
 the other rules.
