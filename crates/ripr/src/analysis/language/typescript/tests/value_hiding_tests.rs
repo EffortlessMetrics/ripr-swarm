@@ -501,11 +501,71 @@ fn a_kept_result_compared_by_identity_keeps_credit() -> Result<(), String> {
             "  return (last = last ?? { id });",
             "  return { id };",
         ),
+        // The edit hands out one object of the file instead of a new one.
+        (
+            "one-object-by-default",
+            "const EMPTY: string[] = [];\nexport function client(s: any) {\n  return s.items ?? EMPTY;\n}\n",
+            "  return s.items ?? new Array();",
+            "  return s.items ?? EMPTY;",
+        ),
+        (
+            "one-object-after-a-guard",
+            "const NONE = Object.freeze({ ok: false });\nexport function client(s: any) {\n  if (s.ready) return s;\n  return NONE;\n}\n",
+            "  return { ok: false };",
+            "  return NONE;",
+        ),
+        (
+            "one-member",
+            "const store = { state: { n: 1 } };\nexport function client(id: number) {\n  return store.state;\n}\n",
+            "  return { ...store.state };",
+            "  return store.state;",
+        ),
+        (
+            "one-function",
+            "const noop = () => undefined;\nexport function client(s: any) {\n  return s.cb || noop;\n}\n",
+            "  return s.cb || (() => {});",
+            "  return s.cb || noop;",
+        ),
     ] {
         let finding = finding_for(label, owner, old, new, test)?;
         assert_eq!(
             finding.class,
             ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `toBe` between two results says nothing where neither version hands out an
+/// object of the file, or both do.
+#[test]
+fn a_fresh_or_local_result_compared_by_identity_earns_no_credit() -> Result<(), String> {
+    let test = "import { client } from \"../src/lib\";\ntest(\"client\", () => {\n  const a = client(1);\n  const b = client(1);\n  expect(a).toBe(b);\n});\n";
+    for (label, owner, old, new) in [
+        (
+            "both-kept",
+            "const LOW = 1;\nconst HIGH = 2;\nexport function client(id: number) {\n  return HIGH;\n}\n",
+            "  return LOW;",
+            "  return HIGH;",
+        ),
+        (
+            "a-local",
+            "export function client(id: number) {\n  const twice = id * 2;\n  return twice;\n}\n",
+            "  return Math.abs(twice);",
+            "  return twice;",
+        ),
+        (
+            "a-parameter",
+            "export function client(id: number) {\n  return id;\n}\n",
+            "  return Math.abs(id);",
+            "  return id;",
+        ),
+    ] {
+        let finding = finding_for(label, owner, old, new, test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
             "{label}: {finding:?}"
         );
     }

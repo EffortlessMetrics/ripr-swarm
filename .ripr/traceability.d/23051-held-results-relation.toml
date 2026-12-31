@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0248"
 tests = [
   "crates/ripr/src/analysis/language/typescript/tests/value_hiding_tests.rs::two_held_results_compared_with_each_other_are_a_relation",
   "crates/ripr/src/analysis/language/typescript/tests/value_hiding_tests.rs::a_kept_result_compared_by_identity_keeps_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/value_hiding_tests.rs::a_fresh_or_local_result_compared_by_identity_earns_no_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier/owner_relation.rs::assertions_only_relate_owner_calls",

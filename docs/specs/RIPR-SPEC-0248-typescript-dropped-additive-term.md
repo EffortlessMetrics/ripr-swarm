@@ -391,8 +391,11 @@ call, or any other mention of the local keeps the credit.
 A matcher that compares objects by identity (`toBe`) keeps the credit when the
 owner may hand out a result it kept: its text names a cache or a memo, calls
 `.get(` or `.has(`, uses `??=` or `||=`, or writes a name it does not declare
-(`client = new Client()`). The assertion then checks that the second call
-returns the first one's object.
+(`client = new Client()`). It keeps it too when one version of the changed line
+returns a name of the file, or a member of one, that the function neither
+declares nor takes as a parameter (`s.items ?? EMPTY`), and the other version
+makes an object there (`s.items ?? new Array()`). The assertion then checks
+that the second call returns the first one's object.
 
 Both rules only move `exposed` to `weakly_exposed`; neither adds credit.
 

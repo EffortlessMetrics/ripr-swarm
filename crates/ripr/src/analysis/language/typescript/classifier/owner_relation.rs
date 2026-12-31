@@ -142,9 +142,79 @@ fn remembers_results(context: &TsPostLadderContext<'_>) -> bool {
     let code = ts_mask_literals_and_comments(&lines.join("\n"));
     let old_line = context.old_line_text.unwrap_or_default();
     let old_line = ts_mask_literals_and_comments(old_line);
+    let line = ts_mask_literals_and_comments(context.line_text);
     [&code, &old_line]
         .into_iter()
         .any(|version| keeps_a_value(version, &code, owner))
+        || hands_out_one_object(&line, &old_line, &code, owner)
+        || hands_out_one_object(&old_line, &line, &code, owner)
+}
+
+/// Whether `kept` hands out a name of the file (`s.items ?? EMPTY`, or
+/// `store.state`) where `fresh`, the other version of the line, makes an object
+/// on each call (`s.items ?? new Array()`).
+fn hands_out_one_object(kept: &str, fresh: &str, code: &str, owner: &TypeScriptOwner) -> bool {
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
+    let mentions =
+        |text: &str, name: &str| text.split(|ch: char| !is_word(ch)).any(|word| word == name);
+    let own = |name: &str| {
+        owner.params.iter().any(|param| param == name)
+            || code.lines().enumerate().any(|(index, line)| {
+                // The signature, or a declaration up to its value.
+                let head = if index == 0 {
+                    let signature = line.split("return ").next().unwrap_or(line);
+                    signature
+                        .rsplit_once("=>")
+                        .map_or(signature, |(head, _)| head)
+                } else {
+                    line.split(" = ").next().unwrap_or(line)
+                };
+                let declares = index == 0
+                    || ["const", "let", "var", "function"]
+                        .iter()
+                        .any(|word| mentions(head, word));
+                declares && mentions(head, name)
+            })
+    };
+    let makes_one = returned_operands(fresh).iter().any(|operand| {
+        operand.contains(['(', '{', '['])
+            || operand.starts_with("new ")
+            || operand.starts_with("function")
+    });
+    makes_one
+        && returned_operands(kept).iter().any(|operand| {
+            let root = operand.split('.').next().unwrap_or(operand);
+            operand.split('.').all(is_plain_identifier)
+                && !matches!(
+                    root,
+                    "undefined" | "null" | "true" | "false" | "NaN" | "Infinity" | "this"
+                )
+                && !own(root)
+        })
+}
+
+/// The values a returned expression chooses from: `a ?? b` gives `a` and `b`.
+fn returned_operands(line: &str) -> Vec<&str> {
+    let line = line.trim();
+    let value = match line.split_once("return ") {
+        Some((_, value)) => value,
+        None => line.split_once("=> ").map_or("", |(_, value)| value),
+    };
+    let value = value.trim_end_matches(['}', ' ', ';']);
+    value
+        .split("??")
+        .flat_map(|part| part.split("||"))
+        .flat_map(|part| part.split("&&"))
+        .flat_map(|part| part.split(" ? "))
+        .flat_map(|part| part.split(" : "))
+        .map(|operand| operand.trim())
+        .map(|operand| {
+            operand
+                .strip_prefix('(')
+                .and_then(|inner| inner.strip_suffix(')'))
+                .unwrap_or(operand)
+        })
+        .collect()
 }
 
 /// Whether `version`, the function `code` or one replaced line of it, reads a
