@@ -10,9 +10,10 @@
 //!
 //! - the owner's type and the other type are each declared beside their own
 //!   `impl`, in two files, and the name in the test means the other one;
-//! - every mention of the owner's name in the assertion is a method call on a
-//!   value written there from that type: a variant, a record, a constructor
-//!   that returns the type, or a chain of its methods that return it;
+//! - every mention of the owner's name in the assertion is a call by path
+//!   (`State::step(..)`) or a method call on a value written there from that
+//!   type: a variant, a record, a constructor that returns the type, or a
+//!   chain of its methods that return it;
 //! - none of those methods may run the owner, no trait gives the name to a
 //!   type, and every local in the assertion is bound once, by a plain `let`
 //!   whose initializer is read the same way.
@@ -27,7 +28,7 @@ use super::{SoleLets, assertion_is_written_in_test, method_may_run_owner};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use ra_ap_syntax::{
-    AstNode, SyntaxKind,
+    AstNode, SyntaxKind, SyntaxNode,
     ast::{self, HasName},
 };
 
@@ -272,12 +273,12 @@ impl NamedType<'_> {
         {
             let word = token.text().trim_start_matches("r#");
             if word == self.owner_name {
-                let receiver = token
-                    .parent()
-                    .and_then(|name| name.parent())
-                    .and_then(ast::MethodCallExpr::cast)
-                    .and_then(|method| method.receiver())?;
-                if !self.is_a_value(&receiver, depth) {
+                let named = token.parent().and_then(|name| name.parent())?;
+                let runs_the_other = match ast::MethodCallExpr::cast(named.clone()) {
+                    Some(method) => self.is_a_value(&method.receiver()?, depth),
+                    None => self.is_called_by_path(&named),
+                };
+                if !runs_the_other {
                     return None;
                 }
                 calls += 1;
@@ -299,6 +300,28 @@ impl NamedType<'_> {
             calls += self.owner_calls_in(&self.initializer(&local, depth)?, depth + 1)?;
         }
         Some(calls)
+    }
+
+    /// Whether `segment` is the last one of `State::step`, called as
+    /// `State::step(..)` (#23219). The type's own method wins over a trait's,
+    /// whatever the arguments are; they are read like the rest of the operand.
+    fn is_called_by_path(&self, segment: &SyntaxNode) -> bool {
+        let Some(path) = segment.parent().and_then(ast::Path::cast) else {
+            return false;
+        };
+        let called = path
+            .syntax()
+            .parent()
+            .and_then(ast::PathExpr::cast)
+            .is_some_and(|callee| {
+                callee
+                    .syntax()
+                    .parent()
+                    .and_then(ast::CallExpr::cast)
+                    .and_then(|call| call.expr())
+                    .is_some_and(|expression| expression.syntax() == callee.syntax())
+            });
+        called && self.member(&path).as_deref() == Some(self.owner_name)
     }
 
     /// What the one plain `let` of `local` binds it to.

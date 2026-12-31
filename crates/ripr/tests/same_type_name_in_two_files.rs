@@ -2,7 +2,8 @@
 //! (#22947; RIPR-SPEC-0197). `door::State::step` changed. A test that calls
 //! `lamp::State::step` passes whichever way the change goes, so it does not
 //! credit the change, although the type name and the method name both match.
-//! It does not count as a test of the changed type either (#22961).
+//! It does not count as a test of the changed type either (#22961). Nor does
+//! a call by path, a root re-export or a glob import of that type (#23219).
 //! The rows were checked with real `cargo test` runs on both versions.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -320,5 +321,112 @@ impl State {{
             "{name}"
         );
     }
+    Ok(())
+}
+
+fn integration(import: &str, body: &str) -> String {
+    format!("{import}\n\n#[test]\nfn steps() {{\n    {body}\n}}\n")
+}
+
+const BY_PATH: &str = "assert_eq!(State::step(State::Busy(1)), State::Busy(2));";
+
+/// Each way to write a test of `State`, with the module it takes the type from
+/// left open (#23219). The first text is `lib.rs`, the second the test.
+fn ways_to_name(module: &str) -> Vec<(String, String)> {
+    let root = format!("{LIBRARY}pub use {module}::State;\n");
+    let direct = format!("use app::{module}::State;");
+    let glob = format!("use app::{module}::*;");
+    vec![
+        (LIBRARY.to_string(), integration(&direct, BY_PATH)),
+        (
+            LIBRARY.to_string(),
+            integration(
+                &direct,
+                "let s = State::Busy(1); let got = State::step(s); assert_eq!(got, State::Busy(2));",
+            ),
+        ),
+        (
+            LIBRARY.to_string(),
+            integration(
+                &direct,
+                "assert_eq!(State::step(State::Idle).step(), State::Busy(2));",
+            ),
+        ),
+        (root.clone(), integration("use app::State;", CALL)),
+        (root.clone(), integration("use app::State;", BY_PATH)),
+        (root.clone(), integration("use app::*;", CALL)),
+        (
+            format!("{LIBRARY}pub use crate::{module}::State;\n"),
+            integration("use app::State;", CALL),
+        ),
+        (LIBRARY.to_string(), integration(&glob, CALL)),
+        (LIBRARY.to_string(), integration(&glob, BY_PATH)),
+        (
+            LIBRARY.to_string(),
+            format!("{glob}\n{}", unit(PARENT, CALL)),
+        ),
+    ]
+}
+
+fn class_of_way(library: &str, door: &str, test: &str) -> Result<ExposureClass, String> {
+    class_of(&[
+        ("src/lib.rs", library),
+        ("src/door.rs", door),
+        ("src/lamp.rs", STATE),
+        ("tests/steps.rs", test),
+    ])
+}
+
+#[test]
+fn a_path_call_a_root_export_and_a_glob_of_the_other_type_are_not_credited() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for (library, test) in ways_to_name("lamp") {
+        for door in [door(), STATE.to_string()] {
+            if class_of_way(&library, &door, &test)? == ExposureClass::Exposed {
+                wrong.push(format!("{library}{test}"));
+            }
+        }
+    }
+    let lamp = format!("{STATE}{}", unit(PARENT, BY_PATH));
+    let class = class_of(&[
+        ("src/lib.rs", LIBRARY),
+        ("src/door.rs", &door()),
+        ("src/lamp.rs", &lamp),
+    ])?;
+    if class == ExposureClass::Exposed {
+        wrong.push("a path call in lamp.rs".to_string());
+    }
+    assert!(wrong.is_empty(), "credited: {wrong:#?}");
+    Ok(())
+}
+
+/// The same tests notice the change when they name the changed type.
+#[test]
+fn a_path_call_a_root_export_and_a_glob_of_the_changed_type_keep_the_credit() -> Result<(), String>
+{
+    let mut lost = Vec::new();
+    let mut ways = ways_to_name("door");
+    // The root's own item wins over its glob.
+    ways.push((
+        format!("{LIBRARY}pub use door::State;\npub use lamp::*;\n"),
+        integration("use app::State;", CALL),
+    ));
+    // The path call of `lamp::State` stands beside one of the changed type.
+    ways.push((
+        LIBRARY.to_string(),
+        integration(
+            "use app::{door, lamp::State};",
+            &format!(
+                "assert_eq!(door::State::step(door::State::Busy(1)), door::State::Busy(2)); {BY_PATH}"
+            ),
+        ),
+    ));
+    for (library, test) in ways {
+        let class = class_of_way(&library, STATE, &test)?;
+        if class != ExposureClass::Exposed {
+            lost.push(format!("{class:?}: {library}{test}"));
+        }
+    }
+    assert!(lost.is_empty(), "not credited: {lost:#?}");
     Ok(())
 }

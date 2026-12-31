@@ -3,8 +3,9 @@
 //! Two files of a crate may each declare a `State`. This module answers, for
 //! one method, whether the type name written in a test is the type declared
 //! beside that method's own `impl`. Only a positive reading answers `true`:
-//! an alias, a rename, a second binding, a glob other than `use super::*`, a
-//! `cfg` on the way, a spliced item and an unread path all answer `false`.
+//! an alias, a rename, a second binding, two globs, a `cfg` on the way, a
+//! spliced item and an unread path all answer `false`. A name imported from
+//! the crate root is followed through one `use` in the root file (#23219).
 
 use super::{
     Binders, Context, FileFacts, Reading, attributes_are_inert, binders_in, declared_in,
@@ -13,13 +14,19 @@ use super::{
 use crate::analysis::classify::call_identity::{
     anchored_rest, module_path_of, owner_module_chain_is_ungated, package_remaps_owner_module_paths,
 };
+use crate::analysis::classify::owner_pin::target_root;
 use crate::analysis::classify::transitive_reach::indexed_declaration;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// How many `use super::*` steps an import is followed through.
 const MAX_PARENTS: usize = 4;
+
+/// Types that need no import. A glob of a module whose own type of the name is
+/// private leaves the name to these.
+const PRELUDE_TYPES: &[&str] = &["Box", "Option", "Result", "String", "Vec"];
 
 /// The `struct`, `enum` or `union` named `type_name` that sits in the same
 /// module as the inherent `impl` block holding `method`.
@@ -111,8 +118,37 @@ pub(in crate::analysis::classify) fn test_names_type_beside(
         && !package_remaps_owner_module_paths(index, method)
         && owner_module_chain_is_ungated(index, &method.file)
         && module_path_of(method, true).is_some_and(|found| {
-            anchored_rest(index, method, test, module) == Some(found.as_slice())
+            anchored_rest(index, method, test, module).is_some_and(|rest| {
+                rest == found.as_slice()
+                    || (rest.is_empty()
+                        && root_import_module(index, method, type_name).as_ref() == Some(&found))
+            })
         })
+}
+
+/// The module that the crate root of `method` imports `name` from, by the one
+/// item of the root file that binds it (`pub use lamp::State;`).
+fn root_import_module(
+    index: &RustIndex,
+    method: &FunctionSummary,
+    name: &str,
+) -> Option<Vec<String>> {
+    let root = target_root(&method.file, index, &BTreeSet::new())?;
+    if !file_is_read(index, &root) {
+        return None;
+    }
+    let snapshot = index.source_syntax.get(index, &root)?;
+    let found = binders_in(snapshot.tree()?.syntax(), name);
+    // An item that binds the name wins over every glob.
+    let (false, 1, Some(leaf)) = (found.unreadable, found.count(), found.imports.first()) else {
+        return None;
+    };
+    let path = match leaf.path.split_first()? {
+        (first, rest) if first == "crate" || first == "self" => rest,
+        _ => leaf.path.as_slice(),
+    };
+    let (last, module) = path.split_last()?;
+    (!leaf.renamed && last == name && !module.is_empty()).then(|| module.to_vec())
 }
 
 /// Whether the items of `file` are all written in it: no macro that may
@@ -145,7 +181,8 @@ fn test_function(index: &RustIndex, test: &TestSummary) -> Option<ast::Fn> {
 }
 
 /// The full path of the one `use` that binds `name` in the module of
-/// `chain`, read through `use super::*` and `use super::name`.
+/// `chain`, read through `use super::*` and `use super::name`. A lone glob
+/// `use demo::lamp::*` reads as an import of the name from there.
 fn imported_path(chain: &[SyntaxNode], name: &str, depth: usize) -> Option<Vec<String>> {
     if depth > MAX_PARENTS {
         return None;
@@ -161,6 +198,16 @@ fn imported_path(chain: &[SyntaxNode], name: &str, depth: usize) -> Option<Vec<S
     };
     match (found.count(), found.imports.first()) {
         (0, _) => {
+            // One glob of another module is all that can bind the name, but
+            // for the names Rust itself brings into every module.
+            if let [glob] = found.globs.as_slice()
+                && glob
+                    .first()
+                    .is_some_and(|first| first != "super" && first != "self")
+                && !PRELUDE_TYPES.contains(&name)
+            {
+                return Some(glob.iter().cloned().chain([name.to_string()]).collect());
+            }
             let only_parent =
                 |glob: &Vec<String>| matches!(glob.as_slice(), [one] if one == "super");
             (!found.globs.is_empty() && found.globs.iter().all(only_parent))
