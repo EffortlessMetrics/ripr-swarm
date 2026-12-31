@@ -13797,7 +13797,11 @@ fn module_declaration_is(
 /// `cfg_attr` or `path`. `#![cfg_attr(docsrs, feature(doc_cfg))]` and other
 /// lint or doc toggles cannot, so they keep the pin (#7104 review).
 fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
-    node.attrs().any(|attr| match attr.meta() {
+    node.attrs().any(|attr| attribute_may_drop(&attr))
+}
+
+fn attribute_may_drop(attr: &ast::Attr) -> bool {
+    match attr.meta() {
         Some(ast::Meta::CfgMeta(_)) => true,
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
@@ -13809,7 +13813,7 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
             .and_then(|path| path.segment())
             .and_then(|segment| segment.name_ref())
             .is_some_and(|name| name.text() == "r#cfg" || name.text() == "r#cfg_attr"),
-    })
+    }
 }
 
 /// The attributes after a `cfg_attr(predicate, ..)`'s first top-level
