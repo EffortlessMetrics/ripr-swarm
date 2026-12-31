@@ -121,7 +121,7 @@ pub(super) fn added_if_arm_is_all_new(
 }
 
 /// How often `name` stands in `text` as a whole identifier.
-fn mentions(text: &str, name: &str) -> usize {
+pub(super) fn mentions(text: &str, name: &str) -> usize {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     text.match_indices(name)
         .filter(|(start, _)| {
@@ -349,7 +349,7 @@ fn added_body_changes_the_rest(owner: &PythonOwner, source: &str, header_index: 
 /// Whether every mention of the owner in a test is one of the calls `rows`
 /// read. A test without a strong row, an alias, `partial`, `getattr` or a
 /// second call on the line may run the owner with an input no row holds.
-fn every_test_mention_is_a_row(
+pub(super) fn every_test_mention_is_a_row(
     owner: &PythonOwner,
     tests: &[PythonTest],
     rows: &[super::boundary::CallRow],

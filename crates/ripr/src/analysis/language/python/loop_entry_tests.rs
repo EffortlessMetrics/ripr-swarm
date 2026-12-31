@@ -674,3 +674,31 @@ fn a_loop_condition_the_reader_cannot_compare_keeps_credit() -> Result<(), Strin
     assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn a_loop_condition_with_an_owner_use_no_row_holds_keeps_credit() -> Result<(), String> {
+    // The deciding `[10]` reaches the owner by a route that is not a read
+    // call: a weaker assertion, an alias, a helper, a module-level value.
+    for test in [
+        "from src.m import tally\n\n\ndef test_k():\n    assert tally([15]) == 1\n\n\ndef test_g():\n    assert not tally([10])\n",
+        "from src.m import tally\n\n\ndef test_k():\n    count = tally\n    assert tally([15]) == 1\n    assert count([10]) == 1\n",
+        "from src.m import tally\n\n\ndef run():\n    return tally([10])\n\n\ndef test_k():\n    assert tally([15]) == 1\n    assert run() == 1\n",
+        "from src.m import tally\n\nSAVED = tally([10])\n\n\ndef test_k():\n    assert tally([15]) == 1\n    assert SAVED == 1\n",
+    ] {
+        let class = classify_at(TALLY, 4, TALLY_OLD, test)?;
+        assert_eq!(class, ExposureClass::Exposed, "{test}");
+    }
+    // The owner's own file calls it with an element of its own.
+    let wrapped = format!("{TALLY}\n\ndef ten():\n    return tally([10])\n");
+    let class = classify_at(
+        &wrapped,
+        4,
+        TALLY_OLD,
+        &test_of(
+            "tally, ten",
+            "assert tally([15]) == 1\n    assert ten() == 1",
+        ),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}

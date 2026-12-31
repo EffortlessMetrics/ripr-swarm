@@ -543,6 +543,16 @@ comparison against a name, a `while`), when its indentation differs, and
 when either comparison cannot be decided for some element. One element
 the two comparisons decide differently keeps `exposed`.
 
+The rows must also be every way the tests run the owner, because the
+element that tells the two conditions apart may arrive by another route.
+The verdict is kept when a test names the owner anywhere but in a read
+call (a weaker assertion, an alias, `partial`, `map`, `getattr`), when
+code outside the test functions of a test file names it (a helper, a
+fixture, `setUp`, a module-level value, a class attribute) or that code
+was not read, when the owner's own file names it outside its `def` line,
+and when the owner calls itself. A helper in a file that holds no tests
+is not seen (the caller limit of #19203, below).
+
 ## Callers outside the row set (#19203)
 
 Every reading above draws its rows from owner calls in related tests. A test

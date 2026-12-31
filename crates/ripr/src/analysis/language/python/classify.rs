@@ -2834,6 +2834,7 @@ fn classify_change_for_owner_inner<'a>(
                         old_line_text,
                         related_candidates,
                         &focus,
+                        all_tests,
                     )
                 })
             })

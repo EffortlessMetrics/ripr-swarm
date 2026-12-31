@@ -27,7 +27,6 @@
 //! for an element satisfying the comparison, so it never runs when every
 //! element of every observed literal sequence provably fails it.
 
-use super::PythonOwner;
 use super::arm_activation::strip_comment;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{literals_equal, strong_owner_call_rows_with_gaps, unrebound_constants};
@@ -37,6 +36,7 @@ use super::guard_activation::{
 };
 use super::related_tests::PythonRelatedCandidate;
 use super::self_container_reader::builtin_is_unshadowed;
+use super::{PythonOwner, PythonTest};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact;
 
@@ -544,7 +544,12 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
     old_line_text: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    tests: &[PythonTest],
 ) -> Option<GuardedArmGap> {
+    // A call of the owner from its own body passes elements no row holds.
+    if owner.term_facts.calls_own_name() {
+        return None;
+    }
     let lines: Vec<&str> = owner_source.lines().collect();
     let if_index = changed_line.checked_sub(1)?;
     let changed = lines.get(if_index)?;
@@ -577,6 +582,37 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
         related_candidates,
         focus,
     )?;
+    // A test that names the owner anywhere but in a read call (a weaker
+    // assertion, a helper, a fixture, an alias, `partial`, `map`) may pass
+    // the very element the two conditions decide differently.
+    if !super::added_condition::every_test_mention_is_a_row(owner, tests, &rows) {
+        return None;
+    }
+    // Code outside the test functions runs too: a helper, a fixture, a
+    // `setUp`, a module-level value or a class attribute. A file whose code
+    // there names the owner, or that was not read, keeps the verdict.
+    let named_outside_tests = tests.iter().any(|test| {
+        test.constant_rebinding
+            .outside_test_names
+            .as_deref()
+            .is_none_or(|names| {
+                names.iter().any(|name| {
+                    name == &owner.name
+                        || test
+                            .imports
+                            .iter()
+                            .any(|import| import.imported == owner.name && &import.alias == name)
+                })
+            })
+    });
+    // The owner's own file may call it, wrap it or rebind it after the `def`.
+    let named_in_its_file = owner_source.lines().enumerate().any(|(index, line)| {
+        index + 1 != owner.start_line
+            && super::added_condition::mentions(strip_comment(line), &owner.name) > 0
+    });
+    if named_outside_tests || named_in_its_file {
+        return None;
+    }
     let decide = |element: &str, operator: &str, bound: &str, on_left: bool| {
         if on_left {
             compare_literal_values(element, operator, bound)
