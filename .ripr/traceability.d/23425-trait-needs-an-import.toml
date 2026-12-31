@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0158"
 tests = [
-  "crates/ripr/tests/rust_unread_trait_import.rs",
+  "crates/ripr/tests/rust_trait_unread_import.rs",
 ]
 code = [
   "crates/ripr/src/analysis/classify/helper_transfer/shared_method_name/imported_trait.rs",

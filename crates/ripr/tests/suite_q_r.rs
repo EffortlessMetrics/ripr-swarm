@@ -154,9 +154,7 @@ mod rust_shared_method_name;
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
 mod rust_trait_default_test_double_override;
-
-#[path = "rust_unread_trait_import.rs"]
-mod rust_unread_trait_import;
-
+#[path = "rust_trait_unread_import.rs"]
+mod rust_trait_unread_import;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
