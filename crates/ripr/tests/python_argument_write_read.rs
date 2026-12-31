@@ -225,6 +225,27 @@ fn a_part_that_may_be_written_again_is_not_credited() -> Result<(), String> {
     for (new, old, rest, object, check) in [
         ("o.b = 3", "o.b = 4", "", "Low()", "assert o.b == 3"),
         ("o.b = 3", "o.b = 4", "", "Inherits()", "assert o.b == 3"),
+        (
+            "o.b = 3",
+            "o.b = 4",
+            "    vars(o)['b'] = 7\n",
+            "O()",
+            "assert o.b == 7",
+        ),
+        (
+            "o.b = 3",
+            "o.b = 4",
+            "    o.__dict__['b'] = 7\n",
+            "O()",
+            "assert o.b == 7",
+        ),
+        (
+            "o['b'] = 3",
+            "o['b'] = 4",
+            "",
+            "{}",
+            "if len(o) > 5:\n        assert o['b'] == 3",
+        ),
         ("o.b = 3", "o.b = 4", "", "Alias()", "assert o.b == 3"),
         ("o.b = 3", "o.b = 4", "", "make()", "assert o.b == 3"),
         ("o.b = 3", "o.b = 4", "", "Cap()", "assert o.b == 3"),

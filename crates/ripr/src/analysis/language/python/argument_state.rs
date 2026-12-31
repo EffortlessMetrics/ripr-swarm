@@ -21,7 +21,7 @@
 use super::argument_values::{Names, Value, value_of};
 use super::effect_alignment::{owner_call_arguments, owner_call_names_by_class};
 use super::mock_call_checks::{
-    OwnerNames, bound_once, is_name, is_pinned, repeats, stores, values_differ,
+    OwnerNames, bound_once, branches, is_name, is_pinned, repeats, stores, values_differ,
 };
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::related_tests::import_source_module_matches_owner;
@@ -227,7 +227,7 @@ impl ArgumentWrite {
                 && whole.other_calls == 0
                 && whole.appends <= 1
                 && whole.stores <= usize::from(!matches!(new.place, Place::End)),
-            names: OwnerNames::of(body),
+            names: OwnerNames::of(source, body),
             classes: match new.place {
                 Place::Field(_) => module_classes(source),
                 _ => Vec::new(),
@@ -339,7 +339,7 @@ impl ArgumentReads {
             return None;
         }
         let (parameters, body) = parse_test_function_scope(&test.body_text)?;
-        if repeats(&body) || parameters.iter().any(|name| name == local) {
+        if repeats(&body) || branches(&body) || parameters.iter().any(|name| name == local) {
             return None;
         }
         let callees = owner_call_names_by_class(test, owner);
@@ -610,6 +610,12 @@ impl Uses {
                 }
                 uses.handed += usize::from(hands_on(call, name));
             }
+            // `p.__dict__["b"] = 7`
+            Expr::Attribute(field)
+                if is_name(&field.value, name) && field.attr.as_str() == "__dict__" =>
+            {
+                uses.handed += 1;
+            }
             Expr::Attribute(field)
                 if is_name(&field.value, name) && !matches!(field.ctx, ExprContext::Load) =>
             {
@@ -665,7 +671,6 @@ const READERS: &[&str] = &[
     "sum",
     "tuple",
     "type",
-    "vars",
     "zip",
 ];
 

@@ -49,6 +49,8 @@ pub(super) struct OwnerNames {
     assigned: BTreeSet<String>,
     /// Locals its body binds once, outside any block, with what.
     locals: Vec<(String, Expr)>,
+    /// Builtins that its module gives another meaning (`def len(x): ..`).
+    replaced: Vec<String>,
 }
 
 impl OwnerCall {
@@ -76,16 +78,17 @@ impl OwnerCall {
                 && uses.bindings == 0
                 && uses.stores == 0
                 && !uses.escapes,
-            names: OwnerNames::of(&body),
+            names: OwnerNames::of(source, &body),
         })
     }
 }
 
 impl OwnerNames {
-    pub(super) fn of(body: &[Stmt]) -> Self {
+    pub(super) fn of(source: &str, body: &[Stmt]) -> Self {
         let stores = stores(body);
         Self {
             locals: bound_once(body, &stores),
+            replaced: replaced_builtins(source),
             assigned: stores.into_keys().collect(),
         }
     }
@@ -118,6 +121,11 @@ impl OwnerNames {
                 names.bind(name, value, Unknown::Default);
             }
         }
+        for name in &self.replaced {
+            if !names.is_bound(name) {
+                names.bind(name.clone(), None, Unknown::Other);
+            }
+        }
         for (name, value) in &self.locals {
             let value = value_of(value, &names);
             names.bind(name.clone(), value, Unknown::Other);
@@ -145,7 +153,8 @@ fn names_of_test(test: &PythonTest) -> Names {
         }
     }
     for (name, value) in bound_once(&body, &stores) {
-        let value = value_of(&value, &names);
+        // `x = 1` below the call says nothing of the `x` the test is given.
+        let value = value_of(&value, &names).filter(|_| !parameters.contains(&name));
         names.bind(name, value, Unknown::Other);
     }
     names
@@ -368,7 +377,7 @@ impl MockCallChecks {
             values_differ,
         )?;
         let (parameters, body) = parse_test_function_scope(&test.body_text)?;
-        if repeats(&body) {
+        if repeats(&body) || branches(&body) || copies_a_signature(&body, local) {
             return None;
         }
         let uses = Uses::of(&body, local, method);
@@ -647,6 +656,57 @@ pub(super) fn is_pinned(expr: &Expr) -> bool {
         };
     });
     pinned
+}
+
+/// Whether an assertion or a call may be left out in some run: one below an
+/// `if`, or in a `try`.
+pub(super) fn branches(body: &[Stmt]) -> bool {
+    body.iter().any(|statement| match statement {
+        Stmt::If(_) | Stmt::Try(_) | Stmt::TryStar(_) => true,
+        Stmt::With(with) => branches(&with.body),
+        Stmt::AsyncWith(with) => branches(&with.body),
+        _ => false,
+    })
+}
+
+/// A mock with the signature of a real object takes `5` and `timeout=5` for
+/// the same call.
+fn copies_a_signature(body: &[Stmt], local: &str) -> bool {
+    bound_once(body, &stores(body))
+        .iter()
+        .filter(|(name, _)| name == local)
+        .any(|(_, made)| match made {
+            Expr::Call(call) => {
+                expr_full_name(&call.func).is_some_and(|name| name.ends_with("create_autospec"))
+                    || call.keywords.iter().any(|keyword| {
+                        keyword.arg.as_ref().is_some_and(|name| {
+                            matches!(name.as_str(), "spec" | "spec_set" | "autospec")
+                        })
+                    })
+            }
+            _ => false,
+        })
+}
+
+/// The builtins [`value_of`] works out that `source` binds at its top level.
+fn replaced_builtins(source: &str) -> Vec<String> {
+    let binds = |line: &str, name: &str| {
+        let words = || line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        let mut first = words();
+        match first.next() {
+            Some("def" | "class") => first.next() == Some(name),
+            Some("from" | "import") => words().any(|word| word == name),
+            Some(word) => word == name && line[name.len()..].trim_start().starts_with('='),
+            None => false,
+        }
+    };
+    [
+        "abs", "bool", "int", "len", "list", "max", "min", "round", "str", "tuple",
+    ]
+    .iter()
+    .filter(|name| source.lines().any(|line| binds(line, name)))
+    .map(ToString::to_string)
+    .collect()
 }
 
 /// A loop, comprehension, lambda or nested definition: a call written once

@@ -2478,6 +2478,9 @@ mutant calibrates the rule; ripr reports only the static shape.
       `assert_called_once_with` keeps the credit it has under the text rule.
       For the other checks a condition or an unread default then does not
       credit, and any other argument keeps the text rule.
+      Those other checks do not credit in a test with an `if` or a `try`, or
+      on a mock made with a signature (`create_autospec`, `spec=`), which takes
+      `5` and `timeout=5` for one call.
     - `p.a = v`, `p[k] = v` (or `+=` / `-=`) or `p.append(v)` on an owner
       parameter `p` (`argument_state.rs`, #23296): the same part of the local
       `L` the test passes as `p`. The changed line and its old line write the
@@ -2485,7 +2488,7 @@ mutant calibrates the rule; ripr reports only the static shape.
       before it, and the owner is no generator or coroutine, never rebinds or
       stores `p`, and after the line neither writes that part again, calls
       another method on `p` nor hands `p` on. The test has no loop,
-      comprehension, `lambda` or nested definition, binds `L` once, calls the
+      comprehension, `if`, `try`, `lambda` or nested definition, binds `L` once, calls the
       owner once, and afterwards only reads `L`. An exact comparison (`==`, or
       `is` with a constant) of `L.a`, `L[k]` or `L.get(k)` then credits, and a
       bare truth check does when one line writes a true value and the other a
