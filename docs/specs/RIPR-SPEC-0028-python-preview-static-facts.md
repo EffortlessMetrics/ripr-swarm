@@ -5232,6 +5232,8 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
+For a dunder method the line names its class (`Box`) in place of
+`__init__(`, which no test spells (#23374).
 
 When the workspace holds no Python test at all, there is nothing to check
 first (#20297). The Missing line then reads "ripr found no Python tests in the
