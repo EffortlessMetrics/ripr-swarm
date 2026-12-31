@@ -2398,7 +2398,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     the end gives `None`, which `assert not` accepts as well, and refuses the
     function (#21717). An edited `return` keeps the credit only when its old
     value was a `bool` too, or a literal of the other truth: `return None` to
-    `return False` passes `assert not f(lit)` on both sides. A plain-name argument counts as such a literal only when it
+    `return False` passes `assert not f(lit)` on both sides. In a function of several
+    returns only an edit of a condition or a `return` gives the credit. A plain-name argument counts as such a literal only when it
     is a direct, settled pytest parametrize argname of the test with
     recorded cases, rebound nowhere in the test body (no statement binding
     and no `:=`) and not a Hypothesis input (#15310); every other name keeps

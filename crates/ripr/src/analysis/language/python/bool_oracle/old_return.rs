@@ -3,7 +3,9 @@
 //! `assert not f(6)` pins `False` only against the other `bool`. When the edit
 //! turns `return None` into `return False`, or `return n` into `return n > 0`,
 //! the assertion passes on both versions wherever the two values are both true
-//! or both false, so it is a smoke check of that edit (#21717).
+//! or both false, so it is a smoke check of that edit (#21717). The same holds
+//! for an edit of a value above several returns: which of them is taken may not
+//! change.
 
 use super::super::approx_band::parse_expression;
 use super::super::{PythonAssertion, PythonOracleShape, PythonOwner, PythonTest};
@@ -20,14 +22,19 @@ pub(in super::super) fn tests_blind_to_it(
     source: Option<&str>,
     tests: &[PythonTest],
 ) -> Option<Vec<PythonTest>> {
-    let (old, new) = (returned(old_line?)?, returned(new_line)?);
-    if !may_agree_in_truth(
-        &old,
-        &new,
-        source.is_some_and(|text| declares_bool(owner, text)),
-    ) || !tests
-        .iter()
-        .any(|test| test.assertions.iter().any(reads_only_truth))
+    let source = source.unwrap_or_default();
+    let blind = match returned(new_line) {
+        Some(new) => may_agree_in_truth(&returned(old_line?)?, &new, declares_bool(owner, source)),
+        // An edit above the `return` that is taken either way
+        // (`val.lower()` to `val.casefold()`, RIPR-SPEC-0108).
+        None => {
+            !is_condition(new_line) && returns(owner, source) > 1 && !declares_bool(owner, source)
+        }
+    };
+    if !blind
+        || !tests
+            .iter()
+            .any(|test| test.assertions.iter().any(reads_only_truth))
     {
         return None;
     }
@@ -102,12 +109,30 @@ fn truth(value: &Expr) -> Option<bool> {
     })
 }
 
-/// Whether the header of `owner` ends in `-> bool:`.
-fn declares_bool(owner: &PythonOwner, source: &str) -> bool {
+fn is_condition(line: &str) -> bool {
+    let word = line.trim_start();
+    let end = word
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(word.len());
+    matches!(&word[..end], "if" | "elif" | "else" | "while")
+}
+
+fn lines_of<'s>(owner: &PythonOwner, source: &'s str) -> impl Iterator<Item = &'s str> {
     source
         .lines()
         .skip(owner.start_line.saturating_sub(1))
         .take(owner.end_line.saturating_sub(owner.start_line) + 1)
+}
+
+fn returns(owner: &PythonOwner, source: &str) -> usize {
+    lines_of(owner, source)
+        .filter(|line| returned(line).is_some() || line.contains(": return "))
+        .count()
+}
+
+/// Whether the header of `owner` ends in `-> bool:`.
+fn declares_bool(owner: &PythonOwner, source: &str) -> bool {
+    lines_of(owner, source)
         .map(|line| line.split(" #").next().unwrap_or_default().trim_end())
         .find(|line| line.ends_with(':'))
         .is_some_and(|line| line.trim_end_matches(':').trim_end().ends_with("-> bool"))

@@ -169,6 +169,8 @@ fn a_bare_assert_does_not_see_another_value_become_a_bool() -> Result<(), String
     let not_six = "from gate import over\n\n\ndef test_over():\n    assert not over(6)\n";
     let six = "from gate import over\n\n\ndef test_over():\n    assert over(6)\n";
     let six_is_true = "from gate import over\n\n\ndef test_over():\n    assert over(6) is True\n";
+    let above =
+        "def over(n):\n    n = n + @\n    if n > 5:\n        return True\n    return False\n";
     let mut wrong = Vec::new();
     for (source, edit, test, expected) in [
         (last, ("None", "False"), not_six, false),
@@ -178,6 +180,7 @@ fn a_bare_assert_does_not_see_another_value_become_a_bool() -> Result<(), String
         (first, ("n", "True"), six, false),
         (sole, ("n", "n > 0"), six, false),
         (sole, ("1", "n > 0"), six, false),
+        (above, ("2", "1"), six, false),
         // The old value was a `bool` too, or of the other truth.
         (last, ("True", "False"), not_six, true),
         (last, ("None", "True"), six, true),
