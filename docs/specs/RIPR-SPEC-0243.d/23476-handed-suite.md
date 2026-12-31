@@ -8,9 +8,11 @@ imported suite, the finding reads `static_unknown` and names the test file and
 the call. No test relates and nothing is credited.
 
 A suite is an import from a file of test code that mentions `expect` or
-`assert`, or from a barrel that re-exports such files, or, for a package, one whose own name or local name says "suite". The
-function may stand bare or as a property of an object. Re-exports of the
-function are followed, and so are the functions of its own module that use it.
+`assert`, or from a barrel that re-exports such files, or, for a package, one
+whose own name or local name says "suite". The function may stand anywhere in the arguments, also as a call
+(`testDriver({ driver: driver(opts) })`), or in a variable built with it;
+`typeof` and types do not count. Re-exports of the function are followed, and so
+are the functions of its own module that use it.
 
 ## Implementation Mapping
 

@@ -31,6 +31,9 @@ fn a_function_handed_to_an_imported_suite_is_not_called_unreached() -> Result<()
         ("describe", format!("import {{ describe }} from \"vitest\";\nimport adds from \"./suites/adds\";\n{IMPORT}describe(\"width\", () => {{\n  adds(width);\n}});\n"), SUITE, &[]),
         ("suite barrel", format!("import * as suites from \"./suites\";\n{IMPORT}suites.adds(width);\n"), SUITE, &suites[..]),
         ("options", format!("import {{ adds }} from \"./suites/adds\";\n{IMPORT}adds({{ impl: width }});\n"), options.as_str(), &[]),
+        ("called", format!("import adds from \"./suites/adds\";\n{IMPORT}adds({{ made: width(1) }});\n"), SUITE, &[]),
+        ("wrapped", format!("import adds from \"./suites/adds\";\n{IMPORT}adds(() => width(1));\n"), SUITE, &[]),
+        ("variable", format!("import adds from \"./suites/adds\";\n{IMPORT}const made = width(1);\nadds({{ made }});\n"), SUITE, &[]),
         ("package", format!("import adds from \"width-test-suite\";\n{IMPORT}adds(width);\n"), "", &[]),
         ("barrel", "import adds from \"./suites/adds\";\nimport { width } from \"../src\";\nadds(width);\n".to_string(), SUITE, &barrel[..]),
     ] {
@@ -54,6 +57,13 @@ fn a_call_that_hands_no_suite_the_function_keeps_the_gap() -> Result<(), String>
             "other",
             format!(
                 "import adds from \"./suites/adds\";\n{IMPORT}adds((n) => n + 1, typeof width);\n"
+            ),
+            SUITE,
+        ),
+        (
+            "other variable",
+            format!(
+                "import adds from \"./suites/adds\";\n{IMPORT}const made = String(1);\nconst kind = typeof width;\nadds({{ made, kind }} as {{ kind: typeof width }});\n"
             ),
             SUITE,
         ),

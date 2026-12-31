@@ -18,7 +18,10 @@ use crate::analysis::language::typescript::paths::normalized_path;
 use crate::analysis::language::typescript::related_tests::normalized_module_path;
 use crate::analysis::language::typescript::source_type_for;
 use crate::analysis::language::typescript::types::TypeScriptOwner;
-use oxc_ast::ast::{Argument, CallExpression, Expression, ObjectPropertyKind};
+use oxc_ast::ast::{
+    BindingPattern, CallExpression, Expression, IdentifierReference, TSType, UnaryExpression,
+    UnaryOperator, VariableDeclarator,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use std::collections::HashSet;
@@ -162,8 +165,9 @@ impl CallerReachIndex<'_> {
     }
 }
 
-/// The suite of `suites` that a call of `source` hands one of `locals`, bare
-/// or as a property of an object.
+/// The suite of `suites` whose call in `source` names one of `locals` among
+/// its arguments: `arrays(dset)`, `{ driver: driver(opts) }`, or a variable
+/// that was built with it.
 fn suite_called_with(
     file: &Path,
     source: &str,
@@ -176,8 +180,13 @@ fn suite_called_with(
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
+        let mut built = Built {
+            locals: &locals,
+            names: Vec::new(),
+        };
+        built.visit_program(&parsed.program);
         let mut handed = Handed {
-            locals,
+            locals: locals.iter().cloned().chain(built.names).collect(),
             suites,
             found: None,
         };
@@ -188,17 +197,59 @@ fn suite_called_with(
     .flatten()
 }
 
+/// Whether an expression names one of `locals` other than for its type.
+struct Names<'n> {
+    locals: &'n [String],
+    found: bool,
+}
+
+impl<'a> Visit<'a> for Names<'_> {
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.found |= self.locals.iter().any(|it| it == name.name.as_str());
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator != UnaryOperator::Typeof {
+            walk::walk_unary_expression(self, unary);
+        }
+    }
+
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+}
+
+/// Variables whose initial value is made with the owner
+/// (`const redis = driver({ url })`).
+struct Built<'n> {
+    locals: &'n [String],
+    names: Vec<String>,
+}
+
+impl<'a> Visit<'a> for Built<'_> {
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        if let (Some(init), BindingPattern::BindingIdentifier(name)) =
+            (&declared.init, &declared.id)
+            && matches!(
+                init.get_inner_expression(),
+                Expression::CallExpression(_) | Expression::NewExpression(_)
+            )
+        {
+            let mut names = Names {
+                locals: self.locals,
+                found: false,
+            };
+            names.visit_expression(init);
+            if names.found {
+                self.names.push(name.name.to_string());
+            }
+        }
+        walk::walk_variable_declarator(self, declared);
+    }
+}
+
 struct Handed {
     locals: Vec<String>,
     suites: Vec<String>,
     found: Option<String>,
-}
-
-impl Handed {
-    fn is_owner(&self, value: Option<&Expression<'_>>) -> bool {
-        matches!(value.map(Expression::get_inner_expression),
-            Some(Expression::Identifier(name)) if self.locals.iter().any(|it| it == name.name.as_str()))
-    }
 }
 
 impl<'a> Visit<'a> for Handed {
@@ -217,15 +268,17 @@ impl<'a> Visit<'a> for Handed {
             Some(member) => format!("{}.{member}", name.name),
             None => name.name.to_string(),
         });
-        let handed = call.arguments.iter().any(|argument| match argument {
-            Argument::ObjectExpression(object) => object.properties.iter().any(|property| {
-                matches!(property, ObjectPropertyKind::ObjectProperty(property)
-                    if self.is_owner(Some(&property.value)))
-            }),
-            argument => self.is_owner(argument.as_expression()),
-        });
-        if handed && self.found.is_none() {
-            self.found = suite;
+        if self.found.is_none() && suite.is_some() {
+            let mut names = Names {
+                locals: &self.locals,
+                found: false,
+            };
+            for argument in &call.arguments {
+                names.visit_argument(argument);
+            }
+            if names.found {
+                self.found = suite;
+            }
         }
         walk::walk_call_expression(self, call);
     }
