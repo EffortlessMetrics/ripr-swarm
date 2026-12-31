@@ -7406,9 +7406,11 @@ fn pretty_assertions_imported_under_its_own_name_is_the_standard_assertion() -> 
         "use other as pretty_assertions;\nuse pretty_assertions::assert_eq;",
         "extern crate other as pretty_assertions;\nuse ::pretty_assertions::assert_eq;",
     ] {
+        // #23470: an import counts in its own file alone.
+        let own = format!("{other}\n{outside}");
         assert!(
             matches!(
-                weight_refusal(outside, &[("src/other.rs", other)]),
+                weight_refusal(&own, &[]),
                 Some(AssertionRefusal::Syntax(
                     AssertionContextRefusal::MacroBinding(_)
                 ))

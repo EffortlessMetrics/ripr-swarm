@@ -5633,6 +5633,9 @@ impl AssertionRefusal {
                         MacroBindingKind::Import => {
                             format!("{place} imports a different `{name}` by name")
                         }
+                        MacroBindingKind::StandardRootAlias(root) => {
+                            format!("{place} gives the name `{root}` to another crate")
+                        }
                         MacroBindingKind::UnverifiedDropIn(krate) => format!(
                             "{place} imports `{name}` from `{krate}`, and no Cargo.toml ripr read declares `{krate}` as the plain registry package; declare it by version only (no `package`, `path`, `git`, `registry` or `[patch]`)"
                         ),
@@ -5848,7 +5851,9 @@ fn cfg_if_layout_file(file: &Path) -> bool {
 fn rebinds(site: &MacroBindingSite) -> bool {
     matches!(
         site.kind,
-        MacroBindingKind::Definition | MacroBindingKind::Import
+        MacroBindingKind::Definition
+            | MacroBindingKind::Import
+            | MacroBindingKind::StandardRootAlias(_)
     )
 }
 

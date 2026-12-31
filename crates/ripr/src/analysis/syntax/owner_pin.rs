@@ -656,6 +656,10 @@ pub(crate) enum MacroBindingKind {
     Definition,
     /// A `use` that brings the trusted name into scope.
     Import,
+    /// `extern crate other as std;`: every path of the crate that starts with
+    /// this standard root (the text) leads to another crate, `use
+    /// std::assert_eq;` in another file too.
+    StandardRootAlias(String),
     /// A drop-in import (`use pretty_assertions::assert_eq`) whose crate no
     /// read manifest pins to the registry package; the text is the crate.
     UnverifiedDropIn(String),
@@ -1893,15 +1897,12 @@ fn macro_binding_sites_in_tree(
                 name != "self"
                     && !(matches!(name, "std" | "core" | "alloc") && drop_in_verified(name))
             })
-            && let Some(rename) = krate.rename()
-            && rename.name().is_some_and(|name| {
-                matches!(
-                    name.text().trim_start_matches("r#"),
-                    "std" | "core" | "alloc"
-                )
-            })
+            && let Some(alias) = krate.rename().and_then(|rename| rename.name())
+            && let root = alias.text().trim_start_matches("r#").to_string()
+            && matches!(root.as_str(), "std" | "core" | "alloc")
         {
-            ambiguous.extend(all(line_of(node), MacroBindingKind::Import, false));
+            let kind = MacroBindingKind::StandardRootAlias(root);
+            ambiguous.extend(all(line_of(node), kind, false));
         }
         // An extern-crate alias or module in another file can defeat this
         // import's root even when that file never mentions `json` itself.
