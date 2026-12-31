@@ -9,8 +9,8 @@
 //! apply, so nothing is said. Of `[perl]` only `producer` is named (#20507):
 //! the list switches the managed exporter off, while `--perl-facts` can still
 //! enable Perl from the command line and use the other keys. Text is built
-//! from fixed names only. A binary built without the Python or TypeScript
-//! adapter does not tell the user to add that language to the list.
+//! from fixed names only. A binary built without a language's adapter
+//! does not tell the user to add that language to the list (#20845).
 
 use super::RawConfig;
 use crate::domain::LanguageId;
@@ -52,40 +52,36 @@ impl LanguageSections {
     pub(super) fn warnings(&self, listed: &[LanguageId]) -> Vec<String> {
         let mut warnings = Vec::new();
         if self.rust && !listed.contains(&LanguageId::Rust) {
-            warnings.push(inert("[languages.rust]", "rust"));
+            warnings.push(inert("[languages.rust]", LanguageId::Rust));
         }
         if self.python && !listed.contains(&LanguageId::Python) {
-            warnings.push(inert_preview("[languages.python]", LanguageId::Python));
+            warnings.push(inert("[languages.python]", LanguageId::Python));
         }
         if !listed.contains(&LanguageId::TypeScript) {
             for section in self.typescript {
-                warnings.push(inert_preview(section, LanguageId::TypeScript));
+                warnings.push(inert(section, LanguageId::TypeScript));
             }
         }
         if self.perl_producer && !listed.contains(&LanguageId::Perl) {
-            warnings.push(inert("[perl] producer", "perl"));
+            warnings.push(inert("[perl] producer", LanguageId::Perl));
         }
         warnings
     }
 }
 
-fn inert(section: &str, language: &str) -> String {
-    format!(
-        "{section} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled, or remove the section"
-    )
-}
-
-/// The warning for a preview adapter's section. Adding the language to the
-/// list is offered only when this binary includes the adapter: a listed
-/// language it was built without is refused at load from a direct file and
-/// left out when the file is inherited (#20845).
-fn inert_preview(section: &str, language: LanguageId) -> String {
+/// The warning for one inert section. Adding the language to the list is
+/// offered only when this binary includes its adapter: a listed language it
+/// was built without is refused at load from a direct file and left out when
+/// the file is inherited (#20845).
+fn inert(section: &str, language: LanguageId) -> String {
+    let name = language.as_str();
     if language.is_available() {
-        return inert(section, language.as_str());
+        return format!(
+            "{section} has no effect because languages.enabled does not list `{name}`; add `{name}` to languages.enabled, or remove the section"
+        );
     }
     format!(
-        "{section} has no effect because languages.enabled does not list `{name}`, and this ripr binary was built without Cargo feature `{feature}`, so this build cannot analyze `{name}` even when it is listed; remove the section, or use a ripr build with that feature and list `{name}` there",
-        name = language.as_str(),
+        "{section} has no effect because languages.enabled does not list `{name}`, and this ripr binary was built without Cargo feature `{feature}`, so this build cannot analyze `{name}` even when it is listed; remove the section, or use a ripr build with that feature and list `{name}` in languages.enabled",
         feature = language.required_feature(),
     )
 }
