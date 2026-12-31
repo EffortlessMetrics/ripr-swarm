@@ -198,6 +198,11 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// repair target.
     #[serde(skip)]
     pub(in crate::analysis::language::python) replaced_at_import: bool,
+    /// For a function of a changed file whose docstring has an example that
+    /// calls it: the project file that starts doctests in a way rule 26 does
+    /// not read (`doctest_tests::elsewhere`, #23468). Filled per run.
+    #[serde(skip)]
+    pub(in crate::analysis::language::python) doctests_started_by: Option<String>,
 }
 
 /// Most `self.` hops followed from a dunder method to a helper.

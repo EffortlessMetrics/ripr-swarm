@@ -2909,6 +2909,16 @@ impl PythonAdapter {
                 glob_doctests.get_or_init(|| doctest_tests::GlobDoctests::collect(&options.root));
             all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
+        doctest_tests::mark_examples_run_elsewhere(
+            &mut all_owners,
+            &all_tests,
+            &workspace_read.sources,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path())
+                .collect::<Vec<_>>(),
+            &options.root,
+        );
         generated_machine::attach_generated_machine_reach(
             &mut all_owners,
             &generated_machines_by_file,
