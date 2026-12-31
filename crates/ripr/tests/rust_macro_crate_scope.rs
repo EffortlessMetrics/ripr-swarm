@@ -449,14 +449,6 @@ fn visible_macro_rebindings_and_unknown_placement_still_refuse_credit() -> Resul
                 ),
             ],
         ),
-        (
-            "shared fuzz source",
-            vec![
-                ("tests/pin.rs", shared.as_str()),
-                ("fuzz/Cargo.toml", BIN),
-                ("fuzz/parse_version.rs", FUZZ),
-            ],
-        ),
     ] {
         let finding = Subject::new(&files)?.finding()?;
         assert_ne!(finding["classification"], "exposed", "{label}: {finding}");
@@ -464,9 +456,19 @@ fn visible_macro_rebindings_and_unknown_placement_still_refuse_credit() -> Resul
             assert_eq!(finding["classification"], "reachable_unrevealed");
         }
     }
-    // rustc refuses the bare call beside such an expansion (E0659, #23459).
-    let finding = Subject::new(&[("tests/pin.rs", opaque.as_str())])?.finding()?;
-    assert_eq!(finding["classification"], "exposed", "{finding}");
+    // rustc refuses the bare call beside such an expansion (E0659, #23459),
+    // in the test's own file and in one it mounts.
+    for files in [
+        vec![("tests/pin.rs", opaque.as_str())],
+        vec![
+            ("tests/pin.rs", shared.as_str()),
+            ("fuzz/Cargo.toml", BIN),
+            ("fuzz/parse_version.rs", FUZZ),
+        ],
+    ] {
+        let finding = Subject::new(&files)?.finding()?;
+        assert_eq!(finding["classification"], "exposed", "{finding}");
+    }
     Ok(())
 }
 
