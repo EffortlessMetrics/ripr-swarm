@@ -13,7 +13,7 @@
 //! every other spelling keeps the unread fold and today's verdict.
 
 mod computed;
-pub(super) use computed::{ComputedArguments, parameter_types};
+pub(super) use computed::{ComputedArguments, parameter_types, passes_a_name};
 
 use super::{is_ident_byte, whole_integer_literal};
 

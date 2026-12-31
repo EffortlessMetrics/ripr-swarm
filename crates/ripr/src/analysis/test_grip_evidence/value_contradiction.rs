@@ -1431,6 +1431,7 @@ fn change_is_invisible_given(
             if receiver.is_none()
                 && discriminants.is_none()
                 && composite.is_none()
+                && let_bound_argument::passes_a_name(&call_arguments)
                 && let Some(types) = parameter_types
                     .get_or_init(|| let_bound_argument::parameter_types(&owner.body))
                 && let Some(values) = computed

@@ -95,6 +95,16 @@ pub(in super::super) fn parameter_types(owner_body: &str) -> Option<Vec<String>>
         .collect()
 }
 
+/// Whether any of `arguments` is a plain name, the one spelling
+/// [`ComputedArguments`] resolves. A call of literals alone never reads the
+/// test body here.
+pub(in super::super) fn passes_a_name(arguments: &[String]) -> bool {
+    arguments.iter().any(|argument| {
+        let name = argument.trim();
+        super::is_plain_name(name) && name != "true" && name != "false"
+    })
+}
+
 /// What the plain names passed to each owner call of one test body hold.
 #[derive(Default)]
 pub(in super::super) struct ComputedArguments {
