@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/workspace_packages/tests.rs::a_bundle_named_after_the_package_leads_to_its_index",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/workspace_packages.rs",
+]

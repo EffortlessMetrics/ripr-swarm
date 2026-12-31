@@ -1,4 +1,4 @@
-//! #17986: a Vitest test file the project's Vitest config leaves out never
+//! #17986: a test file the project's Vitest or Jest config leaves out never
 //! runs, so its tests earn no credit.
 
 #![cfg(feature = "lang-typescript")]
@@ -107,7 +107,7 @@ fn read(files: &[(&str, &str)], test_file: &str, header: &str) -> Result<Reading
         class: class.to_string(),
         names_selection: finding
             .to_string()
-            .contains("outside what the project's Vitest config runs"),
+            .contains("config runs, so its tests do not run"),
     })
 }
 
@@ -627,6 +627,160 @@ fn a_file_the_npm_test_package_runs_keeps_the_reading() -> Result<(), String> {
             "test/m.test.ts",
             header,
         )?;
+        assert_eq!(reading.class, "exposed", "{label}");
+        assert!(!reading.names_selection, "{label}");
+    }
+    Ok(())
+}
+
+fn jest_manifest(config: &str) -> String {
+    format!(
+        r#"{{"name":"probe","scripts":{{"test":"jest"}},"devDependencies":{{"jest":"^30","ts-jest":"^29"}}{config}}}"#
+    )
+}
+
+const JEST_GLOBALS: &str = "import { it, expect } from \"@jest/globals\";\n";
+
+#[test]
+fn a_file_the_jest_config_leaves_out_earns_no_credit() -> Result<(), String> {
+    for header in ["", JEST_GLOBALS] {
+        for (config, test_file) in [
+            (
+                r#","jest":{"testMatch":["<rootDir>/unit/**/*.test.ts"]}"#,
+                "test/m.test.ts",
+            ),
+            (
+                r#","jest":{"testPathIgnorePatterns":["/node_modules/","/test/"]}"#,
+                "test/m.test.ts",
+            ),
+            (
+                r#","jest":{"modulePathIgnorePatterns":["<rootDir>/test/"]}"#,
+                "test/m.test.ts",
+            ),
+            (
+                r#","jest":{"preset":"ts-jest","roots":["<rootDir>/src","<rootDir>/unit"]}"#,
+                "test/m.test.ts",
+            ),
+            // Jest's defaults need `__tests__` or a `.test` / `.spec` name.
+            ("", "test/m.ts"),
+        ] {
+            let manifest = jest_manifest(config);
+            let reading = read(&[("package.json", &manifest)], test_file, header)?;
+            assert_eq!(reading.class, "static_unknown", "{config} {header}");
+            assert!(reading.names_selection, "{config} {header}");
+        }
+        let reading = read(
+            &[
+                ("package.json", &jest_manifest("")),
+                (
+                    "jest.config.js",
+                    "module.exports = { testPathIgnorePatterns: ['/test/'] };\n",
+                ),
+            ],
+            "test/m.test.ts",
+            header,
+        )?;
+        assert_eq!(reading.class, "static_unknown", "{header}");
+        assert!(reading.names_selection, "{header}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_jest_may_run_keeps_the_reading() -> Result<(), String> {
+    let plain = jest_manifest("");
+    let ignoring = "module.exports = { testPathIgnorePatterns: ['/test/'] };\n";
+    let named = plain.replace("\"jest\":\"^30\"", "\"jest\":\"^30\",\"mocha\":\"^11\"");
+    let other_script = plain.replace("\"test\":\"jest\"", "\"test\":\"node run.js\"");
+    let other_config = plain.replace(
+        "\"test\":\"jest\"",
+        "\"test\":\"jest\",\"e2e\":\"jest --config e2e.json\"",
+    );
+    let other_ignored = plain.replace(
+        "\"test\":\"jest\"",
+        "\"test\":\"jest\",\"e2e\":\"jest --testPathIgnorePatterns /unit/\"",
+    );
+    for (label, files) in [
+        (
+            "the defaults run it",
+            vec![("package.json", plain.as_str())],
+        ),
+        (
+            "another folder is ignored",
+            vec![
+                ("package.json", plain.as_str()),
+                (
+                    "jest.config.js",
+                    "module.exports = { testPathIgnorePatterns: ['/unit/'] };\n",
+                ),
+            ],
+        ),
+        (
+            "an expression that is not a literal path",
+            vec![
+                ("package.json", plain.as_str()),
+                (
+                    "jest.config.js",
+                    "module.exports = { testPathIgnorePatterns: ['/(test|e2e)/'] };\n",
+                ),
+            ],
+        ),
+        (
+            "projects",
+            vec![
+                ("package.json", plain.as_str()),
+                (
+                    "jest.config.js",
+                    "module.exports = { projects: ['<rootDir>'], testPathIgnorePatterns: ['/test/'] };\n",
+                ),
+            ],
+        ),
+        (
+            "a second Jest config",
+            vec![
+                ("package.json", plain.as_str()),
+                ("jest.config.js", ignoring),
+                ("jest.e2e.config.js", "module.exports = {};\n"),
+            ],
+        ),
+        (
+            "another script picks a config",
+            vec![
+                ("package.json", other_config.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "another script replaces the ignored paths",
+            vec![
+                ("package.json", other_ignored.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "no script runs jest",
+            vec![
+                ("package.json", other_script.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "another runner is installed",
+            vec![
+                ("package.json", named.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "another file loads it",
+            vec![
+                ("package.json", plain.as_str()),
+                ("jest.config.js", ignoring),
+                ("unit/all.test.ts", "import \"../test/m.test\";\n"),
+            ],
+        ),
+    ] {
+        let reading = read(&files, "test/m.test.ts", "")?;
         assert_eq!(reading.class, "exposed", "{label}");
         assert!(!reading.names_selection, "{label}");
     }
