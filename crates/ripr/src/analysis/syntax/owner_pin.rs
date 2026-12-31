@@ -603,9 +603,9 @@ pub(crate) struct MacroBindingSite {
     /// (#5695).
     pub(crate) scope_bytes: Option<(u32, u32)>,
     /// The binding cannot leave the crate whose module tree holds this file:
-    /// a private import, `#[macro_use] extern crate`, `#![no_implicit_prelude]`
-    /// or a non-exported definition. Exported definitions, `pub` imports,
-    /// opaque macro arguments and unparsed files may reach other crates.
+    /// a private import, `#[macro_use] extern crate`, `#![no_implicit_prelude]`,
+    /// a non-exported definition or an unparsed file. Exported definitions,
+    /// `pub` imports and opaque macro arguments may reach other crates.
     pub(crate) crate_local: bool,
     /// An unscoped private `use` glob: visible only in this file's module and
     /// the modules declared beneath it, even though `scope` is `None`. A
@@ -1500,7 +1500,11 @@ fn macro_binding_ambiguity_sets(
             kind: MacroBindingKind::Unparsed,
             scope: None,
             scope_bytes: None,
-            crate_local: false,
+            // Another crate takes a macro this file may export only through an
+            // import or a `#[macro_use] extern crate` of its own, which
+            // reports its own site, or a glob, which cannot rebind a core
+            // prelude macro (#23182).
+            crate_local: true,
             module_local: false,
         };
         let union: NamedMacroSites = trusted
@@ -2364,7 +2368,7 @@ fn macro_binding_sites_in_tree(
         }
         if let Some(import) = ast::Use::cast(node.clone()) {
             let Some(tree) = import.use_tree() else {
-                return all(line_of(node), MacroBindingKind::Unparsed, false);
+                return all(line_of(node), MacroBindingKind::Unparsed, true);
             };
             let private = import.visibility().is_none();
             let root = tree

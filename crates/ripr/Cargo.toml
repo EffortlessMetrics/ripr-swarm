@@ -682,6 +682,7 @@ test = [
   { name = "unindexed_member_own_path", path = "tests/unindexed_member_own_path.rs", test = false },
   { name = "unit_struct_super_import", path = "tests/unit_struct_super_import.rs", test = false },
   { name = "unowned_literal_edit", path = "tests/unowned_literal_edit.rs", test = false },
+  { name = "unparsed_file_own_crate", path = "tests/unparsed_file_own_crate.rs", test = false },
   { name = "unpolled_future_limit", path = "tests/unpolled_future_limit.rs", test = false },
   { name = "unread_assertion_macro_row", path = "tests/unread_assertion_macro_row.rs", test = false },
   { name = "unread_boundary_argument", path = "tests/unread_boundary_argument.rs", test = false },

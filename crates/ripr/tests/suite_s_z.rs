@@ -114,6 +114,8 @@ mod unindexed_member_own_path;
 mod unit_struct_super_import;
 #[path = "unowned_literal_edit.rs"]
 mod unowned_literal_edit;
+#[path = "unparsed_file_own_crate.rs"]
+mod unparsed_file_own_crate;
 #[path = "unpolled_future_limit.rs"]
 mod unpolled_future_limit;
 #[path = "unread_assertion_macro_row.rs"]
