@@ -5146,19 +5146,22 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
     // construction, plus gate-denied relations whose test still calls the
     // owner by name — assertion classification is independent of relation
     // credit (see `candidate_observes_owner_call`).
-    let strongest_assertion_with_file = candidates
-        .iter()
-        .filter(|candidate| candidate_observes_owner_call(candidate))
-        // Each test contributes the assertion its related-test row shows
-        // (#5525), so the metadata and the row never describe different
-        // assertions of one test; across tests the last strongest wins, the
-        // same rule the repair packet uses to pick its target row.
-        .filter_map(|candidate| {
-            select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
-                .assertion()
-                .map(|assertion| (assertion, candidate))
-        })
-        .max_by_key(|(assertion, _)| assertion.oracle_strength.rank());
+    let selected_assertions = || {
+        candidates
+            .iter()
+            .filter(|candidate| candidate_observes_owner_call(candidate))
+            // Each test contributes the assertion its related-test row shows
+            // (#5525), so the metadata and the row never describe different
+            // assertions of one test; across tests the last strongest wins, the
+            // same rule the repair packet uses to pick its target row.
+            .filter_map(|candidate| {
+                select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
+                    .assertion()
+                    .map(|assertion| (assertion, candidate))
+            })
+    };
+    let strongest_assertion_with_file =
+        selected_assertions().max_by_key(|(assertion, _)| assertion.oracle_strength.rank());
 
     match strongest_assertion_with_file {
         Some((assertion, candidate)) => {
@@ -5197,9 +5200,36 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 }
             }
             lines.extend(repair_lines);
+            let aliases: Vec<String> =
+                named_import_owner_locals(test, owner, alias_map, workspace_root)
+                    .into_iter()
+                    .map(str::to_string)
+                    .chain(
+                        reexport_owner_call_locals(
+                            test,
+                            owner,
+                            reexport_index,
+                            alias_map,
+                            workspace_root,
+                        )
+                        .into_iter()
+                        .map(|local| local.to_string()),
+                    )
+                    .chain(default_import_locals(
+                        test,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    ))
+                    .collect();
+            let local_call =
+                super::observed_local_call::observed_local_call(test, assertion, owner, &aliases);
+            let observed_call = local_call
+                .as_deref()
+                .or(assertion.observed_expression.as_deref());
             if *probe_family == ProbeFamily::Predicate
                 && candidate.relation.uses_oracle()
-                && let Some(observed) = assertion.observed_expression.as_deref()
+                && let Some(observed) = observed_call
                 && observed.matches('(').nth(1).is_some()
                 && selected_calls_nested_owner(
                     observed,
@@ -5215,10 +5245,47 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                     owner.name
                 ));
             }
+            if let Some(call) = &local_call {
+                lines.push(format!("typescript_oracle_local_call: {call}"));
+            }
+            // The packet may target another test with an equally strong
+            // assertion, so each of them states this for itself.
+            let rows: Vec<_> = selected_assertions()
+                .filter(|(row, _)| row.oracle_strength.rank() == assertion.oracle_strength.rank())
+                .map(|(row, candidate)| (candidate.test, row))
+                .collect();
+            for (index, reason) in super::observed_local_call::second_checks(&rows, sources) {
+                let (test, row) = rows[index];
+                lines.push(format!(
+                    "typescript_oracle_second_check: {reason} {}:{}",
+                    normalized_path(&test.file),
+                    test.evidence_line(row)
+                ));
+            }
             lines
         }
         None => Vec::new(),
     }
+}
+
+/// The names a default import gives an owner that is its module's default
+/// export.
+fn default_import_locals(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    test.imports_in_file
+        .iter()
+        .filter(|import| {
+            owner.exported_as_default
+                && !import.namespace
+                && import.imported.as_deref() == Some("default")
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        })
+        .map(|import| import.local.clone())
+        .collect()
 }
 
 /// Resolve the selected test call before using a renamed import or namespace

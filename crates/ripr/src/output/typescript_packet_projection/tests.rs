@@ -2305,6 +2305,11 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
             "typescript_boundary_keyword: parameter=value;index={index};operand={keyword};replaced='z'"
         ))
     };
+    let replaced = |value: &str| {
+        Some(format!(
+            "typescript_boundary_keyword: parameter=value;index=0;operand=null;replaced={value}"
+        ))
+    };
     for (observed, keyword, fact, misses) in [
         ("login('a')", "null", fact(0, "null"), true),
         ("login(3)", "undefined", fact(0, "undefined"), true),
@@ -2325,8 +2330,6 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
             true,
         ),
         ("login('z') as boolean", "null", fact(0, "null"), false),
-        // The call behind a result local is not in the finding.
-        ("result", "null", fact(0, "null"), false),
         ("login('z')", "null", fact(0, "null"), false),
         ("!login('z')", "null", fact(0, "null"), false),
         ("login(null) === false", "null", fact(0, "null"), false),
@@ -2338,7 +2341,9 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ("login()", "null", fact(0, "null"), false),
         ("login(...['a'])", "null", fact(0, "null"), false),
         ("login(...names, 'a')", "null", fact(1, "null"), false),
-        // A comma inside an earlier argument moves the positions.
+        // A comma inside an earlier argument moves no position.
+        ("login(/a,b/, 'tag', 'c')", "null", fact(2, "null"), true),
+        ("login(/a,b/, 'z', 'c')", "null", fact(1, "null"), false),
         ("login(/a,b/, 'tag', 'z')", "null", fact(2, "null"), false),
         (
             "login(m as Map<A, B>, 'a', 'z')",
@@ -2354,6 +2359,19 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ),
         ("login('a/b', 'c')", "null", fact(1, "null"), true),
         ("login('a')", "null", None, false),
+        // One JavaScript number, and two.
+        (
+            "login(9007199254740993)",
+            "null",
+            replaced("9007199254740992"),
+            false,
+        ),
+        (
+            "login(9007199254740990)",
+            "null",
+            replaced("9007199254740991"),
+            true,
+        ),
     ] {
         let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
         // `boundary_finding` writes the producer's witness for a bare call only.
@@ -2384,6 +2402,307 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
             misses,
             "{observed} {keyword}"
         );
+    }
+    Ok(())
+}
+
+/// #22152, #22166: `const r = login(...); expect(r)` is judged by the call the
+/// local holds. `expect(r)` is repeated only for a call that is shown to meet
+/// the missing check, and a new call is written only where the packet's
+/// test certainly names the owner.
+#[test]
+fn a_result_held_in_a_local_is_judged_by_its_call() -> Result<(), String> {
+    const INPUT: &str = "typescript_boundary_input: parameter=n;index=0;operand=10;value=10";
+    const KEYWORD: &str =
+        "typescript_boundary_keyword: parameter=n;index=0;operand=null;replaced='z'";
+    const PAIR: &str =
+        "typescript_boundary_parameters: parameter=n;index=0;operand=limit;operand_index=1";
+    const BOUND: &str = "typescript_repair_file_binding: login";
+    let placeholder = |discriminator: &str| {
+        format!("expect(login(/* boundary input for {discriminator} */)).toBe(expected)")
+    };
+    let kept = || "expect(r).toBe(expected)".to_string();
+    for (call, discriminator, facts, shape, ready) in [
+        (
+            Some("login(2, 3)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            "expect(login(10, 3)).toBe(expected)".to_string(),
+            true,
+        ),
+        (
+            Some("await login(2)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            "expect(await login(10)).toBe(expected)".to_string(),
+            true,
+        ),
+        (
+            Some("login(2, 7)"),
+            "n == limit",
+            vec![PAIR, BOUND],
+            "expect(login(7, 7)).toBe(expected)".to_string(),
+            true,
+        ),
+        // The name is not shown to be the owner in the packet's test.
+        (
+            Some("login(2)"),
+            "n == 10",
+            vec![INPUT],
+            placeholder("n == 10"),
+            false,
+        ),
+        (
+            Some("auth.login(2)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            "expect(auth.login(/* boundary input for n == 10 */)).toBe(expected)".to_string(),
+            false,
+        ),
+        // No fact that places the input.
+        (
+            Some("login(2)"),
+            "n == 10",
+            vec![BOUND],
+            placeholder("n == 10"),
+            false,
+        ),
+        (
+            Some("login(10)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            kept(),
+            true,
+        ),
+        (
+            Some("login('a')"),
+            "n == null",
+            vec![KEYWORD, BOUND],
+            placeholder("n == null"),
+            false,
+        ),
+        (
+            Some("login('z')"),
+            "n == null",
+            vec![KEYWORD, BOUND],
+            kept(),
+            true,
+        ),
+        // The input is not shown to meet the missing check.
+        (
+            Some("login('b', 3)"),
+            "n == 'z'",
+            vec![BOUND],
+            placeholder("n == 'z'"),
+            false,
+        ),
+        (
+            Some("login(0.1, 3)"),
+            "n == 0.5",
+            vec![BOUND],
+            placeholder("n == 0.5"),
+            false,
+        ),
+        (
+            Some("login(...a)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            placeholder("n == 10"),
+            false,
+        ),
+        (
+            Some("login(process.env.NAME)"),
+            "n == null",
+            vec![KEYWORD, BOUND],
+            placeholder("n == null"),
+            false,
+        ),
+        // The one argument may belong to another parameter.
+        (
+            Some("login('z')"),
+            "n == 'z'",
+            vec![BOUND],
+            placeholder("n == 'z'"),
+            false,
+        ),
+        (
+            Some("login(10)"),
+            "m == 10",
+            vec![BOUND],
+            placeholder("m == 10"),
+            false,
+        ),
+        (
+            Some("login(3, LIMIT)"),
+            "n == LIMIT",
+            vec![BOUND],
+            placeholder("n == LIMIT"),
+            false,
+        ),
+        // The local holds something other than the owner's result.
+        (
+            None,
+            "n == 10",
+            vec![INPUT, BOUND],
+            placeholder("n == 10"),
+            false,
+        ),
+        // Nothing names an input to miss.
+        (None, "exact returned value", vec![BOUND], kept(), true),
+    ] {
+        let mut finding = boundary_finding("r", "1", discriminator);
+        finding
+            .evidence
+            .extend(facts.into_iter().map(str::to_string));
+        finding
+            .evidence
+            .extend(call.map(|call| format!("typescript_oracle_local_call: {call}")));
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("no record for {call:?} {discriminator}"))?;
+        let route = record.repair_route.as_ref().ok_or("no route")?;
+        assert_eq!(
+            route.assertion_shape.as_deref(),
+            Some(shape.as_str()),
+            "{call:?}"
+        );
+        assert_eq!(
+            validate_agent_gap_record_packet(&record).is_ok(),
+            ready,
+            "{call:?} {discriminator}"
+        );
+    }
+    Ok(())
+}
+
+/// A missing check on the result is met by a stricter check of the local,
+/// whatever input the call has (`typescript_switch_return_weak_oracle`).
+#[test]
+fn a_missing_check_on_the_result_keeps_the_local() -> Result<(), String> {
+    for (family, missing, ready) in [
+        (ProbeFamily::ReturnValue, "return value == 7", true),
+        (ProbeFamily::ReturnValue, "return value == '<b>'", true),
+        (ProbeFamily::ReturnValue, "return value == (n <= 10)", false),
+        (ProbeFamily::ReturnValue, "return value == `<b>${n}`", true),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == `it's ${n <= 10 ? 1 : 2}`",
+            false,
+        ),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == n.replace(/'/g, '') + (n <= 10)",
+            false,
+        ),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == [n].map((x) => x + 1)",
+            true,
+        ),
+        (
+            ProbeFamily::SideEffect,
+            "call out.push includes n <= 10",
+            false,
+        ),
+        (
+            ProbeFamily::SideEffect,
+            "call out.push includes `${n <= 10}`",
+            false,
+        ),
+        (ProbeFamily::Predicate, "return value == 7", false),
+    ] {
+        let mut finding = boundary_finding("r", "9", missing);
+        finding.probe.family = family;
+        finding
+            .evidence
+            .push("typescript_oracle_local_call: login('b', 3)".to_string());
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        assert_eq!(validate_agent_gap_record_packet(&record).is_ok(), ready);
+        // The same exact check once more tells no more than the first.
+        for row in &mut finding.related_tests {
+            row.oracle_kind = OracleKind::ExactValue;
+            row.oracle_strength = OracleStrength::Strong;
+        }
+        let pinned = typescript_gap_record_for(&finding).ok_or("no record")?;
+        assert!(validate_agent_gap_record_packet(&pinned).is_err());
+        let route = record.repair_route.as_ref().ok_or("no route")?;
+        assert_eq!(
+            route.assertion_shape.as_deref() == Some("expect(r).toBe(expected)"),
+            ready
+        );
+    }
+    Ok(())
+}
+
+/// The missing check may name only the first part of the changed value, so the
+/// changed line is read. The condition of an `if` is not part of the value.
+#[test]
+fn a_comparison_the_missing_check_leaves_out_does_not_keep_the_local() -> Result<(), String> {
+    for (line, missing, ready) in [
+        ("out.push(h, n <= 10);", "call out.push includes h", false),
+        (
+            "console.log(n <= 10 ? 'a' : 'b');",
+            "log contains 'a'",
+            false,
+        ),
+        ("return { m: [h, n <= 10] };", "m == [h", false),
+        ("return { m: 7 };", "m == 7", true),
+        (
+            "return h.map((x) => x + 1);",
+            "return value == h.map((x) => x + 1)",
+            true,
+        ),
+        ("if (n <= 10) return 7;", "return value == 7", true),
+        (
+            "} else if (f(n) <= 10) { return 7; }",
+            "return value == 7",
+            true,
+        ),
+        ("if (n) return h <= 10;", "return value == h", false),
+    ] {
+        let mut finding = boundary_finding("r", "9", missing);
+        finding.probe.family = ProbeFamily::ReturnValue;
+        finding.probe.expression = line.to_string();
+        finding
+            .evidence
+            .push("typescript_oracle_local_call: login('b', 3)".to_string());
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        let ok = validate_agent_gap_record_packet(&record).is_ok();
+        assert_eq!(ok, ready, "{line}");
+    }
+    Ok(())
+}
+
+/// #22152: nothing runs after a returned assertion, and one more assertion
+/// breaks a test that counts them.
+#[test]
+fn a_test_without_room_for_one_more_check_gets_no_complete_packet() -> Result<(), String> {
+    for (reason, says) in [
+        ("returned", "returns its assertion"),
+        ("counted", "states how many assertions it makes"),
+        ("hook_counted", "`beforeEach` that states how many"),
+    ] {
+        let mut finding = complete_finding();
+        assert!(
+            typescript_gap_record_for(&finding)
+                .is_some_and(|record| validate_agent_gap_record_packet(&record).is_ok())
+        );
+        finding.evidence.push(format!(
+            "typescript_oracle_second_check: {reason} tests/discount.test.ts:5"
+        ));
+        // The same fact about another test does not matter.
+        let mut other = complete_finding();
+        other.evidence.push(format!(
+            "typescript_oracle_second_check: {reason} tests/other.test.ts:5"
+        ));
+        assert!(
+            typescript_gap_record_for(&other)
+                .is_some_and(|record| validate_agent_gap_record_packet(&record).is_ok())
+        );
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        let error = validate_agent_gap_record_packet(&record)
+            .err()
+            .ok_or("the packet must fail closed")?;
+        assert!(error.contains(says), "{error}");
     }
     Ok(())
 }
