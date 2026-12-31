@@ -10,8 +10,6 @@
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
-#[path = "named_expected_value.rs"]
-mod named_expected_value;
 #[path = "native_host_compiled_out_items.rs"]
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]
@@ -24,6 +22,8 @@ mod nested_cargo_root_repair_start;
 mod nested_root_outside_changes;
 #[path = "nested_workspace_package_identity.rs"]
 mod nested_workspace_package_identity;
+#[path = "named_expected_value.rs"]
+mod named_expected_value;
 #[path = "neutral_state_operand_pin.rs"]
 mod neutral_state_operand_pin;
 #[path = "new_test_proposal_attempt.rs"]
