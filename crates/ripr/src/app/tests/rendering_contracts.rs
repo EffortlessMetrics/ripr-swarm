@@ -10,21 +10,37 @@ use crate::domain::Summary;
 use crate::output::render::render_check_with_config_and_progress;
 use std::sync::Mutex;
 
-/// #4945: rendering a full-repo audit-path format must report the same
-/// closed producer-stage shape the diff-scoped path reports, at repo scope,
-/// to whatever sink the caller supplies.
+/// #4945 / #21570: rendering a full-repo audit-path format must report the same
+/// in-app producer-stage shape the diff-scoped path reports, at repo scope,
+/// and hand terminal completion to the outer owner.
 #[test]
 fn repo_format_render_reports_stage_events_to_the_progress_sink() -> Result<(), String> {
-    struct Recorder(Mutex<Vec<AnalysisProgressEvent>>);
+    struct Recorder {
+        events: Mutex<Vec<AnalysisProgressEvent>>,
+        deferred_cli_handoff: Mutex<Option<(u64, AnalysisProgressScope)>>,
+    }
     impl AnalysisProgressSink for Recorder {
+        fn note_app_pipeline_finished_for_deferred_cli(
+            &self,
+            app_finished_ms: u64,
+            scope: AnalysisProgressScope,
+        ) {
+            if let Ok(mut slot) = self.deferred_cli_handoff.lock() {
+                *slot = Some((app_finished_ms, scope));
+            }
+        }
+
         fn emit(&self, event: AnalysisProgressEvent) {
-            if let Ok(mut events) = self.0.lock() {
+            if let Ok(mut events) = self.events.lock() {
                 events.push(event);
             }
         }
     }
     let output = check_output_with_temp_seam_workspace(vec![])?;
-    let recorder = Recorder(Mutex::new(Vec::new()));
+    let recorder = Recorder {
+        events: Mutex::new(Vec::new()),
+        deferred_cli_handoff: Mutex::new(None),
+    };
     let rendered = render_check_with_config_and_progress(
         &output,
         &OutputFormat::RepoSeamsJson,
@@ -32,7 +48,7 @@ fn repo_format_render_reports_stage_events_to_the_progress_sink() -> Result<(), 
         Some(&recorder),
     )?;
     let events = recorder
-        .0
+        .events
         .lock()
         .map(|events| events.clone())
         .unwrap_or_default();
@@ -43,10 +59,20 @@ fn repo_format_render_reports_stage_events_to_the_progress_sink() -> Result<(), 
             AnalysisProgressStage::LoadingInput,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
-            AnalysisProgressStage::Completed,
         ],
-        "repo format must reuse the diff-scoped stage shape: {stages:?}"
+        "repo format must report in-app stages only: {stages:?}"
     );
+    assert!(
+        !stages.contains(&AnalysisProgressStage::Completed),
+        "completed is owned by the CLI after handoff: {stages:?}"
+    );
+    let handoff = recorder
+        .deferred_cli_handoff
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .ok_or_else(|| "repo format render must hand terminal completion outward".to_string())?;
+    assert_eq!(handoff.1, AnalysisProgressScope::Repo);
     assert!(
         events
             .iter()

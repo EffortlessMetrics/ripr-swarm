@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BaselineIndex {
     pub(super) entries: Vec<BaselineEntry>,
+    /// Items of the `entries` ledger array that name no gap (#21195).
+    pub(super) entries_without_identity: usize,
 }
 
 /// The identity one baseline record carries.
@@ -283,6 +285,7 @@ fn candidate_ids(candidate: &GateCandidate) -> impl Iterator<Item = &String> {
 
 pub(super) fn baseline_index_from_value(value: &Value) -> BaselineIndex {
     let mut entries = Vec::new();
+    let mut entries_without_identity = 0;
     for (array, selectors) in [
         (
             "entries",
@@ -317,10 +320,15 @@ pub(super) fn baseline_index_from_value(value: &Value) -> BaselineIndex {
             };
             if entry.has_identity() {
                 entries.push(entry);
+            } else if array == "entries" {
+                entries_without_identity += 1;
             }
         }
     }
-    BaselineIndex { entries }
+    BaselineIndex {
+        entries,
+        entries_without_identity,
+    }
 }
 
 fn identity_text(item: &Value, pointer: &str) -> Option<String> {

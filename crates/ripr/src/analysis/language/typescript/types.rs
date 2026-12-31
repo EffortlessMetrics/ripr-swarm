@@ -460,15 +460,20 @@ pub(crate) struct TypeScriptTest {
     /// after the call hold other statements, not the assertion. `None` for a
     /// test written out in the file.
     pub(crate) factory_call_line: Option<usize>,
+    /// #22352: vitest/jest `beforeEach`/`beforeAll` top-level statements in
+    /// registration order across this test's describe chain, when imported
+    /// from a trusted runner; read for exported object-literal replacement.
+    #[serde(default)]
+    pub(crate) runner_setup_hook_bodies: Vec<String>,
     /// RIPR-SPEC-0246 rule 7: the body source of every synchronous mocha
     /// `before`/`beforeEach`/`beforeAll` hook in this test's describe chain
     /// (the file's top level and each enclosing `describe`), outermost first.
     /// Recorded only for a file with mocha provenance (a `mocha` import or a
     /// mocha-style assertion import, and no jest/vitest signal) whose hook
-    /// identifier is the runner's global. A hook that is `async`, a
-    /// generator, takes a parameter (`done`), has an expression body, or
-    /// returns is not recorded. Internal: it feeds one abstention and never a
-    /// relation or credit.
+    /// identifier is the runner's global. A hook that is `async`, a generator,
+    /// takes a parameter (`done`), has an expression body, or returns is not
+    /// recorded. Internal: it feeds one abstention and never a relation or
+    /// credit.
     pub(crate) setup_hook_bodies: Vec<String>,
     /// #10438: the unevaluated `if` condition(s), outermost first and joined
     /// with `&&`, that this test's registration sits under (a platform or
@@ -479,6 +484,12 @@ pub(crate) struct TypeScriptTest {
     /// `typescript_conditional_registration` limitation. `None` for a test
     /// registered unconditionally.
     pub(crate) conditional_registration: Option<String>,
+    /// The body as the test file spells it, when a pass over the extracted
+    /// tests rewrote `body_text` (RIPR-SPEC-0243 rule 30). Rules that find a
+    /// test's text in its file read [`TypeScriptTest::file_body`]. Never
+    /// stored: the pass runs after the fact cache is read.
+    #[serde(skip)]
+    pub(crate) file_body_text: Option<String>,
 }
 
 impl TypeScriptTest {
@@ -505,6 +516,11 @@ impl TypeScriptTest {
 }
 
 impl TypeScriptTest {
+    /// The body text as it occurs in the test file.
+    pub(crate) fn file_body(&self) -> &str {
+        self.file_body_text.as_deref().unwrap_or(&self.body_text)
+    }
+
     /// Use the same call spelling for relation discovery and for confirming
     /// an imported alias or reading call arguments after that discovery.
     pub(crate) fn execution_body(&self) -> &str {
@@ -1320,6 +1336,10 @@ pub(crate) struct TypeScriptAssertion {
     /// Byte offset of the selected actual argument in the original test file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) observed_start: Option<u32>,
+    /// Byte length of that argument in the file when it differs from
+    /// [`observed_expression`] (substituted table rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_file_len: Option<u32>,
     /// The matcher argument as source text when it is a concrete literal
     /// (RIPR-SPEC-0085 §PR5). `None` for dynamic/non-literal arguments.
     pub(crate) expected_value_or_variant: Option<String>,

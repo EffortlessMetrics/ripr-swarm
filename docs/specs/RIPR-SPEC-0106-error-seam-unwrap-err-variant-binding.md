@@ -108,6 +108,12 @@ an error-constructor call or a fixed payload), is `ExactErrorVariant` /
 Negative assertions, an opaque expected value, an unwrapped `Ok` read and a
 method call on the error (`.unwrap_err().kind()`) are not upgraded.
 
+A call bound first reads the same way (#20742): after `let actual = f(-1);`,
+`assert_eq!(actual.unwrap_err(), MyError::Negative)` is upgraded when `actual`
+is bound once, without `mut`, to a call's own result. A `Result` the test builds
+with `Err(..)` or `Ok(..)`, a second binding of the name, and an adapter that can
+replace the error are not upgraded.
+
 An `Err(..)` constructor that is an argument of a value-supplying adapter
 (`or`, `or_else`, `and`, `and_then`, `ok_or`, `ok_or_else`, `unwrap_or`,
 `unwrap_or_else`, `map_err`, `map_or`, `map_or_else`, as a method or a `Result::`

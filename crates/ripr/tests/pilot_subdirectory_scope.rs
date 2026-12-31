@@ -278,8 +278,14 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     let implicit_out = repo.root.join("implicit-out");
     let implicit = pilot(&repo, &src, &[], Some(&implicit_out), &implicit_out)?;
     assert_complete_gap(&implicit, "implicit subdirectory");
+    // The implicit root is canonical; the explicit one keeps its spelling.
+    let folder = |run: &PilotRun| {
+        std::fs::canonicalize(run.summary["root"].as_str().unwrap_or_default())
+            .map_err(|error| error.to_string())
+    };
     assert_eq!(
-        implicit.summary["root"], correct.summary["root"],
+        folder(&implicit)?,
+        folder(&correct)?,
         "implicit invocation must resolve to the same root as the correct-root control: {:#}",
         implicit.summary
     );

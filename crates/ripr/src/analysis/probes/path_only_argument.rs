@@ -179,7 +179,7 @@ fn tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for ch in text.chars() {
-        if ch.is_alphanumeric() || ch == '_' || ch == ':' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':' {
             current.push(ch);
             continue;
         }
