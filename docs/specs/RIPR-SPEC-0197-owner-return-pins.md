@@ -1759,7 +1759,12 @@ general combinator, callback or mutation adequacy.
    `pub use self::{fs::score};` are refused, even beside an unrelated
    `mod fs`); a library `const` or `static` of that name; an `include!` in
    a library file or an unresolved include anywhere; or a file under the
-   package's `src/` whose crate root is not established. The same
+   package's `src/` whose crate root is not established. None of these signs
+   counts when the crate root names the callee itself (#23435): it declares
+   it, or has one plain `pub use cap::Cap;` from the file of a module it
+   mounts, and that file declares it. An explicit name hides a glob's, and a
+   second one does not compile. No `cfg` may stand on any of these items, and
+   the test's file may reach the name only as `krate::Name`. The same
    own-crate reading serves every consumer of the same-name import defeat
    (the reveal-side owner binding, RIPR-SPEC-0229 arm withholding and tuple
    match observations), as the root package's names already did. So

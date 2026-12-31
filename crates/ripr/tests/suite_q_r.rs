@@ -146,6 +146,8 @@ mod rust_named_scope_literal_mount;
 mod rust_only_pipeline_outcome;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
+#[path = "rust_root_item.rs"]
+mod rust_root_item;
 #[path = "rust_second_crate_type.rs"]
 mod rust_second_crate_type;
 #[path = "rust_trait_default_override_receivers.rs"]

@@ -1,0 +1,10 @@
+# A type the crate root names itself is what a test imports (#23435), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_root_item.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/context/root_item.rs",
+  "crates/ripr/src/analysis/classify/context.rs",
+]
