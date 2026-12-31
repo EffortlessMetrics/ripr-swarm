@@ -3496,6 +3496,18 @@ can show:
   other code may wrap the marked function; and a decorator that stores the function in a
   `list`, `dict` or `set`, unless a related test's selected assertion is
   strong, because `run("price", 3)` tests the function and names no call of it.
+- a typing marker that a workspace module hands on is read like a decorator
+  that hands the function back (`typing_marker_reexport.rs`, #21883):
+  `from ._compat import override`, where every binding of `override` in
+  `_compat`, in any scope, is an import of `final` or `override` from `typing`
+  or `typing_extensions`, or an undecorated `def override(method): return
+  method` (it may set `__override__` or `__final__` to `True` first), each at the top level or under an `if` or `try` there, and at least
+  one is the import. A `global`, a walrus, a star import, a namespace write,
+  a module `__getattr__` or the words `f_globals`, `f_locals`, `currentframe` or
+  `_getframe`, or the module table in that module's code (the name or attribute
+  `modules`, an import of it, the string `'modules'`), another file that writes to the name, or a top-level
+  workspace module named `typing` or `typing_extensions` keeps the limit, and
+  so do the owner-file conditions above
 - a Django or Celery decorator that leaves a direct call as written is read
   like one that stores the function in a table (`library_decorators.rs`,
   #18099): the limit goes only when a related test calls the function and has
