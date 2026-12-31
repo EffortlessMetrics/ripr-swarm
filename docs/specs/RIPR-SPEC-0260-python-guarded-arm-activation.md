@@ -116,6 +116,10 @@ bind:
   `staticmethod` and `classmethod`), a `raises` block nested in the test's own
   `try` or `with`, a bare `raises`, and a call that raises for any other reason
   (`int("a")` above the line) keep the existing verdict.
+- An earlier exit is read only for names the function has not given a new value
+  above it. The colon that ends an `if`, `elif`, `while`, `for` or `match`
+  header (`match top:`, `if not top:`) gives the name before it none (#22125);
+  `top: int = 9`, `case top:`, `with f() as top:` and `if (top := 9):` do.
 - Every statement form (#20142): the exits are read from the parsed module,
   so a one-line `if X: return ...` reads as the two-line form does, and so
   does an arm whose body leaves through a nested `if`/`else`, a `while X:`
