@@ -4,7 +4,8 @@
 that names no member may have replaced any method, so its tests reach none. A
 call whose end is out of reach of the scan (8 KB) is such a write, unless its
 first argument is a string, a function, or a dotted name that is neither a
-prototype nor an alias of one: `describe('store', () => { .. })`,
+prototype nor an alias of one, and no prototype or alias stands between it and
+the call's first function: `describe('store', () => { .. })`,
 `beforeEach(async () => { .. })`. Comments are blanked before the scan, so an
 apostrophe in a comment opens no string and a parenthesis there is no call. The
 calls inside a long block are read one by one, as before.
@@ -12,6 +13,6 @@ calls inside a long block are read one by one, as before.
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/prototype_write_guard.rs`:
-  `first_argument_holds_no_prototype`.
+  `long_call_takes_no_prototype`.
 - `crates/ripr/src/analysis/language/typescript/tests_extract.rs`:
   `without_comments`.

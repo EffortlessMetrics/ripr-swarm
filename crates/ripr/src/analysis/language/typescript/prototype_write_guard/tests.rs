@@ -53,6 +53,7 @@ fn a_long_call_writes_only_through_a_first_argument_that_may_be_a_prototype() {
         "beforeEach(async function () {\n",
         "test.each(async ({ page }, done) => {\n",
         "it.only(done => {\n",
+        "test('a', { timeout: 5 }, async () => {\n",
     ] {
         assert!(!written(&of(call)), "{call}");
     }
@@ -66,6 +67,10 @@ fn a_long_call_writes_only_through_a_first_argument_that_may_be_a_prototype() {
         "patch(find('N'), {\n",
         "patch((() => p)(), {\n",
         "patch({\n",
+        "put('total', N.prototype, () => {\n",
+        "put(name, N.prototype, () => {\n",
+        "put('total', p, function () {\n",
+        "put('total', { on: N['prototype'] }, () => {\n",
     ] {
         assert!(written(&of(call)), "{call}");
     }
