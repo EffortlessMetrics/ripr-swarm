@@ -19,6 +19,8 @@ struct Binding {
     /// The property it is read from, when the argument is destructured.
     field: Option<String>,
     default: Option<String>,
+    /// Whether the returned expression mentions the name.
+    read: bool,
 }
 
 struct Signature {
@@ -60,6 +62,7 @@ pub(super) fn ts_changed_field_default_witness(
     let names: Vec<String> = new
         .bindings
         .iter()
+        .filter(|binding| binding.read)
         .map(|binding| binding.name.clone())
         .collect();
     first_exact_call(
@@ -166,7 +169,8 @@ fn exact_literal(assertion: &TypeScriptAssertion) -> Option<&str> {
     .then_some(expected)
 }
 
-/// The literal each name holds for a call with these arguments.
+/// The literal each name the returned expression reads holds for a call with
+/// these arguments. The other names must bind without running code too.
 fn values(signature: &Signature, arguments: &[String]) -> Option<Vec<Option<String>>> {
     // An argument that no name reads could still throw.
     if arguments.len() > signature.parameters {
@@ -183,9 +187,16 @@ fn values(signature: &Signature, arguments: &[String]) -> Option<Vec<Option<Stri
                 (Some(_), None) if signature.empty_objects.contains(&binding.index) => None,
                 (Some(_), None) => return None,
             };
-            let value = passed.or_else(|| binding.default.clone())?;
-            is_scalar_literal(value.trim()).then_some(Some(value))
+            let value = passed.or_else(|| binding.default.clone());
+            if value
+                .as_deref()
+                .map_or(binding.read, |value| !is_scalar_literal(value.trim()))
+            {
+                return None;
+            }
+            Some(binding.read.then_some(value))
         })
+        .filter_map(Option::transpose)
         .collect()
 }
 
@@ -264,12 +275,22 @@ impl SignatureReader<'_> {
         if params.rest.is_some() || !body.directives.is_empty() {
             return None;
         }
+        let [statement] = body.statements.as_slice() else {
+            return None;
+        };
+        let returned = match statement {
+            Statement::ReturnStatement(statement) => statement.argument.as_ref()?.span(),
+            Statement::ExpressionStatement(statement) => statement.expression.span(),
+            _ => return None,
+        };
+        let returned = self.text(returned)?;
         let mut bindings = Vec::new();
         let mut empty_objects = Vec::new();
         for (index, item) in params.items.iter().enumerate() {
             let initializer = item.initializer.as_deref();
             match &item.pattern {
                 BindingPattern::BindingIdentifier(name) => bindings.push(Binding {
+                    read: ts_mentions_identifier(&returned, &name.name),
                     name: name.name.to_string(),
                     index,
                     field: None,
@@ -302,6 +323,7 @@ impl SignatureReader<'_> {
                             return None;
                         };
                         bindings.push(Binding {
+                            read: ts_mentions_identifier(&returned, &name.name),
                             name: name.name.to_string(),
                             index,
                             field: Some(field.to_string()),
@@ -312,19 +334,11 @@ impl SignatureReader<'_> {
                 _ => return None,
             }
         }
-        let [statement] = body.statements.as_slice() else {
-            return None;
-        };
-        let returned = match statement {
-            Statement::ReturnStatement(statement) => statement.argument.as_ref()?.span(),
-            Statement::ExpressionStatement(statement) => statement.expression.span(),
-            _ => return None,
-        };
         Some(Signature {
             parameters: params.items.len(),
             bindings,
             empty_objects,
-            returned: self.text(returned)?,
+            returned,
         })
     }
 }

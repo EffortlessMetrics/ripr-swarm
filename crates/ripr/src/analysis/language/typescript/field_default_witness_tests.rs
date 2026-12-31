@@ -22,6 +22,13 @@ fn a_test_that_leaves_the_field_out_is_credited() -> Result<(), String> {
             "24",
         ),
         (
+            "export function f({ label, size = 12 }: Props) {",
+            "export function f({ label, size = 10 }: Props) {",
+            "return size * 2;",
+            "{}",
+            "24",
+        ),
+        (
             "export function f({ by, size: s = 12 }: Props) {",
             "export function f({ by, size: s = 10 }: Props) {",
             "return s * by;",
@@ -73,6 +80,8 @@ fn a_call_the_reading_cannot_settle_gets_no_credit() -> Result<(), String> {
         ("return size * 2;", "{ other: boom() }", "24"),
         ("return size * 2;", "{}, boom()", "24"),
         ("return size * 2;", "", "24"),
+        // `by` has no value here.
+        ("return size * by;", "{}", "24"),
         ("log(size);\n  return size * 2;", "{}", "24"),
     ] {
         let finding = verdict_of(&owner(LINE, body), 1, OLD, call, expected)?;
