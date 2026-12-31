@@ -37,6 +37,9 @@ use crate::app::{AnalysisProgressEvent, AnalysisProgressSink, AnalysisProgressSt
 pub(super) fn stage_report_message(stage: AnalysisProgressStage) -> Option<&'static str> {
     match stage {
         AnalysisProgressStage::LoadingInput => Some("loading input"),
+        // #21570 / #4811: LSP keeps the three-report budget; workspace prep is
+        // folded into `loading input` on stderr only.
+        AnalysisProgressStage::PreparingWorkspace => None,
         AnalysisProgressStage::Analyzing => Some("analyzing workspace"),
         AnalysisProgressStage::BuildingOutput => Some("building output"),
         AnalysisProgressStage::Completed

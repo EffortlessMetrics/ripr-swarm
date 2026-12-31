@@ -95,6 +95,7 @@ fn reparse_row_assertions_fails_closed() -> Result<(), String> {
         original,
         start,
         "(a, b) => {\n  expect(f(1)).toBe(2);\n}",
+        "(a, b) => {\n  expect(f(a)).toBe(b);\n}",
         &bindings,
         true,
     );
@@ -111,13 +112,14 @@ fn reparse_row_assertions_fails_closed() -> Result<(), String> {
             original,
             start,
             "(a, b) => {\n  expect(f(1)).toBe(2;\n}",
+            "(a, b) => {\n  expect(f(a)).toBe(b);\n}",
             &bindings,
             true
         ),
         None
     );
     assert_eq!(
-        reparse_row_assertions("(a) => {}", 0, "(a) => {}", &bindings, true),
+        reparse_row_assertions("(a) => {}", 0, "(a) => {}", "(a) => {}", &bindings, true),
         None
     );
     Ok(())
