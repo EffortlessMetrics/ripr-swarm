@@ -932,7 +932,7 @@ fn a_function_that_a_test_file_hands_on_may_be_run() -> Result<(), String> {
         ),
         (
             "handed-matcher",
-            "expect.extend({ width });\nit(\"runs\", () => { (expect(1) as any).width(); });"
+            "expect.extend({ width });\nit(\"runs\", () => { expect(1 as any).width(); });"
                 .to_string(),
             UNKNOWN,
         ),
