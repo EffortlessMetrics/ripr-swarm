@@ -1028,6 +1028,11 @@ impl PythonOwner {
         self.qualified_name == "<module>"
     }
 
+    /// Whether this is a class of the module's top level, not a method of it.
+    fn is_class_definition(&self) -> bool {
+        self.owner_kind.is_none() && !self.is_module_owner() && self.qualified_name == self.name
+    }
+
     fn specificity_rank(&self) -> usize {
         if self.owner_kind.is_some() {
             0

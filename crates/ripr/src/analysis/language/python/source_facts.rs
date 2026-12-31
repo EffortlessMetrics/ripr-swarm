@@ -889,6 +889,14 @@ fn extract_source_facts_with(
             .into_iter()
             .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
             .collect();
+    // A class itself: a subclass may have no method of its own (#23553).
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| owner.is_class_definition())
+    {
+        owner.class_facts.ancestors = class_ancestors.get(&owner.name).cloned().flatten();
+    }
     let mut class_descendants = std::collections::BTreeMap::new();
     for owner in snapshot
         .owners
