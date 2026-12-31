@@ -3532,14 +3532,26 @@ impl OwnerPinSyntax {
         // treatment; `targeted_macro_binding_is_unambiguous` checks that the
         // crate name resolves to the registry package (`drop_in_manifests`).
         if let Some(path) = qualified.into_iter().find(|path| {
-            !((rooted.is_unrebound(path, &facts.source) || rooted.drop_in_unrebound.contains(path))
+            let proved = (rooted.is_unrebound(path, &facts.source)
+                || rooted.drop_in_unrebound.contains(path))
                 && self.targeted_macro_binding_is_unambiguous_skipping(
                     test,
                     assertion.line,
                     path,
                     index,
                     skip_module_child,
-                ))
+                );
+            if proved {
+                return false;
+            }
+            // #21935: a later `std::assert_eq!` must not refuse an earlier
+            // assertion. Dependency-rooted paths (`pretty_assertions::`) keep
+            // the main-branch refusal whenever manifest proof is missing.
+            if std_core_rooted_assertion_path(path) {
+                std_rooted_path_may_preempt_assertion(test, assertion, path, &facts.source)
+            } else {
+                true
+            }
         }) {
             return Some(AssertionRefusal::Syntax(
                 AssertionContextRefusal::OpaqueMacro(path),
@@ -7390,6 +7402,15 @@ pub(in crate::analysis) fn returned_closure_pin_required(
             .is_some_and(|tail| tail.tail_is(&probe.expression))
 }
 
+/// What the diff shows of the owner's old text beyond its sole changed line.
+#[derive(Clone, Copy, Default)]
+pub(in crate::analysis) struct OldOwner<'a> {
+    /// The old text up to the changed line; later lines may be new.
+    pub(in crate::analysis) up_to_the_change: Option<&'a str>,
+    /// #19793: the whole old text, when the diff shows all of it.
+    pub(in crate::analysis) whole: Option<&'a str>,
+}
+
 impl OwnerReturnPin {
     /// #18860: a call a derived pin (a rendered template, an exact integer
     /// projection, a one-element `vec![call][0]`) reads through is the call's
@@ -7901,7 +7922,7 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        Self::establish_for_diff(probe, owner, index, None, None, None)
+        Self::establish_for_diff(probe, owner, index, None, None, OldOwner::default())
     }
 
     /// #19602: a tuple-rule-6 token withhold pin when the full return pin
@@ -7993,8 +8014,9 @@ impl OwnerReturnPin {
         index: &RustIndex,
         paired_old_function: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
-        owner_old_body: Option<&str>,
+        old_owner: OldOwner<'_>,
     ) -> Option<Self> {
+        let owner_old_body = old_owner.up_to_the_change;
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
         if owner_trusted_macro_may_be_rebound(owner, index) {
@@ -8271,8 +8293,13 @@ impl OwnerReturnPin {
             && probe.before.as_deref().is_some_and(|before| {
                 value_collapse::changed_part_may_collapse(&probe.expression, before)
             }) {
-            let change =
-                value_collapse::both_versions_change(probe, owner, index, owner_file_changed_lines);
+            let change = value_collapse::both_versions_change(
+                probe,
+                owner,
+                index,
+                owner_file_changed_lines,
+                old_owner.whole,
+            );
             if !change
                 .as_ref()
                 .is_some_and(|change| change.folds_both_versions())
@@ -8399,6 +8426,7 @@ impl OwnerReturnPin {
                     &probe.expression,
                     owner_file_keeps_integer_names(owner, index),
                 )
+                .map(|change| change.against_old_owner(old_owner.whole))
             }),
             tuple_projection,
             tuple_change,
@@ -13781,7 +13809,11 @@ fn module_declaration_is(
 /// `cfg_attr` or `path`. `#![cfg_attr(docsrs, feature(doc_cfg))]` and other
 /// lint or doc toggles cannot, so they keep the pin (#7104 review).
 fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
-    node.attrs().any(|attr| match attr.meta() {
+    node.attrs().any(|attr| attribute_may_drop(&attr))
+}
+
+fn attribute_may_drop(attr: &ast::Attr) -> bool {
+    match attr.meta() {
         Some(ast::Meta::CfgMeta(_)) => true,
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
@@ -13793,7 +13825,7 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
             .and_then(|path| path.segment())
             .and_then(|segment| segment.name_ref())
             .is_some_and(|name| name.text() == "r#cfg" || name.text() == "r#cfg_attr"),
-    })
+    }
 }
 
 /// The attributes after a `cfg_attr(predicate, ..)`'s first top-level
@@ -18155,6 +18187,68 @@ fn qualified_drop_in_assertion_calls(root: &ra_ap_syntax::SyntaxNode) -> BTreeSe
                 && crate::analysis::syntax::ra::drop_in_assertion_leaf(path).is_some()
         })
         .collect()
+}
+
+fn std_core_rooted_assertion_path(path: &str) -> bool {
+    let unrooted = path.strip_prefix("::").unwrap_or(path);
+    matches!(unrooted.split_once("::"), Some(("std" | "core", leaf)) if !leaf.contains("::"))
+}
+
+/// Whether a `std`/`core`-rooted assertion macro path must be proved for this
+/// assertion. A rooted call on a later statement cannot skip an earlier
+/// assertion (#21935).
+fn std_rooted_path_may_preempt_assertion(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    path: &str,
+    _file_source: &str,
+) -> bool {
+    let Some(assertion_index) = test
+        .assertions
+        .iter()
+        .position(|candidate| candidate.line == assertion.line && candidate.text == assertion.text)
+    else {
+        return assertion_text_spells_rooted_path(&assertion.text, path);
+    };
+    test.assertions
+        .iter()
+        .take(assertion_index)
+        .any(|earlier| assertion_text_spells_rooted_path(&earlier.text, path))
+        || assertion_text_spells_rooted_path(&assertion.text, path)
+}
+
+fn local_macro_root_before_name(masked: &str, name_start: usize) -> String {
+    let prefix = masked.get(..name_start).unwrap_or(masked);
+    let local = prefix
+        .rsplit_once(';')
+        .map(|(_, after)| after)
+        .or_else(|| prefix.rsplit_once('}').map(|(_, after)| after))
+        .unwrap_or(prefix);
+    local
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
+}
+
+/// Whether `text` invokes the whitespace-free rooted macro `path` (`std::assert_eq`).
+fn assertion_text_spells_rooted_path(text: &str, path: &str) -> bool {
+    let macro_name = path.rsplit("::").next().unwrap_or(path);
+    let masked = mask_comments_and_strings(text);
+    for (name, delimiter) in macro_invocations(&masked) {
+        if *name != *macro_name {
+            continue;
+        }
+        let Some(bang) = masked[..delimiter].rfind('!') else {
+            continue;
+        };
+        let name_start = bang.saturating_sub(name.len());
+        let root = local_macro_root_before_name(&masked, name_start);
+        let spelled = format!("{root}{macro_name}");
+        if spelled == path && matches!(root.as_str(), "std::" | "core::" | "::std::" | "::core::") {
+            return true;
+        }
+    }
+    false
 }
 
 /// The whitespace-free path (`std::assert_eq`, `::core::assert_eq`) when

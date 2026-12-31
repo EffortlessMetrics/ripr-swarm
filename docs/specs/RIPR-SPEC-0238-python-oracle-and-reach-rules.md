@@ -2985,7 +2985,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     marker or base class from a project module, also star-imported, that has
     the keyword or that this read cannot follow, the test's, class's, file's
     or a folder's own name, or a conftest or project plugin whose
-    `add_marker` may add it. A filter applies only to tests under the same
+    `add_marker` may add it or that ends inside an open bracket. A filter
+    applies only to tests under the same
     pytest configuration folder, and only when `testpaths`, `norecursedirs`
     and `--ignore` let pytest load its conftest. A test folder with its own
     configuration file is therefore not covered by a filter above it, though
@@ -3720,7 +3721,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     rebinding inside a loop around it, and any rebinding after a `while`
     comparison places no input. A plain `val = val in (...)` assigns after
     the comparison reads the call input, so it keeps the input. Every altered
-    member needs a hit, or the change reads `weakly_exposed` with the first
+    member needs a hit (one of the two, when the edit writes a single member
+    over another at the same place, #21441), or the change reads
+    `weakly_exposed` with the first
     unhit member named as the boundary discriminator (`val == "y"`),
     including when no strong row binds a literal, some strong call goes
     unread, or the rebinding is not modelled. A changed line that holds

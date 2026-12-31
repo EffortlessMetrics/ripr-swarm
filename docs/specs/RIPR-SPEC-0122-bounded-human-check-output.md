@@ -580,6 +580,12 @@ after it: they stand above the code they introduce, so they used to win the tie
 and `Start here` named `class Conf(Base):` or an import. The order between
 classes does not change, and a declaration that is the only finding of its class
 still leads.
+A parameter on a line of its own (#22653, `cert: CertTypes | None = None,`) comes after
+the body too: a call argument below it is where the value is used. It is known
+by its annotation and a comma outside brackets and strings; a parameter
+without an annotation keeps its place.
+The first and the last line of an annotation that spans lines (`pre_load: (` and
+`) = None,`) come after the body in the same way.
 A line that also holds code keeps its place (#21952): a header with
 its body on the same line (`def add(x): return x + 1`), a closing line that goes
 on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
@@ -1247,7 +1253,9 @@ goes into the one naming the owner, else the nearest after it, else the
 nearest before; modules gated by more than `cfg(test)` are never chosen. Impls
 with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
-literal the owner does not return are refused by name.
+literal the owner does not return are refused by name. A cfg on the parent's
+`mod` declaration refuses too, unless the package's default features switch it
+on (#22726): `cargo test` compiles that file.
 
 ### Triage states
 
