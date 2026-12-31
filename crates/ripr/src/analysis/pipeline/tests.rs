@@ -2241,6 +2241,7 @@ fn preview_excluded_file_pattern_is_a_scope_note_on_a_complete_outcome() -> Resu
         DiffIntake {
             perl_cache_dir: None,
             scope: &DiffScopeFilter::default(),
+            on_rust_workspace_index_ready: None,
         },
         diff,
     )?;
@@ -2288,6 +2289,7 @@ fn preview_skip_outcome(
         DiffIntake {
             perl_cache_dir: None,
             scope: &DiffScopeFilter::default(),
+            on_rust_workspace_index_ready: None,
         },
         &diff,
     )?;
@@ -6245,6 +6247,7 @@ fn worktree_pipeline_probes_overlap_the_analysis() -> Result<(), String> {
             DiffIntake {
                 perl_cache_dir: None,
                 scope: &DiffScopeFilter::default(),
+                on_rust_workspace_index_ready: None,
             },
             crate::analysis::DisclosureProbes::Run,
         );
@@ -6397,6 +6400,7 @@ fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(
             DiffIntake {
                 perl_cache_dir: None,
                 scope: &DiffScopeFilter::default(),
+                on_rust_workspace_index_ready: None,
             },
             crate::analysis::DisclosureProbes::UntrackedOnEmptyScope,
         )
@@ -6491,6 +6495,7 @@ fn worktree_pipeline_names_untracked_files_only_for_an_empty_scope() -> Result<(
             DiffIntake {
                 perl_cache_dir: None,
                 scope: &DiffScopeFilter::default(),
+                on_rust_workspace_index_ready: None,
             },
             crate::analysis::DisclosureProbes::UntrackedOnEmptyScope,
         )
@@ -6565,6 +6570,7 @@ fn run_scoped(
         DiffIntake {
             perl_cache_dir: None,
             scope: &scope,
+            on_rust_workspace_index_ready: None,
         },
         diff_text,
     )
@@ -7764,6 +7770,7 @@ fn configured_python_exclusion_keeps_the_file_out_of_partial_selection() -> Resu
             DiffIntake {
                 perl_cache_dir: None,
                 scope: &DiffScopeFilter::default(),
+                on_rust_workspace_index_ready: None,
             },
             &diff,
         )

@@ -659,13 +659,28 @@ pub(super) fn read_baseline_impl(
                 return BaselineIndex::default();
             }
             if let Some(defect) = baseline_document_defect(&value, &display_path(&input.root)) {
-                config_errors.push(format!(
-                    "baseline {} is not a recognized gate baseline: {defect}",
-                    display_path(path),
-                ));
+                let display = display_path(path);
+                let mut error =
+                    format!("baseline {display} is not a recognized gate baseline: {defect}");
+                if let Some(hint) =
+                    crate::output::baseline_delta::gate_baseline_document_recover_hint(&defect)
+                {
+                    error.push_str("; ");
+                    error.push_str(hint);
+                }
+                config_errors.push(error);
                 return BaselineIndex::default();
             }
-            baseline_index_from_value(&value)
+            let index = baseline_index_from_value(&value);
+            if index.entries_without_identity > 0 {
+                warnings.push(format!(
+                    "baseline {}: {} of its `entries` name no gap, so the gate skipped them; \
+                     repair or remove them after review, then rerun",
+                    display_path(path),
+                    index.entries_without_identity
+                ));
+            }
+            index
         }
         Err(error) if input.mode.requires_baseline() => {
             config_errors.push(format!(

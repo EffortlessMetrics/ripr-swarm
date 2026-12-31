@@ -3,11 +3,16 @@
 mod assigned_names;
 mod default_object;
 mod gate_exempt;
+mod inner_names;
+mod sentence_ranges;
+mod whole_export_value;
 
 use super::*;
 use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, PropertyKind, StaticMemberExpression,
 };
+
+mod whole_export_const;
 
 #[cfg_attr(
     not(test),
@@ -163,6 +168,12 @@ pub(crate) fn owners_from_program(
         })
         .map(|owner| owner.name.clone())
         .collect();
+    // The same holds for the entries of its calls into other modules (#20609).
+    for call in &mut outbound {
+        call.entries
+            .retain(|entry| !entry.commonjs_whole || whole_exports.contains(&entry.name));
+    }
+    outbound.retain(|call| !call.entries.is_empty());
     let entries: std::collections::BTreeMap<String, Vec<TypeScriptModuleEntry>> = entries
         .into_iter()
         .map(|(name, owner_entries)| {
@@ -907,9 +918,12 @@ fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [T
         return;
     }
     for owner in owners.iter_mut() {
+        // A value is the default export only while no later write replaces it,
+        // so a `let` keeps its named reading (#22713).
         if owner.class_name.is_none()
-            && owner.owner_kind != OwnerKind::ModuleFunction
             && default_locals.contains(owner.name.as_str())
+            && (owner.owner_kind != OwnerKind::ModuleFunction
+                || whole_export_value::is_module_const(body, &owner.name))
         {
             owner.exported_as_default = true;
         }
@@ -1051,16 +1065,24 @@ fn mark_commonjs_default_binding(
             })
             .count()
     });
+    // `const name = (x) => ...` or `const name = function ...` is the same
+    // function under a binding nothing can rewrite (#20609).
+    let const_bound =
+        target.is_some_and(|name| whole_export_const::binds_one_function(program, name));
     // `module.exports = name;` of one declared function makes the whole export
     // that function whether or not the gate below holds; a named import or
     // member of it is then a property of the function, never the owner.
-    let declared = target.filter(|_| declarations == 1);
+    let declared = target.filter(|_| declarations + usize::from(const_bound) == 1);
+    let is_declared_owner = |owner: &TypeScriptOwner, name: &str| {
+        owner.class_name.is_none()
+            && owner.name == name
+            && (owner.owner_kind == OwnerKind::Function
+                || (const_bound && owner.owner_kind == OwnerKind::ArrowFunction))
+    };
+    // A `const`-bound function takes the marker only with the gate below
+    // (#20649): where the gate refuses, its named bindings read as before.
     for owner in owners.iter_mut() {
-        if declared.is_some_and(|name| {
-            owner.class_name.is_none()
-                && owner.owner_kind == OwnerKind::Function
-                && owner.name == name
-        }) {
+        if !const_bound && declared.is_some_and(|name| is_declared_owner(owner, name)) {
             owner.commonjs_whole_function = true;
         }
     }
@@ -1080,7 +1102,11 @@ fn mark_commonjs_default_binding(
     // text with those references blanked (#20506). The masks returned for
     // the later passes keep them.
     let exempt = gate_exempt::gate_exempt_ranges(program);
-    let gated = |text: &str| super::tests_extract::blank_ranges(text, &exempt);
+    let sentences = sentence_ranges::sentence_ranges(program);
+    let gated = |text: &str| {
+        let text = super::tests_extract::blank_ranges(text, &exempt);
+        super::tests_extract::blank_ranges(&text, &sentences)
+    };
     let both = super::tests_extract::byte_preserving_code_mask(source)
         .filter(|code| commonjs_default_gate(&gated(code), module_writes))
         .zip(
@@ -1120,9 +1146,17 @@ fn mark_commonjs_default_binding(
     {
         return;
     }
+    if let Some(name) = target {
+        whole_export_value::mark_commonjs_value(&program.body, name, owners);
+    }
     let Some(name) = declared else {
         return;
     };
+    // In a body that declares the name itself, the name is another variable:
+    // no write there reaches the export (#22675).
+    let inner = inner_names::inner_name_ranges(program, name);
+    let code = super::tests_extract::blank_ranges(&code, &inner);
+    let division_code = super::tests_extract::blank_ranges(&division_code, &inner);
     // Annex B: a block-level `function name` re-binds the top-level function.
     let spellings = |text: &str| {
         super::tests_extract::function_declaration_names(text)
@@ -1130,20 +1164,30 @@ fn mark_commonjs_default_binding(
             .filter(|(declared, _)| declared == name)
             .count()
     };
-    if spellings(&code) != 1
-        || spellings(&division_code) != 1
-        || super::tests_extract::identifier_written_strictly(&code, name)
-        || super::tests_extract::identifier_written_strictly(&division_code, name)
+    // A `const` binding has no `function name` declaration to count, a
+    // block-level one cannot rebind it, and nothing can assign it again. It
+    // is read only where the file never hands the function on as a value and
+    // gives the function no property of its own name.
+    if const_bound
+        && (whole_export_const::has_property_of_its_own_name(&visible, name)
+            || !whole_export_const::named_only_as_callee_or_object(&code, name)
+            || !whole_export_const::named_only_as_callee_or_object(&division_code, name))
+    {
+        return;
+    }
+    if !const_bound
+        && (spellings(&code) != 1
+            || spellings(&division_code) != 1
+            || super::tests_extract::identifier_written_strictly(&code, name)
+            || super::tests_extract::identifier_written_strictly(&division_code, name))
     {
         return;
     }
     for owner in owners.iter_mut() {
-        if owner.class_name.is_none()
-            && owner.owner_kind == OwnerKind::Function
-            && owner.name == name
-        {
+        if is_declared_owner(owner, name) {
             owner.exported_as_default = true;
             owner.commonjs_default_export = true;
+            owner.commonjs_whole_function = true;
         } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
         {
             // A prototype method of the whole-export constructor (#17565):
@@ -1153,6 +1197,69 @@ fn mark_commonjs_default_binding(
             owner.commonjs_default_export = true;
         }
     }
+}
+
+/// The value a CommonJS module hands out whole, for the factory relation
+/// (#20493): the right side of the one top-level `module.exports = <value>`,
+/// or the name in `export = <name>`. It passes the same file-level gates as
+/// [`mark_commonjs_default_binding`]. A file that also has an ES export
+/// statement, or names `__esModule` (a default import then reads `.default`),
+/// yields nothing.
+pub(super) fn sole_whole_export_value<'a>(
+    program: &'a oxc_ast::ast::Program<'a>,
+) -> Option<WholeExport<'a>> {
+    let mut value: Option<WholeExport<'a>> = None;
+    let mut module_writes = 0usize;
+    for stmt in &program.body {
+        match stmt {
+            Statement::ExportNamedDeclaration(_)
+            | Statement::ExportDefaultDeclaration(_)
+            | Statement::ExportAllDeclaration(_) => return None,
+            Statement::ExpressionStatement(expression) => {
+                if let Expression::AssignmentExpression(assign) = &expression.expression
+                    && assign.operator == AssignmentOperator::Assign
+                    && let AssignmentTarget::StaticMemberExpression(member) = &assign.left
+                    && is_module_exports(member)
+                {
+                    module_writes += 1;
+                    value = Some(WholeExport::Value(&assign.right));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(name) = super::export_equals::export_equals_target(program) {
+        if module_writes != 0 {
+            return None;
+        }
+        value = Some(WholeExport::Name(name));
+    } else if module_writes != 1 {
+        return None;
+    }
+    let source = program.source_text;
+    let comments: Vec<std::ops::Range<usize>> = program
+        .comments
+        .iter()
+        .map(|comment| comment.span.start as usize..comment.span.end as usize)
+        .collect();
+    let visible = super::tests_extract::blank_ranges(source, &comments);
+    let gates =
+        |mask: Option<String>| mask.is_some_and(|code| commonjs_default_gate(&code, module_writes));
+    (gates(super::tests_extract::byte_preserving_code_mask(source))
+        && gates(super::tests_extract::byte_preserving_division_mask(source))
+        && commonjs_visible_text_gate(&visible, module_writes)
+        && !names_the_module_object_in_text(source)
+        && !visible.contains("__esModule"))
+    .then_some(value)
+    .flatten()
+}
+
+/// What [`sole_whole_export_value`] found.
+pub(super) enum WholeExport<'a> {
+    /// `export = name;`
+    Name(&'a str),
+    /// `module.exports = <value>;`
+    Value(&'a Expression<'a>),
 }
 
 /// The module-object checks of [`commonjs_default_gate`] on text where only

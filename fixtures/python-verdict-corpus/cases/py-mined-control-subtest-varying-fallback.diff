@@ -1,0 +1,9 @@
+diff --git a/mined/table_positive.py b/mined/table_positive.py
+--- a/mined/table_positive.py
++++ b/mined/table_positive.py
+@@ -2,4 +2,4 @@
+     """Return the last row total, or the caller's fallback for no rows."""
+     if rows:
+         return rows[-1]
+-    return fallback
++    return None

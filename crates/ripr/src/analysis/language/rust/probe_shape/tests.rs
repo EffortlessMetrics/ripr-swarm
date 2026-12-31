@@ -167,6 +167,33 @@ fn windows_separators_normalize_into_the_identity() -> Result<(), String> {
     Ok(())
 }
 
+/// Two files never share a gap id, whichever way one spells the other's line
+/// break, and the id stays one line (review of #22655).
+#[test]
+fn a_file_name_that_spells_an_escape_keeps_its_own_gap_id() {
+    let id = |file: &str| {
+        // As every caller does: the name reaches the id as its stable text,
+        // which has escaped the `%` once.
+        let file = crate::analysis::stable_path_text(Path::new(file));
+        rust_gap_id_for_seam_shape(
+            &file,
+            &format!("{file}::over"),
+            SeamKind::PredicateBoundary,
+            "n > 10",
+        )
+        .unwrap_or_default()
+    };
+    let (broken, spelled) = (id("src/a\nb.rs"), id("src/a%0Ab.rs"));
+    assert!(
+        broken.starts_with("gap:rust:src/a%0Ab.rs:over:"),
+        "{broken}"
+    );
+    assert!(
+        spelled.starts_with("gap:rust:src/a%250Ab.rs:over:"),
+        "{spelled}"
+    );
+}
+
 #[test]
 fn ownerless_probes_anchor_no_canonical_gap() {
     assert!(
@@ -423,6 +450,38 @@ fn finding_and_seam_paths_agree_after_stable_path_text() -> Result<(), String> {
         )
         .as_deref(),
         Some(gap.id.as_str())
+    );
+    Ok(())
+}
+
+#[test]
+fn check_gap_location_splits_file_owner_and_tail() -> Result<(), String> {
+    let id = rust_gap_id_for_seam_shape(
+        "src/a.rs",
+        "src/a.rs::fee",
+        SeamKind::PredicateBoundary,
+        "amount == threshold",
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+    assert_eq!(
+        super::rust_check_gap_location(&id),
+        Some(("src/a.rs", "fee"))
+    );
+    Ok(())
+}
+
+#[test]
+fn check_gap_file_agnostic_key_strips_only_the_file_segment() -> Result<(), String> {
+    let id = rust_gap_id_for_seam_shape(
+        "src/lib.rs",
+        "src/lib.rs::fee",
+        SeamKind::PredicateBoundary,
+        "amount == threshold",
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+    assert_eq!(
+        super::rust_check_gap_file_agnostic_key(&id).as_deref(),
+        Some("gap:rust:fee:predicate_boundary:predicate:amount==threshold")
     );
     Ok(())
 }

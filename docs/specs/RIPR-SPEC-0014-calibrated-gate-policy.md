@@ -155,7 +155,8 @@ and no candidate-feeding input up front instead of accepting it and failing
 later as `config_error` after writing reports (#7741). `--baseline` is a
 comparison input, not a candidate source (#7654). SARIF policy, receipts,
 recommendation calibration, mutation calibration, and baseline artifacts
-refine the decision only when present.
+refine the decision only when present. The gate warns with the count when items
+of a baseline's `entries` array name no gap and so cannot match one (#21195).
 
 ## Gate Modes
 
@@ -249,6 +250,20 @@ A policy-eligible candidate must satisfy all of these conditions:
    `resolved` is not such a decision unless it is also suppressed: the
    guidance finding it names is judged with the acknowledgement and
    baseline inputs given to the gate.
+   Whenever a finding is judged from the guidance beside a ledger, the limits
+   of that review (`cap_omitted_seams`,
+   `cap_omitted_seams_may_include_changed_lines`,
+   `static_limited_omitted_seams` and `budget_stopped_seams`) are carried into
+   the gate's `analysis_scope`, with the warnings and the `calibrated-gate`
+   block they cause without a ledger (#21681). When the ledger decides every
+   finding, they are not. Nor are they when the guidance was rendered from a
+   ledger (`scope: gap_ledger_artifact`) and every finding has a record in the
+   ledger given to the gate, because that ledger holds what the rendering left
+   out (#21622).
+   Two seams of one function can share a canonical gap. A record with another
+   seam id does not name a finding when the ledger also has a record for the
+   finding's own seam, or when that other seam is a finding of the same
+   guidance (#22086).
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
@@ -265,6 +280,10 @@ A policy-eligible candidate must satisfy all of these conditions:
    module proximity, name similarity, a test edit whose function could not be
    attributed, and the PR-wide `summary.unchanged_tests` flag never keep a
    candidate advisory, and a card without the field gets no waiver (#13893).
+   Nor does an edit that adds no code to the test: a comment, a blank line, or
+   a deleted line (#21177). Code added to the test does keep the candidate
+   advisory, whether or not static evidence credits it, because a right test
+   that `ripr` does not recognise must not block.
 
 Unknown-stage and opaque classes may remain visible as advisory decisions, but
 they must not block in the initial policy.
@@ -399,7 +418,8 @@ Top-level decision values are:
 - `blocked` - at least one policy-eligible candidate blocks under the explicit
   mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in
   `analysis_scope` a changed file that was not read or parsed, or a malformed
-  `parser_declined_files` or `absent_changed_files` list.
+  `parser_declined_files` or `absent_changed_files` list, or finds that the
+  guidance was not shown to be read from the head commit (#21184).
 - `config_error` - required input or policy configuration is invalid.
 
 Per-candidate decision values are:
@@ -668,6 +688,10 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A PR-guidance `static_limitation` row (a withheld changed seam, or a
+  `ripr check` finding with no guidance entry) is a `suppressed` decision and
+  never blocks. Rows carrying a check finding `id` also add a warning naming
+  their count (#20315).
 - A change that adds a boundary gap and switches its class off in `ripr.toml`
   exits 0 with status `advisory`, one suppressed decision for the gap and a
   warning that the range changes `ripr.toml`.

@@ -1,0 +1,45 @@
+{
+  "case_id": "py-mined-control-subtest-varying-fallback",
+  "subject_id": "authored-py-mined-traps",
+  "diff": "cases/py-mined-control-subtest-varying-fallback.diff",
+  "anchor": {
+    "file": "mined/table_positive.py",
+    "line": 5
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "default_return",
+  "test_shape": "unittest_subtest_table_varying_default",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python3 -m unittest",
+    "toolchain": "Python 3.10.12, unittest, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return None",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests.test_mined.TestSubtestTables.test_positive_rows_vary_fallback",
+        "equivalence_review": "not equivalent: an empty input with fallback 2 returns None instead of 2"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "The unittest subTest table has one empty-input row whose fallback is 2, so changing the empty path to return None fails that row. This is the positive twin for mined Python pattern 5: at least one row varies the changed default operand.",
+  "labeling_observation": {
+    "ripr_commit": "80b49036a",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
