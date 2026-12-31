@@ -690,8 +690,14 @@ pub(crate) fn typescript_changed_boundary_text<'a>(
 
 /// Whether an owner's masked body uses the owner's own name as a value, called
 /// or passed on (`rows.map(f)`), or as a method through `this.f`. A
-/// property key (`{ size: a }`) is not a use.
-pub(super) fn names_itself(body: &str, name: &str) -> bool {
+/// property key (`{ size: a }`) is not a use, and neither are two mentions
+/// that run nothing (#20486):
+///
+/// - a function in the body that is declared under the same name
+///   (`return async function bodyLimit(c, next) { .. }`);
+/// - the argument of Angular's `assertInInjectionContext(injectUser)`, which
+///   reads only the function's name for its error text.
+pub(super) fn names_itself(body: &str, name: &str, imports: &[TypeScriptImport]) -> bool {
     let through_this = format!("this.{name}");
     if !super::mock_payload_guard::identifier_offsets(body, &through_this).is_empty() {
         return true;
@@ -699,9 +705,34 @@ pub(super) fn names_itself(body: &str, name: &str) -> bool {
     super::mock_payload_guard::identifier_offsets(body, name)
         .into_iter()
         .any(|at| {
-            let key = body[at + name.len()..].trim_start().starts_with(':')
-                && body[..at].trim_end().ends_with(['{', ',']);
-            !key
+            let (before, after) = (body[..at].trim_end(), body[at + name.len()..].trim_start());
+            let key = after.starts_with(':') && before.ends_with(['{', ',']);
+            let declares = last_word(before.trim_end_matches('*').trim_end()) == "function";
+            !key && !declares && !is_angular_context_check(before, after, imports)
+        })
+}
+
+/// The identifier `text` ends in, or nothing.
+fn last_word(text: &str) -> &str {
+    let word = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    &text[text.trim_end_matches(word).len()..]
+}
+
+/// Whether `before` and `after` are the two sides of the only argument of
+/// `assertInInjectionContext(..)`, imported from `@angular/core`.
+fn is_angular_context_check(before: &str, after: &str, imports: &[TypeScriptImport]) -> bool {
+    let Some(callee) = before.strip_suffix('(').map(str::trim_end) else {
+        return false;
+    };
+    let local = last_word(callee);
+    after.starts_with(')')
+        && !callee[..callee.len() - local.len()]
+            .trim_end()
+            .ends_with('.')
+        && imports.iter().any(|import| {
+            import.local == local
+                && import.source == "@angular/core"
+                && import.imported.as_deref() == Some("assertInInjectionContext")
         })
 }
 
