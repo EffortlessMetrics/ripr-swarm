@@ -128,8 +128,6 @@ mod root_type_rival_receiver;
 mod rstest_string_case_columns;
 #[path = "rust_assertion_provider_macro_inventory.rs"]
 mod rust_assertion_provider_macro_inventory;
-#[path = "rust_capture_list_in_macro.rs"]
-mod rust_capture_list_in_macro;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
 #[path = "rust_generic_instantiation_receiver.rs"]
@@ -160,3 +158,5 @@ mod rust_trait_default_override_receivers;
 mod rust_trait_default_test_double_override;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
+#[path = "rust_use_capture_list.rs"]
+mod rust_use_capture_list;
