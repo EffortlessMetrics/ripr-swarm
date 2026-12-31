@@ -5817,7 +5817,10 @@ assertions. This repair shares the existing callback without that larger migrati
     attribute, no `!` or `-` directly before another, at most 160
     tokens, 8 `if`s and 8 nested brackets. An owner call that needs more
     than 12 nested or 64 calls in all has no value. Any other owner
-    keeps the reading it had.
+    keeps the reading it had, unless its whole body can be run with the
+    functions of its file (#21263): then `cut(3)`, 6 on both versions,
+    reads `weakly_exposed` also in an owner of two integer types, one that
+    calls a helper, and one past these limits.
 
 ## Test Mapping
 
