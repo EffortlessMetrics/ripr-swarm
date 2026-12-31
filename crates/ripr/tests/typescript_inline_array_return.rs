@@ -102,7 +102,12 @@ fn inline_guard_needs_a_changed_literal_length_and_the_old_result() -> Result<()
         finding(GUARD, &current, length)?["classification"],
         "exposed"
     );
-    for replacement in ["[...other]", "[value]", "[,]", "compute()"] {
+    let holds_the_text = GUARD.replace("[]", "[value]");
+    assert_eq!(
+        finding(GUARD, &holds_the_text, PIN)?["classification"],
+        "exposed"
+    );
+    for replacement in ["[...other]", "[,]", "compute()"] {
         let new = GUARD.replace("[]", replacement);
         let row = finding(GUARD, &new, PIN)?;
         assert_ne!(row["classification"], "exposed", "{replacement}");

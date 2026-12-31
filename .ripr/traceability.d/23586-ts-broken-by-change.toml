@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::an_equality_that_holds_on_the_old_version_alone_notices_the_edit",
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::setup_that_may_end_the_run_or_replace_a_matcher_grants_nothing",
 ]
 fixtures = [
   "fixtures/typescript_broken_limit_loop_notices",

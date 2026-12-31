@@ -223,6 +223,37 @@ fn an_equality_that_may_not_run_or_not_fail_the_test_grants_nothing() {
 }
 
 #[test]
+fn setup_that_may_end_the_run_or_replace_a_matcher_grants_nothing() {
+    let test = "it(\"t\", () => {\n expect(f(11)).toBe(\"small\");\n});";
+    for (setup, expected) in [
+        ("expect.extend({ toBeFee() { return ok; } });", true),
+        ("beforeAll(() => { expect.assertions(1); });", true),
+        ("const ci = process.env.CI;", true),
+        ("import \"@testing-library/jest-dom\";", true),
+        ("expect.extend({ toBe() { return ok; } });", false),
+        ("expect.extend({ [name]() { return ok; } });", false),
+        ("expect.extend({ ...matchers });", false),
+        ("expect.extend(matchers);", false),
+        ("expect[\"ex\" + \"tend\"]({ toBe });", false),
+        ("vitest.expect.extend({ toBe });", false),
+        ("const e = expect;\ne.extend({ toBe });", false),
+        ("const { extend } = expect;\nextend({ toBe });", false),
+        (
+            "import { expect as e } from \"vitest\";\ne.extend({ toBe });",
+            false,
+        ),
+        ("process.exit(0);", false),
+        ("const { exit } = process;\nexit(0);", false),
+        ("import { exit } from \"node:process\";\nexit(0);", false),
+        ("it(\"o\", () => {\n process.abort();\n});", false),
+        ("import \"./setup\";", false),
+    ] {
+        let read = notices(SIZE, &format!("{setup}\n{test}"), "f");
+        assert_eq!(read, Some(expected), "{setup}");
+    }
+}
+
+#[test]
 fn values_that_equalities_compare_in_ways_of_their_own_grant_nothing() {
     let owner = |old: &str, new: &str| {
         format!("export function f(n: number): any {{\n  return n > @@ ? {old} : {new};\n}}\n")

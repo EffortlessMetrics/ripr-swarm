@@ -11,6 +11,14 @@ to run the assertion, both values are plain data, and nothing replaces a
 module, a method or a built-in. An equality that fails on both versions grants
 nothing, because its test is not read right or was broken before.
 
+A test file whose setup may change what the test does grants nothing, on
+either version: a hook that is handed something, a matcher registered under the
+name of an equality or under a name ripr can't read, `expect` given to another
+name, a use of `process` that may end the run, or a project file loaded for
+what it does (`import "./setup"`).
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/version_run.rs`: `notices`.
+- `crates/ripr/src/analysis/language/typescript/version_run/unread_setup.rs`:
+  `leaves_the_run_unread`.

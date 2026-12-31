@@ -213,9 +213,10 @@ impl<'a> TestFile<'a> {
         self.counts_assertions
     }
 
-    /// Whether a hook may skip a test, or change what it gets.
-    pub(super) fn a_hook_is_handed_something(&self) -> bool {
-        test_hooks::a_hook_is_handed_something(self.program)
+    /// Whether the file may skip a test, change what it gets, or give one of
+    /// its matchers another meaning.
+    pub(super) fn its_setup_is_unread(&self) -> bool {
+        unread_setup::leaves_the_run_unread(self.program)
     }
 
     /// Whether the file leaves every module as it is.

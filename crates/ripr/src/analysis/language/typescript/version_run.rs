@@ -42,11 +42,11 @@ mod noticed_tests;
 #[cfg(test)]
 mod order_tests;
 mod pattern;
-mod test_hooks;
 mod test_scope;
 #[cfg(test)]
 mod tests;
 mod unread_checks;
+mod unread_setup;
 mod values;
 
 /// The owner before and after the change of one line.
@@ -454,7 +454,7 @@ fn notices(
 ) -> Option<BTreeSet<&'static str>> {
     let named = owner.class.as_ref().unwrap_or(&owner.name);
     let test = test_scope::TestFile::read(file, named, allocator)?;
-    if !test.mocks_nothing() || test.a_hook_is_handed_something() {
+    if !test.mocks_nothing() || test.its_setup_is_unread() {
         return None;
     }
     let name = (owner.class.as_deref(), owner.name.as_str());
