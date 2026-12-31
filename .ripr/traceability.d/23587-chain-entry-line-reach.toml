@@ -1,0 +1,18 @@
+# A chain entry pin and a changed line the pinned call may not run (#23587).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_pin_that_leaves_before_the_changed_line_is_not_credited",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_line_not_shown_to_run_is_not_credited",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_transformed_argument_is_not_read",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_pin_whose_argument_runs_the_changed_line_stays_credited",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_line_every_call_runs_stays_credited",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_filled_result_past_an_empty_exit_stays_credited",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_pinned_value_no_other_exit_returns_shows_the_line_ran",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_macro_before_the_changed_line_counts_only_when_it_cannot_leave",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::chain_entry_call_runs_line",
+  "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::call_surely_reaches_line",
+  "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::result_comes_from_line",
+]

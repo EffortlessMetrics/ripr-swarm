@@ -264,3 +264,65 @@ fn a_filled_result_past_an_empty_exit_stays_credited() -> Result<(), String> {
         "exposed",
     )
 }
+
+const HELPER_GUARD: &str = "fn inv(x: u64) -> u64 {
+    100 - x
+}
+
+fn helper(x: u64) -> u64 {
+    if inv(x) > 50 {
+        x * 2
+    } else {
+        0
+    }
+}
+";
+const HELPER_GUARD_EDIT: (&str, &str) = ("        x * 2", "        x * 3");
+
+#[test]
+fn a_pinned_value_no_other_exit_returns_shows_the_line_ran() -> Result<(), String> {
+    // The guard is not decided from the literal, but the other branch
+    // returns 0, so a pin of 20 ran the changed line.
+    assert_class(
+        &behind(HELPER_GUARD),
+        HELPER_GUARD_EDIT,
+        "assert_eq!(double(10), 20);",
+        "exposed",
+    )?;
+    // A pin of 0 is the other branch's value.
+    assert_class(
+        &behind(HELPER_GUARD),
+        HELPER_GUARD_EDIT,
+        "assert_eq!(double(80), 0);",
+        "weakly_exposed",
+    )?;
+    // The entry shifts the result, so the pinned 1 is the other branch's 0.
+    let shifted = behind(HELPER_GUARD).replacen("    helper(x)\n", "    helper(x) + 1\n", 1);
+    assert_class(
+        &shifted,
+        HELPER_GUARD_EDIT,
+        "assert_eq!(double(80), 1);",
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_macro_before_the_changed_line_counts_only_when_it_cannot_leave() -> Result<(), String> {
+    let helper = |first: &str| {
+        behind(&format!(
+            "fn helper(x: u64) -> u64 {{\n    {first}\n    x * 2\n}}\n"
+        ))
+    };
+    assert_class(
+        &helper("log::debug!(\"{x}\");"),
+        AFTER_GUARD_EDIT,
+        "assert_eq!(double(4), 8);",
+        "exposed",
+    )?;
+    assert_class(
+        &helper("bail!(x);"),
+        AFTER_GUARD_EDIT,
+        "assert_eq!(double(4), 8);",
+        "weakly_exposed",
+    )
+}

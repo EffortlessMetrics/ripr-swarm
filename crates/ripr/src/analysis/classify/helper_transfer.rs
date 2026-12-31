@@ -3916,6 +3916,9 @@ pub(crate) fn chain_entry_pin_admits(
 ///   ([`super::line_reach`], `Always`);
 /// - every other exit is empty and the assertion holds only for a filled
 ///   result (`UnlessEmpty`);
+/// - the chain hands the owner's result back as it is, and the pinned
+///   literal is a value no other exit returns
+///   ([`super::owner_result_comes_from_line`]);
 /// - the literal arguments the chain forwards unchanged run the owner to the
 ///   line, by the same control-flow reading that withholds the direct
 ///   route's pin ([`super::owner_call_surely_reaches_line`]).
@@ -3945,6 +3948,20 @@ fn chain_entry_call_runs_line(
     if reach == LineReach::Always || (reach == LineReach::UnlessEmpty && filled()) {
         return true;
     }
+    let pinned_literal_names_the_line = || {
+        chain.hops.iter().enumerate().all(|(step, hop)| {
+            hop_callee(chain, &owner.name, step)
+                .is_some_and(|callee| body_is_the_call(&hop.caller.body, callee))
+        }) && !assertion_text.trim_start().starts_with("assert_ne")
+            && super::reveal::equality_operands(assertion_text).is_some_and(|operands| {
+                operands
+                    .iter()
+                    .any(|operand| super::owner_result_comes_from_line(owner, line, operand))
+            })
+    };
+    if pinned_literal_names_the_line() {
+        return true;
+    }
     let arguments = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
         entry,
         assertion_text,
@@ -3953,6 +3970,31 @@ fn chain_entry_call_runs_line(
     );
     let arguments = forwarded_arguments(&owner.name, chain, arguments.unwrap_or_default());
     super::owner_call_surely_reaches_line(owner, line, test, &arguments, index)
+}
+
+/// Whether the body of `caller_body` is one call of `callee` and nothing
+/// else, so the caller returns the callee's result as it is.
+fn body_is_the_call(caller_body: &str, callee: &str) -> bool {
+    use ra_ap_syntax::AstNode;
+    use ra_ap_syntax::ast;
+    let Some(body) = crate::analysis::syntax::parse_clean_source_file(caller_body)
+        .and_then(|parse| parse.tree().syntax().descendants().find_map(ast::Fn::cast))
+        .and_then(|function| function.body())
+    else {
+        return false;
+    };
+    let name = match body.tail_expr() {
+        Some(ast::Expr::CallExpr(call)) => match call.expr() {
+            Some(ast::Expr::PathExpr(path)) => path
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref()),
+            _ => None,
+        },
+        Some(ast::Expr::MethodCallExpr(call)) => call.name_ref(),
+        _ => None,
+    };
+    body.statements().next().is_none() && name.is_some_and(|name| name.text() == callee)
 }
 
 /// The arguments the chain passes to the owner when the entry is called with

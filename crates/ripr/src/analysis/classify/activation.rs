@@ -309,6 +309,16 @@ pub(in crate::analysis) fn owner_call_surely_reaches_line(
     )
 }
 
+/// #23587: whether a result of `expected` shows `owner` ran the returned
+/// value on `line`.
+pub(in crate::analysis) fn owner_result_comes_from_line(
+    owner: &FunctionSummary,
+    line: usize,
+    expected: &str,
+) -> bool {
+    earlier_exit::result_comes_from_line(owner, line, expected)
+}
+
 /// `test` as [`reached_test_views`] read it: its view when it has one.
 pub(in crate::analysis) fn reached_view_of<'a>(
     tests: &[&'a TestSummary],

@@ -181,6 +181,19 @@ can only hint that a caller "may lead here" without changing anything.
   re-exports, aliases and module-qualified hop calls are not admitted: the
   bare name is only trusted where one scope declares it. Only the test's call
   of the entry may be crate-qualified.
+- Line reach at the entry pin (#23587): the method and free-call entry pins
+  also have to show that the pinned call ran the owner's changed line, as a
+  direct call whose arguments leave early withholds its own pin. Shown means
+  one of: every call of the owner that returns runs the line; every other
+  exit is empty and the assertion holds only for a filled result; the chain
+  hands the owner's result back unchanged and the pinned integer or `bool`
+  literal is a value no other exit returns; or the literal arguments the
+  chain hands on unchanged decide every enclosing `if` or `match` towards the
+  line and no earlier statement can leave the owner. Otherwise the pin is not
+  credited. An argument a hop transforms is not read, so such a pin past a
+  guard reads `weakly_exposed` even when it runs the line. A changed line
+  inside a closure the owner may not call, in an otherwise unconditional
+  owner, is still credited, as a direct call is.
 - Computed chain-edge argument (#9638): a hop argument that is a closed integer
   expression over the hop caller's own parameters (`add_fee(items * 10)`)
   binds the owner's parameter when the test calls the entry with an exact
@@ -1485,6 +1498,9 @@ offset, type, name-binding, scope, test-form and trait-entry controls);
 entry pin: crate-root and child-module positives, and the swallowed,
 reshaped, non-pinning-test, rebound-crate-name, duplicated-name, wrong-module,
 trait-entry and cfg-variant controls);
+`crates/ripr/tests/chain_entry_line_reach.rs` (#23587 line reach at the entry
+pin: pins that leave before the changed line, and the shapes that stay
+credited);
 `crates/ripr/tests/crate_qualified_entry_reach.rs` (own-crate qualified
 entry call, `[lib] name` and hyphen spellings, and each refusal above).
 `crates/ripr/tests/helper_wrapper_reach.rs` (qualified effect refusal and lower

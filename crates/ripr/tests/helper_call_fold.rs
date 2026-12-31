@@ -238,7 +238,7 @@ fn a_nonzero_helper_value_stays_exposed() -> Result<(), String> {
 
 #[test]
 fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), String> {
-    let cases: [(&str, String); 11] = [
+    let cases: [(&str, String); 10] = [
         (
             "declared twice",
             zero_lib(
@@ -301,12 +301,6 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
             zero_lib(ID, "", "    fn id(v: u32) -> u32 { v + 1 }\n", "api(0)", 0),
         ),
         (
-            // `inv(150)` underflows `u32`: the real call panics, so the
-            // fold must not read it as a value that skips the guard.
-            "a helper whose arithmetic overflows at the input",
-            guard_lib(true, "api(150)", 0, "0"),
-        ),
-        (
             "a helper that calls another helper",
             zero_lib(
                 "fn id(v: u32) -> u32 { same(v) }\nfn same(v: u32) -> u32 { v }",
@@ -320,7 +314,16 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
     for (label, lib) in &cases {
         check_reading(label, lib, ExposureClass::Exposed, "Yes")?;
     }
-    Ok(())
+    // `inv(150)` underflows `u32`: the real call panics, so the fold must
+    // not read it as a value that skips the guard. The wrapper pin of 0 is
+    // not credited (#23587): 0 is also the other branch's value, and
+    // nothing shows the edited line ran.
+    check_reading(
+        "a helper whose arithmetic overflows at the input",
+        &guard_lib(true, "api(150)", 0, "0"),
+        ExposureClass::WeaklyExposed,
+        "Yes",
+    )
 }
 
 const INV: &str = "fn inv(x: u32) -> u32 { 100 - x }";
@@ -342,7 +345,9 @@ fn a_helper_whose_return_width_differs_from_the_owners_is_not_folded() -> Result
     )?;
     let wider = same_width.replace(INV, "fn inv(x: u32) -> u64 { 100 - x as u64 }");
     assert_ne!(wider, same_width);
-    check_reading("wider return", &wider, ExposureClass::Exposed, "Yes")
+    // Not folded, so infection stays `Yes`. The wrapper pin of 0 is still
+    // not credited (#23587): the other branch returns 0 too.
+    check_reading("wider return", &wider, ExposureClass::WeaklyExposed, "Yes")
 }
 
 /// A cfg-gated helper may be one arm of a pair whose other arm imports a
@@ -352,7 +357,10 @@ fn a_helper_whose_return_width_differs_from_the_owners_is_not_folded() -> Result
 /// Folding the inactive `100 - x` arm (`inv(80) = 20`) would read the edit
 /// invisible. `cfg_attr` can expand to `cfg`, so it is refused too. The
 /// plain-attribute control keeps the same definition without a cfg gate and
-/// still folds, so the refusal comes from the gate alone.
+/// still folds, so the refusal comes from the gate alone. The wrapper pins
+/// of 0 read `weakly_exposed` with infection `Yes` (#23587): 0 is also the
+/// other branch's value, so they do not show that the edited line ran. The
+/// pin of 880 is a value only that line returns.
 #[test]
 fn a_cfg_gated_helper_keeps_todays_reading() -> Result<(), String> {
     let pair = guard_lib(true, "api(80)", 880, "0").replace(
@@ -373,14 +381,14 @@ fn a_cfg_gated_helper_keeps_todays_reading() -> Result<(), String> {
             INV,
             "#[cfg_attr(test, inline)]\nfn inv(x: u32) -> u32 { 100 - x }",
         ),
-        ExposureClass::Exposed,
+        ExposureClass::WeaklyExposed,
         "Yes",
     )?;
     check_reading(
         "an attribute macro that may rewrite the body",
         &guard_lib(true, "api(80)", 0, "0")
             .replace(INV, "#[memoize]\nfn inv(x: u32) -> u32 { 100 - x }"),
-        ExposureClass::Exposed,
+        ExposureClass::WeaklyExposed,
         "Yes",
     )?;
     check_reading(

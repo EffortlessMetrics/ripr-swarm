@@ -431,6 +431,7 @@ impl<'a> EarlierExit<'a> {
                 }
             } else {
                 let opaque = match node.kind() {
+                    SyntaxKind::MACRO_CALL if falls_through(&node) => false,
                     SyntaxKind::CLOSURE_EXPR
                     | SyntaxKind::FN
                     | SyntaxKind::IMPL
@@ -1698,11 +1699,136 @@ fn may_leave(node: &SyntaxNode) -> bool {
         | SyntaxKind::BREAK_EXPR
         | SyntaxKind::CONTINUE_EXPR
         | SyntaxKind::LET_ELSE => true,
-        SyntaxKind::MACRO_CALL => ast::MacroCall::cast(inner)
-            .and_then(|call| call.path())
-            .is_none_or(|path| !PLAIN_MACROS.contains(&path.syntax().text().to_string().as_str())),
+        SyntaxKind::MACRO_CALL => !falls_through(&inner),
         _ => false,
     })
+}
+
+/// Macros beyond [`PLAIN_MACROS`] that hand control back: the standard
+/// library's expression macros, and the `log` and `tracing` levels.
+const FALLS_THROUGH_MACROS: [&str; 19] = [
+    "cfg",
+    "column",
+    "concat",
+    "dbg",
+    "debug",
+    "env",
+    "error",
+    "file",
+    "format_args",
+    "include_bytes",
+    "include_str",
+    "info",
+    "line",
+    "module_path",
+    "option_env",
+    "print",
+    "stringify",
+    "trace",
+    "warn",
+];
+
+/// Whether the macro call `node` is one known not to leave the code around it.
+fn falls_through(node: &SyntaxNode) -> bool {
+    ast::MacroCall::cast(node.clone())
+        .and_then(|call| call.path())
+        .is_some_and(|path| {
+            let path = path.syntax().text().to_string();
+            let name = path
+                .strip_prefix("log::")
+                .or_else(|| path.strip_prefix("tracing::"))
+                .unwrap_or(&path);
+            PLAIN_MACROS.contains(&name) || FALLS_THROUGH_MACROS.contains(&name)
+        })
+}
+
+/// #23587: whether a result of `expected`, an integer or `bool` literal, can
+/// only have left `owner` through the returned value that holds `line`:
+/// every other returned value is a literal of another value. So a pin of
+/// `expected` shows the line ran, whatever its guard reads. `false` for any
+/// shape not read.
+pub(super) fn result_comes_from_line(owner: &FunctionSummary, line: usize, expected: &str) -> bool {
+    let read = || -> Option<bool> {
+        let expected = Scalar::read(expected)?;
+        let text = owner.body.as_str();
+        if text.contains("#[") {
+            return None;
+        }
+        let offset = line.checked_sub(owner.start_line)?;
+        let start: usize = text.split_inclusive('\n').take(offset).map(str::len).sum();
+        let changed = text.split_inclusive('\n').nth(offset)?;
+        let first = start + (changed.len() - changed.trim_start().len());
+        let line_range = TextRange::new(
+            TextSize::try_from(first).ok()?,
+            TextSize::try_from(start + changed.trim_end().len()).ok()?,
+        );
+        let file = parse_clean_source_file_memoized(text)?.tree();
+        let function = file.syntax().descendants().find_map(ast::Fn::cast)?;
+        let body = function.body()?;
+        let mut exits = Vec::new();
+        for node in body.syntax().descendants() {
+            match node.kind() {
+                SyntaxKind::TRY_EXPR | SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => return None,
+                SyntaxKind::MACRO_CALL if !falls_through(&node) => return None,
+                SyntaxKind::RETURN_EXPR => exits.push(ast::ReturnExpr::cast(node)?.expr()?),
+                _ => {}
+            }
+        }
+        tail_values(&ast::Expr::BlockExpr(body), &mut exits)?;
+        let (on_line, others): (Vec<_>, Vec<_>) = exits.into_iter().partition(|exit| {
+            exit.syntax()
+                .text_range()
+                .intersect(line_range)
+                .is_some_and(|shared| !shared.is_empty())
+        });
+        Some(
+            on_line.len() == 1
+                && others.iter().all(|exit| {
+                    Scalar::read(&exit.syntax().text().to_string())
+                        .is_some_and(|value| value != expected)
+                }),
+        )
+    };
+    read() == Some(true)
+}
+
+/// The values `expr`, in tail position, can give, `return`s aside. `None`
+/// when a branch has no value to read.
+fn tail_values(expr: &ast::Expr, values: &mut Vec<ast::Expr>) -> Option<()> {
+    match expr {
+        ast::Expr::BlockExpr(block) => {
+            if !plain_block(block) {
+                return None;
+            }
+            match block.tail_expr() {
+                Some(tail) => tail_values(&tail, values),
+                // A block that ends in `return ..;` gives no value here.
+                None => matches!(
+                    block.statements().last(),
+                    Some(ast::Stmt::ExprStmt(last))
+                        if matches!(last.expr(), Some(ast::Expr::ReturnExpr(_)))
+                )
+                .then_some(()),
+            }
+        }
+        ast::Expr::IfExpr(branch) => {
+            tail_values(&ast::Expr::BlockExpr(branch.then_branch()?), values)?;
+            match branch.else_branch()? {
+                ast::ElseBranch::Block(block) => tail_values(&ast::Expr::BlockExpr(block), values),
+                ast::ElseBranch::IfExpr(next) => tail_values(&ast::Expr::IfExpr(next), values),
+            }
+        }
+        ast::Expr::MatchExpr(matched) => matched
+            .match_arm_list()?
+            .arms()
+            .try_for_each(|arm| tail_values(&arm.expr()?, values)),
+        ast::Expr::ReturnExpr(_) => Some(()),
+        ast::Expr::LoopExpr(_) | ast::Expr::WhileExpr(_) | ast::Expr::ForExpr(_) => None,
+        other => {
+            values.push(other.clone());
+            Some(())
+        }
+    }
 }
 
 /// The unresolved-boundary reason when a related call passes the boundary
