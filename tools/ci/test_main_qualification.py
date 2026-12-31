@@ -113,9 +113,10 @@ def packed_fixture():
         "Required Rust tests (concurrent native partitions)",
         "Upload partition 1 results",
         "Upload partition 2 results",
-        "Perl adapter library tests (lang-perl)",
         "Strict Rust-only ripr library Clippy",
     )]
+    evidence = next(row for row in rows if row["name"] == EVIDENCE)
+    evidence["steps"] = [dict(name="Perl adapter library tests (lang-perl)", status="completed", conclusion="success")]
     verifier = next(row for row in rows if row["name"] == f"{PREFIX} / Rust test shards verify")
     verifier["steps"] = [dict(name=name, status="completed", conclusion="success") for name in (
         "Validate partition upload IDs", "Check the shards are a complete, disjoint, green cover",
@@ -1040,6 +1041,17 @@ class PackedObserverTests(unittest.TestCase):
         facts[JOBS]["jobs"].remove(job(facts, EVIDENCE))
         facts[JOBS]["total_count"] -= 1
         self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+
+    def test_packed_layout_requires_the_perl_tests_of_the_evidence_job(self):
+        # #20418: they left the packed test job; its own steps no longer show them.
+        for edit in (
+            lambda steps: steps.pop(),
+            lambda steps: steps.append(copy.deepcopy(steps[-1])),
+            lambda steps: steps[-1].update(conclusion="skipped"),
+        ):
+            facts = packed_fixture()
+            edit(job(facts, EVIDENCE)["steps"])
+            self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
 
     def test_packed_steps_are_ordered_unique_and_successful(self):
         for edit in (

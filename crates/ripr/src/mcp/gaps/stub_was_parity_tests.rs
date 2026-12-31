@@ -88,6 +88,9 @@ fn mcp_refusal_command(
     let (choice, was) = stub_route_mcp_projection(root, finding, changed);
     let (route, seam_id) = match choice {
         crate::app::test_stub::StubRouteSeamChoice::Location => (Some(location), None),
+        crate::app::test_stub::StubRouteSeamChoice::Line { line, kind } => {
+            (Some((location.0, line, kind)), None)
+        }
         crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => (Some(location), Some(id)),
         crate::app::test_stub::StubRouteSeamChoice::Unrunnable => return None,
     };
