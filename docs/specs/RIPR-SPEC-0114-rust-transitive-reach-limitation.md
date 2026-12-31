@@ -174,16 +174,22 @@ When it fires the finding gets `static_limit_kind = rust_transitive_reach_unreso
 
 ### When NOT found
 
-Leave the finding exactly as today (bare `no_static_path`, or a proximity-only
-`weakly_exposed` finding with its gap, and no `static_limit_kind`).
-Genuinely-untested stays genuinely-untested.
+After a completed search, retain the existing finding. A bounded search
+that leaves dependent files out cannot rule out a caller in those files.
+RIPR-SPEC-0171 (#21975) records that scope and withholds a bare no-path
+result as `static_unknown`. A witness found in the searched files keeps
+its evidence and the treatment above. A smoke test linked by file or name
+alone cannot establish reach either. When the primary index is incomplete
+and shows no entry to the owner, withhold an unwitnessed
+`reachable_unrevealed` as `static_unknown` with weak reach and the original
+test location. A direct call with no assertion keeps its original class.
 
 ### Fail-closed boundaries
 
-- NEVER change the classification from `no_static_path` (or from `weakly_exposed` on the
-  proximity-only path, #7071). No promotion of any kind. The one exception is
-  the non-actionable withhold to `static_unknown` for proc-macro library code
-  (below, #8999), which makes no claim stronger than before.
+- A witness never promotes reach or credits a test. Preserve the class,
+  including proximity-only `weakly_exposed` (#7071). Proc-macro library
+  code (#8999) and an incomplete search without a witness (#21975) can
+  withhold a bare no-path result as non-actionable `static_unknown`.
 - Walk is NAME matching over LEXICAL call facts only — no AST resolution, no visibility tracking.
 - The witness walk is bounded at MAX 5 hops. Past it, the walk only asks
   whether a test enters the chain at any depth, and names the same

@@ -15,7 +15,12 @@ use super::{
 /// (`jest --config '{...}'`) is not a path.
 pub(super) fn script_framework_config(pkg_json: &str) -> Option<(TsFramework, String)> {
     let value: serde_json::Value = serde_json::from_str(pkg_json).ok()?;
-    let script = value.get("scripts")?.get("test")?.as_str()?;
+    // The script that runs the tests may have another name (#22857).
+    let named = super::runner_script::runner_script(&value).map(|(_, script)| script);
+    let script = match &named {
+        Some(script) => script.as_str(),
+        None => value.get("scripts")?.get("test")?.as_str()?,
+    };
     let commands = script_commands(script)?;
     let [words] = commands.as_slice() else {
         return None;

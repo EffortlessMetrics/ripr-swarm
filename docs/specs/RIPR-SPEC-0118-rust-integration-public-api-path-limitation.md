@@ -134,9 +134,12 @@ Tests outside the selected index cannot supply the hint.
 #### Doctest relation guard (#9982)
 
 A doctest is named for the item it documents and runs only that item's
-example. Outside the changed owner's own file, a doctest is related to a change
-only through a call to the owner, a helper-chain or seam-callee route, an
-equality dispatch, or an assertion reference. Sharing only a name token with the
+example. A doctest is related to a change only through a call to the owner, a
+helper-chain or seam-callee route, an equality dispatch, or an assertion
+reference. In the changed file, an example also stays related when the function
+it documents reaches the owner through functions of that file, or its code names
+the owner; so does the owner's own example, and every example when the change
+has no resolved owner (#20306). Sharing only a name token with the
 changed expression (`ready` from `Poll::Ready`) no longer relates it. Every
 other relation is unchanged.
 
@@ -256,7 +259,7 @@ origin witnesses.
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::binary_target_owner_never_fires`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::test_that_never_names_the_facade_crate_is_unchanged`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::doctest_of_another_module_sharing_a_name_token_is_not_related`
-- `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::doctest_in_the_owners_own_file_stays_related`
+- `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::only_the_owners_own_doctest_stays_related_without_a_call`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::doctest_of_another_module_that_calls_the_owner_stays_related`
 - `crates/ripr/src/analysis/classify/facade_reach/tests.rs::whole_crate_reexports_cover_any_owner`
 - `crates/ripr/src/analysis/classify/facade_reach/tests.rs::facade_tests_tie_by_owner_name_type_or_glob`

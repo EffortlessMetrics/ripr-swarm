@@ -1,0 +1,18 @@
+# Registers the later rules' step back for a tested caller under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_callers_with_tests.rs::a_tested_caller_is_the_reason_the_report_gives",
+  "crates/ripr/tests/typescript_callers_with_tests.rs::a_rejected_payload_steps_back_for_a_tested_caller",
+]
+fixtures = [
+  "fixtures/typescript_unseen_input_with_tested_caller",
+  "fixtures/typescript_seen_input_with_tested_caller_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_unseen_input_with_tested_caller",
+  "fixtures/typescript_seen_input_with_tested_caller_control",
+]

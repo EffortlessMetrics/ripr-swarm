@@ -79,6 +79,8 @@ pub(crate) struct ModuleSetups {
     replaced: HashSet<String>,
     /// Names whose value the file gives to another name.
     renamed: HashSet<String>,
+    /// Functions of the file that build a class (#22417).
+    pub(super) helpers: super::class_helpers::ClassHelpers,
 }
 
 impl ModuleSetups {
@@ -86,8 +88,12 @@ impl ModuleSetups {
         let from = |package: &str| imports.iter().any(|import| import.source == package);
         let nest = from("@nestjs/testing");
         let angular = from("@angular/core/testing");
+        let helpers = super::class_helpers::ClassHelpers::of_program(program);
         if !nest && !angular {
-            return Self::default();
+            return Self {
+                helpers,
+                ..Self::default()
+            };
         }
         let mut reader = Reader {
             imports,
@@ -98,6 +104,7 @@ impl ModuleSetups {
             setups: Self {
                 nest,
                 angular,
+                helpers,
                 ..Self::default()
             },
         };

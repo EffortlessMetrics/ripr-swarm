@@ -1,0 +1,18 @@
+# A method delegating to the free function of its own name (#5330).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/namesake_method_delegation.rs::a_typed_receiver_reaches_the_free_function_behind_its_namesake_method",
+  "crates/ripr/tests/namesake_method_delegation.rs::a_factory_typed_receiver_in_an_assertion_helper_reaches_it",
+  "crates/ripr/tests/namesake_method_delegation.rs::a_factory_of_a_mounted_test_module_types_the_receiver",
+  "crates/ripr/tests/namesake_method_delegation.rs::a_private_helper_below_the_delegation_is_reached",
+  "crates/ripr/tests/namesake_method_delegation.rs::a_method_that_reshapes_the_result_stays_propagation_unknown",
+  "crates/ripr/tests/namesake_method_delegation.rs::the_delegation_never_makes_the_finding_exposed",
+  "crates/ripr/tests/namesake_method_delegation.rs::another_types_method_of_the_name_is_not_the_delegation",
+  "crates/ripr/tests/namesake_method_delegation.rs::a_factory_that_does_not_establish_the_type_relates_nothing",
+  "crates/ripr/tests/namesake_method_delegation.rs::an_ambiguous_delegation_relates_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop.rs::namesake_method_delegation",
+  "crates/ripr/src/analysis/classify/related_tests/factory_receiver.rs::initializer_builds_type",
+]
