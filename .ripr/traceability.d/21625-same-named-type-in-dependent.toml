@@ -2,9 +2,9 @@
 [[extend]]
 id = "RIPR-SPEC-0171"
 tests = [
-  "crates/ripr/tests/dependent_same_named_type.rs::a_dependents_type_of_the_same_name_takes_no_credit",
-  "crates/ripr/tests/dependent_same_named_type.rs::a_method_changed_in_two_crates_keeps_the_answer_each_gets_alone",
-  "crates/ripr/tests/dependent_same_named_type.rs::a_test_of_the_other_type_gives_no_credit",
+  "crates/ripr/tests/declared_test_dependency_same_name.rs::a_dependents_type_of_the_same_name_takes_no_credit",
+  "crates/ripr/tests/declared_test_dependency_same_name.rs::a_method_changed_in_two_crates_keeps_the_answer_each_gets_alone",
+  "crates/ripr/tests/declared_test_dependency_same_name.rs::a_test_of_the_other_type_gives_no_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/rust/mod.rs",

@@ -16,6 +16,8 @@ mod dead_context_assertion_admission;
 mod debug_assertion_limit;
 #[path = "declared_target_owner_pin.rs"]
 mod declared_target_owner_pin;
+#[path = "declared_test_dependency_same_name.rs"]
+mod declared_test_dependency_same_name;
 #[path = "declared_test_target_crate_name.rs"]
 mod declared_test_target_crate_name;
 #[path = "declared_test_target_repair_start.rs"]
@@ -26,8 +28,6 @@ mod default_base_advice;
 mod default_feature_test_gate;
 #[path = "default_suppression_disclosure.rs"]
 mod default_suppression_disclosure;
-#[path = "dependent_same_named_type.rs"]
-mod dependent_same_named_type;
 #[path = "diagnostic_witness_envelope.rs"]
 mod diagnostic_witness_envelope;
 #[path = "diff_json_schema.rs"]
