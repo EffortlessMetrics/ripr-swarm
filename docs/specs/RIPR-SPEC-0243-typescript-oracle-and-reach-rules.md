@@ -5995,6 +5995,18 @@ the masker.
     the setup calls, or by a global setup file; and a hook-built fixture or
     injector that the test body reads (`fixture.componentInstance.save()`),
     which stays unrelated.
+    A function of the test file that builds the class (#22417):
+    `const users = makeUsers()`, `const { users } = setup()` and `await setup()`
+    relate the methods of `Users` like `new Users(..)`, in a test, a hook or a
+    suite. The function is a top-level one whose name the file binds once; its
+    only `return` is its last statement and gives `new Users(..)`, a `const`
+    built that way, or an object literal with one under a plain key. A second
+    `return`, a parameter handed back, a cast literal, a call around the
+    instance, any use of that `const` in the function beyond reading a member
+    (`users.x`, `users.x(..)`) and returning it, a later spread, a pattern default, an unawaited `async` function
+    and any replacement of the method in the file refuse it. Not read: a member
+    of the object (`setup().users.save()`, `ctx.users.save()`), a call on the
+    result (`makeUsers().save()`), and a helper of another file.
 
 ### Push into the returned array (#20484)
 
@@ -8216,6 +8228,9 @@ keys); do not take the next number.
 - #18085, #22401: `crates/ripr/src/analysis/language/typescript/nest_testing_module.rs`
   (`testing_modules`, `resolved_class`) and `angular_test_bed.rs` beside it
   (`injected_class`, `created_component`), asked by `tests_extract.rs`.
+- #22417: `crates/ripr/src/analysis/language/typescript/class_helpers.rs`,
+  asked by `tests_extract.rs` and `nest_testing_module.rs`; cases in
+  `tests/class_helper_tests.rs`.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 
