@@ -30,6 +30,8 @@ mod receipt_cross_ref_advice;
 mod receipt_ledger_round_trip;
 #[path = "receiver_constructor_boundary.rs"]
 mod receiver_constructor_boundary;
+#[path = "receiver_state_check.rs"]
+mod receiver_state_check;
 #[path = "receiver_unestablished_limit.rs"]
 mod receiver_unestablished_limit;
 #[path = "record_literal_argument_field_inputs.rs"]
@@ -128,8 +130,6 @@ mod rstest_string_case_columns;
 mod rust_assertion_provider_macro_inventory;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
-#[path = "rust_field_name_for_another_reason.rs"]
-mod rust_field_name_for_another_reason;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
 #[path = "rust_include_compilation_unit.rs"]
@@ -150,6 +150,8 @@ mod rust_only_pipeline_outcome;
 mod rust_owner_named_like_its_method;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
+#[path = "rust_second_crate_type.rs"]
+mod rust_second_crate_type;
 #[path = "rust_trait_default_override_receivers.rs"]
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]

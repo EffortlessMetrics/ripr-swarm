@@ -419,6 +419,33 @@ fn only_a_lone_default_value_edit_is_located() {
     }
 }
 
+#[test]
+fn a_named_one_line_arrow_reads_against_its_recorded_source() {
+    // #22131: an arrow bound to a name records the arrow alone, without
+    // `export const wait = ` before it or the `;` after it.
+    let file = Path::new("src/r.ts");
+    let owner = "(s: string, ms = 1000) => s + ms";
+    let new = "export const wait = (s: string, ms = 1000) => s + ms;";
+    let edit =
+        |old: &str| changed_default_parameter(file, owner, 0, new, old).map(|change| change.edit);
+    assert_eq!(
+        edit("export const wait = (s: string, ms = 500) => s + ms;"),
+        Some(DefaultEdit::Moved)
+    );
+    assert_eq!(
+        edit("export const wait = (s: string, ms: number) => s + ms;"),
+        Some(DefaultEdit::Added)
+    );
+    // Code around the arrow must match too.
+    for old in [
+        "export const wait2 = (s: string, ms = 500) => s + ms;",
+        "export const wait = (s: string, ms = 500) => s + ms; // later",
+        "export const wait = (s: string, ms = 500) => s + ms + 1;",
+    ] {
+        assert_eq!(edit(old), None, "{old}");
+    }
+}
+
 /// #21843: es-toolkit `withTimeout`. A default the edit adds or removes is as
 /// unused as a moved one when every call passes the argument.
 #[test]
@@ -1127,5 +1154,37 @@ fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String
             finding.missing
         );
     }
+    Ok(())
+}
+
+/// #22131: the same reading for a default on a one-line arrow bound to a name.
+#[test]
+fn a_one_line_arrow_default_every_call_fills_is_not_exposed() -> Result<(), String> {
+    const OLD: &str = "export const wait = (s: string, ms = 500) => s + ms;";
+    const NEW: &str = "export const wait = (s: string, ms = 1000) => s + ms;";
+    let test = |call: &str, expected: &str| {
+        format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ wait }} from '../src/def';\n\nit('waits', () => {{\n  expect({call}).toBe({expected});\n}});\n"
+        )
+    };
+    let filled = finding_at(
+        "arrow-default-filled",
+        OLD,
+        1,
+        OLD,
+        NEW,
+        &[("tests/def.test.ts", &test("wait('foo', 5)", "'foo5'"))],
+    )?;
+    assert_eq!(filled.class, ExposureClass::ReachableUnrevealed);
+    // A call that omits the argument still reads the new default.
+    let omitted = finding_at(
+        "arrow-default-omitted",
+        OLD,
+        1,
+        OLD,
+        NEW,
+        &[("tests/def.test.ts", &test("wait('foo')", "'foo1000'"))],
+    )?;
+    assert_eq!(omitted.class, ExposureClass::Exposed);
     Ok(())
 }

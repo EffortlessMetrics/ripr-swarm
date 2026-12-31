@@ -38,7 +38,7 @@ pub(super) fn skip_trivia(mut text: &str) -> &str {
 }
 
 fn is_identifier_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
+    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
 
 /// `true` when the identifier ending at `index` (just before `Snapshot`) is
@@ -424,7 +424,7 @@ fn mentions_named_key(text: &str, key: &str) -> bool {
         let preceded_by_ident = before
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$'));
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$'));
         if preceded_by_ident {
             return false;
         }

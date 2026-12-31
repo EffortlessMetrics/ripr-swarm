@@ -58,6 +58,8 @@ fn resolve_path_drops_the_roots_own_cur_dir() {
     );
 }
 
+mod rust_stale_evidence;
+
 use super::freshness::producing_ripr_version;
 use super::git_support::{command_problem, fetch_base_command, git_rev_exists, run_git_within};
 use super::*;
@@ -1700,8 +1702,12 @@ fn first_pr_check_refuses_relocated_context_with_old_root_decoy() -> Result<(), 
         "{error}"
     );
     assert!(error.contains("different repository directory"), "{error}");
+    // The command names the folder's full path, also when the caller gave a
+    // Windows short name such as `RUNNER~1`.
+    let named_root =
+        crate::output::path::human_path(&moved.canonicalize().map_err(|error| error.to_string())?);
     assert!(
-        error.contains(&format!("--root {}", shell_arg(&args[1]))),
+        error.contains(&format!("--root {}", shell_arg(&named_root))),
         "{error}"
     );
     assert!(

@@ -137,7 +137,7 @@ fn separating_pins_and_first_observer(
     // file, nor another one of the workspace, could have changed it.
     let mentions = |name: &str| {
         [old_expression, new_expression].iter().any(|text| {
-            text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            text.split(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
                 .any(|token| token == name)
         })
     };

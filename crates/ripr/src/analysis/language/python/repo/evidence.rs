@@ -1072,6 +1072,7 @@ fn build_behavior_item(
         super::super::sink_alignment::AlignmentSite {
             literal_pair: None,
             result_selectors: result_selectors.as_deref(),
+            other_member: None,
             // Repo mode has no old line, so no `is None` pin can be shown to
             // discriminate an edit; fail closed (#18100 J2).
             none_pins: None,

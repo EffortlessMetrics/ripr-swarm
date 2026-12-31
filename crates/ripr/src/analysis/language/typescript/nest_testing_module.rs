@@ -40,7 +40,8 @@
 //! on the test (`testing_module_receivers`) so the relation readers need no
 //! reparse.
 //!
-//! The same readers serve Angular's `TestBed` (`angular_test_bed.rs`).
+//! The same readers serve Angular's `TestBed` (`angular_test_bed.rs`) and the
+//! functions of the test file that build the class (`class_helpers.rs`).
 
 use super::angular_test_bed::ModuleSetups;
 use super::*;
@@ -337,7 +338,8 @@ fn token_names(token: &Expression<'_>, names: &mut Vec<String>) -> Option<()> {
     Some(())
 }
 
-/// The class `expression` resolves from one of `modules`:
+/// The class a helper of the file builds (`class_helpers.rs`), or the one
+/// `expression` resolves from one of `modules`:
 /// `<module>.get(X)`, optionally awaited, or `await <module>.resolve(X)`;
 /// or the class an Angular `TestBed` or component fixture hands out.
 /// Nest's `resolve` returns a Promise, so an unawaited `resolve` refuses.
@@ -346,7 +348,9 @@ pub(super) fn resolved_class(
     modules: &[TestingModule],
     setups: &ModuleSetups,
 ) -> Option<String> {
-    if let Some(class) = super::angular_test_bed::injected_class(expression, setups) {
+    if let Some(class) = super::angular_test_bed::injected_class(expression, setups)
+        .or_else(|| setups.helpers.instance(expression))
+    {
         return Some(class);
     }
     if let Expression::StaticMemberExpression(member) = expression.without_parentheses()
@@ -426,6 +430,7 @@ pub(super) fn body_receivers(
             continue;
         };
         for declarator in &declaration.declarations {
+            receivers.extend(setups.helpers.destructured(declarator));
             if let BindingPattern::BindingIdentifier(identifier) = &declarator.id
                 && let Some(init) = &declarator.init
                 && let Some(class) = resolved_class(init, &modules, setups)

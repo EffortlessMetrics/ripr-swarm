@@ -1,0 +1,18 @@
+# Raw test names and unread-then-exit macro scans (#21552).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_raw_test_name_like_the_function_it_calls_selects_the_same_arm",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_raw_test_name_still_refuses_a_nested_fn_named_like_the_owner",
+  "crates/ripr/src/analysis/classify/arm_selection/body_without_own_name_tests.rs::raw_test_name_in_signature_is_blanked_like_the_plain_name",
+  "crates/ripr/src/analysis/classify/arm_selection/body_without_own_name_tests.rs::raw_owner_and_test_names_still_match",
+  "crates/ripr/src/analysis/classify/arm_selection/body_without_own_name_tests.rs::a_nested_function_named_like_the_owner_is_not_blanked",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/unread_macro_limit.rs::a_later_exit_macro_read_over_an_earlier_unread_macro",
+  "crates/ripr/src/analysis/syntax/owner_pin/has_escape_among_tests.rs::a_later_exit_macro_overrides_an_earlier_unread_macro",
+  "crates/ripr/src/analysis/syntax/owner_pin/has_escape_among_tests.rs::an_unread_macro_alone_still_refuses_as_unread",
+]
