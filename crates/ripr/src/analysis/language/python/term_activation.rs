@@ -122,6 +122,11 @@ pub(super) struct PythonTermFacts {
     /// with every parameter in order, literals aside (#21491, #22645).
     #[serde(default)]
     forwards_to: Option<ForwardedCall>,
+    /// The keywords the body asks of its `**kwargs` that no code of the
+    /// workspace passes (`unpassed_keyword/callers.rs`, #23186). Found per run,
+    /// so it is never stored: a cached fact has none.
+    #[serde(skip)]
+    unpassed_keywords: Vec<String>,
 }
 
 /// The one call a pure forwarder makes (#21491).
@@ -179,6 +184,14 @@ fn literal_text(value: &Expr) -> Option<String> {
 }
 
 impl PythonTermFacts {
+    pub(super) fn unpassed_keywords(&self) -> &[String] {
+        &self.unpassed_keywords
+    }
+
+    pub(super) fn set_unpassed_keywords(&mut self, keywords: Vec<String>) {
+        self.unpassed_keywords = keywords;
+    }
+
     /// The start line of the first top-level body statement that mentions
     /// `name`: before it, the body cannot have changed the object the caller
     /// passed (#16203).
@@ -361,6 +374,7 @@ pub(super) fn term_facts(
         first_mention_lines,
         module_namesake_reach: None,
         forwards_to: None,
+        unpassed_keywords: Vec::new(),
     }
 }
 
