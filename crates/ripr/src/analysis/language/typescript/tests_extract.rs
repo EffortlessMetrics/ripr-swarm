@@ -5126,6 +5126,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
+        file_body_text: None,
     };
     if referenced.is_none()
         && let Some(registration) = registration
