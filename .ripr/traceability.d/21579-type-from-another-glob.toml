@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/rust_from_another_glob.rs",
+  "crates/ripr/tests/rust_use_of_another_glob.rs",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin.rs",
