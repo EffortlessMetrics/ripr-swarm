@@ -270,9 +270,7 @@ pub(crate) fn may_observe_teardown(test_file_text: &str) -> bool {
     let ends: Vec<usize> = ["it(", "test("]
         .iter()
         .flat_map(|call| lower.match_indices(call).map(|(at, _)| at))
-        .filter(|at| {
-            !lower[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-        })
+        .filter(|at| !lower[..*at].ends_with(super::related_tests::is_javascript_identifier_char))
         .collect();
     TEARDOWN_SIGNALS
         .iter()

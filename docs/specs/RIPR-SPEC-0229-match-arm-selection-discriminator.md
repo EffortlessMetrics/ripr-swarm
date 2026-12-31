@@ -129,9 +129,16 @@ Provable matching is defined for this pattern grammar and no other:
 - a top-level `_` or bare identifier binding, which matches every argument.
   A binding with an `@` subpattern is not a catch-all.
 
-An arm with a guard (`pat if cond`) is not provably matched or provably
-unmatched. When a guarded arm comes before or is the changed arm, the call
-does not provably select any arm at or after the guard.
+An arm with a guard (`pat if cond`) is not provably matched or unmatched
+by an argument its pattern may match: when such an arm comes before
+or is the changed arm, the call does not provably select any arm at or after the
+guard. An argument its pattern provably does not match never reaches the
+guard, so that arm is an ordinary miss (#22773).
+
+An arm's body ends at its top-level `,`, at the end of its block, or, for an
+unbraced `if`, `match`, `unsafe` or loop, where its last block closes and the
+next pattern starts with a name, a number or `_`. When any other text follows, the
+match is not read.
 
 A resolved argument is a literal, an enum path or a constructor call of the
 grammar above written in the test call itself, or an immutable `let` binding
@@ -432,7 +439,8 @@ Implemented:
   variant name with no lowercase letter (`Kind::A`, `Method::GET`) is read
   only as described below;
 - or-patterns of these, and a top-level `_` or bare binding;
-- first-match order: a guarded earlier arm blocks selection, and an earlier
+- first-match order: a guarded earlier arm blocks selection unless its
+  pattern provably misses, and an earlier unguarded
   arm that provably matches means the input selects another arm;
 - a changed pattern names the arm only when neither the original nor the
   changed pattern selects any observed input. It earns selection credit

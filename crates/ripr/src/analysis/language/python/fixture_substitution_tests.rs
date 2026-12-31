@@ -801,6 +801,108 @@ fn a_skipping_hook_of_another_class_or_another_pytest_hook_keeps_the_credit() ->
     )
 }
 
+/// #21610: other ways to write a skip that always runs.
+#[test]
+fn a_skip_nothing_can_swallow_controls_the_test() -> Result<(), String> {
+    for body in [
+        "    y: int = pytest.skip('no backend')\n",
+        "    (y := pytest.skip('no backend'))\n",
+        "    with contextlib.nullcontext():\n        pytest.skip('no backend')\n",
+        "    with open(__file__) as text:\n        pytest.skip('no backend')\n",
+        "    with contextlib.nullcontext():\n        raise unittest.SkipTest('no backend')\n",
+        "    try:\n        pytest.skip('no backend')\n    finally:\n        print('done')\n",
+        "    try:\n        connect()\n        pytest.skip('no backend')\n    finally:\n        pass\n",
+        // Neither handler catches a skip.
+        "    try:\n        pytest.skip('no backend')\n    except (ValueError, OSError):\n        pass\n",
+        "    with contextlib.nullcontext():\n        try:\n            pytest.skip('no backend')\n        finally:\n            pass\n",
+    ] {
+        assert_setup_skip(
+            &[
+                ("tests/conftest.py", &region_file(body)),
+                ("tests/test_calc.py", SKIP_TEST),
+            ],
+            body,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_region_that_may_swallow_the_skip_keeps_the_credit() -> Result<(), String> {
+    for body in [
+        "    with contextlib.suppress(BaseException):\n        pytest.skip('no backend')\n",
+        "    with contextlib.nullcontext(), contextlib.suppress(BaseException):\n        pytest.skip('no backend')\n",
+        "    with pytest.raises(BaseException):\n        pytest.skip('no backend')\n",
+        "    with swallow():\n        pytest.skip('no backend')\n",
+        "    with contextlib.nullcontext():\n        yield 1\n        pytest.skip('teardown')\n",
+        "    with contextlib.nullcontext():\n        return 1\n        pytest.skip('dead')\n",
+        "    with contextlib.nullcontext():\n        if HAS:\n            pytest.skip('no backend')\n",
+        "    try:\n        pytest.skip('no backend')\n    except BaseException:\n        pass\n",
+        "    try:\n        pytest.skip('no backend')\n    except:\n        pass\n",
+        "    try:\n        pytest.skip('no backend')\n    except (ValueError, pytest.skip.Exception):\n        pass\n",
+        // `connect` raises into the handler, and the test runs.
+        "    try:\n        connect()\n        pytest.skip('no backend')\n    except ValueError:\n        pass\n",
+        // The `return` replaces the skip.
+        "    try:\n        pytest.skip('no backend')\n    finally:\n        return 1\n",
+        "    y = lambda: pytest.skip('no backend')\n",
+        // The module may be installed.
+        "    with contextlib.nullcontext():\n        pytest.importorskip('json')\n",
+        "    y: object = pytest.importorskip('json')\n",
+        // Building the reason raises into the handler, and so does a keyword
+        // `skip` does not take.
+        "    try:\n        pytest.skip(reason())\n    except ValueError:\n        pass\n",
+        "    try:\n        pytest.skip('no backend', nope=1)\n    except TypeError:\n        pass\n",
+    ] {
+        assert_credited(
+            &[
+                ("tests/conftest.py", &region_file(body)),
+                ("tests/test_calc.py", SKIP_TEST),
+            ],
+            body,
+        )?;
+    }
+    Ok(())
+}
+
+/// The file, or the fixture, gives a name the region reads another meaning.
+#[test]
+fn a_rebound_name_in_a_region_keeps_the_credit() -> Result<(), String> {
+    let caught =
+        "    try:\n        pytest.skip('no backend')\n    except ValueError:\n        pass\n";
+    let opened = "    with open('x'):\n        pytest.skip('no backend')\n";
+    for (module, local, body) in [
+        ("ValueError = BaseException\n", "", caught),
+        ("from errors import ValueError\n", "", caught),
+        ("", "    ValueError = BaseException\n", caught),
+        (
+            "def open(_path):\n    return contextlib.suppress(BaseException)\n",
+            "",
+            opened,
+        ),
+        ("from errors import *\n", "", caught),
+        // A double stands in for the manager.
+        (
+            "",
+            "    contextlib = doubles\n",
+            "    with contextlib.nullcontext():\n        pytest.skip('no backend')\n",
+        ),
+    ] {
+        let file = format!("{module}{}", region_file(&format!("{local}{body}")));
+        assert_credited(
+            &[
+                ("tests/conftest.py", &file),
+                ("tests/test_calc.py", SKIP_TEST),
+            ],
+            &file,
+        )?;
+    }
+    Ok(())
+}
+
+fn region_file(body: &str) -> String {
+    format!("import contextlib\n{}", fixture_file(body))
+}
+
 /// A fixture def named `gate` under `decorator`, with parameters `args`.
 fn gate(decorator: &str, args: &str, body: &str) -> String {
     format!("@pytest.fixture{decorator}\ndef gate({args}):\n    {body}\n\n\n")
