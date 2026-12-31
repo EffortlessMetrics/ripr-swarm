@@ -7,7 +7,7 @@
 //! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
 use super::{
-    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
+    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, PinFacts, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
         Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
@@ -15,6 +15,7 @@ use super::{
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
+use crate::analysis::language::typescript::argument_field_write::FieldWrite;
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
@@ -210,6 +211,43 @@ pub(super) fn ts_versions_that_return(
         arguments,
         expected,
     )
+}
+
+/// The assertions that compare a field which the changed line sets on an
+/// argument, and pass on the new version alone (#23299).
+pub(super) fn ts_argument_field_pins(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> PinFacts {
+    let mut facts = PinFacts::default();
+    // `o.b = 3` names a parameter in front of a member.
+    let names_a_field = owner
+        .params
+        .iter()
+        .any(|name| line.text.contains(&format!("{name}.")));
+    if !names_a_field {
+        return facts;
+    }
+    let Some(write) = called_versions(line, owner, workspace_root)
+        .and_then(|versions| FieldWrite::read(&versions))
+    else {
+        return facts;
+    };
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        for assertion in &candidate.test.assertions {
+            if write.is_pinned_by(candidate.test, assertion, &names) {
+                facts.credit(&candidate.test.file, assertion);
+            }
+        }
+    }
+    facts
 }
 
 /// Both versions of a function a test can call.

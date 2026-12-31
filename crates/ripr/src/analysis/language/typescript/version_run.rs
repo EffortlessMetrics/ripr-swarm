@@ -38,6 +38,7 @@ mod tests;
 mod values;
 
 /// The owner before and after the change of one line.
+#[derive(Clone)]
 pub(super) struct OwnerVersions {
     pub(super) file: PathBuf,
     pub(super) name: String,
