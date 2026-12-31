@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Rust: `ripr status --json` given a `--root` inside a Cargo package, such as `src/`, no longer lists `missing_commands` that run at that directory, where they analyzed no Rust; they name the analysis root, as does the pilot rerun in the routed-to-check warning (#20825).
+- Rust: `ripr status --json` given a `--root` inside a Cargo package, such as `src/`, no longer lists `missing_commands` that run at that directory, where they analyzed no Rust; they name the analysis root, as does the pilot rerun in the routed-to-check warning. With a gap known from artifacts left under that directory, status selects no next command and its new `selected_root_inside_cargo_package` warning names the `ripr status --root` to run (#20825).

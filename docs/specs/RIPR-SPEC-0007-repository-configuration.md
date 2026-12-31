@@ -686,8 +686,8 @@ a pilot that analyzed nothing, and in the routed-to-check warning) and the
 commands under `missing_commands` in `ripr status --json` for the root plain
 `ripr check` resolves. The no-gap reason and each missing command's reason
 name the `ripr status --root` that reads what they write. With a seam known
-from artifacts left under such a directory, status offers no next command and
-warns `selected_root_inside_cargo_package` with that same status command.
+from artifacts left under such a directory and an artifact still missing,
+status offers no next command and warns `selected_root_inside_cargo_package` with that same status command.
 Commands status repeats from a recorded pilot or repair attempt, and
 other commands, are not covered yet.
 
