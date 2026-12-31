@@ -117,6 +117,7 @@ type SiblingForwardKey = (String, Vec<String>);
 mod loaded_test_file;
 mod local_macro_items;
 mod moved_modules;
+mod outside_loads;
 mod rename_spellings;
 mod sibling_forward;
 mod spelled_inherent_owner;
@@ -793,6 +794,9 @@ struct PackageCallIdentityShape {
     /// these folders ([`path_attributes_stay`]): that moves no module of an
     /// owner outside them, so only owners in one of them turn the rule off.
     remaps_test_modules: bool,
+    /// The files outside these folders that one of theirs compiles into its
+    /// own crate as well (#23334). A function of such a file stays in doubt.
+    loaded_by_tests: BTreeSet<String>,
     /// The module segments of every file a `#[path]` of the package moves,
     /// when all of them settle ([`moved_modules`], #21838).
     moved: Option<BTreeMap<String, Vec<String>>>,
@@ -816,6 +820,9 @@ struct CallIdentityFileReading {
     /// A `#[path]` remap that may move a module: `Some(true)` when it only
     /// rearranges an integration-test crate.
     remap: Option<bool>,
+    /// The files outside `tests/`, `benches/` and `examples/` that a file of
+    /// these loads ([`outside_loads`]).
+    loads: Vec<String>,
     /// The moves behind a remap outside `tests/`, when each is readable.
     moves: Option<Vec<moved_modules::ModuleMove>>,
     root: Option<(CrateRootSource, std::sync::Arc<str>)>,
@@ -838,6 +845,10 @@ fn read_call_identity_file(
     // Remaps between `tests/`, `benches/` and `examples/` can only rearrange
     // the crates of these folders (#12771, #23259).
     .then(|| !folders.is_empty() && path_attributes_stay(source, &folders));
+    let loads = (remap == Some(false) && !folders.is_empty())
+        .then(|| outside_loads::outside_loads(index, path, source, &folders))
+        .flatten();
+    let remap = remap.map(|in_tests| in_tests || loads.is_some());
     let moves = (remap == Some(false))
         .then(|| moved_modules::module_moves(path, source))
         .flatten();
@@ -856,6 +867,7 @@ fn read_call_identity_file(
         mounts_outside_directory: has_path_attribute(source)
             && !path_literals_stay(source, &folders),
         remap,
+        loads: loads.unwrap_or_default(),
         moves,
         root,
     }
@@ -874,6 +886,7 @@ fn scan_call_identity_shapes(
     // only rearranges an integration-test crate).
     let mut remaps: BTreeMap<Option<String>, (bool, bool)> = BTreeMap::new();
     let mut moves: BTreeMap<Option<String>, Vec<_>> = BTreeMap::new();
+    let mut loaded: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
     let mut includes: BTreeSet<Option<String>> = BTreeSet::new();
     let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
@@ -908,6 +921,12 @@ fn scan_call_identity_shapes(
         }
         if file.mounts_outside_directory {
             mounts.insert(package.clone());
+        }
+        if !file.loads.is_empty() {
+            loaded
+                .entry(package.clone())
+                .or_default()
+                .extend(file.loads);
         }
         if let Some(in_tests) = file.remap {
             let flags = remaps.entry(package.clone()).or_insert((false, false));
@@ -944,6 +963,7 @@ fn scan_call_identity_shapes(
             let shape = PackageCallIdentityShape {
                 remaps_module_paths,
                 remaps_test_modules,
+                loaded_by_tests: loaded.get(&package).cloned().unwrap_or_default(),
                 moved: moves.get(&package).and_then(|declared| {
                     moved_modules::moved_module_segments(index, package.as_deref(), declared)
                 }),
@@ -1061,6 +1081,7 @@ fn call_identity_shape(
             std::sync::Arc::new(PackageCallIdentityShape {
                 remaps_module_paths: false,
                 remaps_test_modules: false,
+                loaded_by_tests: BTreeSet::new(),
                 moved: None,
                 includes_source: false,
                 mounts_outside_directory: false,
@@ -2154,11 +2175,19 @@ fn package_remaps_module_paths(index: &RustIndex, package: Option<&str>) -> bool
 
 /// Whether a `#[path]` in `package` may move a module path of `owner`'s
 /// crate: any remap outside `tests/`, `benches/` and `examples/`, or one of
-/// these when the owner itself lives there (#12771, #23259).
+/// these when the owner itself lives there (#12771, #23259) or in a file that
+/// one of them loads (#23334).
 fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary) -> bool {
     let shape = call_identity_shape(index, package_key_in(index, &owner.file).as_deref());
     shape.remaps_module_paths
-        || (shape.remaps_test_modules && !target_folders(&owner.file).is_empty())
+        || (shape.remaps_test_modules
+            && (!target_folders(&owner.file).is_empty() || is_loaded_by_tests(&shape, owner)))
+}
+
+fn is_loaded_by_tests(shape: &PackageCallIdentityShape, owner: &FunctionSummary) -> bool {
+    shape
+        .loaded_by_tests
+        .contains(&super::related_tests::normalize_path(&owner.file))
 }
 
 /// [`package_remaps_owner_module_paths`] for a reader that takes module paths
@@ -2166,11 +2195,11 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
 /// give a moved file its real path once every move of the package settles
 /// (#21838).
 fn package_moves_are_unsettled(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    let shape = call_identity_shape(index, package_key_in(index, &owner.file).as_deref());
     package_remaps_owner_module_paths(index, owner)
         && (!target_folders(&owner.file).is_empty()
-            || call_identity_shape(index, package_key_in(index, &owner.file).as_deref())
-                .moved
-                .is_none())
+            || is_loaded_by_tests(&shape, owner)
+            || shape.moved.is_none())
 }
 
 /// The module segments a settled `#[path]` gives `file` (#21838).
@@ -2498,13 +2527,22 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
 /// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
 /// parse error or any other shape fails closed (`false`).
 fn path_attributes_stay(source: &str, folders: &[String]) -> bool {
+    path_attribute_modules(source).is_some_and(|modules| {
+        !modules.is_empty()
+            && modules
+                .iter()
+                .all(|(_, value)| path_value_stays(value, folders))
+    })
+}
+
+/// The module declarations of `source` with a plain `#[path = ".."]`, one
+/// entry an attribute, or `None` when `source` may hold another kind.
+fn path_attribute_modules(source: &str) -> Option<Vec<(ra_ap_syntax::ast::Module, String)>> {
     use ra_ap_syntax::{
         AstNode,
         ast::{self, HasAttrs},
     };
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
-        return false;
-    };
+    let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
     let file = parse.tree();
     if file
         .syntax()
@@ -2512,22 +2550,14 @@ fn path_attributes_stay(source: &str, folders: &[String]) -> bool {
         .filter_map(ast::TokenTree::cast)
         .any(|tree| has_path_attribute(&tree.syntax().text().to_string()))
     {
-        return false;
+        return None;
     }
-    let mut accepted = 0usize;
+    let mut modules = Vec::new();
     for module in file.syntax().descendants().filter_map(ast::Module::cast) {
         for attr in module.attrs() {
-            let text = attr.syntax().text().to_string();
-            if !attribute_sets_path(&text) {
-                continue;
+            if attribute_sets_path(&attr.syntax().text().to_string()) {
+                modules.push((module.clone(), path_attribute_literal(&attr)?));
             }
-            let Some(value) = path_attribute_literal(&attr) else {
-                return false;
-            };
-            if !path_value_stays(&value, folders) {
-                return false;
-            }
-            accepted += 1;
         }
     }
     let total = file
@@ -2536,7 +2566,7 @@ fn path_attributes_stay(source: &str, folders: &[String]) -> bool {
         .filter_map(ast::Attr::cast)
         .filter(|attr| attribute_sets_path(&attr.syntax().text().to_string()))
         .count();
-    accepted > 0 && total == accepted
+    (total == modules.len()).then_some(modules)
 }
 
 /// The file name a `#[path = "file.rs"]` holds, its escapes read as rustc

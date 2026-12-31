@@ -1,0 +1,10 @@
+# An integration test that loads one library file (#23334), RIPR-SPEC-0117.
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/tests/rust_moved_module.rs::a_library_file_that_a_test_loads_too_keeps_its_own_doubt",
+]
+code = [
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+  "crates/ripr/src/analysis/classify/call_identity/outside_loads.rs",
+]

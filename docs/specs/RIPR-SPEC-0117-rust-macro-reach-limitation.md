@@ -1039,7 +1039,12 @@ crate, so the owner's module path is unchanged (#12771). A file in a directory
 below `tests/` may climb back to it (`../support.rs` in
 `tests/retry/main.rs`, #23178). `benches/` and `examples/` count like `tests/`,
 and a literal may lead from one to another (`../benches/support/mod.rs` in
-`examples/echo.rs`, #23259). Any other `..` segment, an absolute, drive
+`examples/echo.rs`, #23259). A literal of a top-level `mod name;` there may
+also name an indexed file of the same package outside these folders
+(`../src/fixtures.rs` in `tests/encoding.rs`, #23334). The test crate then
+compiles a copy of that file, so only an owner in the file itself reads
+unresolved, provided the file loads no other one and names nothing above
+itself through `crate` or `super`. Any other `..` segment, an absolute, drive
 or backslash literal, a raw string, a `cfg_attr` carrier, a `#[path]` inside a
 macro body, a file that does not parse, any `#[path]` outside these folders, or an
 owner that itself lives in one of them keeps it off, and the owner reads

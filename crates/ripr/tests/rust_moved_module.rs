@@ -249,14 +249,17 @@ fn a_test_file_that_loads_a_shared_helper_takes_no_credit() -> Result<(), String
             "benches/support/mod.rs",
             true,
         ),
-        // This helper is a file of the library too.
-        ("examples/echo.rs", "../src/help.rs", "src/help.rs", false),
+        // This helper is a file of the library too (#23334).
+        ("examples/echo.rs", "../src/help.rs", "src/help.rs", true),
         (
             "tests/retry/main.rs",
             "../../src/help.rs",
             "src/help.rs",
-            false,
+            true,
         ),
+        ("tests/retry.rs", "../help.rs", "help.rs", true),
+        // ripr has not read a file outside the analyzed folder.
+        ("tests/retry.rs", "../../help.rs", "src/help.rs", false),
     ] {
         let found = class(
             "src/lib.rs",
@@ -267,6 +270,73 @@ fn a_test_file_that_loads_a_shared_helper_takes_no_credit() -> Result<(), String
             ],
         )?;
         assert_eq!(found == "exposed", expected, "{path}: {found}");
+    }
+    Ok(())
+}
+
+/// Actix Web's `#[path = "../src/fixtures.rs"] mod fixtures;` (#23334).
+#[test]
+fn a_library_file_that_a_test_loads_too_keeps_its_own_doubt() -> Result<(), String> {
+    let loads = |test: &str| format!("#[path = \"../src/help.rs\"]\nmod help;\n{test}");
+    let files = |library: String, help: String, test: String| {
+        [
+            ("src/lib.rs", library),
+            ("src/help.rs", help),
+            ("tests/it.rs", test),
+        ]
+    };
+    let library = format!("mod help;\n{OWNER}{TESTS}");
+    for (help, expected) in [
+        (
+            "pub(crate) struct Entry;\nimpl Entry {\n    pub(crate) fn h(&self) {}\n}\n",
+            true,
+        ),
+        (
+            "pub fn h() {}\nmod tests {\n    use super::*;\n    fn t() {\n        h();\n    }\n}\n",
+            true,
+        ),
+        (
+            "mod inner {\n    pub fn h() -> u32 {\n        super::super::value(5)\n    }\n}\n",
+            false,
+        ),
+        // These mean another module in the crate of the test.
+        ("pub fn h() -> u32 {\n    crate::value(5)\n}\n", false),
+        ("pub fn h() -> u32 {\n    super::value(5)\n}\n", false),
+        ("mod inner;\n", false),
+        ("include!(\"inner.rs\");\n", false),
+        (
+            "macro_rules! load {\n    ($n:ident) => {\n        mod $n;\n    };\n}\n",
+            false,
+        ),
+    ] {
+        let files = files(library.clone(), help.to_string(), loads(""));
+        let found = class("src/lib.rs", &files)?;
+        assert_eq!(found == "exposed", expected, "{help}: {found}");
+    }
+    // An owner in the loaded file has two module paths.
+    let found = class(
+        "src/help.rs",
+        &files(
+            "pub mod help;\n".to_string(),
+            format!("{OWNER}{TESTS}"),
+            loads(""),
+        ),
+    )?;
+    assert_ne!(found, "exposed");
+    // The test asks the function of the loaded file, not the changed one.
+    for call in ["help::value(", "value("] {
+        let checks = TESTS.replace("super::*", "crate::help::*");
+        let checks = checks.replace("value(", call).replace(
+            "use crate::help::*;",
+            "use super::*;\n    use crate::help::*;",
+        );
+        let same = "pub fn value(n: u32) -> u32 {\n    if n == 5 { 1 } else { 0 }\n}\n";
+        let files = files(
+            format!("mod help;\n{OWNER}"),
+            same.to_string(),
+            loads(&checks),
+        );
+        assert_ne!(class("src/lib.rs", &files)?, "exposed", "{call}");
     }
     Ok(())
 }
