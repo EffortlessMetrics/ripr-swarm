@@ -686,6 +686,7 @@ test = [
   { name = "rust_only_pipeline_outcome", path = "tests/rust_only_pipeline_outcome.rs", test = false },
   { name = "rust_owner_named_like_its_method", path = "tests/rust_owner_named_like_its_method.rs", test = false },
   { name = "rust_relational_boundary_earlier_return", path = "tests/rust_relational_boundary_earlier_return.rs", test = false },
+  { name = "rust_root_item", path = "tests/rust_root_item.rs", test = false },
   { name = "rust_second_crate_type", path = "tests/rust_second_crate_type.rs", test = false },
   { name = "rust_shared_method_name", path = "tests/rust_shared_method_name.rs", test = false },
   { name = "rust_trait_default_override_receivers", path = "tests/rust_trait_default_override_receivers.rs", test = false },
