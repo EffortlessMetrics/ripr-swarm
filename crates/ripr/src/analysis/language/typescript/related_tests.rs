@@ -5344,7 +5344,9 @@ pub(crate) fn receiver_owner_call_relation(
     // the replacement, not the method as written (#15950, #6980). A getter
     // has its own, wider rule below.
     if owner.method_kind != TypeScriptMethodKind::Getter
-        && super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        && super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+            owner_class_names(test, owner, alias_map, workspace_root)
+        })
     {
         return false;
     }
@@ -5448,7 +5450,9 @@ pub(crate) fn method_call_receivers(
 ) -> Option<MethodCallReceivers> {
     if owner.method_kind != TypeScriptMethodKind::Ordinary
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
-        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+            owner_class_names(test, owner, alias_map, workspace_root)
+        })
         || super::loaded_module_prototype_writes::static_member_replaced(
             test,
             owner,
@@ -6513,14 +6517,14 @@ pub(crate) fn class_method_owner_call_relation(
     }
     // A replaced static (`Cart.make = fake`, `spyOn(Cart, 'make')`) is not
     // the method as written (#15950, #6980).
-    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
-        || super::loaded_module_prototype_writes::static_member_replaced(
-            test,
-            owner,
-            alias_map,
-            workspace_root,
-        )
-    {
+    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+        owner_class_names(test, owner, alias_map, workspace_root)
+    }) || super::loaded_module_prototype_writes::static_member_replaced(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ) {
         return false;
     }
     let class_names = class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
@@ -6543,6 +6547,34 @@ pub(crate) fn enclosing_scope_shadows(test: &TypeScriptTest, name: &str) -> bool
     test.scope_bindings
         .iter()
         .any(|binding| binding.name == name && !binding.file_level)
+}
+
+/// Every name under which `test` may build or call the class of `owner`, its
+/// subclasses included.
+fn owner_class_names(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut names = constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
+    names.extend(class_names_for_class_method_owner(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ));
+    names.extend(owner.class_name.clone());
+    // `import Def from './users'` may be the class under a second name.
+    names.extend(
+        test.imports_in_file
+            .iter()
+            .filter(|import| {
+                import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+            })
+            .map(|import| import.local.clone()),
+    );
+    names
 }
 
 pub(crate) fn class_names_for_class_method_owner(
