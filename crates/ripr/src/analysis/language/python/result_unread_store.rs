@@ -32,6 +32,9 @@
 //! number on every call: one the owner assigned itself, or one the test wrote
 //! into the object it hands over.
 //!
+//! The owner may read another slot of the same object (`p.n = 2; return p.x`)
+//! when the object is plain (`sibling_slot`).
+//!
 //! The reading holds only when no test can see the store
 //! ([`UnreadStore::unseen_by`]). A dict, list or plain namespace the test
 //! builds for the call is followed by name; for any other object nothing
@@ -52,6 +55,10 @@ use rustpython_parser::ast::{self, Constant, Expr, Mod, Operator, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+mod sibling_slot;
+
+use sibling_slot::Slot;
 
 /// Where the changed statement stores its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,9 +102,23 @@ pub(super) struct UnreadStore {
     /// Functions of the owner's module that call the owner, directly or
     /// through one another. A test of one may see the store through it.
     callers: Vec<String>,
-    /// The plain classes of the owner's module, as (name, attributes whose
-    /// store runs code).
-    classes: Vec<(String, Vec<String>)>,
+    /// The plain classes of the owner's module.
+    classes: Vec<ModuleClass>,
+    /// Other attributes of the same object the owner reads (`p.x` beside a
+    /// store to `p.n`).
+    read_beside: Vec<String>,
+    /// The owner reads another attribute or key of the same object.
+    reads_beside: bool,
+}
+
+/// A class of the owner's module, as far as a store to its object needs it.
+#[derive(Clone, Debug)]
+struct ModuleClass {
+    name: String,
+    /// Attributes whose store runs code.
+    intercepted: Vec<String>,
+    /// Attributes whose read may show another attribute.
+    leads_back: Vec<String>,
 }
 
 impl UnreadStore {
@@ -289,15 +310,19 @@ impl UnreadStore {
             name: &name,
             single_item: matches!(steps[..], [Step::Key(_) | Step::Index(_)]),
             same_length: same_target && !matches!(steps.last(), Some(Step::Slice(_))),
+            slot: Slot::of(&steps, &keys).filter(|_| root == Root::Parameter),
         };
         let read_before = rest.reads_around_store(root, source)?;
         let isolated = rest.isolated(root, owner, &bound);
-        if root == Root::Module && (read_before || !isolated) {
+        let reads_beside = rest.reads_beside_store();
+        if !isolated && (root == Root::Module || reads_beside)
+            || root == Root::Module && read_before
+        {
             return None;
         }
         Some(Self {
             root,
-            name,
+            name: name.clone(),
             target: new_store.target_text(line_text),
             keys,
             added_to: augmented.then(|| steps.clone()),
@@ -313,6 +338,12 @@ impl UnreadStore {
             read_before,
             callers: callers_of(source, owner),
             classes: module_classes(source),
+            read_beside: rest
+                .slot
+                .as_ref()
+                .map(|slot| slot.attributes_beside(&body, &name))
+                .unwrap_or_default(),
+            reads_beside,
         })
     }
 
@@ -508,7 +539,9 @@ impl UnreadStore {
             }
             _ => false,
         };
+        // `d["b"] = d` before the call puts the object into its own slot.
         own && self.isolated
+            && !(self.reads_beside && local.is_some_and(|local| view.named_beside_calls(local)))
             && !self.runs_code_on_store(argument, view, owner)
             && view.nothing_reads_after(call, local)
     }
@@ -599,7 +632,8 @@ impl UnreadStore {
     }
 
     /// Whether storing on the object `argument` builds may run code of its
-    /// class (a property setter, `__setattr__`, `__setitem__`).
+    /// class (a property setter, `__setattr__`, `__setitem__`), or an attribute
+    /// the owner reads beside it may show the stored one.
     fn runs_code_on_store(
         &self,
         argument: &Expr,
@@ -620,6 +654,20 @@ impl UnreadStore {
         let Some(class) = dotted(&call.func) else {
             return true;
         };
+        // Only the owner module's own classes are read for what an attribute
+        // leads to.
+        let leads_back = |class: &ModuleClass| {
+            self.read_beside.iter().any(|read| {
+                class
+                    .leads_back
+                    .iter()
+                    .chain(&class.intercepted)
+                    .any(|name| name == "*" || name == read)
+            })
+        };
+        if !self.read_beside.is_empty() && sibling_slot::is_rewritten(view.body, &class) {
+            return true;
+        }
         let intercepts = |attributes: &[String]| {
             attributes
                 .iter()
@@ -630,7 +678,7 @@ impl UnreadStore {
             .module_classes
             .iter()
             .find(|known| known.name == class)
-            .map(|known| known.intercepted.as_slice())
+            .map(|known| !self.read_beside.is_empty() || intercepts(&known.intercepted))
             .or_else(|| {
                 // The owner module's class only when the test takes the name
                 // from that module.
@@ -647,11 +695,11 @@ impl UnreadStore {
                     })
                     .then_some(&self.classes)?
                     .iter()
-                    .find(|(name, _)| *name == class)
-                    .map(|(_, intercepted)| intercepted.as_slice())
+                    .find(|known| known.name == class)
+                    .map(|known| leads_back(known) || intercepts(&known.intercepted))
             });
         // A class whose body is not read here may run code.
-        known.is_none_or(intercepts)
+        known.unwrap_or(true)
     }
 }
 
@@ -812,15 +860,32 @@ struct Rest<'a> {
     /// The store writes the same slot on both versions, so the object's
     /// length does not tell them apart.
     same_length: bool,
+    /// The one slot the store writes, when reads of another are told apart.
+    slot: Option<Slot>,
 }
 
 impl Rest<'_> {
+    /// The object's name in `expr` when it reads a slot the store leaves alone.
+    fn beside_store(&self, expr: &Expr) -> Option<TextRange> {
+        self.slot.as_ref()?.read_beside(expr, self.name)
+    }
+
+    /// Whether the owner reads another slot of the object (`return p.x`).
+    fn reads_beside_store(&self) -> bool {
+        let mut reads = false;
+        visit_exprs_in_statements(self.body, &mut |expr| {
+            reads |= self.beside_store(expr).is_some();
+        });
+        reads
+    }
+
     /// Whether the owner reads the object before the store, or `None` when a
     /// statement of the owner may read the changed value back.
     fn reads_around_store(&self, root: Root, source: &str) -> Option<bool> {
         let mut opaque = false;
         let mut mentions = Vec::new();
         let mut harmless = Vec::new();
+        let mut beside = Vec::new();
         let earlier = |range: TextRange| range.end() <= self.changed.start();
         let is_root =
             |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == self.name);
@@ -828,6 +893,7 @@ impl Rest<'_> {
             if self.changed.contains_range(expr.range()) {
                 return;
             }
+            beside.extend(self.beside_store(expr));
             match expr {
                 Expr::Name(name) => {
                     opaque |= matches!(
@@ -898,6 +964,7 @@ impl Rest<'_> {
         (!opaque
             && mentions.iter().all(|mention| {
                 harmless.contains(mention)
+                    || beside.contains(mention)
                     || self
                         .set_aside
                         .iter()
@@ -907,6 +974,7 @@ impl Rest<'_> {
         .then(|| {
             mentions.iter().any(|mention| {
                 earlier(*mention)
+                    && !beside.contains(mention)
                     && !self
                         .set_aside
                         .iter()
@@ -934,6 +1002,7 @@ impl Rest<'_> {
                                     && matches!(attribute.value.as_ref(), Expr::Name(name)
                                         if name.id.as_str() == self.name)))
                 }
+                Expr::Attribute(_) if self.beside_store(expr).is_some() => true,
                 Expr::Attribute(attribute) => {
                     matches!(attribute.value.as_ref(), Expr::Name(name)
                         if (name.id.as_str() == "self"
@@ -1077,7 +1146,7 @@ pub(super) fn callers_of(source: &str, owner: &PythonOwner) -> Vec<String> {
 
 /// The module's own classes with no decorator but `dataclass`, no base and no
 /// class keyword.
-fn module_classes(source: &str) -> Vec<(String, Vec<String>)> {
+fn module_classes(source: &str) -> Vec<ModuleClass> {
     let Ok(module) = super::module_parse::parse_module_shared(Path::new("<module>"), source) else {
         return Vec::new();
     };
@@ -1098,10 +1167,14 @@ fn module_classes(source: &str) -> Vec<(String, Vec<String>)> {
                         )
                     }) =>
             {
-                Some((
-                    class.name.to_string(),
-                    super::local_receivers::intercepted_attributes(&class.body),
-                ))
+                Some(ModuleClass {
+                    name: class.name.to_string(),
+                    intercepted: super::local_receivers::intercepted_attributes(&class.body),
+                    leads_back: sibling_slot::attributes_that_may_lead_back(
+                        &class.body,
+                        sibling_slot::is_rewritten(&module.body, class.name.as_str()),
+                    ),
+                })
             }
             _ => None,
         })
@@ -1373,6 +1446,19 @@ impl TestView<'_> {
             _ => {}
         });
         self.binds(local.id.as_str()) && !looped && !named_by_others
+    }
+
+    /// Whether the test names `local` anywhere but in its owner calls and the
+    /// place that binds it.
+    fn named_beside_calls(&self, local: &str) -> bool {
+        let mut named = false;
+        visit_exprs_in_statements(self.body, &mut |expr| {
+            named |= matches!(expr, Expr::Name(name)
+                if name.id.as_str() == local
+                    && !name.ctx.is_store()
+                    && !self.calls.iter().any(|call| call.range.contains_range(name.range())));
+        });
+        named
     }
 
     /// The value of the one plain assignment that binds `name`.
