@@ -15368,6 +15368,11 @@ fn classify_resolved_owner_once(
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank() {
+        // #20744: `a` becoming `a || b` inside a condition is not a fallback
+        // value: an input that only makes `a` false passes on both versions.
+        let condition_part = old_line_text
+            .filter(|_| context.single_line_replacement)
+            .and_then(|old| ConditionPart::read(old, line_text));
         // Strong oracle exists but observation guard failed: downgrade to
         // WeaklyExposed with a named limitation (RIPR-SPEC-0098), or the
         // predicate boundary is not witnessed (RIPR-SPEC-0027).
@@ -15380,7 +15385,12 @@ fn classify_resolved_owner_once(
             || (returned_expression_unexercised
                 && !matches!(probe_shape.family, ProbeFamily::Predicate));
         let named_limitation = if let Some(change) = &unwitnessed_input_class {
-            change.limitation(&owner.name)
+            match &condition_part {
+                Some(part) if matches!(change.kind, TsInputClassKind::AddedFallback { .. }) => {
+                    part.limitation(&owner.name)
+                }
+                _ => change.limitation(&owner.name),
+            }
         } else if let Some(change) = lookup_change.as_ref().filter(|_| !lookup_witnessed) {
             format!(
                 "The change to `{}` only moves the lookup-table value for {}, and no strong assertion calls `{}` with a changed key; an exact assertion on another key passes on both versions. Add a case that looks up a changed key.",
@@ -15506,9 +15516,17 @@ fn classify_resolved_owner_once(
         } else {
             let limitation = match &boundary_on_local {
                 Some(comparison) => comparison.limitation(&owner.name),
-                None => {
-                    ts_predicate_boundary_limitation(&boundary_shape, boundary_text, &owner.name)
-                }
+                None => condition_part
+                    .as_ref()
+                    .filter(|_| typescript_boundary_discriminator(boundary_text).is_none())
+                    .map(|part| part.limitation(&owner.name))
+                    .unwrap_or_else(|| {
+                        ts_predicate_boundary_limitation(
+                            &boundary_shape,
+                            boundary_text,
+                            &owner.name,
+                        )
+                    }),
             };
             // Only the two readings that name no comparable boundary; one
             // that names the boundary input a test lacks is a concrete gap.

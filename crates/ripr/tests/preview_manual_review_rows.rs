@@ -318,7 +318,7 @@ test("falsy value", () => {
             &[
                 label,
                 r#"return input.endsWith("/") || input === "" ? input : input + "/";"#,
-                "is missing or falsy",
+                "to a condition, so the two versions differ only",
                 "check by hand whether that test already notices this change",
                 "only if it does not, exercise the changed branch with an input that flips it",
             ],
