@@ -16695,9 +16695,13 @@ fn an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertio
     assert!(!rebound(&in_library), "{in_library:?}");
     let undiscovered = refusal("undiscovered", "autotests = false\n", "tests/quick.rs", "")?;
     assert!(!rebound(&undiscovered), "{undiscovered:?}");
-    // Control: a wrapper in the unit test's own file may hold the test.
+    // #23459: nor does one beside the unit test in its own file.
     let own_file = refusal("own-file", "", "tests/quick.rs", wrapper)?;
-    assert!(rebound(&own_file), "{own_file:?}");
+    assert!(!rebound(&own_file), "{own_file:?}");
+    // Control: an exported macro of that name in the library does.
+    let exported = "#[macro_export]\nmacro_rules! assert {\n    ($($t:tt)*) => {};\n}\n";
+    let defined = refusal("defined", "", "tests/quick.rs", exported)?;
+    assert!(rebound(&defined), "{defined:?}");
     Ok(())
 }
 
