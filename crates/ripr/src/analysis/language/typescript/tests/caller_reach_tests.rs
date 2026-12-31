@@ -834,6 +834,41 @@ fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(),
     Ok(())
 }
 
+/// An entry that picks its implementation when it loads (#23599), as debug
+/// does. Which one a test runs is not known, so no version earns credit.
+#[test]
+#[rustfmt::skip] // one file per line
+fn a_module_picked_when_the_entry_loads_may_be_the_changed_one() -> Result<(), String> {
+    const NODE: &str = "function width(n) {\n  return n + 1;\n}\nmodule.exports = width;\n";
+    const NAMED: &str = "exports.width = (n) => {\n  return n + 1;\n};\n";
+    const OTHER: &str = "module.exports = (n) => n;\n";
+    const WHOLE: &str = "const width = require(\"../src\");\nit(\"a\", () => { expect(width(1)).toBe(2); });\n";
+    const PART: &str = "const { width } = require(\"../src\");\nit(\"a\", () => { expect(width(1)).toBe(2); });\n";
+    const UNUSED: &str = "const width = require(\"../src\");\nconst other = (n) => n;\nit(\"a\", () => { expect(other(2)).toBe(2); });\n";
+    let branches = "if (process.type === \"renderer\") {\n  module.exports = require(\"./browser\");\n} else {\n  module.exports = require(\"./node\");\n}\n";
+    for (label, node, entry, test, expected) in [
+        ("picked-if", NODE, branches, WHOLE, UNKNOWN),
+        ("picked-named", NAMED, branches, PART, UNKNOWN),
+        ("picked-ternary", NODE, "module.exports = process.browser ? require(\"./browser\") : require(\"./node\");\n", WHOLE, UNKNOWN),
+        ("picked-variable", NODE, "let impl;\nif (process.browser) {\n  impl = require(\"./browser\");\n} else {\n  impl = require(\"./node\");\n}\nmodule.exports = impl;\n", WHOLE, UNKNOWN),
+        ("picked-fallback", NODE, "try {\n  module.exports = require(\"./browser\");\n} catch (e) {\n  module.exports = require(\"./node\");\n}\n", WHOLE, UNKNOWN),
+        ("picked-called", "module.exports = (env) => (n) => {\n  return n + 1;\n};\n", "module.exports = require(\"./node\")(exports);\n", WHOLE, UNKNOWN),
+        ("picked-in-test", NODE, "", "const width = process.env.DIST ? require(\"../src/browser\") : require(\"../src/node\");\nit(\"a\", () => { expect(width(1)).toBe(2); });\n", UNKNOWN),
+        // One module alone passes everything on, a function behind its export too.
+        ("picked-one", "function width(n) {\n  return n + 1;\n}\nmodule.exports = (n) => [n].map(width)[0];\n", "module.exports = require(\"./node\");\n", WHOLE, UNKNOWN),
+        // The entry never loads the changed file, or the test runs nothing of it.
+        ("picked-other", NODE, "if (process.browser) {\n  module.exports = require(\"./browser\");\n} else {\n  module.exports = {};\n}\n", WHOLE, GAP),
+        ("picked-unused", NODE, branches, UNUSED, GAP),
+        // The last export stands, whatever the branch did.
+        ("picked-replaced", NODE, "if (process.browser) {\n  module.exports = require(\"./node\");\n}\nmodule.exports = require(\"./browser\");\n", WHOLE, GAP),
+    ] {
+        let files = [("src/node.js", node), ("src/browser.js", OTHER), ("src/index.js", entry), ("test/width.test.js", test)];
+        let finding = finding(label, "src/node.js", &files)?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
 /// A use of the class that renders nothing says nothing about its methods.
 #[test]
 #[rustfmt::skip] // one row per line
@@ -882,41 +917,6 @@ fn a_class_component_counts_where_a_test_renders_it() -> Result<(), String> {
         let finding = finding("class-rendered", "src/width.ts", &files)?;
         assert_eq!(&finding.class, expected, "{body}\n{source}");
         assert!(!finding.missing.iter().any(|line| line.contains("</>")), "{:?}", finding.missing);
-    }
-    Ok(())
-}
-
-/// An entry that picks its implementation when it loads (#23599), as debug
-/// does. Which one a test runs is not known, so no version earns credit.
-#[test]
-#[rustfmt::skip] // one file per line
-fn a_module_picked_when_the_entry_loads_may_be_the_changed_one() -> Result<(), String> {
-    const NODE: &str = "function width(n) {\n  return n + 1;\n}\nmodule.exports = width;\n";
-    const NAMED: &str = "exports.width = (n) => {\n  return n + 1;\n};\n";
-    const OTHER: &str = "module.exports = (n) => n;\n";
-    const WHOLE: &str = "const width = require(\"../src\");\nit(\"a\", () => { expect(width(1)).toBe(2); });\n";
-    const PART: &str = "const { width } = require(\"../src\");\nit(\"a\", () => { expect(width(1)).toBe(2); });\n";
-    const UNUSED: &str = "const width = require(\"../src\");\nconst other = (n) => n;\nit(\"a\", () => { expect(other(2)).toBe(2); });\n";
-    let branches = "if (process.type === \"renderer\") {\n  module.exports = require(\"./browser\");\n} else {\n  module.exports = require(\"./node\");\n}\n";
-    for (label, node, entry, test, expected) in [
-        ("picked-if", NODE, branches, WHOLE, UNKNOWN),
-        ("picked-named", NAMED, branches, PART, UNKNOWN),
-        ("picked-ternary", NODE, "module.exports = process.browser ? require(\"./browser\") : require(\"./node\");\n", WHOLE, UNKNOWN),
-        ("picked-variable", NODE, "let impl;\nif (process.browser) {\n  impl = require(\"./browser\");\n} else {\n  impl = require(\"./node\");\n}\nmodule.exports = impl;\n", WHOLE, UNKNOWN),
-        ("picked-fallback", NODE, "try {\n  module.exports = require(\"./browser\");\n} catch (e) {\n  module.exports = require(\"./node\");\n}\n", WHOLE, UNKNOWN),
-        ("picked-called", "module.exports = (env) => (n) => {\n  return n + 1;\n};\n", "module.exports = require(\"./node\")(exports);\n", WHOLE, UNKNOWN),
-        ("picked-in-test", NODE, "", "const width = process.env.DIST ? require(\"../src/browser\") : require(\"../src/node\");\nit(\"a\", () => { expect(width(1)).toBe(2); });\n", UNKNOWN),
-        // One module alone passes everything on, a function behind its export too.
-        ("picked-one", "function width(n) {\n  return n + 1;\n}\nmodule.exports = (n) => [n].map(width)[0];\n", "module.exports = require(\"./node\");\n", WHOLE, UNKNOWN),
-        // The entry never loads the changed file, or the test runs nothing of it.
-        ("picked-other", NODE, "if (process.browser) {\n  module.exports = require(\"./browser\");\n} else {\n  module.exports = {};\n}\n", WHOLE, GAP),
-        ("picked-unused", NODE, branches, UNUSED, GAP),
-        // The last export stands, whatever the branch did.
-        ("picked-replaced", NODE, "if (process.browser) {\n  module.exports = require(\"./node\");\n}\nmodule.exports = require(\"./browser\");\n", WHOLE, GAP),
-    ] {
-        let files = [("src/node.js", node), ("src/browser.js", OTHER), ("src/index.js", entry), ("test/width.test.js", test)];
-        let finding = finding(label, "src/node.js", &files)?;
-        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     Ok(())
 }

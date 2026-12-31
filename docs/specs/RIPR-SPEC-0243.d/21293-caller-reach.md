@@ -92,18 +92,18 @@ that name, an assignment, a string that names it in a call such as `spyOn`, or,
 in the test file and the file of the changed method, any object with a member of
 that name.
 
-A test file with an asserting test that calls the changed function in a top-level
-statement of its own, as immer's suites do with `enableMapSet()`, is named too
-(#21371), with the words "outside any test". A statement that passes a function,
-as `describe(..)` does, is no such call, and neither is one that passes the
-changed function as a value.
-
 `module.exports = require("./m")` passes on what `./m` exports. A file may also
 pick its module when it loads (#23599): an `if`, a `try` with a fallback, a
 ternary, a variable that the branches set, or a call of what it loads
 (`require("./common")(exports)`). Each module it may load leads on
 from there, for the changed function under its own name too, because which one a
 test gets depends on what runs.
+
+A test file with an asserting test that calls the changed function in a top-level
+statement of its own, as immer's suites do with `enableMapSet()`, is named too
+(#21371), with the words "outside any test". A statement that passes a function,
+as `describe(..)` does, is no such call, and neither is one that passes the
+changed function as a value.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter
