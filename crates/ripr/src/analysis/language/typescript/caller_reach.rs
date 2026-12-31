@@ -31,6 +31,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod handed_over;
+
 /// Declarations followed for one changed function, and modules read for all
 /// of them. Past either the finding keeps `no_static_path`.
 const MAX_PLACES: usize = 4_000;
@@ -45,6 +47,8 @@ pub(crate) struct CallerReach {
     pub(crate) test_file: PathBuf,
     /// The test file calls the changed function itself, outside any test.
     pub(crate) setup: bool,
+    /// The test file hands the changed function to other code.
+    pub(crate) handed: bool,
 }
 
 /// What one module declares, imports and exports, by name only.
@@ -58,6 +62,8 @@ struct ModuleNames {
     /// What the file calls in a top-level statement that passes no function:
     /// `enableMapSet()`, not `describe(.., () => ..)`.
     setup: Uses,
+    /// The names the file hands to a call in code that runs by itself.
+    handed: BTreeSet<String>,
     supplied: Supplied,
     imports: Vec<Imported>,
     /// `export { local as exported }`; a declaration's own export is here too.
@@ -558,6 +564,7 @@ impl<'a> CallerReachIndex<'a> {
                 return None;
             }
             let mut tests = Vec::new();
+            let mut handed = Vec::new();
             for next in self.users(&place)? {
                 match next {
                     // A test that names the owner itself is the related-test
@@ -581,7 +588,14 @@ impl<'a> CallerReachIndex<'a> {
                                 caller: shown(&place),
                                 test_file,
                                 setup: true,
+                                handed: false,
                             });
+                        }
+                    }
+                    User::Handed(test_file, local) => {
+                        used = true;
+                        if !self.replaces(&test_file, &place, &seen) {
+                            handed.push((test_file, local));
                         }
                     }
                     User::Place(next) => {
@@ -611,6 +625,15 @@ impl<'a> CallerReachIndex<'a> {
                     caller: through.unwrap_or_else(|| shown(&place)),
                     test_file,
                     setup: false,
+                    handed: false,
+                });
+            }
+            if let Some((test_file, caller)) = handed.into_iter().next() {
+                return Some(CallerReach {
+                    caller,
+                    test_file,
+                    setup: false,
+                    handed: true,
                 });
             }
         }
@@ -935,6 +958,14 @@ impl<'a> CallerReachIndex<'a> {
             if place.owner && module.calls_as_setup(locals, member.as_deref()) {
                 users.push(User::Setup(file.clone()));
             }
+            let handed = match &member {
+                None => import.local.clone(),
+                Some(member) => format!("{}.{member}", import.local),
+            };
+            let named = member.is_none() || (import.imported.is_none() && place.member.is_none());
+            if place.owner && named && module.handed.contains(&handed) {
+                users.push(User::Handed(file.clone(), handed));
+            }
             if module.tests_use(locals, member.as_deref(), place) {
                 users.push(User::Test(file.clone(), None));
             } else if let Some(through) = used_by_a_test(module, path, found) {
@@ -990,6 +1021,8 @@ enum User {
     Test(PathBuf, Option<String>),
     /// A test file that calls the changed function outside any test.
     Setup(PathBuf),
+    /// A test file that hands the changed function on, and its name there.
+    Handed(PathBuf, String),
     Place(Place),
 }
 
@@ -1165,6 +1198,9 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
             module.read_statement(statement);
         }
         module.supplied.visit_program(&ret.program);
+        if is_test_file(file) {
+            module.handed = handed_over::handed_over(&ret.program);
+        }
         Some(module)
     })
     .ok()
