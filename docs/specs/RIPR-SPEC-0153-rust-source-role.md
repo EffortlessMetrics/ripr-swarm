@@ -70,9 +70,11 @@ Role is derived from authoritative context in priority order:
    A file that a package below an `examples/` folder owns (or a package in
    that folder itself, `examples/src/bin/client.rs`) is `example_evidence`
    too, in place of a production or declared-root role (#23450). The package
-   must hold no `tests/` folder, no test attribute or macro and no doc
-   example; no manifest outside the folder may name a path into it; and some
-   package must stand outside the folder. A link in the package to a
+   must hold no `tests/` folder, no `[[test]]` target, no test attribute or
+   macro and no doc example; no manifest outside the folder and no demo with
+   a test may name a path into it, also not through further demos; no source
+   outside the package may name one of its files (`#[path]`, `include!`);
+   and some package must stand outside the folder. A link in the package to a
    folder or to Rust code, or a manifest or source ripr cannot read, keeps
    the layout rule;
 3. package layout: `tests/` anywhere and a `tests.rs` stem (matching

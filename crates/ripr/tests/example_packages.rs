@@ -105,7 +105,7 @@ fn a_demo_package_gives_no_finding() -> Result<(), String> {
 #[test]
 fn a_demo_that_something_tests_or_uses_keeps_its_findings() -> Result<(), String> {
     let (package, owner) = ("examples/demo", "examples/demo/src/main.rs");
-    let cases: [(&str, &[(&str, &str)]); 5] = [
+    let cases: [(&str, &[(&str, &str)]); 8] = [
         (
             "a unit test",
             &[(
@@ -123,6 +123,36 @@ fn a_demo_that_something_tests_or_uses_keeps_its_findings() -> Result<(), String
                 "crates/gauge/Cargo.toml",
                 "[package]\nname = \"gauge\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dev-dependencies]\ndemo = { path = \"../../examples/demo\" }\n",
             )],
+        ),
+        (
+            "a demo with a test that depends on it",
+            &[
+                (
+                    "examples/e2e/Cargo.toml",
+                    "[package]\nname = \"e2e\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\ndemo = { path = \"../demo\" }\n",
+                ),
+                (
+                    "examples/e2e/src/lib.rs",
+                    "#[test]\nfn one() {\n    assert_eq!(1, 1);\n}\n",
+                ),
+            ],
+        ),
+        (
+            "a test elsewhere that mounts its file",
+            &[(
+                "crates/gauge/tests/demo.rs",
+                "#[path = \"../../../examples/demo/src/main.rs\"]\nmod demo;\n",
+            )],
+        ),
+        (
+            "a test target without a harness",
+            &[
+                (
+                    "examples/demo/Cargo.toml",
+                    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[[test]]\nname = \"run\"\npath = \"checks/run.rs\"\nharness = false\n",
+                ),
+                ("examples/demo/checks/run.rs", "fn main() {}\n"),
+            ],
         ),
         (
             "a manifest that does not parse",
