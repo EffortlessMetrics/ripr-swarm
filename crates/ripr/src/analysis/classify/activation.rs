@@ -5275,9 +5275,17 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     }
     let before = probe.before.as_deref()?;
     let (old_comparison, new_comparison) = (before.trim(), probe.expression.trim());
-    if old_comparison.is_empty()
-        || old_line.matches(old_comparison).count() != 1
-        || old_line.replacen(old_comparison, new_comparison, 1) != new_line
+    let only_comparison_changed = !old_comparison.is_empty()
+        && old_line.matches(old_comparison).count() == 1
+        && old_line.replacen(old_comparison, new_comparison, 1) == new_line;
+    // #22578: a returned `10 <= v` reaches here as `v >= 10`, which the line
+    // does not spell. The line is then compared as a whole.
+    let returns_only = |line: &str, comparison: &str| {
+        let (returned, _) = strip_explicit_return(line);
+        mirrored_comparison::literal_on_the_right(returned.trim()) == comparison
+    };
+    if !only_comparison_changed
+        && !(returns_only(old_line, old_comparison) && returns_only(new_line, new_comparison))
     {
         return None;
     }
