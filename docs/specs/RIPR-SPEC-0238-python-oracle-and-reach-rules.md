@@ -1841,6 +1841,19 @@ result and read its fields. The class has no base, hook, property of that name
 or computed use of the changed argument, and the argument is a name or a
 literal in both versions. Anything else keeps the credit.
 
+The changed-sink-token branch does not credit a changed method from the
+same-named method of another class (#23094). `message = FileError("q").format_message()` with
+`assert message == ".."` reads nothing of a changed `return self.message` in
+`NoOption.format_message`, although the test spells `message`. This holds when
+everything the assertion reads is a literal or the result of that method on an
+object the test builds from a top-level class of the owner's file, imported
+from that file or from a package that re-exports the changed class, and every
+use of the method's name in the test is such a call. The class may not descend
+from the changed one, its bases must be readable, and neither it nor a base may
+name the changed class, a function that leads to it, or run the method, or a
+value it was given, on another object. The credit also stays when the test
+names the changed class, a subclass of it or such a function.
+
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or
 value that merely spells the name (`labels["render"] == "string"`,

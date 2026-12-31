@@ -6489,6 +6489,43 @@ pub(super) fn owner_class_locals(
     locals
 }
 
+/// Local names of `class`, another top-level class of the owner's file, in
+/// `test` (#23094): those of [`owner_class_locals`], and the class through a
+/// package that re-exports the owner's class (`from click import FileError`,
+/// `click.FileError`), which is where it hands on the rest of that file.
+pub(super) fn sibling_class_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+) -> Vec<String> {
+    let mut locals = owner_class_locals(test, owner, class);
+    let rebinding = &test.constant_rebinding;
+    if rebinding.may_replace_class(class) {
+        return locals;
+    }
+    for import in &test.imports {
+        if another_import_binds(test, import)
+            || rebinding.may_replace_class(&import.alias)
+            || test_rebinds_import_alias(test, &import.alias)
+        {
+            continue;
+        }
+        if import.imported == class
+            && !import.alias.is_empty()
+            && owner.class_reexport_modules.contains(&import.source_module)
+            && module_name_identifies_owner_for(owner, &import.source_module, &test.file)
+        {
+            locals.push(import.alias.clone());
+        }
+        if let Some(receiver) =
+            class_reexport_receiver(import, owner, &owner.class_path, &test.file)
+        {
+            locals.push(format!("{receiver}.{class}"));
+        }
+    }
+    locals
+}
+
 /// Spellings with which `test` calls the module-level function `name` of the
 /// method owner's own file (#18216), by the same module identity as
 /// [`owner_class_locals`]: `from <owner module> import name [as alias]`, or
