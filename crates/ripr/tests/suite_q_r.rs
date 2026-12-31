@@ -166,6 +166,8 @@ mod rust_moved_item;
 mod rust_moved_module;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
+#[path = "rust_names_a_member_type.rs"]
+mod rust_names_a_member_type;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
 #[path = "rust_owner_named_like_its_method.rs"]
