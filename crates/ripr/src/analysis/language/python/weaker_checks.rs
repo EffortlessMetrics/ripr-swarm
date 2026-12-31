@@ -178,9 +178,6 @@ impl<'c> Calls<'c> {
                     self.noticed_with(&each.body, known)
                 })
             }
-            Stmt::With(with) if is_sub_test(with) && only_checks(&with.body) => {
-                self.noticed_with(&with.body, known.clone())
-            }
             Stmt::Assert(check) => {
                 self.touches(&check.test, &known) && !self.passes_alike(&check.test, &known)
             }
@@ -513,18 +510,8 @@ fn loop_values(iterated: &Expr) -> Option<Vec<Value>> {
 fn only_checks(body: &[Stmt]) -> bool {
     body.iter().all(|statement| match statement {
         Stmt::Assert(_) | Stmt::Expr(_) | Stmt::Pass(_) => true,
-        Stmt::With(with) => is_sub_test(with) && only_checks(&with.body),
         _ => false,
     })
-}
-
-/// `with self.subTest(n=n):`
-fn is_sub_test(with: &ast::StmtWith) -> bool {
-    matches!(with.items.as_slice(), [item] if item.optional_vars.is_none()
-        && matches!(&item.context_expr, Expr::Call(call)
-            if expr_full_name(&call.func).as_deref() == Some("self.subTest")
-                && call.args.iter().chain(call.keywords.iter().map(|keyword| &keyword.value))
-                    .all(|argument| matches!(argument, Expr::Name(_) | Expr::Constant(_)))))
 }
 
 /// What a method of `unittest` asks, as the condition of an `assert`:
