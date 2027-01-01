@@ -130,8 +130,8 @@ related tests are not the ones the fixture was built for.
 
 Measured on 2027-01-01 (Linux x86_64): no site grows. Before the rival check
 kept its answer per test file and owner name, its site read the function set
-9 times with 3 tests and 36 times with 12 while the sum over all sites fell
-from 64 to 61, and the test failed naming that site.
+9 times with 3 tests and 36 times with 12, and the test failed naming that
+site.
 
 A site that fails keeps its answer per index (a memo keyed by what the answer
 depends on) or reads by key instead of taking the set.

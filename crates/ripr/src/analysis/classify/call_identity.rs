@@ -424,10 +424,12 @@ pub(crate) struct CallIdentityMemos {
     /// sources, so the per-(seam, test) enum-variant check reads it once
     /// instead of masking every file that mentions the name each time.
     sole_type_declarers: Mutex<BTreeMap<String, Option<std::path::PathBuf>>>,
-    /// Whole-index facts about workspace `use`/`extern crate` bindings
-    /// (does any file bind a name, rebind a std root), keyed by fact. Each
-    /// answer masks and flattens every indexed file and depends on the
-    /// indexed sources alone, so it is read once per index.
+    /// Yes/no facts that depend on the indexed sources alone, each under a
+    /// key that starts with its own prefix and names everything else the
+    /// answer depends on: workspace `use`/`extern crate` bindings (does any
+    /// file bind a name, rebind a std root), and per-file answers such as
+    /// whether a test file declares a free function of a name. Each answer
+    /// reads the whole index or many files, so it is read once per index.
     workspace_import_facts: Mutex<BTreeMap<String, bool>>,
     /// Whether a bare name in one test file is an imported unit variant of
     /// one enum (#12940). The receiver check asks this for every bare
