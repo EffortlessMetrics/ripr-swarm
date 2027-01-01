@@ -464,7 +464,7 @@ fn encodings_the_input_schema_rejects_are_refused() -> PlanResult<()> {
     let valid = serde_json::to_value(fixture()).map_err(|error| error.to_string())?;
     let encode =
         |value: &serde_json::Value| serde_json::to_vec(value).map_err(|error| error.to_string());
-    assert!(parse_input(&encode(&valid)?).is_ok());
+    parse_input(&encode(&valid)?)?;
     let member_head = "3".repeat(40);
     for (pointer, replacement) in [
         (
