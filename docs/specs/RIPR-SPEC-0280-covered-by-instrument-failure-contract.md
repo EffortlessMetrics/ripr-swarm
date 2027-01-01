@@ -312,8 +312,8 @@ child's arguments, and keeps the one-job cap unless all of these hold:
 
 When the first two hold and only the third fails, precommit says so on
 stderr, once for each distinct reason, naming the first selected program
-that is over the limit or whose size could not be determined, its size and
-the limit. The build or listing then runs at one job; it is slower, not
+that is over the limit (with its size and the limit) or whose size could
+not be determined. The build or listing then runs at one job; it is slower, not
 skipped.
 
 So `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
@@ -382,13 +382,13 @@ programs (0.67 to 2.07 MB each with their mounts) and `cli_smoke`
 edit to the library. It exited 0 in 349 s. The largest process, the
 library's compiler, reached 12.87 GiB resident, and memory in use on the
 host peaked at 13.40 GiB. In no 2 s sample did the compilers running
-together hold more resident memory than 12.85 GiB, which is what the
-library's compiler held alone at its own peak. So in this run the twelve
+together hold more than 12.85 GiB resident, under the 12.87 GiB the
+library's compiler reached alone. So in this run the twelve
 test programs, built up to four at a time, were not seen to raise the peak;
 a spike shorter than the sampling interval would not show. One run; the
 one-job build of this selection was not measured. The in-use peak is
 0.8 GiB above the day before, and the library's compiler is 0.76 GiB above
-it, so the rise is the library's and not the wider selection's. It leaves
+it, which accounts for the rise. That peak leaves
 2.3 GiB on this host and 1.6 GiB on a host at the 15 GiB floor. One run per row; the saving is about a quarter of
 a full rebuild and little for an incremental one. The preparation key of each
 child carries the job count that child is started with.
