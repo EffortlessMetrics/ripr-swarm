@@ -1,0 +1,12 @@
+diff --git a/pkg/caching.py b/pkg/caching.py
+--- a/pkg/caching.py
++++ b/pkg/caching.py
+@@ -13,7 +13,7 @@ class Cached:
+         return (self.size, self._used())
+ 
+     def _used(self):
+-        return len(self.values) + 1
++        return len(self.values)
+ 
+ 
+ def cached(func):

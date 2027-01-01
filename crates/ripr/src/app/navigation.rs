@@ -416,11 +416,11 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
-        /// The observed TypeScript calls skip the changed input.
-        missed_input: bool,
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
+        /// A source-backed TypeScript input to try before changing an assertion.
+        input_step: Option<&'static str>,
         /// The finding reads `static_unknown` with no structured static limit:
         /// its Next step says whether a test notices the change is not
         /// established and asks for a hand check, so the line must not ask for
@@ -474,6 +474,10 @@ pub(crate) enum RepairRouteRefusal {
     SeveralSpotsOnChangedLine {
         spots: Vec<String>,
     },
+    /// The changed line moved a limit (`total >= 100` to `total >= 200`), and
+    /// `ripr repair` reads only the new line (#22981). It would ask for a test
+    /// at the new limit, which does not tell the two versions apart.
+    MovedLimit(crate::analysis::MovedLimitValues),
     /// The finding itself is `exposed`: the related tests already notice the
     /// change, so there is nothing to repair whatever the seam view says
     /// (#10702).
@@ -605,14 +609,14 @@ impl RepairRouteRefusal {
             Self::PreviewPacketNotComplete {
                 language,
                 reason,
-                missed_input,
+                input_step,
                 exposure_not_established,
                 ..
             } => {
                 let action = if language == "Python" {
                     "follow the Safe next action above"
-                } else if *missed_input {
-                    "add the missing input described in the Next step above"
+                } else if let Some(step) = input_step {
+                    step
                 } else if *exposure_not_established {
                     "whether a test notices this change is not established, so check it by hand \
                      as the Next step above says before adding or strengthening a test"
@@ -693,6 +697,20 @@ impl RepairRouteRefusal {
                     spots.len()
                 )
             }
+            Self::MovedLimit(values) => format!(
+                "no repair start offered: this change moved a limit, and `ripr repair` reads only \
+                 the new line, so it would ask for a test at {new}, which does not tell the old \
+                 line from the new one; {next}",
+                new = values.new_limit,
+                next = match values.asked {
+                    Some(asked) => format!(
+                        "write the test with {asked} instead, then rerun `ripr check`"
+                    ),
+                    None => "the function returns the same result with the old and the new \
+                             limit for every input, so no test can"
+                        .to_string(),
+                },
+            ),
             Self::FindingAlreadyExposed => "no repair start offered: nothing to repair here; \
                  the related tests already notice this change (exposed)"
                 .to_string(),

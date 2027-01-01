@@ -210,6 +210,9 @@ mod pilot_wall_budget;
 #[path = "cli_smoke/portable_diff_paths.rs"]
 mod portable_diff_paths;
 #[cfg(feature = "lang-python")]
+#[path = "cli_smoke/python_changed_lines_work.rs"]
+mod python_changed_lines_work;
+#[cfg(feature = "lang-python")]
 #[path = "cli_smoke/python_related_miss.rs"]
 mod python_related_miss;
 #[cfg(feature = "lang-python")]
@@ -24703,7 +24706,7 @@ fn check_python_finding_without_repair_card_names_the_terminal_manual_step() -> 
     )?;
     assert_eq!(
         line,
-        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
+        "  Safe next action: inspect the related test inputs and run the focused test, then rerun `ripr check`. No repair is started for this finding (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it"
     );
     Ok(())
 }
@@ -32038,13 +32041,16 @@ fn check_ignored_build_output_is_not_unstaged_source() -> Result<(), String> {
         "build output must not turn off the last-commit run:\n{stdout}"
     );
 
-    // A root file whose name starts like an output directory is source.
-    write("dist-tools.py", "VALUE = 1\n")?;
-    let listed = ignored()?;
-    assert_eq!(listed, serde_json::json!(["dist-tools.py"]));
-    let bare = run_ripr(&["check", "--root", &root_str]);
-    let stdout = String::from_utf8_lossy(&bare.stdout);
-    assert!(!stdout.contains("base: HEAD~1"), "{stdout}");
+    // A root file whose name starts like an output directory is source, in a
+    // build that reads its language (#20634).
+    if cfg!(feature = "lang-python") {
+        write("dist-tools.py", "VALUE = 1\n")?;
+        let listed = ignored()?;
+        assert_eq!(listed, serde_json::json!(["dist-tools.py"]));
+        let bare = run_ripr(&["check", "--root", &root_str]);
+        let stdout = String::from_utf8_lossy(&bare.stdout);
+        assert!(!stdout.contains("base: HEAD~1"), "{stdout}");
+    }
 
     ignore_remove_dir_all(&root);
     Ok(())

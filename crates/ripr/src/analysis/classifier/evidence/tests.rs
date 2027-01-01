@@ -9,8 +9,9 @@ use crate::analysis::facts::LetBindingFact;
 use crate::analysis::facts::{FunctionFact, FunctionSummary, ReturnFact, RustIndex};
 use crate::analysis::rust_index::{OracleFact, TestSummary, extract_identifier_tokens};
 use crate::domain::{
-    Confidence, DeltaKind, OracleKind, OracleStrength, Probe, ProbeFamily, ProbeId, RelationReason,
-    SourceLocation, StageEvidence, StageState, SymbolId,
+    Confidence, DeltaKind, OracleKind, OracleStrength, Probe, ProbeFamily, ProbeId,
+    RelatedTestRowIdentity, RelationReason, SourceLocation, StageAttributedTestRef, StageEvidence,
+    StageState, StageTestAttributionRole, SymbolId,
 };
 use std::path::PathBuf;
 
@@ -2039,6 +2040,30 @@ fn other_holder_scan_pays_membership_only_for_functions_naming_the_owner() -> Re
     assert!(super::other_function_holds_owner(&index, owner, &[]));
     assert_eq!(super::MEMBERSHIP_CHECKS.with(std::cell::Cell::get), naming);
     Ok(())
+}
+
+#[test]
+fn post_reveal_override_clears_stale_attribution() {
+    let credited = StageEvidence::new(StageState::Yes, Confidence::Medium, "credited");
+    let attribution = vec![StageAttributedTestRef {
+        identity: RelatedTestRowIdentity {
+            name: "pins_owner".to_string(),
+            file: PathBuf::from("tests/a.rs"),
+            line: 3,
+            oracle: Some("assert_eq!(f(), 1);".to_string()),
+        },
+        role: StageTestAttributionRole::Establishing,
+    }];
+    let kept = super::attribution_after_overrides(&credited, &credited, attribution.clone());
+    assert_eq!(kept, attribution);
+    for replaced in [
+        StageEvidence::new(StageState::Weak, Confidence::Medium, "credited"),
+        StageEvidence::new(StageState::Yes, Confidence::Low, "credited"),
+        StageEvidence::new(StageState::Yes, Confidence::Medium, "another reading"),
+    ] {
+        let kept = super::attribution_after_overrides(&credited, &replaced, attribution.clone());
+        assert!(kept.is_empty(), "{replaced:?}");
+    }
 }
 
 #[test]

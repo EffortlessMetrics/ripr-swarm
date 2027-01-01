@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an immediate `factory(...)(...)` call now relates the test to a nested function the factory returns by bare name, matching `conv = factory(...); conv(...)` instead of reading `no_static_path` (#21866).

@@ -8364,6 +8364,8 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
                     .map_err(|error| error.to_string())?;
             index.insert_file(PathBuf::from(path), facts, true);
         }
+        // The tests name the owner's crate `discount_lib`, as its manifest would.
+        index.package_names.insert("discount_lib".to_string());
         assert!(
             index
                 .functions()
@@ -8433,6 +8435,16 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
             name == "body_glob_owner" && *reason == RelationReason::DirectOwnerCall
         }),
         "a body glob of the production module shadows the rival import, got {body_glob:?}"
+    );
+    // #22064: a file-root decoy `fn` is shadowed by a body glob the same way.
+    let file_root = relation(
+        "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\n#[test]\nfn eq_boundary() {\n    use discount_lib::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n",
+    )?;
+    assert!(
+        file_root.iter().any(|(name, reason)| {
+            name == "eq_boundary" && *reason == RelationReason::DirectOwnerCall
+        }),
+        "a body glob must credit the owner over a file-root rival, got {file_root:?}"
     );
     Ok(())
 }
@@ -9865,6 +9877,26 @@ fn bare_generic_type_annotations_keep_receiver_identity() {
             "generic arguments cannot hide a qualified type tail: {body}"
         );
     }
+}
+
+#[test]
+fn ufcs_inside_assertion_macro_still_resolves_owner_type() {
+    let body = "let v = V::default();\nassert_eq!(V::name(&v), \"ab\");";
+    let summary = test("tests/t.rs", "t", body);
+    assert!(
+        method_call_resolves_to_impl_type(&summary, "name", "V"),
+        "assert_eq!(V::name(..)) must still credit the owner UFCS spelling (#22216 review)"
+    );
+}
+
+#[test]
+fn ufcs_owner_type_after_unrelated_qualified_call_still_resolves() {
+    let body = "let q = other::make();\nlet v = V::default();\nassert_eq!(V::name(&v), \"ab\");";
+    let summary = test("tests/t.rs", "t", body);
+    assert!(
+        method_call_resolves_to_impl_type(&summary, "name", "V"),
+        "an earlier unrelated `::` call must not block bare Type::method UFCS credit (#22216 review)"
+    );
 }
 
 #[test]

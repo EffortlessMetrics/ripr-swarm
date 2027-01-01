@@ -1,0 +1,26 @@
+mod wasm;
+
+pub fn shout(text: &str) -> String {
+    text.to_uppercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shout;
+
+    macro_rules! case {
+        ($name:ident, $input:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(shout($input), $expected);
+            }
+        };
+    }
+
+    case!(shouts_a_word, "a", "A");
+
+    #[test]
+    fn shouts_two_words() {
+        assert_eq!(shout("a b"), "A B");
+    }
+}

@@ -8,8 +8,9 @@ use super::super::owners_tests::collect_imports_from_statements;
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::SourceText;
 use super::{DeclarationSite, PythonActivationControl, PythonImport, PythonTest, mark_aliases};
+use rayon::prelude::*;
 use rustpython_parser::ast::{Expr, Mod, Stmt};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(in super::super) fn apply_imported_marks(
@@ -17,30 +18,45 @@ pub(in super::super) fn apply_imported_marks(
     sources: &HashMap<PathBuf, String>,
 ) {
     // Most files have no candidate decorator. Parse each participating
-    // consumer and provider at most once per role, across the entire suite.
-    let mut consumers = HashMap::new();
-    let mut providers = HashMap::new();
+    // consumer and provider at most once per role, across the entire suite,
+    // and each role's files on every core.
+    let consumers: HashSet<&Path> = tests
+        .iter()
+        .filter(|test| test.decorators.iter().any(|name| may_import(test, name)))
+        .map(|test| test.file.as_path())
+        .collect();
+    let consumers: HashMap<PathBuf, Vec<PythonImport>> = consumers
+        .into_par_iter()
+        .map(|file| (file.to_path_buf(), stable_imports(file, sources)))
+        .collect();
+    let imported = |test: &PythonTest, decorator: &str| {
+        if !may_import(test, decorator) {
+            return None;
+        }
+        let imports = consumers.get(&test.file)?;
+        let import = imports.iter().find(|i| i.alias == decorator)?;
+        Some((
+            import,
+            provider(&test.file, &import.source_module, sources)?,
+        ))
+    };
+    let providers: HashSet<&Path> = tests
+        .iter()
+        .flat_map(|test| test.decorators.iter().map(move |name| (test, name)))
+        .filter_map(|(test, name)| Some(imported(test, name)?.1))
+        .collect();
+    let providers: HashMap<&Path, HashMap<String, Export>> = providers
+        .into_par_iter()
+        .map(|path| (path, exported_controls(path, &sources[path])))
+        .collect();
     for test in tests {
         for decorator in &test.decorators {
-            if !test.imports.iter().any(|i| {
-                i.alias == *decorator
-                    && !i.source_module.is_empty()
-                    && !matches!(i.source_module.as_str(), "pytest" | "unittest")
-            }) {
-                continue;
-            }
-            let imports = consumers
-                .entry(test.file.as_path())
-                .or_insert_with(|| stable_imports(&test.file, sources));
-            let Some(import) = imports.iter().find(|i| i.alias == *decorator) else {
+            let Some((import, path)) = imported(test, decorator) else {
                 continue;
             };
-            let Some(path) = provider(&test.file, &import.source_module, sources) else {
+            let Some(controls) = providers.get(path) else {
                 continue;
             };
-            let controls = providers
-                .entry(path)
-                .or_insert_with(|| exported_controls(path, &sources[path]));
             let Some(control) = controls.get(&import.imported) else {
                 continue;
             };
@@ -61,6 +77,16 @@ pub(in super::super) fn apply_imported_marks(
             break;
         }
     }
+}
+
+/// Whether the decorator is spelled like an import from a module that is not
+/// the runner's own.
+fn may_import(test: &PythonTest, decorator: &str) -> bool {
+    test.imports.iter().any(|i| {
+        i.alias == decorator
+            && !i.source_module.is_empty()
+            && !matches!(i.source_module.as_str(), "pytest" | "unittest")
+    })
 }
 
 fn stable_imports(path: &Path, sources: &HashMap<PathBuf, String>) -> Vec<PythonImport> {
@@ -151,7 +177,7 @@ fn exported_controls(path: &Path, source: &str) -> HashMap<String, Export> {
             let name = super::expr_full_name(&assign.value)?;
             runner(name.split('.').next()?).then_some(target.id.as_str())
         })
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<HashSet<_>>();
     for (name, control) in marked {
         if stable.contains(name.as_str())
             && names.holds(&name)

@@ -159,7 +159,7 @@ jobs:
           cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
 
       # #19809: on runner image 20261214 shard 1 ran out of disk. Its test
-      # build, guide help, xtask copy and the separate lang-perl library build
+      # build, guide help, xtask copy and the lang-perl library build it then ran
       # left 51 MB free, and the linker died with SIGBUS or the runner agent
       # could not write its own log. Remove preinstalled SDKs no step here
       # uses (Android, .NET, Haskell, Swift, CodeQL). It only adds disk; every
@@ -438,7 +438,11 @@ jobs:
 
       - name: Required Rust tests (shard ${{ matrix.shard }} of 2)
         id: rust-test-shard
-        timeout-minutes: 40
+        # A hang guard, not a speed limit. The first queue runs divided by kind
+        # of target ran shard 2's tests in 27 to 36 minutes on 2026-12-30, with
+        # the runner's speed as the main difference. A test that hangs at the end
+        # of the slowest run is named by nextest after 20 more (#20418).
+        timeout-minutes: 60
         run: |
           set -o pipefail
           mkdir -p target/nextest/ci
@@ -522,29 +526,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 5
 
-      # #17207: the Perl adapter is behind the non-default `lang-perl` feature,
-      # which no required test command enables, so its library tests went
-      # unexecuted until a full-feature Coverage run found four digest controls
-      # failing. Shard 1 runs every library test whose path names `perl` (the
-      # adapter module plus the Perl output, config, doctor and check controls,
-      # about 310 tests) after its results are uploaded, because shard 1
-      # finishes well before the gates job. The whole library is not run here:
-      # its process-sensitive tests belong to nextest in the shards above. The
-      # feature build is separate from the shard's own; a failure still fails
-      # this job and the caller's result.
-      # Queue-only fail-fast can stop the peer after shard 1 finishes. Keep the
-      # failed Rust evidence above and retain Perl diagnostics on PR/manual runs.
-      - name: Check native queue group before Perl library tests
-        id: queue-perl-current
-        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success') }}
-        uses: ./.github/actions/queue-group-current
-
-      - name: Perl adapter library tests (lang-perl)
-        id: perl-lib-tests
-        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success') && steps.queue-perl-current.outcome == 'success' }}
-        timeout-minutes: 20
-        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
-
       # #14263: the Rust-only library lint that rust-gates.yml runs itself when
       # it owns the tests. Shard 2 carries it here because the gates job is the
       # required run's critical path and the shards finish well before it. It
@@ -590,9 +571,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          # Only the launcher needs a working file. The verifier reads the four
-          # protected input blob IDs from the checked-out commit with git ls-tree.
-          sparse-checkout: /tools/ci/shard-verifier-artifact.py
+          # Only the launcher and the covered_by ledger need a working file. The
+          # verifier reads the four protected input blob IDs from the checked-out
+          # commit with git ls-tree.
+          sparse-checkout: |
+            /tools/ci/shard-verifier-artifact.py
+            /policy/non-rust-allowlist.toml
           sparse-checkout-cone-mode: false
 
       - name: Classify shards never started after queue supersession
@@ -681,6 +665,7 @@ jobs:
             -- verify-test-shards \
             --require-native-list-supervision \
             --by-target-kind \
+            --check-covered-by \
             --dir shards \
             --artifact "$ARTIFACT_PREFIX" \
             --attempt "$GITHUB_RUN_ATTEMPT" \

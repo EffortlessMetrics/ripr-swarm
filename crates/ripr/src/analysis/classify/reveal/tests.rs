@@ -2782,6 +2782,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 self_copy_comparison_admitted: &|_, _| false,
             },
             None,
+            false,
             None,
             &|_| false,
             &|_, _| false,
@@ -2833,9 +2834,11 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
 fn name_only_test_cannot_supply_the_oracle_for_reach_from_another_test() -> Result<(), String> {
     let probe = probe(ProbeFamily::ReturnValue, "compute_score(input)");
     // Token-confirmed and strong on its own: #4404's single-assertion
-    // binding does not stop it, only its relation can.
+    // binding does not stop it, only its relation can. It confirms through
+    // `input`: the changed line names `compute_score` only as a call head,
+    // which a bare mention does not confirm (#22721).
     let confirmed_exact = oracle(
-        "assert_eq!(compute_score, 42);",
+        "assert_eq!(input, 42);",
         OracleKind::ExactValue,
         OracleStrength::Strong,
     );
@@ -3663,7 +3666,11 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             wrapper_seam: false,
             owner_callee: Some("route"),
             owner_recurses: false,
+            call_head_tokens: &[],
+            owner_result_locals: &[],
             arm_selector: None,
+            error_path_arm_selector: None,
+            error_path_pattern_only_shares_fallback: false,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
             arm_lent_selected: false,
@@ -3680,6 +3687,8 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             removed_variant_exit: None,
             removed_variant_exit_payload: None,
             removed_variant_selected: false,
+            owner_is_free_function: false,
+            resolve_expected_operand: None,
         };
         let (_, has_token) = assertion_matches_probe_detail_with_literals(
             &context,

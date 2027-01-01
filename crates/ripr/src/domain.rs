@@ -107,6 +107,10 @@ pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
 pub(crate) const UNREAD_WORKSPACE_PACKAGES_NEXT_STEP: &str = "ripr read only this package, and no test in it reaches this change. A test in another package of the same Cargo workspace may: rerun with `--root` set to the workspace directory. If none reaches it there, add a test that does and that checks the result or effect you expect.";
 /// Diff guidance when the complete Rust workspace index contains no tests.
 pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
+/// Diff guidance for an unreached change in the `main` of a binary (#23112):
+/// tests run a program, they do not call its entry point. A package whose
+/// tests do run it gets a named limit instead.
+pub(crate) const PROGRAM_ENTRY_NEXT_STEP: &str = "`main` starts the program, so a test does not call it, and ripr sees no test that runs the program. If none does, add one under `tests/` that runs it and checks its output or exit code, or move the changed code into a function and test that function.";
 /// Said of a Python finding when the workspace holds no Python tests.
 pub(crate) const NO_PYTHON_TESTS: &str = "ripr found no Python tests in the analyzed workspace";
 /// Said of a TypeScript finding when the workspace holds no tests in either
@@ -141,6 +145,7 @@ pub(crate) use ripr_contract::domain::RelatedTestEvidenceFacts;
 pub use ripr_contract::domain::RelatedTestMiss;
 pub use ripr_contract::domain::RelatedTestMissSupport;
 pub use ripr_contract::domain::RelatedTestRole;
+pub use ripr_contract::domain::RelatedTestRowIdentity;
 pub use ripr_contract::domain::RelationConfidence;
 pub use ripr_contract::domain::RelationReason;
 pub(crate) use ripr_contract::domain::ResourceAccessKindV1;
@@ -158,8 +163,10 @@ pub use ripr_contract::domain::SOURCE_CURRENTNESS_VALUES;
 pub(crate) use ripr_contract::domain::STRONG_CHECK_UNTIED_NEXT_STEP;
 pub use ripr_contract::domain::SourceCurrentness;
 pub use ripr_contract::domain::SourceLocation;
+pub use ripr_contract::domain::StageAttributedTestRef;
 pub use ripr_contract::domain::StageEvidence;
 pub use ripr_contract::domain::StageState;
+pub use ripr_contract::domain::StageTestAttributionRole;
 pub use ripr_contract::domain::StaticLimitKind;
 pub use ripr_contract::domain::StdinPolicy;
 pub use ripr_contract::domain::StopReason;
@@ -224,6 +231,8 @@ pub(crate) const PYTHON_NEW_FUNCTION: &str = "new_function_without_test: ";
 /// Alternate cwd for the Windows Python project route. The legacy command
 /// continues to use the workspace root.
 pub(crate) const WINDOWS_PYTEST_PROJECT_CWD: &str = "suggested_pytest_project_cwd: ";
+#[cfg(feature = "lang-python")]
+pub(crate) use ripr_contract::domain::python_pytest_verify_display_for_unittest_label;
 pub(crate) use ripr_contract::domain::python_unittest_verify_display;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::row_exact_discriminator_fact;
@@ -371,6 +380,12 @@ pub(crate) const PYTHON_REQUEST_EXEMPTION_LIMIT: (&str, &str) = (
     "The changed owner is a view behind a decorator that relaxes a request check, whose behavior only a request through the framework observes.",
     "Send a request through the framework's test client that the relaxed check would otherwise reject (for example a POST without a CSRF token, or no login), and assert the exact status code or response.",
 );
+/// A builtin `@property` getter is read through an attribute access, not a call
+/// (#21864).
+pub(crate) const PYTHON_PROPERTY_LIMIT: (&str, &str) = (
+    "Reading the property runs the decorated getter; calling the undecorated function directly would not exercise the property read the test performs.",
+    "Assert the property with an exact comparison on a receiver ripr can read (for example `assert Box(12).<name> == <literal>`, or the same through a literal fixture or parametrized row).",
+);
 
 pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
     "Static analysis could not establish that pytest collects the related test.",
@@ -408,6 +423,7 @@ pub(crate) fn python_static_limit_guidance(
             PYTHON_MODEL_VALIDATOR_LIMIT,
             PYTHON_REQUEST_GUARD_LIMIT,
             PYTHON_REQUEST_EXEMPTION_LIMIT,
+            PYTHON_PROPERTY_LIMIT,
         ]
         .into_iter()
         .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))

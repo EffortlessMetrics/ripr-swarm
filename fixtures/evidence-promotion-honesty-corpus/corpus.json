@@ -1518,6 +1518,20 @@
       ]
     },
     {
+      "id": "typescript_commonjs_factory_block_rebinding",
+      "language": "javascript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_commonjs_factory_block_rebinding",
+      "vector": "block_function_rebinds_the_exported_factory_name",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
+      ]
+    },
+    {
       "id": "typescript_vitest_unused_default_parameter",
       "language": "typescript",
       "tier": "pure",
@@ -7957,6 +7971,51 @@
         },
         {
           "type": "must_not_promote"
+        }
+      ]
+    },
+    {
+      "id": "py_function_local_annotation_no_behavior",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_noop_local_annotation",
+      "vector": "function_local_annotation_is_never_evaluated_so_the_edit_has_no_behavior_delta",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 0
+        },
+        {
+          "type": "must_disclose_scope"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        },
+        {
+          "type": "must_not_have_receipt_command"
+        },
+        {
+          "type": "must_not_promote"
+        }
+      ]
+    },
+    {
+      "id": "py_class_in_function_annotation_keeps_finding",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_local_annotation_class_in_function",
+      "vector": "class_body_inside_a_function_stores_its_annotations_so_the_edit_is_not_dropped",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:src/rows.py::Row"
         }
       ]
     },
@@ -21859,6 +21918,34 @@
       ]
     },
     {
+      "id": "rust_owner_pin_absolute_import_equal_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_pin_absolute_import_equal",
+      "vector": "an_absolute_import_and_a_discarded_path_do_not_add_a_second_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_glob_beside_included_twin_return_value",
       "language": "rust",
       "tier": "pure",
@@ -30143,6 +30230,54 @@
         },
         {
           "type": "must_not_emit_repair_packet"
+        }
+      ]
+    },
+    {
+      "id": "typescript_entry_differential_other_branch",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_other_branch",
+      "vector": "an_exact_assertion_on_a_caller_that_never_enters_the_changed_helper_arm_does_not_credit_it",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "typescript_entry_differential_unregistered_suite",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_unregistered_suite",
+      "vector": "an_exact_assertion_in_a_describe_that_returns_before_registering_it_does_not_credit_the_changed_helper_arm",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
         }
       ]
     }

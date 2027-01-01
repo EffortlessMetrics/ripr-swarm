@@ -541,7 +541,7 @@ fn identifiers(body: &str) -> Vec<(String, bool)> {
         .collect::<Vec<_>>()
         .join("\n");
     let mut out: BTreeMap<String, bool> = BTreeMap::new();
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut start = None;
     for (index, ch) in code.char_indices().chain([(code.len(), ' ')]) {
         if is_ident(ch) {
@@ -978,7 +978,7 @@ fn gated_trait_uses(body: &str, failure_paths_run: bool) -> Vec<(GatedTrait, &'s
 }
 
 fn words(code: &str) -> BTreeSet<&str> {
-    code.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    code.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .collect()
 }
@@ -1087,7 +1087,7 @@ fn last_ident(text: &str) -> (usize, &str) {
     let start = text
         .char_indices()
         .rev()
-        .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
+        .take_while(|(_, ch)| crate::analysis::is_name_letter(ch) || *ch == '_')
         .last()
         .map_or(text.len(), |(at, _)| at);
     (start, &text[start..])
@@ -1281,7 +1281,7 @@ fn type_definitions(source: &str) -> Vec<(String, BTreeSet<String>)> {
         .collect::<Vec<_>>()
         .join("\n");
     let bytes = code.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
@@ -1300,7 +1300,7 @@ fn type_definitions(source: &str) -> Vec<(String, BTreeSet<String>)> {
             .find(|ch: char| !ch.is_whitespace())
             .map_or(bytes.len(), |at| i + at);
         let name_end = code[name_start..]
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .map_or(bytes.len(), |at| name_start + at);
         let name = &code[name_start..name_end];
         if name.is_empty() {
@@ -1356,7 +1356,7 @@ fn is_generic_signature(body: &str) -> bool {
         return false;
     };
     let name_end = after_fn
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(after_fn.len());
     let rest = &after_fn[name_end..];
     if let Some(params) = rest.strip_prefix('<') {

@@ -134,6 +134,13 @@ pub(super) fn collect_owners_from_statements(
                         owner.nested_called_by_parent = reading.called && parent_chain_called;
                         owner.nested_result_discarded =
                             reading.result_discarded || parent_result_discarded;
+                        owner.nested_returned_by_parent = !reading.called
+                            && !reading.rebinds
+                            && enclosing_returns_nested_name(
+                                statements,
+                                &function.name,
+                                &sibling_nested_names(statements, &function.name),
+                            );
                     }
                 }
                 let parent_qualified = out
@@ -163,6 +170,13 @@ pub(super) fn collect_owners_from_statements(
                         owner.nested_called_by_parent = reading.called && parent_chain_called;
                         owner.nested_result_discarded =
                             reading.result_discarded || parent_result_discarded;
+                        owner.nested_returned_by_parent = !reading.called
+                            && !reading.rebinds
+                            && enclosing_returns_nested_name(
+                                statements,
+                                &function.name,
+                                &sibling_nested_names(statements, &function.name),
+                            );
                     }
                 }
                 let parent_qualified = out
@@ -360,6 +374,78 @@ struct PythonOwnerContext<'a> {
     module_constants: &'a [PythonModuleConstant],
 }
 
+/// Whether the enclosing body returns only the nested def by bare name
+/// (`return conv`, #21866): some path returns the target, no path returns a
+/// sibling nested def, and no path returns another bare name (`return float`).
+fn enclosing_returns_nested_name(
+    body: &[Stmt],
+    nested_name: &str,
+    sibling_nested: &[String],
+) -> bool {
+    let mut returns_target = false;
+    let mut returns_sibling = false;
+    let mut returns_other_named_value = false;
+    enclosing_own_scope_returns(body, &mut |value| {
+        let Some(Expr::Name(name)) = value else {
+            return;
+        };
+        if name.id.as_str() == nested_name {
+            returns_target = true;
+        } else if sibling_nested
+            .iter()
+            .any(|sibling| sibling == name.id.as_str())
+        {
+            returns_sibling = true;
+        } else {
+            returns_other_named_value = true;
+        }
+    });
+    returns_target && !returns_sibling && !returns_other_named_value
+}
+
+fn sibling_nested_names(body: &[Stmt], nested_name: &str) -> Vec<String> {
+    body.iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::FunctionDef(function) if function.name.as_str() != nested_name => {
+                Some(function.name.to_string())
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.as_str() != nested_name => {
+                Some(function.name.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each `return` in `stmts` and nested blocks, not entering nested defs.
+fn enclosing_own_scope_returns(stmts: &[Stmt], visit: &mut impl FnMut(Option<&Expr>)) {
+    for stmt in stmts {
+        if let Stmt::Return(ret) = stmt {
+            visit(ret.value.as_deref());
+        }
+        let blocks: Vec<&[Stmt]> = match stmt {
+            Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::While(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::For(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::AsyncFor(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::With(stmt) => vec![&stmt.body],
+            Stmt::AsyncWith(stmt) => vec![&stmt.body],
+            Stmt::Try(stmt) => {
+                let mut blocks: Vec<&[Stmt]> = vec![&stmt.body, &stmt.orelse, &stmt.finalbody];
+                for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
+                    blocks.push(&handler.body);
+                }
+                blocks
+            }
+            Stmt::Match(stmt) => stmt.cases.iter().map(|case| case.body.as_slice()).collect(),
+            _ => Vec::new(),
+        };
+        for block in blocks {
+            enclosing_own_scope_returns(block, visit);
+        }
+    }
+}
+
 /// Whether the statements that run when the enclosing function runs call the
 /// nested def `name` by name (#12141). `statements` is the enclosing body. The
 /// bodies of nested defs and classes, at any depth through `if`/`with`/`for`/
@@ -458,6 +544,7 @@ fn body_calls_nested_def(source: &str, statements: &[Stmt], name: &str) -> Neste
         && calls == raw_name_uses(source, statements, name);
     NestedCallReading {
         called,
+        rebinds,
         result_discarded,
     }
 }
@@ -495,6 +582,8 @@ fn raw_name_uses(source: &str, statements: &[Stmt], name: &str) -> usize {
 struct NestedCallReading {
     /// The statements that run with the enclosing body call the nested def.
     called: bool,
+    /// The enclosing body rebinds the nested name before any call.
+    rebinds: bool,
     /// Every such call is an expression statement, so the nested function's
     /// result reaches nothing the enclosing function returns or exposes.
     result_discarded: bool,
@@ -899,7 +988,13 @@ fn owner_from_function(
         } else {
             (Vec::new(), Vec::new())
         };
-    let value_refs = super::module_callees::own_scope_value_refs(body, args);
+    let value_refs = super::module_callees::own_scope_value_refs(
+        body,
+        args,
+        context.class_context.and_then(|_| {
+            super::same_class_callees::method_receiver_name(&parameters, &decorators)
+        }),
+    );
     let alias_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::own_scope_alias_calls(body, &parameters)
     } else {
@@ -948,6 +1043,7 @@ fn owner_from_function(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -997,6 +1093,7 @@ fn owner_from_function(
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body,
         route_dispatch_ambiguous: false,
@@ -1130,6 +1227,7 @@ fn owner_from_class(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -1151,6 +1249,7 @@ fn owner_from_class(
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -1195,6 +1294,7 @@ pub(super) fn module_owner(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -1216,6 +1316,7 @@ pub(super) fn module_owner(
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -1594,16 +1695,18 @@ pub(super) fn collect_tests_from_statements(
                 let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
                     .flatten();
+                let takes_parametrize_value = |name: &str| {
+                    direct_parametrized.iter().any(|direct| direct == name)
+                        && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                        && !generated_inputs.iter().any(|generated| generated == name)
+                };
+                let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
                     &mut assertions,
                     &function.body,
-                    &text_for_range(source, function.range),
+                    &function_text,
                     pytest_cases.as_ref(),
-                    |name| {
-                        direct_parametrized.iter().any(|direct| direct == name)
-                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
-                            && !generated_inputs.iter().any(|generated| generated == name)
-                    },
+                    takes_parametrize_value,
                 );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
@@ -1617,7 +1720,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &function.args,
                         function.range,
-                        &text_for_range(source, function.range),
+                        &function_text,
                     );
                 }
                 let parametrize = pytest_cases.or_else(|| {
@@ -1716,6 +1819,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     may_be_skipped: false,
                     assertions,
@@ -1730,7 +1834,7 @@ pub(super) fn collect_tests_from_statements(
                     ),
                     taken_exit,
                     warning_may_fail: false,
-                    django_views: Vec::new(),
+                    django_requests: Default::default(),
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1803,16 +1907,18 @@ pub(super) fn collect_tests_from_statements(
                 let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
                     .flatten();
+                let takes_parametrize_value = |name: &str| {
+                    direct_parametrized.iter().any(|direct| direct == name)
+                        && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                        && !generated_inputs.iter().any(|generated| generated == name)
+                };
+                let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
                     &mut assertions,
                     &function.body,
-                    &text_for_range(source, function.range),
+                    &function_text,
                     pytest_cases.as_ref(),
-                    |name| {
-                        direct_parametrized.iter().any(|direct| direct == name)
-                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
-                            && !generated_inputs.iter().any(|generated| generated == name)
-                    },
+                    takes_parametrize_value,
                 );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
@@ -1826,7 +1932,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &function.args,
                         function.range,
-                        &text_for_range(source, function.range),
+                        &function_text,
                     );
                 }
                 let parametrize = pytest_cases.or_else(|| {
@@ -1925,6 +2031,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     may_be_skipped: false,
                     assertions,
@@ -1939,7 +2046,7 @@ pub(super) fn collect_tests_from_statements(
                     ),
                     taken_exit,
                     warning_may_fail: false,
-                    django_views: Vec::new(),
+                    django_requests: Default::default(),
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

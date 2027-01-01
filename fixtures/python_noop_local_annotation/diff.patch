@@ -1,0 +1,11 @@
+diff --git a/src/env.py b/src/env.py
+index 0000000..1111111 100644
+--- a/src/env.py
++++ b/src/env.py
+@@ -1,5 +1,5 @@
+ def resolve(n):
+-    env: int | None = None
++    env: str | None = None
+     if env is None:
+         env = n
+     return env

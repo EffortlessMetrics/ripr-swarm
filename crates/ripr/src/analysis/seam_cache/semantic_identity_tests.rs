@@ -24,10 +24,25 @@ fn declared_language_features_require_cache_identity_coverage() -> Result<(), St
         .collect();
     assert_eq!(
         languages,
-        BTreeSet::from(["lang-rust", "lang-typescript", "lang-python", "lang-perl"]),
+        BTreeSet::from([
+            "lang-rust",
+            "lang-typescript",
+            "lang-python",
+            "lang-perl",
+            "lang-go"
+        ]),
         "extend build_identity::cache_identity and its feature-set discriminator when adding a language"
     );
     Ok(())
+}
+
+#[test]
+fn go_parser_feature_is_bound_into_the_cache_identity() {
+    assert_eq!(
+        crate::build_identity::cache_identity().contains("+parser:go"),
+        cfg!(feature = "lang-go"),
+        "the Go parser feature and its cache identity component must agree"
+    );
 }
 
 fn other_semantic_builds() -> Result<[String; 5], String> {

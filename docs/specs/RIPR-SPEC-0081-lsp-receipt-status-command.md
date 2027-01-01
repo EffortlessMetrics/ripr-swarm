@@ -262,9 +262,12 @@ No-snapshot sentinel (no analysis run yet):
 - `crates/ripr/src/lsp.rs` — `COLLECT_RECEIPT_STATUS_COMMAND` constant.
 - `crates/ripr/src/lsp/capabilities.rs` — registers the command in the
   server set described by RIPR-SPEC-0069.
-- `crates/ripr/src/lsp/backend.rs` — `collect_receipt_status` and
-  `workspace_status_receipt_summary` project the receipt status into the
-  command result and workspace summary.
+- `crates/ripr/src/lsp/backend/command_handler/dispatch.rs` —
+  `CommandHandler::collect_receipt_status` projects the receipt status into
+  the command result.
+- `crates/ripr/src/lsp/backend.rs` — `workspace_status_receipt_summary`
+  augments `CommandHandler::collect_workspace_status` in
+  `crates/ripr/src/lsp/backend/command_handler/workspace_status.rs`.
 - `crates/ripr/src/lsp/backend/command_handler.rs` reads the optional
   artifacts through `collect_receipt_status_fields`, `receipt_status_from_ledger`,
   `read_latest_attempt_outcome`, `read_route_quality_summary` and

@@ -995,3 +995,128 @@ fn run_chain_retains_javascript_unknown_as_advisory_limitation() -> Result<(), S
 fn run_chain_retains_typescript_unknown_as_advisory_limitation() -> Result<(), String> {
     assert_unknown_preview_chain("ts", "typescript")
 }
+
+/// A Python repository with a Cargo package at the same root (#21573).
+#[cfg(feature = "lang-python")]
+fn rust_and_python_repo(label: &str) -> Result<PathBuf, String> {
+    let root = python_repo(label)?;
+    git(&root, &["checkout", "-q", "main"])?;
+    fs::create_dir_all(root.join("src")).map_err(|err| err.to_string())?;
+    for (path, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", BASE_SRC),
+        (
+            "ripr.toml",
+            "[languages]\nenabled = [\"rust\", \"python\"]\n",
+        ),
+    ] {
+        fs::write(root.join(path), text).map_err(|err| err.to_string())?;
+    }
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "rust"])?;
+    git(&root, &["checkout", "-q", "feature"])?;
+    git(&root, &["merge", "-q", "--no-edit", "main"])?;
+    Ok(root)
+}
+
+#[test]
+#[cfg(feature = "lang-python")]
+fn a_python_only_change_beside_a_cargo_package_runs_the_check_output_route() -> Result<(), String> {
+    assert_preview_chain(&rust_and_python_repo("py-beside-rust")?, "python")
+}
+
+#[test]
+#[cfg(feature = "lang-python")]
+fn a_change_the_rust_report_covers_keeps_the_rust_route() -> Result<(), String> {
+    // Python and Rust change together.
+    let both = rust_and_python_repo("py-and-rust")?;
+    let commented = format!("// A note.\n{BASE_SRC}");
+    fs::write(both.join("src/lib.rs"), commented).map_err(|err| err.to_string())?;
+    git(&both, &["commit", "-q", "-am", "rust note"])?;
+    // Only a Python test changes.
+    let test_only = rust_and_python_repo("py-test-only")?;
+    git(&test_only, &["checkout", "-q", "-b", "tests", "main"])?;
+    fs::write(
+        test_only.join("tests/test_mod.py"),
+        "from pkg.mod import add\n\ndef test_add():\n    assert add(2, 2) == 4\n",
+    )
+    .map_err(|err| err.to_string())?;
+    git(&test_only, &["commit", "-q", "-am", "test"])?;
+
+    for (root, names_the_unread_code) in [(both, true), (test_only, false)] {
+        let output = ripr(&root, &["first-pr", "--base", "main", "--run-chain"])?;
+        let stdout = stdout_of(&output);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("repo-exposure"), "{stdout}");
+        let packet = packet(&root)?;
+        assert_eq!(packet["selected"]["state"], "no_action", "{packet}");
+        assert_eq!(
+            packet
+                .to_string()
+                .contains("This report read only the Rust files"),
+            names_the_unread_code,
+            "{packet}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-python")]
+fn a_rust_ledger_left_behind_says_it_did_not_read_a_python_only_change() -> Result<(), String> {
+    let root = rust_and_python_repo("py-old-rust-ledger")?;
+    git(&root, &["checkout", "-q", "-b", "rust", "main"])?;
+    fs::write(root.join("src/lib.rs"), format!("// A note.\n{BASE_SRC}"))
+        .map_err(|err| err.to_string())?;
+    git(&root, &["commit", "-q", "-am", "rust note"])?;
+    let rust = ripr(&root, &["first-pr", "--base", "main", "--run-chain"])?;
+    assert!(rust.status.success(), "{}", stdout_of(&rust));
+    assert!(
+        !packet(&root)?
+            .to_string()
+            .contains("read only the Rust files")
+    );
+
+    git(&root, &["checkout", "-q", "-"])?;
+    let output = ripr(&root, &["first-pr", "--base", "main"])?;
+    let packet = packet(&root)?;
+    assert_eq!(packet["selected"]["state"], "no_action", "{packet}");
+    assert!(
+        packet
+            .to_string()
+            .contains("This report read only the Rust files"),
+        "{}{packet}",
+        stdout_of(&output)
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-python")]
+fn a_base_spelled_like_an_option_is_read_as_a_revision() -> Result<(), String> {
+    let root = rust_and_python_repo("option-base")?;
+    let names = || -> Result<Vec<String>, String> {
+        let mut names = fs::read_dir(&root)
+            .map_err(|err| err.to_string())?
+            .map(|entry| {
+                entry
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .map_err(|err| err.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        names.retain(|name| name != "target");
+        names.sort();
+        Ok(names)
+    };
+    let before = names()?;
+    for extra in [&[][..], &["--run-chain"][..]] {
+        let mut args = vec!["first-pr", "--base=--output=named", "--head", "HEAD"];
+        args.extend_from_slice(extra);
+        ripr(&root, &args)?;
+        assert_eq!(names()?, before, "{args:?}");
+    }
+    Ok(())
+}

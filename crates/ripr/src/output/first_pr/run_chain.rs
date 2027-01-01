@@ -67,7 +67,7 @@ pub(super) enum ChainPlan {
 pub(super) fn plan_chain(root: &Path, options: &FirstPrOptions) -> Result<ChainPlan, String> {
     let mut displays: Vec<(&'static str, String)> = Vec::new();
     if !resolve_path(root, &options.gap_ledger).exists() {
-        if uses_check_output_gap_ledger(root) {
+        if uses_check_output_gap_ledger(root, options) {
             // `ripr check ... --json > check.json && ripr reports gap-ledger ...`
             let compound = regenerate_check_output_gap_ledger_command(options);
             let mut parts = split_chain(&compound)?.into_iter();

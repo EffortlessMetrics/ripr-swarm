@@ -191,5 +191,45 @@ pub(super) fn group(
     Some(joined)
 }
 
+/// The line of an added `raise X(` or `return x(` statement whose only other
+/// finding is a text that a test requires (#21345). The text cannot arrive
+/// without the opener, so the statement is one finding with the text's
+/// verdict. A statement with any other finding, such as a second argument,
+/// keeps its rows apart: no check of the text speaks for that argument.
+pub(super) fn required_text_line(
+    statement: &Statement<'_>,
+    first: &Finding,
+    rows: &[(Finding, PythonNoBehaviorContext<'_>)],
+) -> Option<usize> {
+    let opener = statement.source.lines().next()?.trim();
+    if !(opener.starts_with("raise ") || opener.starts_with("return ")) || !opener.ends_with('(') {
+        return None;
+    }
+    let count = rows.partition_point(|(row, _)| row.probe.location.line <= statement.end);
+    let [(text, _)] = &rows[..count] else {
+        return None;
+    };
+    (is_required_text(text) && !is_required_text(first)).then_some(text.probe.location.line)
+}
+
+fn is_required_text(finding: &Finding) -> bool {
+    finding.class == ExposureClass::Exposed
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("distinct_text: "))
+}
+
+/// The statement as one probe, once it was classified by its text.
+pub(super) fn as_one_probe(statement: &Statement<'_>, joined: &mut Finding) {
+    joined.probe.expression = statement.source.to_owned();
+}
+
+impl Statement<'_> {
+    pub(super) fn joined(&self) -> &str {
+        &self.joined
+    }
+}
+
 #[cfg(test)]
 mod tests;

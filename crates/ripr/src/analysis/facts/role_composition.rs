@@ -35,7 +35,8 @@ mod module_reach;
 use super::FunctionSourceRole;
 use super::invisible_owners::InvisibleOwners;
 use super::model::{
-    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex, SourceRoleProvenance,
+    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex,
+    SourceRoleProvenance, TestFact,
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
@@ -114,6 +115,7 @@ impl Context {
 /// ordered, so grants and provenance are byte-identical across runs.
 pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: &Path) {
     index.workspace_root = Some(workspace_root.to_path_buf());
+    index.relative_imports_memo = Default::default();
     let mut execution_parents = BTreeMap::new();
     let mut unresolved_declaration = false;
     let module_edges = resolved_module_edges(
@@ -221,6 +223,61 @@ fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<
     index
         .test_order
         .retain(|&id| !outside.contains(&test_facts[id].file));
+}
+
+/// Drops, from a built index, the tests a default `cargo test` does not run
+/// (#6979): those of the `unreached` files, except the trybuild pass files'
+/// registered `main` tests, which run when a runner selecting them does. A
+/// registered test whose every runner is unreached is dropped too. `keep`
+/// keeps all its tests when none of them would survive, so the caller can
+/// refuse the file by name; the result says whether that happened.
+pub(in crate::analysis) fn withhold_unrun_tests(
+    index: &mut RustIndex,
+    unreached: &BTreeSet<PathBuf>,
+    keep: Option<&Path>,
+) -> bool {
+    // Whether the file is a registered pass file and some runner of it runs.
+    let live_runner = |file: &Path| {
+        index
+            .trybuild_pass_runners
+            .get(file)
+            .map(|runners| runners.iter().any(|runner| !unreached.contains(runner)))
+    };
+    let is_unrun = |test: &TestFact| match live_runner(&test.file) {
+        Some(live) if test.name == super::trybuild_pass::SYNTHETIC_PASS_TEST_NAME => !live,
+        _ => unreached.contains(&test.file),
+    };
+    let keep = keep.map(crate::analysis::workspace::normalize_path);
+    let is_kept = |file: &Path| Some(crate::analysis::workspace::normalize_path(file)) == keep;
+    // A pass file can also be a compiled module with tests of its own, which
+    // survive a dead runner, so ask each of the file's tests.
+    let refused = index
+        .files
+        .iter()
+        .find(|(file, _)| is_kept(file))
+        .is_some_and(|(_, facts)| {
+            !facts.tests.is_empty()
+                && facts
+                    .tests
+                    .iter()
+                    .all(|&id| is_unrun(&index.test_facts[id]))
+        });
+    let dropped = index
+        .test_order
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let test = &index.test_facts[id];
+            !(refused && is_kept(&test.file)) && is_unrun(test)
+        })
+        .collect::<BTreeSet<_>>();
+    if !dropped.is_empty() {
+        for facts in index.files.values_mut() {
+            facts.tests.retain(|id| !dropped.contains(id));
+        }
+        index.test_order.retain(|id| !dropped.contains(id));
+    }
+    refused
 }
 
 /// The test-holding files whose every execution root is a crate root that
@@ -548,7 +605,7 @@ fn macro_body_may_mount(tokens: &[MountToken], from: usize, first_group_only: bo
 /// One Rust token as the mount check needs it: comments and whitespace are
 /// dropped, and a string literal keeps its raw contents.
 #[derive(Debug, PartialEq)]
-enum MountToken {
+pub(super) enum MountToken {
     Ident(String),
     Str(String),
     Punct(char),
@@ -559,7 +616,7 @@ enum MountToken {
 /// with any `#` count), char and byte literals, lifetimes, numbers, nested
 /// block comments and line comments. An unterminated literal or comment runs
 /// to the end of the text.
-fn mount_tokens(source: &str) -> Vec<MountToken> {
+pub(super) fn mount_tokens(source: &str) -> Vec<MountToken> {
     let chars: Vec<char> = source.chars().collect();
     let len = chars.len();
     let at_is = |at: usize, mark: char| chars.get(at) == Some(&mark);
@@ -598,7 +655,7 @@ fn mount_tokens(source: &str) -> Vec<MountToken> {
             tokens.push(MountToken::Other);
         } else if ch.is_alphabetic() || ch == '_' {
             let start = i;
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < len && (crate::analysis::is_name_letter(chars[i]) || chars[i] == '_') {
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
@@ -618,7 +675,7 @@ fn mount_tokens(source: &str) -> Vec<MountToken> {
                 tokens.push(MountToken::Ident(word));
             }
         } else if ch.is_ascii_digit() {
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < len && (crate::analysis::is_name_letter(chars[i]) || chars[i] == '_') {
                 i += 1;
             }
             tokens.push(MountToken::Other);
@@ -1231,7 +1288,9 @@ fn module_may_be_declared_invisibly(
                         !text[at + declaration.len()..]
                             .chars()
                             .next()
-                            .is_some_and(|next| next.is_alphanumeric() || next == '_')
+                            .is_some_and(|next| {
+                                crate::analysis::is_name_letter(next) || next == '_'
+                            })
                     })
             }
             Err(_) => source != &package_dir.join("build.rs"),

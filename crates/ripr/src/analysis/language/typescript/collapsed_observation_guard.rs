@@ -24,7 +24,7 @@
 
 use super::classifier::{
     balanced_close_offset, observed_is_one_owner_call_spelling, single_local_initializer,
-    ts_mask_literals_and_comments, ts_references_identifier,
+    ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments, ts_references_identifier,
 };
 use super::probe_shape::returned_object_fields;
 use super::{OwnerKind, TypeScriptAssertion, TypeScriptOwner, TypeScriptTest};
@@ -111,8 +111,8 @@ pub(crate) fn ts_changed_return_literal(
 /// not a simple `key: value` (shorthand, spread, computed or quoted key,
 /// method, accessor); when a key repeats or is `__proto__`; when the two
 /// versions list different keys; when a changed field is not a plain literal
-/// on both sides; when anything outside the literal changed; when the owner
-/// names itself; or when the owner's source is not ASCII.
+/// on both sides; when anything outside the literal changed; or when the owner
+/// names itself.
 pub(crate) fn ts_changed_return_field(
     owner: &TypeScriptOwner,
     changed_index: Option<usize>,
@@ -128,7 +128,7 @@ pub(crate) fn ts_changed_return_field(
     let old_source = old_owner_source(source, changed, old_line, new_line)?;
     let new = returned_fields(source, return_at)?;
     // The `return` sits after the changed line when that line precedes it.
-    let old_return_at = sole_return_offset(&ts_mask_literals_and_comments(&old_source))?;
+    let old_return_at = sole_return_offset(&ts_mask_keeping_byte_offsets(&old_source))?;
     let old = returned_fields(&old_source, old_return_at)?;
     // Another statement on the changed line may have changed with the field,
     // and the test can fail on that.
@@ -196,8 +196,10 @@ struct ReturnedLiteral {
 /// The fields of the object literal returned at `return_at`, when that
 /// literal is the whole returned expression.
 fn returned_fields(source: &str, return_at: usize) -> Option<ReturnedLiteral> {
-    let masked = ts_mask_literals_and_comments(source);
-    if !source.is_ascii() || masked.len() != source.len() {
+    // `return_at` is an offset in the source, so the mask keeps every byte's
+    // place past a literal such as `'日'`.
+    let masked = ts_mask_keeping_byte_offsets(source);
+    if masked.len() != source.len() {
         return None;
     }
     let after = masked.get(return_at + "return".len()..)?;
@@ -272,7 +274,7 @@ fn sole_return_offset(masked: &str) -> Option<usize> {
 }
 
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 /// The offset of the owner's `return` in its masked source, when the owner
@@ -286,7 +288,7 @@ fn sole_direct_return(owner: &TypeScriptOwner) -> Option<usize> {
     ) {
         return None;
     }
-    let masked = ts_mask_literals_and_comments(owner.source_text.as_deref()?);
+    let masked = ts_mask_keeping_byte_offsets(owner.source_text.as_deref()?);
     let words = |word: &str| {
         masked
             .split(|c: char| !is_word(c))

@@ -68,6 +68,9 @@ pub(super) fn gap_line_budget(total: usize) -> usize {
 }
 /// The terminal line for limits with no named cause (#13238).
 const UNTRACED_LIMIT_STOP: &str = "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n";
+/// The terminal line for retained findings of an incomplete run.
+const INCOMPLETE_STOP: &str =
+    "stop=analysis incomplete; retained findings are advisory, not a complete result\n";
 /// #20302: the same limits before this diff adds a test that calls the
 /// changed function. Non-terminal, so the documented loop writes that one
 /// test instead of stopping with none.
@@ -171,7 +174,7 @@ fn render_report(
     let startable = repair_start
         .as_ref()
         .is_some_and(|start| start.command.is_some());
-    let unconfirmed = unconfirmed_gap_count(&triage, &gaps, incomplete, output);
+    let unconfirmed = unconfirmed_gap_count(&triage, &gaps, output);
     // #14338: one printed row per distinct row. `gaps` stays whole for every
     // membership decision (limits, stop, next), so a folded finding is never
     // re-listed as a non-gap and verification still counts every probe.
@@ -241,7 +244,7 @@ fn render_report(
         // finding with a concrete discriminator (#13594) — instead of a bare
         // terminal line that leaves navigation to the full JSON document.
         let mut limited = limited_record_findings(&triage);
-        if !limited.is_empty() && !incomplete {
+        if !limited.is_empty() {
             // #20302: the app-owned verdict says which limits still await a
             // first test from this diff; those rows print first, under a
             // non-terminal line.
@@ -249,7 +252,12 @@ fn render_report(
             limited.sort_by_key(|finding| !awaiting.iter().any(|row| row.id == finding.id));
             // A startable guided repair keeps its own line: `next=` below
             // is that start, and the line must say so.
-            let terminal = if awaiting.is_empty() || repair_start.is_some() {
+            let terminal = if incomplete {
+                // #21275: one test title ripr cannot index makes a run
+                // incomplete. The rows are still where to look, so they
+                // print under the line that says what they are worth.
+                INCOMPLETE_STOP.to_string()
+            } else if awaiting.is_empty() || repair_start.is_some() {
                 let terminal = terminal_line(&triage, output, drill_in);
                 if terminal == UNTRACED_LIMIT_STOP
                     && output.verification().closable_limits.is_some()
@@ -274,9 +282,7 @@ fn render_report(
             );
         }
         if incomplete {
-            out.push_str(
-                "stop=analysis incomplete; retained findings are advisory, not a complete result\n",
-            );
+            out.push_str(INCOMPLETE_STOP);
         } else {
             out.push_str(&guard_clean_claim(
                 terminal_line(&triage, output, drill_in),
@@ -1101,6 +1107,111 @@ fn shared_computed_arm_stop(selected: Option<&Finding>, output: &CheckOutput) ->
     })
 }
 
+/// #20723: the unresolved-edge guidance the largest group of limited
+/// findings shares, when not all of them carry it: the guidance text, how
+/// many carry it, and how many name another edge.
+/// A computed-arm finding is not an untraced path and has its own line
+/// ([`shared_computed_arm_stop`]), so it never joins a group, and a selected
+/// one keeps its own advice. `None` when all limited findings carry the same
+/// guidance (the selected finding's own line is then true of each) and when
+/// none names an edge. A small group still prints, with its count: the
+/// generic co-located-test line would contradict findings whose own step
+/// says tests through the public API cannot close the limit (#17221).
+fn shared_unresolved_edge(
+    selected: Option<&Finding>,
+    limited: &[&Finding],
+) -> Option<(String, usize, usize)> {
+    if selected.is_some_and(is_computed_arm_input) {
+        return None;
+    }
+    let mut groups: Vec<(String, usize)> = Vec::new();
+    for finding in limited {
+        if is_computed_arm_input(finding) {
+            continue;
+        }
+        let Some(guidance) = unresolved_edge_guidance(finding) else {
+            continue;
+        };
+        match groups.iter_mut().find(|(text, _)| *text == guidance) {
+            Some((_, count)) => *count += 1,
+            None => groups.push((guidance, 1)),
+        }
+    }
+    // The first group wins a tie, so the choice follows finding order.
+    let mut best: Option<&(String, usize)> = None;
+    for group in &groups {
+        if best.is_none_or(|(_, count)| group.1 > *count) {
+            best = Some(group);
+        }
+    }
+    let (guidance, count) = best?;
+    if *count == limited.len() {
+        return None;
+    }
+    let named: usize = groups.iter().map(|(_, count)| count).sum();
+    Some((guidance.clone(), *count, named - count))
+}
+
+/// The fixed words of the counted all-limited `stop=` line (#20723). They
+/// say what the counted findings share, not that every listed finding is a
+/// static limit: the listed rows can include preview advisory gaps.
+const SHARED_LIMIT_STOP: &str = "remaining findings share one analyzer limit";
+
+/// #20723: the unresolved-edge `stop=` line for an all-limited run. Taking
+/// it from the selected finding alone printed the generic "ripr cannot tell
+/// ... whether tests would notice" when that finding named no edge, which
+/// reads the same whether no test reaches the change or tests exist on a
+/// path ripr cannot trace; and when it did name one, the line read as true
+/// of every record. Now: when every limited finding carries the selected
+/// finding's guidance (or it is a computed-arm limit, which has its own
+/// advice) that guidance prints as before; when some but not all carry an
+/// edge, the line states the largest group's guidance, how many carry it,
+/// how many of the rest name another such edge and how many do not share it
+/// (only findings that carry this guidance are grouped); when none names an
+/// edge, `None`, and the caller prints the generic line.
+fn limited_edge_stop(triage: &HumanTriage<'_>) -> Option<String> {
+    let limited = limited_record_findings(triage);
+    let selected_stop = || triage.selected.and_then(unresolved_edge_stop);
+    if triage.selected.is_some_and(is_computed_arm_input) {
+        return selected_stop();
+    }
+    let Some((guidance, count, other_edges)) = shared_unresolved_edge(triage.selected, &limited)
+    else {
+        let uniform = triage.selected.is_some_and(|selected| {
+            let own = unresolved_edge_guidance(selected);
+            own.is_some()
+                && limited
+                    .iter()
+                    .all(|finding| unresolved_edge_guidance(finding) == own)
+        });
+        return if uniform { selected_stop() } else { None };
+    };
+    let mut rest = String::new();
+    if other_edges > 0 {
+        let verb = if other_edges == 1 { "names" } else { "name" };
+        rest.push_str(&format!(
+            "; {other_edges} more {verb} another untraced path"
+        ));
+    }
+    // The remainder is stated only as not sharing the cause. Guidance covers
+    // the helper-path limit kinds alone, so a finding without it can still
+    // name a path of another kind (a macro expansion, a trait dispatch).
+    let unshared = limited.len() - count - other_edges;
+    if unshared > 0 {
+        let words = if unshared == 1 {
+            "other does"
+        } else {
+            "others do"
+        };
+        rest.push_str(&format!("; {unshared} {words} not share it"));
+    }
+    Some(format!(
+        "stop={count} of {} {SHARED_LIMIT_STOP}: {}{rest} (`--format json` lists all); static advisory, not runtime proof",
+        limited.len(),
+        field(guidance.trim_end_matches('.'))
+    ))
+}
+
 /// The fail-closed terminal state for a run whose remaining findings are all
 /// static- or preview-limited. Bounded records name each limited finding that
 /// carries a concrete discriminator (location, id, strongest related test),
@@ -1127,6 +1238,24 @@ fn render_limited_records(
     // first so the cap never drops the more actionable ones.
     let mut records: Vec<&Finding> = limited.to_vec();
     records.sort_by_key(|finding| !limited_record_projects_missing(finding));
+    // #20723: when the terminal line counts the largest unresolved-edge
+    // group, its members print ahead of the other limit rows, so the rows
+    // and the `next=` drill-in show the cause the line states instead of a
+    // finding outside it. Discriminator-bearing rows, then the other
+    // preview gap records, keep the first places: the group must not push
+    // a record the header counts as an unconfirmed gap below the cap. The group order runs only under that counted line: every other
+    // terminal keeps its row order.
+    if terminal.contains(SHARED_LIMIT_STOP)
+        && let Some((guidance, _, _)) = shared_unresolved_edge(limited.first().copied(), limited)
+    {
+        records.sort_by_key(|finding| {
+            (
+                !limited_record_projects_missing(finding),
+                !is_unconfirmed_preview_gap(finding),
+                unresolved_edge_guidance(finding).as_deref() != Some(guidance.as_str()),
+            )
+        });
+    }
     // #15320: a computed-arm-input row names the exact test that pins the
     // owner, the one its `stop=` line is about.
     let mut tests: Vec<TestRef> = Vec::new();
@@ -1279,7 +1408,6 @@ fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
 fn unconfirmed_gap_count(
     triage: &HumanTriage<'_>,
     gaps: &[&Finding],
-    incomplete: bool,
     output: &CheckOutput,
 ) -> usize {
     if !should_emit_stop(gaps) {
@@ -1288,9 +1416,6 @@ fn unconfirmed_gap_count(
     let open = open_limited_findings(triage);
     if !open.is_empty() {
         return open.len();
-    }
-    if incomplete {
-        return 0;
     }
     let limited = limited_record_findings(triage);
     // #20302: a limit awaiting its first test is listed work too.
@@ -1466,8 +1591,15 @@ fn terminal_line(
             // otherwise it names the documented co-located-test route. The
             // bounded records above carry the locations.
             match shared_computed_arm_stop(triage.selected, output)
-                .or_else(|| triage.selected.and_then(unresolved_edge_stop))
-                .or_else(|| triage.selected.and_then(unreported_gap_stop))
+                .or_else(|| {
+                    // The selected finding's own step names an assertion to
+                    // check; a group it does not belong to must not hide it.
+                    triage
+                        .selected
+                        .filter(|finding| unresolved_edge_guidance(finding).is_none())
+                        .and_then(unreported_gap_stop)
+                })
+                .or_else(|| limited_edge_stop(triage))
             {
                 Some(stop) => format!("{stop}\n"),
                 None => UNTRACED_LIMIT_STOP.to_string(),
@@ -1950,17 +2082,22 @@ fn gap_row(
 /// producer's step, which sends the reader to that language's tests instead of
 /// a same-language one (#21046). `None` keeps the generic co-located-test route.
 fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
-    let guidance =
-        crate::output::next_step::analyzer_limitation_guidance(finding).or_else(|| {
-            (finding.static_limit_kind
-                == Some(crate::domain::StaticLimitKind::CrossLanguageOracleVisibilityUnresolved))
-            .then(|| finding.recommended_next_step.clone())
-            .flatten()
-        })?;
+    let guidance = unresolved_edge_guidance(finding)?;
     Some(format!(
         "stop={}; static advisory, not runtime proof",
         field(guidance.trim_end_matches('.'))
     ))
+}
+
+/// The step a finding's unresolved edge carries: one owner for the selected
+/// finding's line and for the group a counted line names (#20723).
+fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
+    crate::output::next_step::analyzer_limitation_guidance(finding).or_else(|| {
+        (finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::CrossLanguageOracleVisibilityUnresolved))
+        .then(|| finding.recommended_next_step.clone())
+        .flatten()
+    })
 }
 
 /// The agent `stop=` line for a current finding the producer did not report as

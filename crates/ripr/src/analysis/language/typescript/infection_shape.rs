@@ -147,6 +147,21 @@ pub(super) fn standalone_literal_default_changed(
         .is_some()
 }
 
+/// Whether the one changed default is a literal before and after the edit, as
+/// [`default_parameter_changed`] requires of the line text (#20530).
+pub(super) fn literal_default_changed(
+    binding: &super::unused_default_guard::ChangedDefaultBinding,
+) -> bool {
+    [&binding.old_defaults, &binding.new_defaults]
+        .iter()
+        .all(|defaults| {
+            defaults
+                .get(binding.change.index)
+                .and_then(Option::as_deref)
+                .is_some_and(is_literal)
+        })
+}
+
 /// Whether two lines have the same executable text (a trailing `//` comment
 /// and surrounding whitespace aside; the semicolon is part of the text) and
 /// both split into code and comment reliably (#10706).
@@ -254,7 +269,7 @@ fn follows_regex_keyword(before: &[char]) -> bool {
     let text: String = before.iter().collect();
     let word = text
         .trim_end()
-        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .next()
         .unwrap_or_default();
     matches!(
@@ -315,7 +330,8 @@ fn normalize_literals(line: &str) -> Option<(String, bool)> {
             respelled |= raw != format!("\"{decoded}\"");
             out.push_str(&format!("\u{1}S{decoded}\u{1}"));
             i = next;
-        } else if !(i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '_' | '$')))
+        } else if !(i > 0
+            && (crate::analysis::is_name_letter(chars[i - 1]) || matches!(chars[i - 1], '_' | '$')))
             && (ch.is_ascii_digit()
                 || (ch == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit())))
         {
@@ -370,7 +386,9 @@ fn read_string_literal(chars: &[char], start: usize) -> Option<(String, String, 
 /// fractional/exponent forms compare by parsed value. BigInt declines.
 fn read_numeric_literal(chars: &[char], start: usize) -> Option<(String, String, usize)> {
     let mut i = start;
-    while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '.')) {
+    while i < chars.len()
+        && (crate::analysis::is_name_letter(chars[i]) || matches!(chars[i], '_' | '.'))
+    {
         i += 1;
     }
     // A `.` that ends a member access (`5.toString`) is not part of the value.
@@ -666,7 +684,7 @@ fn is_identifier(text: &str) -> bool {
         && !text.starts_with(|c: char| c.is_ascii_digit())
         && text
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
 }
 
 /// Byte offset of the last occurrence of `word` bounded by non-identifier
@@ -676,8 +694,9 @@ fn whole_word_offset(text: &str, word: &str) -> Option<usize> {
         .filter(|(at, _)| {
             let before = text[..*at].chars().next_back();
             let after = text[*at + word.len()..].chars().next();
-            !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-                && !after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            !before.is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
+                && !after
+                    .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
         })
         .map(|(at, _)| at)
         .last()

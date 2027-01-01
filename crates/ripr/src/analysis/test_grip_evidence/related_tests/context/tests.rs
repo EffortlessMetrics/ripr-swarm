@@ -337,3 +337,139 @@ fn function_fact(
         impl_context: Default::default(),
     }
 }
+
+/// The index of one parsed file.
+fn parsed_index(path: &str, source: &str) -> Result<RustIndex, String> {
+    let path = PathBuf::from(path);
+    let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, source)?;
+    Ok(RustIndex::from_owned(
+        crate::analysis::facts::OwnedRustIndex {
+            functions: facts.functions.clone(),
+            files: BTreeMap::from([(path, facts)]),
+            ..Default::default()
+        },
+    ))
+}
+
+#[test]
+fn a_helper_with_many_calls_judges_each_call_once() -> Result<(), String> {
+    // #11613: deciding whether a helper hands over to one call judged every
+    // call of the helper again, so a long helper cost the square of its calls.
+    const COUNT: usize = 60;
+    let owners: String = (0..COUNT)
+        .map(|n| format!("fn owner_call_{n}() {{}}\n"))
+        .collect();
+    let calls: String = (0..COUNT)
+        .map(|n| format!("    owner_call_{n}();\n"))
+        .collect();
+    let source = format!("{owners}fn check_all() {{\n{calls}}}\n");
+    let index = parsed_index("tests/long_helper.rs", &source)?;
+    let helper = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "check_all")
+        .ok_or("the helper is parsed")?;
+    // The parser may list the header `check_all()` as a call too.
+    let listed = helper.calls.len();
+    assert!((COUNT..=COUNT + 1).contains(&listed), "{listed} calls");
+    let shared = SharedIndexTables::build(&index, false);
+    let before = DIRECT_OWNER_CALL_JUDGMENTS.with(std::cell::Cell::get);
+    let pair = helper_owner_calls_by_file_with_fanout(&index, &shared, true, false);
+    let judged = DIRECT_OWNER_CALL_JUDGMENTS.with(std::cell::Cell::get) - before;
+    let found = pair
+        .any_spelling
+        .get(Path::new("tests/long_helper.rs"))
+        .and_then(|helpers| helpers.get("check_all"))
+        .map_or(0, BTreeSet::len);
+    assert_eq!(found, COUNT, "every owner call is still found");
+    assert_eq!(judged, listed, "each listed call is judged once");
+    Ok(())
+}
+
+#[test]
+fn reading_the_helper_once_keeps_every_delegation_answer() -> Result<(), String> {
+    let sources = [
+        "fn load_config() {}\nfn helper() { load_config(); }\n",
+        "fn load_config() {}\nfn save_config() {}\nfn helper() { load_config(); save_config(); }\n",
+        "fn load_config() {}\nfn helper() { wrap(load_config()); }\n",
+        "fn load_config() {}\nfn helper() { load_config();\n    other_thing(1); }\n",
+        "fn load_config() {}\nfn helper() { assert_eq!(load_config(), other_thing(1)); }\n",
+        "fn load_config() {}\nfn helper() { load_config().cloned(); load_config(); }\n",
+        "fn load_config() {}\nfn helper(n: u32) { helper(n - 1); load_config(); }\n",
+        "fn load_config() {}\nfn helper() { load_config(); // save_config()\n}\n",
+        "fn load() {}\nfn helper() { load(); }\n",
+        "fn helper() { load_config(); }\n",
+        "fn helper() {}\n",
+    ];
+    let mut answers = BTreeSet::new();
+    for source in sources {
+        let index = parsed_index("tests/helper.rs", source)?;
+        let local: BTreeSet<String> = index.functions().iter().map(|f| f.name.clone()).collect();
+        let external = BTreeSet::from(["other_thing".to_string()]);
+        for function in index.functions().iter() {
+            for external in [None, Some(&external)] {
+                for allow_fanout in [true, false] {
+                    let once = std::cell::OnceCell::new();
+                    for call in function.calls.iter() {
+                        let answer = helper_directly_delegates_to_specific_owner(
+                            function,
+                            call,
+                            Some(&local),
+                            external,
+                            allow_fanout,
+                            &once,
+                        );
+                        let expected = delegates_judging_every_call(
+                            function,
+                            call,
+                            &local,
+                            external,
+                            allow_fanout,
+                        );
+                        assert_eq!(answer, expected, "{} in {source:?}", call.name);
+                        answers.insert(answer);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(answers.len(), 2, "both answers are covered");
+    Ok(())
+}
+
+// Frozen predecessor: judges every call of the helper again for each call.
+fn delegates_judging_every_call(
+    function: &FunctionSummary,
+    call: &CallFact,
+    local: &BTreeSet<String>,
+    external: Option<&BTreeSet<String>>,
+    allow_fanout: bool,
+) -> bool {
+    if call.name == function.name
+        || !owner_token_is_specific_enough(&call.name.to_ascii_lowercase())
+        || !supported_helper_owner_call_name(&call.name, local, external)
+        || !call_text_routes_directly_to_named_call(&call.text, &call.name)
+    {
+        return false;
+    }
+    let mut names = BTreeSet::new();
+    let mut delegates = false;
+    let mut extra = false;
+    for candidate in function.calls.iter() {
+        if candidate.name == function.name {
+            continue;
+        }
+        if supported_helper_owner_call_name(&candidate.name, local, external)
+            && call_text_contains_named_call(&candidate.text, &candidate.name)
+            && owner_token_is_specific_enough(&candidate.name.to_ascii_lowercase())
+        {
+            names.insert(candidate.name.clone());
+            delegates |= candidate == call;
+        } else if candidate.line == call.line
+            && !direct_delegate_extra_call_is_allowed(candidate, call)
+        {
+            extra = true;
+        }
+    }
+    names.contains(&call.name) && (allow_fanout || names.len() == 1) && delegates && !extra
+}

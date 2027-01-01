@@ -7278,6 +7278,27 @@ fn a_one_line_method_is_read_by_its_statement() {
         ),
         ("get #big() { return this.n > 1; }", "return this.n > 1;"),
         ("functional(a) { return a > 1; }", "return a > 1;"),
+        ("ok(n: number) { return n <= -1; }", "return n <= -1;"),
+        (
+            "ok(a: number, b: number) { return (a <= b); }",
+            "return (a <= b);",
+        ),
+        (
+            "ok(a: number, b: number) { return a <= b; };",
+            "return a <= b;",
+        ),
+        (
+            "ok(a: number): { ok: boolean } { return a <= b; }",
+            "return a <= b;",
+        ),
+        (
+            "ok<T = (x: number) => void>(a: number) { return a > 1; }",
+            "return a > 1;",
+        ),
+        (
+            "@audited ok(a: number) { return a <= b; }",
+            "return a <= b;",
+        ),
     ] {
         assert_eq!(first(line), statement, "{line}");
     }
@@ -21261,7 +21282,7 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
     assert_owner_extraction_gap_disclosed(
         "owner-gap-arrow",
         "src/checkout.ts",
-        "export class Checkout {\n  applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
+        "export class Checkout {\n  static applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
         (3, "    if (amount >= 100) {"),
         "arrow-function class field",
     )
@@ -23066,6 +23087,7 @@ mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
 mod call_argument_field_tests;
 mod call_lexer_tests;
+mod callback_written_local_tests;
 mod caller_reach_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
@@ -23073,8 +23095,10 @@ mod changed_field_tests;
 mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
+mod class_helper_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
+mod closest_import_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
 mod collection_member_hint_tests;
@@ -23095,6 +23119,7 @@ mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
 mod computed_module_load_tests;
+mod credited_constant_tests;
 mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
@@ -23123,6 +23148,7 @@ mod gap_reach_config_tests;
 mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod handed_object_writes_tests;
 mod hook_import_tests;
 mod hook_require_tests;
 mod implementation_table_tests;
@@ -23160,11 +23186,13 @@ mod mock_object_argument_tests;
 mod mock_spread_source_tests;
 mod mocked_callee_tests;
 mod module_const_tests;
+mod module_constant_witness_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;
 mod module_value_import_reader_tests;
 mod module_value_read_tests;
+mod named_object_member_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
 mod nested_callback_tests;
@@ -23176,6 +23204,7 @@ mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
+mod outside_guard_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_field_tests;
 mod overwritten_method_tests;
@@ -23220,6 +23249,7 @@ mod table_case_tests;
 mod table_each_conditional_tests;
 mod table_loop_tests;
 mod tape_assertion_options_tests;
+mod test_file_helper_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
 mod type_check_files_tests;
@@ -23234,6 +23264,7 @@ mod uvu_callback_shadow_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;
+mod wrapped_generic_call_tests;
 
 /// #4769: an unresolved import of a workspace package by name is a package
 /// manifest question. The limitation names that manifest instead of telling
@@ -24398,6 +24429,19 @@ fn names_are_read_after_a_wide_character() {
     assert!(!super::module_entries::hands_this_out(&format!(
         "const handler = this[type];{space}handler.call(this)"
     )));
+}
+
+/// #21281: a message outside ASCII does not hide a one-line guarded throw.
+#[test]
+fn a_guarded_throw_is_read_with_a_message_outside_ascii() {
+    use super::throw_boundary_guard::guarded_throw_operand;
+    for message in ["too big", "größer", "日本"] {
+        let line = format!("  if (n > 5) throw new RangeError(\"{message}\");");
+        assert_eq!(
+            guarded_throw_operand(&line),
+            Some(format!("new RangeError(\"{message}\")")),
+        );
+    }
 }
 
 /// #17514: a source line is cut to its length limit between two characters.
