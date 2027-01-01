@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_tied_related_tests.rs::a_tied_unread_check_reads_unknown_under_every_file_name",
+  "crates/ripr/tests/typescript_tied_related_tests.rs::a_tied_value_check_owns_the_packet_under_every_file_name",
+  "crates/ripr/tests/typescript_tied_related_tests.rs::one_strong_test_and_two_agreeing_tests_keep_their_reading",
+  "crates/ripr/tests/typescript_tied_related_tests.rs::a_stronger_test_still_outranks_a_weaker_one_under_every_file_name",
+  "crates/ripr/src/analysis/language/typescript/assertion_selection_tests.rs::tied_kinds_are_read_alike_in_every_candidate_order",
+  "crates/ripr/src/analysis/language/typescript/assertion_selection_tests.rs::tied_kind_precedence_follows_the_changed_family",
+]

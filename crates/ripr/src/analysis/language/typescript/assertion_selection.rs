@@ -158,29 +158,16 @@ pub(super) fn oracle_kind_precedence(kind: &OracleKind, probe_family: Option<&Pr
     }
 }
 
-/// What the strongest assertion of a test checks, without anything that names
-/// the test's file: strength, kind, whether it states an expected value, then
-/// the assertion's own text. The smaller key is the preferred check.
-pub(super) type TypeScriptCheckKey<'a> = (
-    Reverse<u8>,
-    u8,
-    bool,
-    &'a str,
-    Option<&'a str>,
-    Option<&'a str>,
-);
-
-pub(super) fn best_check_key(assertions: &[TypeScriptAssertion]) -> Option<TypeScriptCheckKey<'_>> {
+/// How the strongest assertion of a test checks, without anything that names
+/// the test's file: strength, then kind precedence. The smaller key is the
+/// preferred check.
+pub(super) fn best_check_key(assertions: &[TypeScriptAssertion]) -> Option<(Reverse<u8>, u8)> {
     assertions
         .iter()
         .map(|assertion| {
             (
                 Reverse(assertion.oracle_strength.rank()),
                 oracle_kind_precedence(&assertion.oracle_kind, None),
-                assertion.expected_value_or_variant.is_none(),
-                assertion.matcher.as_str(),
-                assertion.observed_expression.as_deref(),
-                assertion.expected_value_or_variant.as_deref(),
             )
         })
         .min()

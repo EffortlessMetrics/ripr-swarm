@@ -1887,7 +1887,31 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
 
 - The class reads the strongest assertion, over every oracle-eligible
   related test that observes an owner call, whose kind matches the seam
-  family under RIPR-SPEC-0104. Ties keep the first one seen.
+  family under RIPR-SPEC-0104. Tied assertions are read as a set (#23792),
+  as below.
+- Tied related tests (#23792, added 2027-01-01). Renaming a test file or
+  swapping the bodies of two tied tests does not change the class, the stop
+  reasons or repair-packet readiness.
+  - The finding's `oracle_kind` is picked from the kinds at the strongest
+    rank by a fixed precedence: exact value, exact error variant, snapshot,
+    mock expectation, relational check, broad error, smoke, unknown. On a
+    changed `throw` the exact error variant and the broad error come first.
+    A check of a value comes before `toThrow()`, which says nothing about a
+    returned value or a side effect.
+  - The unread-assertion reading (`static_unknown`,
+    `gap_evidence_unresolved`) applies when any tied kind is one it applies
+    to (unknown, smoke or relational). This is the cautious side: a tied
+    `toThrow()` elsewhere does not show that the unread check misses the
+    change, so no gap is claimed.
+  - The oracle metadata, and with it the repair-packet target, comes from the
+    tied assertion first in the same precedence, not from the last file in
+    path order. A value check that would be packet ready on its own stays so
+    beside a `toThrow()` test: that test cannot settle a value change, and it
+    no longer takes the packet over.
+  - Tests equal on relation, strength and directory depth are ordered by the
+    precedence above, then test line, name and body. The file path only
+    separates tests equal on all of these; it chooses which file is shown
+    and decides nothing else.
 - Under RIPR-SPEC-0224, `related_tests[].oracle_kind` and
   `oracle_strength` describe the strongest assertion in the relevant
   family. Ties prefer the later source line. If none matches, the row

@@ -5194,8 +5194,8 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
         // Each test contributes the assertion its related-test row shows
         // (#5525), so the metadata and the row never describe different
         // assertions of one test. Across tests of equal strength the kind
-        // precedence, then a stated expected value, decide (#23792); the
-        // last of a full tie wins in the candidates' content order.
+        // precedence decides, then the last one in the candidates' content
+        // order wins (#23792).
         .filter_map(|candidate| {
             select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
                 .assertion()
@@ -5208,7 +5208,6 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                     &assertion.oracle_kind,
                     Some(probe_family),
                 )),
-                assertion.expected_value_or_variant.is_some(),
             )
         });
 

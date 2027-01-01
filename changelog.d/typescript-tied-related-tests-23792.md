@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: renaming a test file no longer changes a finding. When two related tests tie on how they are linked and how strong their checks are, ripr now reads both instead of the one whose file sorts first, so the class, the stop reasons and repair-packet readiness stay the same. A value check now supplies the packet ahead of a tied `toThrow()`, and a check ripr cannot read keeps the finding unknown (#23792).

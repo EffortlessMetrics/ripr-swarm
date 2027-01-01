@@ -461,6 +461,99 @@ fn selection_evidence(finding: &Finding) -> Vec<&str> {
         .collect()
 }
 
+// ── Tied related tests (#23792) ─────────────────────────────────────────────
+
+const TIED_OWNER: &str = "export function record(log: string[]): void {\n  log.push('b');\n}\n";
+
+fn tied_test(file: &str, body: &str) -> Result<TypeScriptTest, String> {
+    let source =
+        format!("import {{ record }} from '../src/discount';\ntest('x', () => {{\n{body}}});\n");
+    let mut tests = extract_tests(Path::new(file), &source);
+    if tests.len() != 1 {
+        return Err(format!("fixture must parse to one test: {source}"));
+    }
+    Ok(tests.remove(0))
+}
+
+const TIED_CONTAINS: &str = "  const l = [];\n  record(l);\n  expect(l).toContain('b');\n";
+const TIED_THROWS: &str = "  expect(() => record([])).toThrow();\n";
+
+/// Two weak tests of different kinds tie. Candidate order and file names
+/// move neither the order the tests are read in nor the kind and unread
+/// reading taken from them.
+#[test]
+fn tied_kinds_are_read_alike_in_every_candidate_order() -> Result<(), String> {
+    let owners = extract_owners(Path::new(OWNER_FILE), TIED_OWNER);
+    let owner = owners.first().ok_or_else(|| "no owner".to_string())?;
+    for (contains_file, throws_file) in [
+        ("tests/aaa.test.ts", "tests/mmm.test.ts"),
+        ("tests/zzz.test.ts", "tests/mmm.test.ts"),
+    ] {
+        let tests = [
+            tied_test(contains_file, TIED_CONTAINS)?,
+            tied_test(throws_file, TIED_THROWS)?,
+        ];
+        let mut candidates = super::related_tests::related_test_candidates(
+            owner,
+            &tests,
+            None,
+            &ReExportIndex::empty(),
+            None,
+            &RelationIndex::empty(),
+        );
+        assert_eq!(candidates.len(), 2);
+        let order = |candidates: &[TypeScriptRelatedCandidate<'_>]| {
+            candidates
+                .iter()
+                .map(|candidate| candidate.test.file.clone())
+                .collect::<Vec<_>>()
+        };
+        let sorted = order(&candidates);
+        assert_eq!(
+            sorted.first().map(PathBuf::as_path),
+            Some(Path::new(contains_file))
+        );
+        for _ in 0..2 {
+            candidates.reverse();
+            let read = super::classifier::strongest_family_matching_oracle(
+                &ProbeFamily::SideEffect,
+                super::classifier::OwnerImportScope {
+                    owner,
+                    alias_map: None,
+                    workspace_root: None,
+                },
+                &candidates,
+                &ErrorChangeFacts::read(None, "  log.push('b');"),
+                &MockCallFacts::read("  log.push('b');", None, &owner.name, &owner.params),
+                &PinFacts::default(),
+                &super::push_argument_guard::PushArgumentFacts::default(),
+            );
+            assert_eq!(read.kind, OracleKind::RelationalCheck);
+            assert!(read.unread_may_apply);
+            let mut resorted = candidates.clone();
+            super::related_tests::sort_related_candidates(&mut resorted, &owner.file);
+            assert_eq!(order(&resorted), sorted);
+        }
+    }
+    Ok(())
+}
+
+/// A changed `throw` prefers the error check among equal strengths.
+#[test]
+fn tied_kind_precedence_follows_the_changed_family() {
+    use super::assertion_selection::oracle_kind_precedence;
+    let broad = OracleKind::BroadError;
+    let relational = OracleKind::RelationalCheck;
+    assert!(
+        oracle_kind_precedence(&relational, Some(&ProbeFamily::SideEffect))
+            < oracle_kind_precedence(&broad, Some(&ProbeFamily::SideEffect))
+    );
+    assert!(
+        oracle_kind_precedence(&broad, Some(&ProbeFamily::ErrorPath))
+            < oracle_kind_precedence(&relational, Some(&ProbeFamily::ErrorPath))
+    );
+}
+
 /// The row names the assertion classification judged: an `Exposed` return
 /// value whose exact value is followed by a stronger-or-equal exact error
 /// shows the exact value, not the error.
