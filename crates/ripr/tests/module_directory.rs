@@ -46,7 +46,7 @@ impl Fixture {
             dir: tempfile::tempdir().map_err(|e| e.to_string())?,
             config: RiprConfig::default(),
         };
-        fixture.write("Cargo.toml", MANIFEST)?;
+        fixture.manifest("")?;
         Ok(fixture)
     }
 
@@ -55,6 +55,14 @@ impl Fixture {
         std::fs::create_dir_all(path.parent().ok_or("fixture parent")?)
             .map_err(|e| e.to_string())?;
         std::fs::write(path, source).map_err(|e| e.to_string())
+    }
+
+    fn manifest(&self, extra: &str) -> Result<(), String> {
+        self.write("Cargo.toml", &format!("{MANIFEST}{extra}"))
+    }
+
+    fn changed_lib(&self, declarations: &str) -> Result<(), String> {
+        self.write("src/lib.rs", &format!("{AFTER}\n{declarations}"))
     }
 
     fn check(&self, file: &str) -> Result<Value, String> {
@@ -283,10 +291,7 @@ fn test_only_modules_are_evidence_and_generated_copies_are_not() -> Result<(), S
     for name in NAMES {
         let f = Fixture::new()?;
         let evidence = format!("src/{name}/mod.rs");
-        f.write(
-            "src/lib.rs",
-            &format!("{AFTER}\n#[cfg(test)]\nmod {name};\n"),
-        )?;
+        f.changed_lib(&format!("#[cfg(test)]\nmod {name};\n"))?;
         f.write(&evidence, &test("crate::rate"))?;
         f.write(
             "target/debug/build/demo/out/copied.rs",
@@ -319,7 +324,7 @@ fn declared_integration_modules_contribute_only_their_own_tests() -> Result<(), 
         for name in ["goal", "fixtures", "node_modules"] {
             let f = Fixture::new()?;
             let evidence = format!("{tree}/{name}/mod.rs");
-            f.write("Cargo.toml", &format!("{MANIFEST}[[test]]\n{target}\n"))?;
+            f.manifest(&format!("[[test]]\n{target}\n"))?;
             f.write("src/lib.rs", AFTER)?;
             if tree == "tests" {
                 f.write("tests/off.rs", "")?;
@@ -339,18 +344,12 @@ fn package_narrowing_keeps_declared_tests_under_custom_roots() -> Result<(), Str
         for tree in ["qa", "my_src"] {
             let f = Fixture::new()?;
             let (change, expected, call) = if tree == "qa" {
-                f.write(
-                    "Cargo.toml",
-                    &format!("{MANIFEST}[[test]]\nname=\"it\"\npath=\"qa/it.rs\"\n"),
-                )?;
+                f.manifest("[[test]]\nname=\"it\"\npath=\"qa/it.rs\"\n")?;
                 f.write("src/lib.rs", AFTER)?;
                 f.write("qa/it.rs", &format!("pub mod {name};\n"))?;
                 ("src/lib.rs", "weakly_exposed", "demo::rate")
             } else {
-                f.write(
-                    "Cargo.toml",
-                    &format!("{MANIFEST}[lib]\npath=\"my_src/lib.rs\"\n"),
-                )?;
+                f.manifest("[lib]\npath=\"my_src/lib.rs\"\n")?;
                 f.write(
                     "my_src/lib.rs",
                     &format!("{AFTER}\n#[cfg(test)]\nmod {name};\n"),
@@ -396,10 +395,7 @@ fn a_repeated_target_name_cannot_move_a_member_boundary() -> Result<(), String> 
 #[test]
 fn a_changed_production_module_still_uses_the_packages_integration_tests() -> Result<(), String> {
     let f = Fixture::new()?;
-    f.write(
-        "Cargo.toml",
-        &format!("{MANIFEST}[lib]\npath='my_src/lib.rs'\ntest=false\n"),
-    )?;
+    f.manifest("[lib]\npath='my_src/lib.rs'\ntest=false\n")?;
     f.write("my_src/lib.rs", "pub mod examples;\n")?;
     f.write("my_src/examples/mod.rs", AFTER)?;
     f.write("tests/it.rs", &test("demo::examples::rate"))?;
@@ -413,10 +409,7 @@ fn a_changed_production_module_still_uses_the_packages_integration_tests() -> Re
 fn package_narrowing_cannot_add_an_inactive_unchanged_helper() -> Result<(), String> {
     for name in ["examples", "benches"] {
         let f = Fixture::new()?;
-        f.write(
-            "Cargo.toml",
-            &format!("{MANIFEST}[lib]\npath='my_src/lib.rs'\n"),
-        )?;
+        f.manifest("[lib]\npath='my_src/lib.rs'\n")?;
         f.write(
             "my_src/lib.rs",
             &format!(
@@ -459,10 +452,7 @@ fn declared_source_roots_and_build_markers_recover_only_named_files() -> Result<
         ("src/lib.rs", "target"),
     ] {
         let f = Fixture::new()?;
-        f.write(
-            "Cargo.toml",
-            &format!("{MANIFEST}[lib]\npath = \"{lib}\"\n"),
-        )?;
+        f.manifest(&format!("[lib]\npath = \"{lib}\"\n"))?;
         f.write(
             lib,
             &format!(
@@ -503,10 +493,7 @@ fn a_declared_module_preserves_the_producers_inline_test_target() -> Result<(), 
         ("my_src", "target"),
     ] {
         let f = Fixture::new()?;
-        f.write(
-            "Cargo.toml",
-            &format!("{MANIFEST}[lib]\npath = \"{dir}/lib.rs\"\n"),
-        )?;
+        f.manifest(&format!("[lib]\npath = \"{dir}/lib.rs\"\n"))?;
         f.write(&format!("{dir}/lib.rs"), &format!("pub mod {name};\n"))?;
         let file = format!("{dir}/{name}/mod.rs");
         f.check_proposal(&file, true)?;
@@ -523,12 +510,9 @@ fn explicit_cargo_targets_keep_their_evidence_roles() -> Result<(), String> {
     ] {
         let f = Fixture::new()?;
         let file = format!("src/{name}/mod.rs");
-        f.write(
-            "Cargo.toml",
-            &format!(
-                "{MANIFEST}[[{kind}]]\nname = \"extra\"\npath = \"src/{name}/../{name}/mod.rs\"\n"
-            ),
-        )?;
+        f.manifest(&format!(
+            "[[{kind}]]\nname = \"extra\"\npath = \"src/{name}/../{name}/mod.rs\"\n"
+        ))?;
         f.write("src/lib.rs", &format!("pub mod {name};\n"))?;
         f.write(&file, &format!("{AFTER}\nfn main() {{}}\n"))?;
         assert_eq!(f.check(&file)?["findings"], json!([]), "{kind}");
@@ -570,7 +554,7 @@ fn a_production_only_module_cannot_supply_or_host_a_test() -> Result<(), String>
         let f = Fixture::new()?;
         let file = format!("src/{name}/mod.rs");
         let declaration = format!("#[cfg(not(test))]\npub mod {name};\n");
-        f.write("src/lib.rs", &format!("{AFTER}\n{declaration}"))?;
+        f.changed_lib(&format!("{declaration}"))?;
         f.write(&file, &test("crate::rate"))?;
         let report = f.check("src/lib.rs")?;
         assert_eq!(
@@ -588,18 +572,12 @@ fn a_production_only_module_cannot_supply_or_host_a_test() -> Result<(), String>
 #[test]
 fn an_unknown_mount_cannot_restore_an_inactive_module_test() -> Result<(), String> {
     let f = Fixture::new()?;
-    f.write(
-        "Cargo.toml",
-        &format!("{MANIFEST}[[bin]]\nname='demo'\npath='src/main.rs'\ntest=false\n"),
-    )?;
+    f.manifest("[[bin]]\nname='demo'\npath='src/main.rs'\ntest=false\n")?;
     f.write(
         "src/main.rs",
         "fn main() {}\n#[test]\nfn unrelated() { assert_eq!(1+2,3); }\n",
     )?;
-    f.write(
-        "src/lib.rs",
-        &format!("{AFTER}\n#[cfg(not(test))]\npub mod fixtures;\n"),
-    )?;
+    f.changed_lib("#[cfg(not(test))]\npub mod fixtures;\n")?;
     f.write("src/fixtures/mod.rs", &test("crate::rate"))?;
     for noise in ["", "include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));"] {
         f.write("fixtures/noise.rs", noise)?;
@@ -616,10 +594,7 @@ fn a_comment_in_a_path_override_cannot_admit_the_default_module() -> Result<(), 
     f.write("src/fixtures/mod.rs", &test("crate::rate"))?;
     f.write("src/real.rs", "pub fn real() -> u32 { 8 }\n")?;
     for attr in ["path", "path /* c */", "r#path /* = */"] {
-        f.write(
-            "src/lib.rs",
-            &format!("{AFTER}\n#[{attr} = \"real.rs\"]\npub mod fixtures;\n"),
-        )?;
+        f.changed_lib(&format!("#[{attr} = \"real.rs\"]\npub mod fixtures;\n"))?;
         let expected = json!(["src/lib.rs", "src/real.rs"]);
         assert_eq!(f.inventory()?, expected, "{attr}");
         assert_registration(&f.check("src/lib.rs")?, "src/fixtures/mod.rs", false)?;
@@ -632,8 +607,8 @@ fn a_same_file_hint_does_not_restore_an_inactive_test() -> Result<(), String> {
     // RIPR-SPEC-0001. A mention in another file leaves reach uncertain, and
     // the unrelated test is only a possible location. Neither is a witness.
     let f = Fixture::new()?;
-    f.write("src/lib.rs", &format!(
-        "{AFTER}\n#[cfg(not(test))]\npub mod fixtures;\n#[test]\nfn unrelated() {{ assert_eq!(1+2,3); }}\n"
+    f.changed_lib(&format!(
+        "#[cfg(not(test))]\npub mod fixtures;\n#[test]\nfn unrelated() {{ assert_eq!(1+2,3); }}\n"
     ))?;
     f.write("src/fixtures/mod.rs", &test("crate::rate"))?;
     let report = f.check("src/lib.rs")?;
@@ -659,7 +634,7 @@ fn switched_off_unit_tests_do_not_receive_proposals() -> Result<(), String> {
     ] {
         let f = Fixture::new()?;
         let file = "src/fixtures/mod.rs";
-        f.write("Cargo.toml", &format!("{MANIFEST}{target}\ntest = false\n"))?;
+        f.manifest(&format!("{target}\ntest = false\n"))?;
         f.write(entry, "pub mod fixtures;\nfn main() {}\n")?;
         f.check_proposal(file, false)?;
     }
@@ -749,7 +724,7 @@ fn a_custom_main_does_not_run_the_modules_tests() -> Result<(), String> {
             "#![doc = \"[link]\"]\n#![no_main]",
         ] {
             let f = Fixture::new()?;
-            f.write("Cargo.toml", &format!("{MANIFEST}{declaration}\n"))?;
+            f.manifest(&format!("{declaration}\n"))?;
             f.write("src/lib.rs", AFTER)?;
             f.write(
                 entry,
@@ -784,10 +759,7 @@ fn a_tool_directory_keeps_existing_routes_outside_its_exclusion() -> Result<(), 
     ] {
         let f = Fixture::new()?;
         let root = format!("{dir}/lib.rs");
-        f.write(
-            "Cargo.toml",
-            &format!("{MANIFEST}[lib]\npath = \"{root}\"\n"),
-        )?;
+        f.manifest(&format!("[lib]\npath = \"{root}\"\n"))?;
         let module = if dir == "src" {
             f.write(&format!("{dir}/{name}.rs"), "pub mod checks;\n")?;
             format!("{name}/checks/mod.rs")
@@ -821,10 +793,7 @@ fn an_enabled_integration_root_keeps_its_registered_test() -> Result<(), String>
         let entry = format!("src/{name}/mod.rs");
         let file = format!("src/{name}/{leaf}");
         let f = Fixture::new()?;
-        f.write(
-            "src/lib.rs",
-            &format!("{AFTER}\n#[cfg(not(test))]\npub mod {name};\n"),
-        )?;
+        f.changed_lib(&format!("#[cfg(not(test))]\npub mod {name};\n"))?;
         let mut body = test("demo::rate");
         if file != entry {
             f.write(&file, &body)?;
@@ -835,10 +804,9 @@ fn an_enabled_integration_root_keeps_its_registered_test() -> Result<(), String>
             ("test=false", "", false),
             ("", "#![cfg(not(test))]\n", false),
         ] {
-            f.write(
-                "Cargo.toml",
-                &format!("{MANIFEST}[[test]]\nname='verify'\npath='{entry}'\n{setting}\n"),
-            )?;
+            f.manifest(&format!(
+                "[[test]]\nname='verify'\npath='{entry}'\n{setting}\n"
+            ))?;
             f.write(&entry, &format!("{gate}{body}"))?;
             assert_registration(&f.check("src/lib.rs")?, &file, live)?;
             let mut expected = vec!["src/lib.rs"];
@@ -860,7 +828,7 @@ fn a_second_test_route_preserves_existing_evidence_only() -> Result<(), String> 
         let declaration = format!(
             "#[cfg(not(test))]\nmod {name};\n#[cfg(test)]\n#[path=\"{name}/mod.rs\"]\nmod checks;\n"
         );
-        f.write("src/lib.rs", &format!("{AFTER}\n{declaration}"))?;
+        f.changed_lib(&format!("{declaration}"))?;
         f.write(&file, &test("crate::rate"))?;
         for mode in [Mode::Draft, Mode::Fast, Mode::Ready] {
             let report = f.check_in("src/lib.rs", mode)?;
@@ -881,7 +849,7 @@ fn a_second_test_route_preserves_existing_evidence_only() -> Result<(), String> 
 #[test]
 fn a_test_path_needs_an_active_parent_and_valid_spelling() -> Result<(), String> {
     let f = Fixture::new()?;
-    f.write("src/lib.rs", &format!("{AFTER}\npub mod examples;\n"))?;
+    f.changed_lib("pub mod examples;\n")?;
     f.write(
         "src/examples/mod.rs",
         "#[cfg(not(test))]\npub mod child;\n#[cfg(test)]\n#[path=\"child.rs\"]\nmod checks;\n",
@@ -918,6 +886,39 @@ fn a_test_path_needs_an_active_parent_and_valid_spelling() -> Result<(), String>
 }
 
 #[test]
+fn a_new_cargo_marker_invalidates_the_cached_test_route() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.changed_lib("#[cfg(not(test))]\npub mod target;\n")?;
+    f.write("src/target/mod.rs", &test("crate::rate"))?;
+    let files = f.inventory()?;
+    assert_eq!(files, json!(["src/lib.rs", "src/target/mod.rs"]));
+    f.write("src/target/CACHEDIR.TAG", "cargo cache")?;
+    let report = f.repo()?;
+    assert_eq!(
+        report["source_subject"]["corpus"]["analyzed_production_files"],
+        files
+    );
+    assert_eq!(report["seams"][0]["related_tests"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn a_cached_child_test_tracks_its_unlisted_entry_point() -> Result<(), String> {
+    let f = Fixture::new()?;
+    let entry = "src/fixtures/verify.rs";
+    f.manifest(&format!("[[test]]\nname='verify'\npath='{entry}'\n"))?;
+    f.changed_lib("#[cfg(not(test))]\npub mod fixtures;\n")?;
+    f.write("src/fixtures/mod.rs", "pub mod child;\n")?;
+    let file = "src/fixtures/child.rs";
+    f.write(file, &test("demo::rate"))?;
+    f.write(entry, "mod child;\n")?;
+    assert_eq!(f.repo()?["seams"][0]["related_tests"][0]["file"], file);
+    f.write(entry, "#![cfg(not(test))]\nmod child;\n")?;
+    assert_eq!(f.repo()?["seams"][0]["related_tests"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn only_the_existing_test_survives_a_route_through_an_excluded_helper() -> Result<(), String> {
     let file = "src/examples/mod.rs";
     for (declaration, helper) in [
@@ -933,10 +934,9 @@ fn only_the_existing_test_survives_a_route_through_an_excluded_helper() -> Resul
         ),
     ] {
         let f = Fixture::new()?;
-        f.write(
-            "src/lib.rs",
-            &format!("{AFTER}\n#[cfg(not(test))]\nmod examples;\n#[cfg(test)]\n{declaration}\n"),
-        )?;
+        f.changed_lib(&format!(
+            "#[cfg(not(test))]\nmod examples;\n#[cfg(test)]\n{declaration}\n"
+        ))?;
         f.write(file, &test("crate::rate"))?;
         let prefix = if helper == "src/bridge.rs" { "" } else { "../" };
         let mut body = format!("#[path=\"{prefix}examples/mod.rs\"]\nmod other;\n");
@@ -984,10 +984,7 @@ fn proposed_tests_need_a_test_build_even_under_a_custom_root() -> Result<(), Str
             let f = Fixture::new()?;
             let file = format!("my_src/{name}/checks/mod.rs");
             let settings = if disabled { "test=false\n" } else { "" };
-            f.write(
-                "Cargo.toml",
-                &format!("{MANIFEST}[lib]\npath='my_src/lib.rs'\n{settings}"),
-            )?;
+            f.manifest(&format!("[lib]\npath='my_src/lib.rs'\n{settings}"))?;
             f.write("my_src/lib.rs", &format!("{gate}pub mod {name};\n"))?;
             f.write(
                 "tests/it.rs",
@@ -1006,7 +1003,7 @@ fn a_second_test_route_checks_the_leaf_and_every_directory() -> Result<(), Strin
     let file = "src/examples/mod.rs";
     let mounted =
         "#[cfg(not(test))]\nmod examples;\n#[cfg(test)]\n#[path=\"examples/mod.rs\"]\nmod checks;";
-    f.write("src/lib.rs", &format!("{AFTER}\n{mounted}\n"))?;
+    f.changed_lib(&format!("{mounted}\n"))?;
     f.write(
         file,
         &format!("#![cfg(not(test))]\n{}", test("crate::rate")),
@@ -1039,7 +1036,7 @@ fn a_test_path_cannot_add_its_children_to_the_production_walk() -> Result<(), St
         };
         let test_route = format!("#[cfg(test)]\n#[path=\"{path}\"]\n{declaration}\n");
         let production = "#[cfg(not(test))]\nmod examples;\n";
-        f.write("src/lib.rs", &format!("{AFTER}\n{production}{test_route}"))?;
+        f.changed_lib(&format!("{production}{test_route}"))?;
         f.write("src/examples/mod.rs", "pub mod child;\n")?;
         f.write("src/examples/child.rs", &test("crate::rate"))?;
         let report = f.check("src/lib.rs")?;
@@ -1050,7 +1047,7 @@ fn a_test_path_cannot_add_its_children_to_the_production_walk() -> Result<(), St
             f.inventory()?,
             json!(["src/examples/child.rs", "src/examples/mod.rs", "src/lib.rs"])
         );
-        f.write("src/lib.rs", &format!("{AFTER}\n{test_route}"))?;
+        f.changed_lib(&format!("{test_route}"))?;
         assert_eq!(f.inventory()?, json!(["src/lib.rs"]));
     }
     Ok(())
@@ -1084,10 +1081,7 @@ fn a_disabled_binary_cannot_hide_the_library_that_shares_its_file() -> Result<()
 #[test]
 fn only_a_live_cargo_root_can_admit_an_excluded_module() -> Result<(), String> {
     let f = Fixture::new()?;
-    f.write(
-        "Cargo.toml",
-        &format!("{MANIFEST}[[bin]]\nname = \"demo\"\npath = \"entry.rs\"\n"),
-    )?;
+    f.manifest("[[bin]]\nname = \"demo\"\npath = \"entry.rs\"\n")?;
     f.write("entry.rs", "fn main() {}\n")?;
     f.write("src/main.rs", "pub mod fixtures;\nfn main() {}\n")?;
     f.write("src/fixtures/mod.rs", AFTER)?;

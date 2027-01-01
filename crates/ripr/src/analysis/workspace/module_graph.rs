@@ -2696,11 +2696,11 @@ pub(super) fn files_targets_may_load(
 }
 
 mod directory_modules;
-pub(super) use directory_modules::{directory_modules, is_directory_layout};
 pub(crate) use directory_modules::{
-    excludes_existing_tests, excludes_new_tests, is_declared_directory_module,
-    preserved_test_modules,
+    directory_cache_paths, excludes_existing_tests, excludes_new_tests,
+    is_declared_directory_module,
 };
+pub(super) use directory_modules::{directory_modules, is_directory_layout};
 
 /// Positive module reach for the requested files of a manifest-side library.
 /// Only an unambiguous declaration grants a repair spot. The orphan walk

@@ -162,10 +162,10 @@ still refused (#14307).
    inventory. Such a helper contributes no findings or tests of its own.
    An integration target inside the directory can keep tests in its root
    and its ordinary children where an independent route already admits
-   those files. The repository cache includes resolved
-   secondary test paths, including paths whose validity depends on a
-   directory before `..`. Other omitted inputs retain the cache limitation
-   described in RIPR-SPEC-0153.
+   those files. The cache tracks both a build marker on a source `target`
+   directory and resolved secondary routes, even if they depend on an
+   unlisted root or a directory before `..`. Other omitted inputs retain
+   the cache limitation described in RIPR-SPEC-0153.
 
    When Draft or Fast narrows the index to the changed packages, a declared
    module name alone cannot create a package boundary. For example, a running

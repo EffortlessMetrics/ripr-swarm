@@ -347,20 +347,26 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
     files
 }
 
-/// Fold positively resolved secondary paths into the cache. Even an empty
-/// directory referenced before `..` can decide whether the path is valid.
-pub(crate) fn preserved_test_modules(root: &Path, dir: &Path) -> Vec<PathBuf> {
-    if !matches!(
-        dir.file_name().and_then(|name| name.to_str()),
-        Some("examples" | "benches")
-    ) {
+/// Include route decisions that can move without a change to a listed
+/// file. A marker switches the walk at a source target, and a secondary
+/// test path can depend on an omitted root or an otherwise empty directory.
+pub(crate) fn directory_cache_paths(root: &Path, dir: &Path) -> Vec<PathBuf> {
+    if !is_directory_layout(dir) {
         return Vec::new();
     }
-    directory_modules(root, dir)
+    let members = directory_modules(root, dir);
+    let mut paths: Vec<_> = members
         .iter()
         .filter(|(_, member)| member.test == TestRoute::ExistingOnly)
         .map(|(file, _)| file.clone())
-        .collect()
+        .collect();
+    if !members.is_empty()
+        && dir.ends_with("target")
+        && super::super::walk_skips_build_dir(root, &root.join(dir))
+    {
+        paths.push(dir.to_path_buf());
+    }
+    paths
 }
 
 /// A second route can preserve an already indexed test. It can neither

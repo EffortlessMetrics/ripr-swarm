@@ -45,12 +45,12 @@ pub(crate) use enclosing::enclosing_workspace;
 pub(crate) use enclosing_package::{EnclosingCargoPackage, enclosing_cargo_package};
 pub(crate) use module_graph::{
     apply_module_graph_evidence, apply_module_graph_evidence_inside_workspace,
-    autodiscovered_test_is_shadowed, covered_rust_source_manifest_dirs, discovers_targets,
-    excludes_existing_tests, excludes_new_tests, inherited_workspace_edition,
+    autodiscovered_test_is_shadowed, covered_rust_source_manifest_dirs, directory_cache_paths,
+    discovers_targets, excludes_existing_tests, excludes_new_tests, inherited_workspace_edition,
     is_declared_directory_module, loaded_files_in_shadowed_test_root_trees,
-    names_manifest_or_rust_source, normalize_components, preserved_test_modules,
-    shadowed_tree_files_running_tests_load, standalone_packages_have_no_source_aliases,
-    target_manifest_directories, workspace_symlink_identity,
+    names_manifest_or_rust_source, normalize_components, shadowed_tree_files_running_tests_load,
+    standalone_packages_have_no_source_aliases, target_manifest_directories,
+    workspace_symlink_identity,
 };
 pub(crate) use path_dependencies::{
     PathDependencyAdjacency, PathDependencyGraphStatus, reverse_dependent_scope_expansion,

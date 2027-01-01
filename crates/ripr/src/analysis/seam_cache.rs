@@ -4987,8 +4987,8 @@ fn declared_root_identity(
     let mut lines = BTreeSet::new();
     collect_workspace_inputs(root, root, "Cargo.toml", &mut manifests, &mut |dir| {
         if let Ok(path) = dir.strip_prefix(root) {
-            for file in super::workspace::preserved_test_modules(root, path) {
-                lines.insert(format!("test-route\t{}", super::stable_path_text(&file)));
+            for input in super::workspace::directory_cache_paths(root, path) {
+                lines.insert(format!("module-route\t{}", super::stable_path_text(&input)));
             }
         }
     });
@@ -5573,11 +5573,12 @@ fn collect_workspace_inputs(
             .and_then(|value| value.to_str())
             .unwrap_or("");
         if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            if workspace_scan_skips(root, &path, name) {
-                continue;
-            }
+            // A skipped directory can still contain a declared module.
+            // Ask about that boundary without walking the skipped subtree.
             visit(&path);
-            collect_workspace_inputs(root, &path, file_name, files, visit);
+            if !workspace_scan_skips(root, &path, name) {
+                collect_workspace_inputs(root, &path, file_name, files, visit);
+            }
         } else if name == file_name {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             let bytes = read_workspace_input(&path, name == "Cargo.lock");
