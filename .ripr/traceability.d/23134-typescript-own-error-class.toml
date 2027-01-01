@@ -1,0 +1,13 @@
+# The message of the project's own error class (#23134).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/own_error_message/tests.rs::a_class_that_hands_its_argument_on_gives_it_as_the_message",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/own_error_message/tests.rs::a_class_that_hides_its_argument_gives_one_message",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/own_error_message/tests.rs::a_class_that_cannot_be_followed_gives_nothing",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::an_own_error_class_is_read_for_its_message",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::an_own_error_class_needs_the_guard_and_the_real_module",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/own_error_message.rs::own_error_messages",
+]

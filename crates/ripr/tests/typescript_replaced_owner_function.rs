@@ -280,6 +280,64 @@ fn replacement_in_the_test_body_withholds_the_relation() -> Result<(), String> {
     Ok(())
 }
 
+/// #20570: a three-argument `replace` over an array literal is a list helper
+/// (radash `_.replace(['a'], item, match)`), so the file replaces nothing and
+/// the owner call keeps its relation. A sandbox a test helper exports stays a
+/// replacement of the module it is given, however the member is written.
+#[test]
+fn own_replace_helper_keeps_the_relation() -> Result<(), String> {
+    const OWN_REPLACE: &str = "export function replace<T>(list: T[], item: T, match: (value: T) => boolean): T[] {\n  return list.map(value => (match(value) ? item : value));\n}\n";
+    for (label, prelude, call) in [
+        (
+            "namespace member",
+            NAMESPACE_IMPORT.to_string(),
+            "pricing.replace(['a'], undefined, () => true);",
+        ),
+        (
+            "bare named import",
+            format!("{NAMESPACE_IMPORT}\nimport {{ replace }} from '../src/discount';"),
+            "replace(['a'], 'b', value => value === 'a');",
+        ),
+    ] {
+        let finding = Workspace::with_source_tail(
+            "export",
+            OWN_REPLACE,
+            &prelude,
+            &format!("{call}\n    {NAMESPACE_CALL}"),
+        )?
+        .finding()?;
+        assert_eq!(finding["classification"], "exposed", "{label}: {finding}");
+        assert!(!names_limitation(&finding), "{label}: {finding}");
+    }
+    let sandbox = format!("{NAMESPACE_IMPORT}\nimport {{ sandbox, replace }} from './helpers';");
+    for (label, statement) in [
+        (
+            "literal member",
+            "sandbox.replace(pricing, 'applyDiscount', () => 90);",
+        ),
+        (
+            "computed member",
+            "for (const key of ['applyDiscount'] as const) sandbox.replace(pricing, key, () => 90);",
+        ),
+        (
+            "cast member",
+            "sandbox.replace(pricing, 'applyDiscount' as any, () => 90);",
+        ),
+        (
+            "bare imported replace",
+            "for (const key of ['applyDiscount'] as const) replace(pricing, key, () => 90);",
+        ),
+    ] {
+        assert_withheld(
+            "export",
+            &sandbox,
+            &format!("{statement}\n    {NAMESPACE_CALL}"),
+            label,
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn replacement_outside_the_test_body_withholds_the_relation() -> Result<(), String> {
     for (label, statement) in [
@@ -413,6 +471,11 @@ fn call_through_spies_and_other_targets_stay_exposed() -> Result<(), String> {
             "const label = 'applyDiscount'.replace('apply', 'applyDiscount');",
         ),
         ("anonymous stub", "const callback = sinon.stub();"),
+        // #20913: a project function that is also named `replace`.
+        (
+            "replace on an array literal",
+            "expect(pricing.replace(['a'], null, (x) => x === 'a')).toBeDefined();",
+        ),
         (
             "stub in a line comment",
             "// sinon.stub(pricing, 'applyDiscount').returns(90);",
@@ -473,4 +536,115 @@ fn replaced_dynamic_import_binding_withholds_the_relation() -> Result<(), String
         ),
         "stub on a dynamic import binding",
     )
+}
+
+/// A tape file that calls `pricing.applyDiscount` through `require`, with
+/// `statement` in another test.
+fn tape_finding(helpers: &str, statement: &str) -> Result<Value, String> {
+    let workspace = Workspace::new("export", "", "")?;
+    write_file(
+        &workspace.0,
+        "test/pricing.test.ts",
+        &format!(
+            "const test = require('tape');\nconst pricing = require('../src/discount');\n{helpers}\ntest('other', (t) => {{\n  const k = 'x';\n  {statement}\n  t.end();\n}});\ntest('applyDiscount', (t) => {{\n  t.equal(pricing.applyDiscount(100, 100), 90);\n  t.end();\n}});\n"
+        ),
+    )?;
+    workspace.finding()
+}
+
+#[test]
+fn a_write_to_a_fresh_object_leaves_the_owner_related() -> Result<(), String> {
+    // #21857.
+    for statement in [
+        "t.equal(Object.defineProperty({}, k, { value: 1 }).x, 1);",
+        "Object.defineProperty(({}), k, { value: 1 });",
+        "Reflect.defineProperty([], k, { value: 1 });",
+        "Object.assign({}, { applyDiscount: 1 }, pricing);",
+        "const o = {}; Object.defineProperty(o, k, { value: 1 });",
+        "const o: Record<string, unknown> = {}; o[k] = pricing;",
+        "process.env[k] = 'x';",
+        // An index write on another module, or on a value this one holds.
+        "require('node:os')[k] = 1;",
+        "const os = require('node:os'); os[k] = 1;",
+        "pricing.rates[k] = 1;",
+        "function put(o) { o[k] = 1; } function show(o) { return o; } show(pricing); put({});",
+        "const text = `\npricing[k] = 1;\n`;",
+    ] {
+        let finding = tape_finding("", statement)?;
+        assert_eq!(
+            finding["classification"], "exposed",
+            "{statement}: {finding}"
+        );
+        assert!(!names_limitation(&finding), "{statement}: {finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_write_that_may_reach_the_module_is_withheld_with_its_certainty() -> Result<(), String> {
+    // #21857: a named member is a replacement, an unread one is a possible one.
+    let put = "function put(o, k) { Object.defineProperty(o, k, { value: () => 90 }); }";
+    for (helpers, statement, certain) in [
+        ("", "pricing['applyDiscount'] = () => 90;", true),
+        ("", "const o = pricing; o.applyDiscount = () => 90;", true),
+        ("", "pricing[k] = () => 90;", false),
+        (
+            "",
+            "Object.defineProperty(pricing, k, { value: () => 90 });",
+            false,
+        ),
+        (
+            "",
+            "Object.defineProperty(require('../src/discount'), k, { value: () => 90 });",
+            false,
+        ),
+        (
+            "",
+            "Object.assign(require('../src/discount'), { applyDiscount: () => 90 });",
+            true,
+        ),
+        (put, "put(pricing, k);", false),
+        (
+            "const swap = (o, f) => { o.applyDiscount = f; };",
+            "swap(pricing, () => 90);",
+            true,
+        ),
+        // The helper loads the module the string names.
+        (
+            "const h = require('./help');",
+            "h.replace('../src/discount', k, () => 90);",
+            false,
+        ),
+        (
+            "const h = require('./help');",
+            "h.stub({ mod: pricing, applyDiscount: () => 90 });",
+            false,
+        ),
+    ] {
+        let finding = tape_finding(helpers, statement)?;
+        assert_ne!(
+            finding["classification"], "exposed",
+            "{statement}: {finding}"
+        );
+        assert!(names_limitation(&finding), "{statement}: {finding}");
+        let text = finding.to_string();
+        // An object that no name leads to has a wording of its own.
+        let open = [
+            "ripr cannot rule out that the file of test",
+            "stubs an object that cannot be identified, which may replace",
+        ]
+        .iter()
+        .any(|wording| text.contains(wording));
+        assert_eq!(open, !certain, "{statement}: {finding}");
+        // The file runs tape, so the advice names no other runner.
+        assert!(
+            !text.contains("direct Jest/Vitest"),
+            "{statement}: {finding}"
+        );
+        assert!(
+            text.contains("add a direct owner call"),
+            "{statement}: {finding}"
+        );
+    }
+    Ok(())
 }

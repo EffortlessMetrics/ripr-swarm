@@ -9,15 +9,16 @@
 //! the explain context triple-rendering each related test's assertion and
 //! repeating the observation hedge once per mention): rows inside the Evidence
 //! window keep their assertion and miss sentence in the Evidence row, and the
-//! verdict block below references that row instead of re-listing either. Rows
+//! verdict block below references that row instead of re-listing either, and
+//! counts those tests by verdict when several share one (#20589). Rows
 //! beyond the window have no Evidence row, so their full verdict and checked
 //! assertion stay here — they are the only copy.
 
 use crate::domain::{
     ASSERTION_SHAPED_NO_STATIC_PATH_NEXT_STEP, ASSERTION_SHAPED_REACHABLE_UNREVEALED_NEXT_STEP,
     ASSERTION_SHAPED_WEAKLY_EXPOSED_NEXT_STEP, BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP,
-    ExposureClass, Finding, OracleStrength, ProbeFamily, RelatedTest, RelatedTestMiss,
-    StaticLimitKind, StopReason, exact_assertion_fact, input_boundary_fact,
+    ExposureClass, Finding, OracleStrength, PROGRAM_ENTRY_NEXT_STEP, ProbeFamily, RelatedTest,
+    RelatedTestMiss, StaticLimitKind, StopReason, exact_assertion_fact, input_boundary_fact,
 };
 use crate::output::path::display_path;
 use crate::output::related_test_miss::{checked_assertion_text, related_test_miss_reason};
@@ -63,14 +64,32 @@ pub(crate) fn render_verdict_explanation(
             finding.related_tests.len(),
             total,
         ));
+        // #20589: tests the Evidence rows already cover in full are counted by
+        // verdict instead of being named a second time.
+        let mut covered: Vec<(String, usize)> = Vec::new();
+        for rows in &groups {
+            if let Some(label) = fully_covered_label(rows, finding) {
+                match covered.iter_mut().find(|(known, _)| *known == label) {
+                    Some((_, count)) => *count += 1,
+                    None => covered.push((label, 1)),
+                }
+            }
+        }
+        covered.retain(|(_, count)| *count > 1);
+        for (label, count) in &covered {
+            out.push_str(&format!(
+                "  - {count} tests listed under Evidence above: {label}\n"
+            ));
+        }
         for rows in groups {
+            if fully_covered_label(&rows, finding)
+                .is_some_and(|label| covered.iter().any(|(known, _)| *known == label))
+            {
+                continue;
+            }
             // The test is judged by its strongest assertion; a weaker row's
             // reason must not speak for a test that also asserts exactly.
-            let (lead_index, lead) = rows
-                .iter()
-                .copied()
-                .min_by_key(|(index, row)| (strength_order(&row.oracle_strength), *index))
-                .unwrap_or(rows[0]);
+            let (lead_index, lead) = lead_row(&rows);
             let lead_verdict = row_verdict(lead, finding);
             // #8746: when the lead row's assertion text was not recorded but
             // another row of the same test printed one below, the bare
@@ -88,24 +107,24 @@ pub(crate) fn render_verdict_explanation(
             if lead_verdict == ASSERTION_NOT_RECORDED && group_printed_an_assertion {
                 out.push_str(&format!(
                     "  - {}:{} {}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name
+                    crate::output::path::prose_path_text(&lead.name)
                 ));
             } else if lead_covered {
                 out.push_str(&format!(
                     "  - {}:{} {}: {}{EVIDENCE_REFERENCE}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name,
+                    crate::output::path::prose_path_text(&lead.name),
                     lead_verdict_label(lead, finding)
                 ));
             } else {
                 out.push_str(&format!(
                     "  - {}:{} {}: {lead_verdict}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name
+                    crate::output::path::prose_path_text(&lead.name)
                 ));
             }
             for (index, row) in &rows {
@@ -248,6 +267,23 @@ fn group_rows_by_test(rows: &[RelatedTest]) -> Vec<Vec<(usize, &RelatedTest)>> {
     groups
 }
 
+/// The row a test is judged by: its strongest assertion, first seen on a tie.
+fn lead_row<'a>(rows: &[(usize, &'a RelatedTest)]) -> (usize, &'a RelatedTest) {
+    rows.iter()
+        .copied()
+        .min_by_key(|(index, row)| (strength_order(&row.oracle_strength), *index))
+        .unwrap_or(rows[0])
+}
+
+/// The verdict label of a test whose every row the Evidence window shows, so
+/// naming the test again adds no fact.
+fn fully_covered_label(rows: &[(usize, &RelatedTest)], finding: &Finding) -> Option<String> {
+    let (_, lead) = lead_row(rows);
+    rows.iter()
+        .all(|(index, row)| evidence_window_covers(*index, row, finding))
+        .then(|| lead_verdict_label(lead, finding))
+}
+
 /// Whether the Evidence window renders this row: the window shows the leading
 /// [`EVIDENCE_WINDOW_ROWS`] assertion rows, and a row's facts (assertion and
 /// miss sentence) appear there whenever the row kept its assertion or carries
@@ -315,6 +351,7 @@ fn verdict_changers(finding: &Finding, owner_signature: Option<&str>) -> Vec<Str
         finding.recommended_next_step.as_deref(),
         None | Some(
             BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP
+                | PROGRAM_ENTRY_NEXT_STEP
                 | ASSERTION_SHAPED_NO_STATIC_PATH_NEXT_STEP
                 | ASSERTION_SHAPED_REACHABLE_UNREVEALED_NEXT_STEP
                 | ASSERTION_SHAPED_WEAKLY_EXPOSED_NEXT_STEP
@@ -373,6 +410,18 @@ fn verdict_changers(finding: &Finding, owner_signature: Option<&str>) -> Vec<Str
             }
             RelatedTestMiss::AssertionInert => {
                 "use a plain, always-run `assert_eq!`/`assert!` ripr can resolve".to_string()
+            }
+            // An assertion shown ungraded checks another behavior; the exact
+            // discriminator named below is the assertion to add (#20254).
+            RelatedTestMiss::ObservationUnconfirmed
+                if test.oracle_strength == OracleStrength::Unknown
+                    && exact_assertion_fact(
+                        &finding.activation.missing_discriminators,
+                        &finding.probe.family,
+                    )
+                    .is_some() =>
+            {
+                continue;
             }
             RelatedTestMiss::ObservationUnconfirmed => {
                 "assert on the changed value itself, by name".to_string()

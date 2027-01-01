@@ -158,6 +158,11 @@ fn weakly(finding: &Finding) {
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
 }
 
+/// ripr does not read what `toBeEven` checks (#17571), so it claims no gap.
+fn cannot_tell(finding: &Finding) {
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+}
+
 /// A heuristic name-only row never gets `no_call_path`: no literal `owner(`
 /// text does not prove the owner is unreached. Each shape below reaches the
 /// owner at runtime through an alias, callback or table.
@@ -220,7 +225,7 @@ fn custom_matcher_row_is_not_no_assertion() -> Result<(), String> {
         "{IMPORT}test('custom', () => {{\n  expect(applyDiscount(100)).toBeEven();\n}});\n"
     );
     let finding = classify(&RETURN_CHANGE, &source)?;
-    weakly(&finding);
+    cannot_tell(&finding);
     assert_eq!(miss_of(&finding, "custom")?, None);
     Ok(())
 }
@@ -280,7 +285,7 @@ fn medium_mock_expectation_row_is_not_weak_assertion() -> Result<(), String> {
 #[test]
 fn mixed_rows_keep_their_own_miss() -> Result<(), String> {
     let source = format!(
-        "{IMPORT}test('truthy', () => {{\n  expect(applyDiscount(100)).toBeTruthy();\n}});\ntest('bare', () => {{\n  applyDiscount(100);\n}});\ntest('custom', () => {{\n  expect(applyDiscount(3)).toBeEven();\n}});\n"
+        "{IMPORT}function check(v: number) {{ if (v !== 3) throw new Error('bad'); }}\ntest('truthy', () => {{\n  expect(applyDiscount(100)).toBeTruthy();\n}});\ntest('bare', () => {{\n  applyDiscount(100);\n}});\ntest('helper', () => {{\n  check(applyDiscount(3));\n}});\n"
     );
     let finding = classify(&RETURN_CHANGE, &source)?;
     weakly(&finding);
@@ -289,7 +294,7 @@ fn mixed_rows_keep_their_own_miss() -> Result<(), String> {
         Some(RelatedTestMiss::WeakAssertion)
     );
     assert_eq!(miss_of(&finding, "bare")?, None);
-    assert_eq!(miss_of(&finding, "custom")?, None);
+    assert_eq!(miss_of(&finding, "helper")?, None);
     Ok(())
 }
 
@@ -300,6 +305,133 @@ fn support_of(finding: &Finding, test: &str) -> Option<String> {
         .find(|row| row.name == test)
         .and_then(|row| row.miss_support.as_ref())
         .map(|support| support.value.clone())
+}
+
+fn error_message_edit(new: &str, rows: &str) -> Result<Finding, String> {
+    error_message_edit_in_module(new, rows, "")
+}
+
+fn error_message_edit_in_module(new: &str, rows: &str, tail: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir("message-row")?;
+    let source = format!("export function price() {{\n  {new}\n}}\n{tail}");
+    let test_source = format!(
+        "import {{ test, expect }} from 'vitest';\nimport {{ price }} from '../src/pricing';\n{rows}"
+    );
+    tests::ts_write_file(&root.join(OWNER_FILE), &source)?;
+    tests::ts_write_file(&root.join(TEST_FILE), &test_source)?;
+    let owners = extract_owners(Path::new(OWNER_FILE), &source);
+    let tests = extract_tests(Path::new(TEST_FILE), &test_source);
+    let finding = classify_change_with_alias_state(
+        Path::new(OWNER_FILE),
+        2,
+        new,
+        Some("throw new TypeError('before');"),
+        &owners,
+        &tests,
+        Some(&root),
+        &ReExportIndex::empty(),
+        None,
+        None,
+    );
+    let _ = std::fs::remove_dir_all(root);
+    finding.ok_or_else(|| "message edit produced no finding".to_string())
+}
+
+#[test]
+fn class_only_check_owns_the_changed_message_beside_other_rows() -> Result<(), String> {
+    let class = "test('class', () => { expect(() => price()).toThrow(TypeError); });";
+    let broad = "test('broad', () => { expect(() => price()).toThrow(); });";
+    let wrong = "test('value', () => { expect(price()).toBe(5); });";
+    for rows in [[class, broad, wrong], [wrong, broad, class]] {
+        let finding = error_message_edit("throw new TypeError('a == b');", &rows.join("\n"))?;
+        weakly(&finding);
+        assert_eq!(finding.probe.family, ProbeFamily::ErrorPath);
+        assert_eq!(
+            miss_of(&finding, "class")?,
+            Some(RelatedTestMiss::MissingExactAssertion)
+        );
+        assert_eq!(
+            support_of(&finding, "class").as_deref(),
+            Some("throws TypeError matching 'a == b'")
+        );
+        assert_eq!(
+            miss_of(&finding, "broad")?,
+            Some(RelatedTestMiss::WeakAssertion)
+        );
+        assert_eq!(
+            miss_of(&finding, "value")?,
+            Some(RelatedTestMiss::ObservationUnconfirmed)
+        );
+        assert_eq!(support_of(&finding, "broad"), None);
+        assert_eq!(support_of(&finding, "value"), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_or_additional_observers_cannot_claim_an_exact_message_omission() -> Result<(), String>
+{
+    for (new, body) in [
+        (
+            "throw new TypeError('after');",
+            "expect(() => price()).toThrow(RangeError);",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(() => price()).toThrow(TypeError); checkMessage();",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(5).toBe(5); expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(() => price(helper())).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError(message);",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError('before' + ' extension');",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new RangeError('before');",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+    ] {
+        let source = format!("test('check', () => {{ {body} }});");
+        let finding = error_message_edit(new, &source)?;
+        assert_ne!(
+            miss_of(&finding, "check")?,
+            Some(RelatedTestMiss::MissingExactAssertion),
+            "{body}"
+        );
+        assert_eq!(support_of(&finding, "check"), None, "{body}");
+    }
+    let shadow = error_message_edit_in_module(
+        "throw new TypeError('after');",
+        "test('shadow', () => { expect(() => price()).toThrow(TypeError); });",
+        "const TypeError = RangeError;\n",
+    )?;
+    assert_ne!(
+        miss_of(&shadow, "shadow")?,
+        Some(RelatedTestMiss::MissingExactAssertion),
+    );
+    assert_eq!(support_of(&shadow, "shadow"), None);
+    let finding = error_message_edit(
+        "throw new TypeError('after');",
+        "test('class', () => { expect(() => price()).toThrow(TypeError); });\ntest('text', () => { expect(() => price()).toThrow('after'); });",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .all(|row| row.miss.is_none() && row.miss_support.is_none())
+    );
+    Ok(())
 }
 
 /// A strong assertion whose own closed-body input misses the boundary the
@@ -496,7 +628,7 @@ fn module_entry_row_is_static_unknown_with_no_miss() -> Result<(), String> {
 fn module_entry_row_with_unresolved_assertion_has_no_miss() -> Result<(), String> {
     let source = "import { price } from '../src/pricing';\ntest('via entry', () => {\n  expect(price(2)).toBeEven();\n});\n";
     let finding = classify(&CALC_CHANGE, source)?;
-    weakly(&finding);
+    cannot_tell(&finding);
     assert_eq!(
         relation_of(&CALC_CHANGE, source, "via entry")?,
         TypeScriptRelationKind::ModuleEntryCall
@@ -563,11 +695,15 @@ fn class_gate_withholds_every_row_miss() -> Result<(), String> {
                     mock_facts: &mock_facts,
                     pin_facts: &pin_facts,
                     push_facts: &Default::default(),
+                    returned_array_pins: &pin_facts,
+                    old_line_text: None,
                     changed_field: None,
                     changed_fields: &[],
                     unchanged_shorthand: None,
                     changed_return: None,
+                    constant_values: None,
                     key_change: None,
+                    constant_key: None,
                 },
                 discriminator: None,
                 error_facts: &ErrorChangeFacts::default(),
@@ -666,11 +802,15 @@ impl<'a> TsRowMissContext<'a> {
                 mock_facts,
                 pin_facts,
                 push_facts,
+                returned_array_pins: pin_facts,
+                old_line_text: None,
                 changed_field: None,
                 changed_fields: &[],
                 unchanged_shorthand: None,
                 changed_return: None,
+                constant_values: None,
                 key_change: None,
+                constant_key: None,
             },
             discriminator: None,
             error_facts,

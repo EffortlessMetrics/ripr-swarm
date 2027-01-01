@@ -408,6 +408,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_patched_callee_reachable_unrevealed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_python_classes_collected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_test_subclass_collected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_pytest_addopts_marker_deselected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_pytest_addopts_marker_selected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_rebound_owner_class_receiver
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_receiver_rebound_by_tuple_target
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_receiver_tuple_value_keeps_binding
@@ -702,6 +704,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_cfg_f
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_cfg_false_module
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_deferred_closure_binding
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_direct
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_display_field_unprinted
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard_not_equality
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard_shadowed_err
@@ -1023,10 +1026,12 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_remo
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_multiple_calls
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_throwing_method
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_unbound_argument
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_method_result_local
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_owner_result_local_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_empty_each_registers_no_test_evidence
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_canonical_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_wrong_export
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_factory_passes_instance_through
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_floating_promise_propagation_static_unknown
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_jest_only_literal_timeout_push_argument_length
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_jest_only_push_argument_length
@@ -1048,6 +1053,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_reexport_
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_sinon_spy_arguments
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_sinon_spy_count
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_untaken_arm_reachable_unrevealed
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_assigned_strictness_edit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_unpinned_literal_arm_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_unused_default_parameter
 case fixtures/evidence-quality-benchmark/corpus.json#ambiguous_runtime_join_stays_ambiguous
@@ -1201,6 +1207,7 @@ case fixtures/go-judged-corpus/manifest.json#policy-threshold
 case fixtures/go-judged-corpus/manifest.json#sibling-switch-row
 case fixtures/go-judged-corpus/manifest.json#testify
 case fixtures/go-judged-corpus/manifest.json#wrong-owner
+case fixtures/go-judged-corpus/upstream/selection.json#masterminds-semver-less-equal
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_actionable_real_exporter_eval
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_already_observed_real_exporter_eval
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_dynamic_dispatch_real_exporter_eval
@@ -1485,6 +1492,7 @@ golden fixtures/currentness_matrix_typescript_deleted_statement/expected human.t
 golden fixtures/currentness_matrix_whole_delete/expected human.txt
 golden fixtures/decimal_field_observer_non_member_access/expected human.txt
 golden fixtures/declared_target_glob_public_call/expected human.txt
+golden fixtures/display_field_unprinted_control/expected human-full.txt human.txt
 golden fixtures/editor_lsp_workflow/expected human.txt
 golden fixtures/effect_assertion_after_return/expected human-full.txt human.txt
 golden fixtures/effect_assertion_in_false_block/expected human-full.txt human.txt
@@ -1527,6 +1535,14 @@ golden fixtures/gap_kept_ignored_test/expected human.txt
 golden fixtures/gap_withheld_feature_gated_test/expected human.txt
 golden fixtures/gate_baseline_fallback_disclosure/expected human.txt
 golden fixtures/glob_import_qualified_other_module/expected human.txt
+golden fixtures/go_example_empty_output/expected human.txt
+golden fixtures/go_receiver_owner/expected human.txt
+golden fixtures/go_result_slots/expected human.txt
+golden fixtures/go_same_line_predicates/expected human.txt
+golden fixtures/go_skip_activation/expected human.txt
+golden fixtures/go_subtest_registration/expected human.txt
+golden fixtures/go_threshold_clamp/expected human.txt
+golden fixtures/go_threshold_discount/expected human.txt
 golden fixtures/guard_operand_added_deciding_row/expected human-full.txt human.txt
 golden fixtures/guard_operand_dropped_agreement/expected human-full.txt human.txt
 golden fixtures/guard_operand_wrapper_agreement/expected human-full.txt human.txt
@@ -1642,6 +1658,7 @@ golden fixtures/out_parameter_named_empty_no_promote/expected human.txt
 golden fixtures/out_parameter_unrelated_write_no_promote/expected human.txt
 golden fixtures/owner_name_collision_helper_keeps_credit/expected human-full.txt human.txt
 golden fixtures/owner_parameter_token_coincidence/expected human-full.txt human.txt
+golden fixtures/owner_pin_guard_and_tail_mixed_pin/expected human-full.txt
 golden fixtures/owner_pin_written_alias_not_a_pin/expected human.txt
 golden fixtures/owner_pin_written_expected_not_a_pin/expected human.txt
 golden fixtures/owner_return_pin_called_closure/expected human-full.txt human.txt
@@ -1975,6 +1992,8 @@ golden fixtures/python_property_based_limit/expected human.txt
 golden fixtures/python_protocol_entry_augmented_bracket_rebind_no_exposed_credit/expected human-full.txt human.txt
 golden fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/expected human-full.txt human.txt
 golden fixtures/python_protocol_entry_tripled_quote_header_rebind_no_exposed_credit/expected human-full.txt human.txt
+golden fixtures/python_pytest_addopts_marker_deselected/expected human-full.txt human.txt
+golden fixtures/python_pytest_addopts_marker_selected/expected human-full.txt human.txt
 golden fixtures/python_pytest_oracle_shapes/expected human.txt
 golden fixtures/python_pytest_raises/expected human.txt
 golden fixtures/python_raises_bare_owner_outside_body_no_credit/expected human-full.txt human.txt
@@ -2070,6 +2089,8 @@ golden fixtures/recursive_controls/expected human.txt
 golden fixtures/recursive_positive/expected human.txt
 golden fixtures/returned_closure_arithmetic_masking/expected human.txt
 golden fixtures/returned_comparison_boundary_gap/expected human.txt
+golden fixtures/returned_comparison_panic_guard/expected human-full.txt human.txt
+golden fixtures/returned_comparison_panic_guard_control/expected human-full.txt human.txt
 golden fixtures/returned_comparison_rival_import/expected human-full.txt human.txt
 golden fixtures/returned_explicit_comparison_boundary_gap/expected human.txt
 golden fixtures/rust_adversarial_free_function_receiver/expected human-full.txt human.txt
@@ -2317,6 +2338,8 @@ golden fixtures/ts_discriminating_state_update/expected human.txt
 golden fixtures/ts_domock_relation_gate/expected human.txt
 golden fixtures/ts_dropped_term_zero_input/expected human.txt
 golden fixtures/ts_dynamic_oracle/expected human.txt
+golden fixtures/ts_equality_old_literal/expected human-full.txt human.txt
+golden fixtures/ts_equality_same_answer_literal/expected human-full.txt human.txt
 golden fixtures/ts_field_construction_alias_sibling_field/expected human-full.txt human.txt
 golden fixtures/ts_field_construction_sibling_field/expected human-full.txt human.txt
 golden fixtures/ts_field_update_getter_backed/expected human-full.txt human.txt
@@ -2384,6 +2407,7 @@ golden fixtures/typescript_adversarial_same_method_other_class/expected human-fu
 golden fixtures/typescript_adversarial_token_substring/expected human-full.txt human.txt
 golden fixtures/typescript_and_to_or_agreeing_rows/expected human-full.txt human.txt
 golden fixtures/typescript_and_to_or_split_row/expected human-full.txt human.txt
+golden fixtures/typescript_async_rejects_tothrow_repair/expected human.txt
 golden fixtures/typescript_awaited_promise_reject/expected human.txt
 golden fixtures/typescript_body_local_class_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_body_local_class_shadow_control/expected human-full.txt human.txt
@@ -2416,6 +2440,7 @@ golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
 golden fixtures/typescript_early_exit_passed_before_change/expected human-full.txt human.txt
 golden fixtures/typescript_early_exit_taken_before_change/expected human-full.txt human.txt
+golden fixtures/typescript_effect_method_result_local/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_derived_values/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
@@ -2426,9 +2451,11 @@ golden fixtures/typescript_empty_each/expected human-full.txt human.txt
 golden fixtures/typescript_enum_canonical_alias/expected human-full.txt human.txt
 golden fixtures/typescript_enum_wrong_export/expected human-full.txt human.txt
 golden fixtures/typescript_exported_expect_lookalike/expected human-full.txt human.txt
+golden fixtures/typescript_factory_passes_instance_through/expected human-full.txt human.txt
 golden fixtures/typescript_field_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_finally_completion/expected human-full.txt human.txt
 golden fixtures/typescript_floating_promise_static_unknown/expected human-full.txt human.txt
+golden fixtures/typescript_imported_constant_read/expected human.txt
 golden fixtures/typescript_infection_shapes/expected github.txt human.txt sarif.json
 golden fixtures/typescript_jest_only_literal_timeout_push_argument_length/expected human-full.txt human.txt
 golden fixtures/typescript_jest_only_push_argument_length/expected human-full.txt human.txt
@@ -2457,6 +2484,8 @@ golden fixtures/typescript_null_guard_object_argument/expected human-full.txt hu
 golden fixtures/typescript_oracle_helper_gated/expected human.txt
 golden fixtures/typescript_owner_file_match/expected human.txt
 golden fixtures/typescript_owner_kinds/expected human.txt
+golden fixtures/typescript_parameter_comparison_at_boundary/expected human-full.txt human.txt
+golden fixtures/typescript_parameter_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_parameter_default_setup_hook/expected human-full.txt human.txt
 golden fixtures/typescript_parse_error_unsupported_syntax/expected human.txt
 golden fixtures/typescript_platform_guarded_test/expected human.txt
@@ -2515,12 +2544,18 @@ golden fixtures/typescript_tothrow_exact_oracle/expected human.txt
 golden fixtures/typescript_trailing_setup_hook_argument/expected human-full.txt human.txt
 golden fixtures/typescript_tsc_outdir_committed_emit_control/expected human-full.txt human.txt
 golden fixtures/typescript_tsx_preview/expected human.txt
+golden fixtures/typescript_vitest_keyword_boundary_call/expected human-full.txt human.txt
 golden fixtures/typescript_typeof_kind_exposed/expected human.txt
 golden fixtures/typescript_typeof_kind_gap/expected human.txt
+golden fixtures/typescript_vitest_response_status_only/expected human-full.txt human.txt
 golden fixtures/typescript_typeof_negation_compound_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_other_kind_exposed/expected human.txt
 golden fixtures/typescript_untaken_arm_reachable_unrevealed/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_assigned_strictness_edit/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_awaited_async_owner_control/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_unawaited_async_owner/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unpinned_literal_arm_return/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_unused_added_default/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unused_default_parameter/expected human-full.txt human.txt
 golden fixtures/typescript_witness_dead_argument/expected human.txt
 golden fixtures/typescript_witness_dead_expected/expected human.txt

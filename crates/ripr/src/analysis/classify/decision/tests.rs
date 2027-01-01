@@ -308,6 +308,61 @@ fn recommended_next_step_covers_targeted_weak_guidance_families() {
         error_path.as_deref(),
         Some("Assert the exact error variant or payload instead of only is_err().")
     );
+    // #20742: the wording stays only while a listed test checks `is_err()`.
+    let step = error_path.clone().unwrap_or_default();
+    let denied = probe(ProbeFamily::ErrorPath, "Err(AppError::Denied(by, code))");
+    let row = |oracle: &str| RelatedTest {
+        oracle: Some(oracle.to_string()),
+        ..related_test("denied", OracleKind::BroadError, OracleStrength::Weak)
+    };
+    let variant_only = row("assert!(matches!(open(1), Err(AppError::Denied { .. })));");
+    let is_err = row("assert!(open(1).is_err());");
+    assert_eq!(
+        error_path_step_for_listed_tests(
+            step.clone(),
+            &denied,
+            std::slice::from_ref(&variant_only)
+        ),
+        "Assert the exact error the change returns: its variant and any values it carries."
+    );
+    assert_eq!(
+        error_path_step_for_listed_tests(step.clone(), &denied, &[variant_only, is_err]),
+        step
+    );
+    assert_eq!(
+        error_path_step_for_listed_tests(step.clone(), &denied, &[]),
+        step
+    );
+    // A test that already compares the whole changed error is named instead.
+    let exact = |oracle: &str| RelatedTest {
+        oracle: Some(oracle.to_string()),
+        relation_reason: Some(RelationReason::DirectOwnerCall),
+        miss: Some(RelatedTestMiss::ObservationUnconfirmed),
+        ..related_test(
+            "denied",
+            OracleKind::ExactErrorVariant,
+            OracleStrength::Strong,
+        )
+    };
+    let named = |oracle: &str| {
+        error_path_step_for_listed_tests(step.clone(), &denied, &[exact(oracle)])
+            .contains("already asserts an exact `AppError::Denied` error")
+    };
+    assert!(named("assert_eq!(open(1), Err(AppError::Denied(1, 2)));"));
+    assert!(!named(
+        "assert_eq!(open(1), Err(AppError::DeniedTwice(1, 2)));"
+    ));
+    assert!(!named(
+        "assert_eq!(open(1), Err(AppError::Other), \"AppError::Denied\");"
+    ));
+    assert!(named(
+        "assert!(matches!(open(1), Err(AppError::Denied(1, 2))));"
+    ));
+    for open_pattern in ["(..)", "(1, _)", "(1, code)", "(1, 2 | 3)", "{ by: 1, .. }"] {
+        assert!(!named(&format!(
+            "assert!(matches!(open(1), Err(AppError::Denied{open_pattern})));"
+        )));
+    }
 
     let return_value = recommended_next_step(
         &probe(ProbeFamily::ReturnValue, "count + 1"),
@@ -1541,6 +1596,96 @@ fn bool_owner_step_needs_the_asserted_call_to_be_the_owner() {
             Some(&owner),
             &both,
             &owner_module,
+        ),
+        None
+    );
+}
+
+// #15274: a test that already asserts the changed error as written has no
+// stronger assertion to write; the step says how that test settles it.
+#[test]
+fn an_asserted_error_value_is_not_asked_for_again() {
+    let step = |oracle: &str, expression: &str| {
+        let row = RelatedTest {
+            oracle: Some(oracle.to_string()),
+            ..related_test(
+                "minus_is_refused",
+                OracleKind::ExactErrorVariant,
+                OracleStrength::Strong,
+            )
+        };
+        asserted_error_next_step(
+            &probe(ProbeFamily::ErrorPath, expression),
+            &ExposureClass::WeaklyExposed,
+            &[row],
+            &FunctionSummary {
+                name: "parse".to_string(),
+                ..bool_owner("fn parse(s: &str) -> bool")
+            },
+            &|_, qualifier| qualifier.first().is_none_or(|first| first == "demo"),
+        )
+    };
+    let changed = "return Err(E::Invalid(0))";
+    for oracle in [
+        "assert_eq!(parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(Err(E::Invalid(0)), demo::parse(\"-1\"), \"refused\")",
+        "assert_eq!(\n    parse(\"-1\"),\n    Err(E::Invalid(0)),\n);",
+    ] {
+        let step = step(oracle, changed).unwrap_or_default();
+        assert!(
+            step.contains("`minus_is_refused` already asserts an exact value"),
+            "{oracle}: {step}"
+        );
+        assert!(step.contains("Undo only this line's change"), "{step}");
+        assert!(!step.contains("is_err"), "{step}");
+    }
+    for oracle in [
+        "assert_eq!(parse(\"-1\"), Err(E::Invalid(1)));",
+        "assert_eq!(parse(\"-1\"), Err(E::Other));",
+        "assert_ne!(parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(scan(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(parse(\"-1\").or(retry()), Err(E::Invalid(0)));",
+        "assert!(parse(\"-1\").is_err());",
+        // A call the resolver does not settle on the owner, or cannot read.
+        "assert_eq!(other::parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(W.parse(\"-1\"), Err(E::Invalid(0)));",
+    ] {
+        assert_eq!(step(oracle, changed), None, "{oracle}");
+    }
+    // A construction over several lines is named on one.
+    let spread = "return Err(\n            E::Invalid(0),\n        );";
+    assert!(
+        step("assert_eq!(parse(\"-1\"), Err(E::Invalid(0)));", spread)
+            .is_some_and(|step| step.contains("value, `Err(E::Invalid(0))`,"))
+    );
+    let bare = "assert_eq!(parse(\"-1\"), Err(E::Invalid(n)));";
+    assert_eq!(step(bare, "return Err(e)"), None);
+    // One spelling is one value only when nothing in it can be bound twice.
+    for (value, same) in [
+        ("Err(E::Invalid(n))", false),
+        ("Err(E::Invalid(LIMIT))", false),
+        ("Err(E::Invalid(N))", false),
+        ("Err(E::Invalid(limit()))", false),
+        ("Err(E::Invalid(lim::MAX))", false),
+        ("Err(E::Range { low, high: 2 })", false),
+        ("Err(E::Range { low: 1, high: 2 })", true),
+        ("Err(crate::error::E::Kind(Kind::Sign))", true),
+        ("Err(E::Msg(\"a  b\".to_string()))", true),
+        ("Err(E::Msg(String::from(\"n\")))", true),
+        ("Err(E::Invalid(u32::MAX, 1_u8, true))", true),
+    ] {
+        let oracle = format!("assert_eq!(parse(\"-1\"), {value});");
+        assert_eq!(
+            step(&oracle, &format!("return {value};")).is_some(),
+            same,
+            "{value}"
+        );
+    }
+    // Spacing inside a literal is part of the value.
+    assert_eq!(
+        step(
+            "assert_eq!(parse(\"-1\"), Err(E::Msg(\"a b\")));",
+            "return Err(E::Msg(\"a  b\"));"
         ),
         None
     );

@@ -1,6 +1,9 @@
 // Operational preview markers emitted by this ledger producer. They retain
 // advisory actionability and do not extend the analyzer StaticLimitKind enum.
 pub(crate) const PYTHON_PREVIEW_STATIC_LIMIT_KIND: &str = "python_preview";
+pub(crate) const TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND: &str = "typescript_preview";
+pub(crate) const TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND: &str =
+    "typescript_repair_packet_not_delegatable";
 pub(crate) const PYTHON_REPAIR_CARD_UNAVAILABLE_STATIC_LIMIT_KIND: &str =
     "python_repair_card_unavailable";
 
@@ -267,6 +270,11 @@ pub(crate) struct GapRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) project_verify: Option<crate::output::python_repair_card::ProjectPytestRoute>,
+    /// What the source preview finding said, so a surface that renders no
+    /// repair card for it can still name the gap (#20331). Display only: it
+    /// carries no eligibility, route or gate authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) finding_summary: Option<GapFindingSummary>,
 }
 
 // An unusable advisory alternative must not invalidate the existing ledger route.
@@ -455,6 +463,11 @@ pub(crate) struct GapProposedRepairTarget {
 /// projection can explain the missing identity. Once a canonical gap contains
 /// any producer-owned seam identity, duplicates or mixed missing identities are
 /// configuration errors rather than a choice for the gate adapter to guess.
+///
+/// Two gaps in one function can share a canonical gap id, for example the same
+/// comparison on two lines (#20367). Those rows are separate gaps, not a
+/// conflict: each names its own seam at its own anchor, and the gate decides
+/// each one. Two seam ids for one anchor are still a conflict.
 pub(crate) fn validate_gap_record_seam_identities(
     records: &[GapRecord],
 ) -> Result<(), Vec<String>> {
@@ -483,6 +496,16 @@ pub(crate) fn validate_gap_record_seam_identities(
                 .as_deref()
                 .is_none_or(|seam_id| seam_id.trim().is_empty())
         });
+        let anchors = group
+            .iter()
+            .filter_map(|record| {
+                let anchor = record.anchor.as_ref()?;
+                Some((anchor.file.as_deref()?, anchor.line?))
+            })
+            .collect::<BTreeSet<_>>();
+        if seam_ids.len() == group.len() && anchors.len() == group.len() {
+            continue;
+        }
         if seam_ids.len() > 1 || (has_missing_identity && !seam_ids.is_empty()) {
             errors.push(format!(
                 "conflicting seam identities for canonical gap {canonical_gap_id}"
@@ -511,6 +534,11 @@ pub(crate) struct GapAnchor {
     pub(crate) owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dedupe_fingerprint: Option<String>,
+    /// The changed line as written, so a surface can quote the code under
+    /// review (#20338). Set for Python and TypeScript repair records; display
+    /// only, with no identity, eligibility or gate authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) changed_expression: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1399,8 +1427,17 @@ fn parse_gap_decision_source(
     }
 }
 
+/// A finding about code the change removed or moved. It never becomes a record,
+/// whatever its language.
+fn is_base_side_finding(finding: &Value) -> bool {
+    matches!(
+        finding.get("source_currentness").and_then(Value::as_str),
+        Some("base_deleted" | "moved_or_renamed")
+    )
+}
+
 /// Input size the `--check-output` route was asked to project (#5264): the
-/// `findings` array when present, else the `finding_alignment.items` array.
+/// current-side `findings` when present, else the `finding_alignment.items` array.
 /// Used only to disclose why zero records were derived from a valid document;
 /// the projection itself stays owned by [`gap_records_from_check_output_json`].
 fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize {
@@ -1410,7 +1447,12 @@ fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize
     let findings = value
         .get("findings")
         .and_then(Value::as_array)
-        .map(|findings| findings.iter().filter(|f| f.is_object()).count());
+        .map(|findings| {
+            findings
+                .iter()
+                .filter(|finding| finding.is_object() && !is_base_side_finding(finding))
+                .count()
+        });
     let alignment_items = value
         .pointer("/finding_alignment/items")
         .and_then(Value::as_array)
@@ -1424,11 +1466,13 @@ fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize
 }
 
 fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, String> {
-    let value: Value = serde_json::from_str(contents).map_err(|err| {
+    let mut value: Value = serde_json::from_str(contents).map_err(|err| {
         format!(
             "invalid JSON: {err}; regenerate the input with the command that wrote it, then rerun"
         )
     })?;
+    // A `json-terse` file codes and indexes repeated text; read it as `json`.
+    crate::output::json::restore_terse_document(&mut value)?;
     let items = value
         .get("finding_alignment")
         .and_then(|alignment| alignment.get("items"))
@@ -1507,10 +1551,7 @@ fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, 
             // pinned reports) and the explicit unknown keep forming
             // bounded records; their authority projections stay off via
             // `projection_eligible`.
-            if matches!(
-                finding.get("source_currentness").and_then(Value::as_str),
-                Some("base_deleted") | Some("moved_or_renamed")
-            ) {
+            if is_base_side_finding(finding) {
                 continue;
             }
             let Some(mut record) = gap_record_from_python_repair_finding(finding, index)
@@ -1528,6 +1569,12 @@ fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, 
                 .get("source_currentness")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            record.finding_summary = finding_summary::from_preview_finding(finding);
+            if finding.get("suppressed").and_then(Value::as_bool) == Some(true)
+                && record.policy_state != "not_policy_targeted"
+            {
+                record.policy_state = "suppressed".to_string();
+            }
             if record.gap_id.is_empty() {
                 return Err(format!("finding {index} produced an empty gap_id"));
             }
@@ -1679,6 +1726,7 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         line,
         owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let projection_eligibility = projection_eligibility_from_repo_evidence(
         repairability,
@@ -1722,6 +1770,7 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -1814,6 +1863,21 @@ pub(crate) fn gap_kind_from_evidence(gap_state: &str, seam_kind: &str) -> &'stat
     }
 }
 
+/// Whether a ledger record's language is one of the preview source adapters
+/// whose rows quote the changed source.
+pub(crate) fn is_preview_source_language(language: &str) -> bool {
+    matches!(language, "python" | "typescript" | "javascript")
+}
+
+/// The probe's changed line, without its indentation.
+fn changed_expression(finding: &Value) -> Option<String> {
+    string_at(finding, &["probe", "after"])
+        .or_else(|| string_at(finding, &["probe", "expression"]))
+        .map(str::trim)
+        .filter(|expression| !expression.is_empty())
+        .map(ToString::to_string)
+}
+
 fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Option<GapRecord> {
     let card = finding.get("python_repair_card")?;
     if string_at(card, &["language"]) != Some("python") {
@@ -1854,6 +1918,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: changed_expression(finding),
     };
     let repair_route = if repairability == "repairable" {
         Some(GapRepairRoute {
@@ -1888,10 +1953,11 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         command_displays_are_complete(&verification_commands),
         anchor.file.is_some() && anchor.line.is_some(),
         "actionable",
-        string_at(finding, &["oracle_alignment"]),
+        python_card_oracle_alignment(finding, card),
         string_at(finding, &["alignment_reason"]),
         python_card_unread_owner_result_field(finding, card),
         python_card_len_only_append_effect(finding, card),
+        python_card_adds_new_test(finding, card),
     );
     insert_projection(
         &mut projection_eligibility,
@@ -1956,6 +2022,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         project_verify: card
             .pointer("/verify/project")
             .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        finding_summary: None,
     };
     record.project_verify =
         crate::output::python_repair_card::ProjectPytestRoute::from_record(&record);
@@ -1979,6 +2046,50 @@ fn python_card_unread_owner_result_field(finding: &Value, card: &Value) -> bool 
         missing_discriminator,
     )
     .is_some()
+}
+
+/// Why a repair that adds a new test for a changed `raise` may start (#22006).
+pub(crate) const PYTHON_NEW_ERROR_TEST: &str = "python_new_error_test_beside_related_test";
+
+/// Why a repair that adds the first test of a new function may start (#21206).
+pub(crate) const PYTHON_NEW_FUNCTION_TEST: &str = "python_first_test_of_new_function";
+
+/// Why the card may add a new test: for a changed `raise`, beside the related
+/// test the producer named for it (#22006), or for a function the change adds
+/// and no test calls, beside a test of its module (#21206). On Windows the
+/// command for a nested project stays at the root, where the project may not
+/// import, so none starts.
+fn python_card_adds_new_test(finding: &Value, card: &Value) -> Option<&'static str> {
+    let new_function = string_array_at(finding, &["evidence"])
+        .iter()
+        .any(|line| line.starts_with(crate::domain::PYTHON_NEW_FUNCTION));
+    let (family, reason) = if new_function {
+        ("return_value", PYTHON_NEW_FUNCTION_TEST)
+    } else {
+        ("error_path", PYTHON_NEW_ERROR_TEST)
+    };
+    let adds = string_at(card, &["repair_action"]) == Some("add_new_test")
+        && !string_array_at(finding, &["evidence"])
+            .iter()
+            .any(|line| line.starts_with(crate::domain::WINDOWS_PYTEST_PROJECT_CWD))
+        && string_at(finding, &["probe", "family"]) == Some(family)
+        && string_at(card, &["suggested_location", "test_name"]).is_some_and(|name| {
+            string_array_at(finding, &["evidence"])
+                .iter()
+                .filter_map(|line| line.strip_prefix(crate::domain::PYTHON_NEW_TEST_BESIDE))
+                .eq([name])
+        });
+    adds.then_some(reason)
+}
+
+/// The alignment a repair may rest on. A card that adds a new test and may not
+/// start has none: no other reason fits a test that does not exist yet.
+fn python_card_oracle_alignment<'a>(finding: &'a Value, card: &Value) -> Option<&'a str> {
+    let refused = string_at(card, &["repair_action"]) == Some("add_new_test")
+        && python_card_adds_new_test(finding, card).is_none();
+    (!refused)
+        .then(|| string_at(finding, &["oracle_alignment"]))
+        .flatten()
 }
 
 /// Whether the card's selected test observes the mutated container only
@@ -2115,6 +2226,7 @@ fn python_agent_packet_eligibility(
     alignment_reason: Option<&str>,
     unread_owner_result_field: bool,
     len_only_append_effect: bool,
+    new_test: Option<&'static str>,
 ) -> (bool, &'static str) {
     let ordinary_requirements = repairability == "repairable"
         && has_repair_route
@@ -2128,6 +2240,19 @@ fn python_agent_packet_eligibility(
         );
     }
     match (oracle_alignment, alignment_reason) {
+        // The repair adds a test instead of editing a related one, so what the
+        // related tests check does not matter: the producer established that
+        // none checks an exception and that the named check fails on the code
+        // before the edit (#22006).
+        (_, Some("no_family_relevant_assertion")) if new_test == Some(PYTHON_NEW_ERROR_TEST) => {
+            (true, PYTHON_NEW_ERROR_TEST)
+        }
+        // No test calls the function, so none has a check to align (#21206).
+        (Some("unknown"), Some("no_strong_oracle"))
+            if new_test == Some(PYTHON_NEW_FUNCTION_TEST) =>
+        {
+            (true, PYTHON_NEW_FUNCTION_TEST)
+        }
         // A related row with no family-relevant assertion, or one that now
         // shows a different assertion than the strength-only pick
         // (RIPR-SPEC-0224, #5572), is not an established bounded repair route: the
@@ -2239,6 +2364,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: changed_expression(finding),
     };
     let missing_discriminator = string_at(packet, &["missing_discriminator"])
         .or_else(|| first_missing_discriminator_value(finding))
@@ -2301,7 +2427,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
         policy_state: "new".to_string(),
         repairability: repairability.to_string(),
         repair_route,
-        static_limit_kind: Some("typescript_preview".to_string()),
+        static_limit_kind: Some(TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND.to_string()),
         static_limit_detail: Some(
             "TypeScript repair packets are preview advisory evidence.".to_string(),
         ),
@@ -2337,6 +2463,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
             .filter(|cwd| !cwd.trim().is_empty())
             .map(ToString::to_string),
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2374,7 +2501,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
     // and no-path findings must not be reframed as analyzer limitations.
     if !matches!(
         string_at(finding, &["classification"]),
-        Some("weakly_exposed" | "static_unknown")
+        Some("weakly_exposed" | "static_unknown" | "infection_unknown")
     ) || string_at(actionability, &["gap_state"]) == Some("already_observed")
     {
         return None;
@@ -2390,7 +2517,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
     let changed_owner = string_at(finding, &["typescript_preview_card", "owner"])
         .or_else(|| string_at(finding, &["probe", "owner"]))
         .map(ToString::to_string);
-    let static_limit_kind = "typescript_repair_packet_not_delegatable";
+    let static_limit_kind = TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND;
     let canonical_gap_id = string_at(finding, &["canonical_gap_id"])
         .map(ToString::to_string)
         .unwrap_or_else(|| {
@@ -2438,6 +2565,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -2485,6 +2613,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2543,6 +2672,7 @@ fn gap_record_from_typescript_no_action_finding(
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -2590,6 +2720,7 @@ fn gap_record_from_typescript_no_action_finding(
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2698,7 +2829,7 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         static_limit_kind,
         static_limit_detail: _,
         static_limits: _,
-        anchor: _,
+        anchor,
         evidence_ids: _,
         projection_eligibility,
         source_currentness,
@@ -2712,6 +2843,7 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         typescript_package_root,
         verify_cwd,
         project_verify,
+        finding_summary,
     } = record;
     let Some(GapRepairRoute {
         route_kind: _,
@@ -2745,6 +2877,9 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         && policy_state == "not_policy_targeted"
         && static_limit_kind.as_deref() == Some("perl_preview")
         && seam_id.is_none()
+        && anchor
+            .as_ref()
+            .is_none_or(|anchor| anchor.changed_expression.is_none())
         && source_currentness.is_none()
         && command_specs.is_none()
         && receipt_command.is_none()
@@ -2754,6 +2889,7 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         && typescript_package_root.is_none()
         && verify_cwd.is_none()
         && project_verify.is_none()
+        && finding_summary.is_none()
         && inspection_command.is_none()
         && proposed_target.is_none()
         && verification_commands.len() == 1
@@ -2795,6 +2931,7 @@ fn gap_record_from_python_static_limit_finding(finding: &Value, index: usize) ->
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -2845,6 +2982,7 @@ fn gap_record_from_python_static_limit_finding(finding: &Value, index: usize) ->
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2887,6 +3025,7 @@ fn gap_record_from_python_no_action_finding(finding: &Value, index: usize) -> Op
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -2934,6 +3073,7 @@ fn gap_record_from_python_no_action_finding(finding: &Value, index: usize) -> Op
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2990,14 +3130,16 @@ fn gap_record_from_python_no_repair_card_finding(
         .filter(|_| first_missing_discriminator_value(finding).is_none());
     // #17344: an existing test already calls the owner on the changed
     // boundary; ask to run it first, through the same wording as human triage.
-    let uncredited =
-        crate::output::human::uncredited_boundary_test(&string_array_at(finding, &["evidence"]))
-            .filter(|_| repo_reason.is_none())
-            .map(|test| crate::output::human::uncredited_boundary_reason_and_step(&test));
+    // #17435: an uncredited membership check on the owner's result reads the same.
+    let uncredited = crate::output::human::uncredited_assertion_reason_and_step(&string_array_at(
+        finding,
+        &["evidence"],
+    ))
+    .filter(|_| repo_reason.is_none());
     let mut manual_step = if unplaced_operand {
         crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
     } else {
-        "add or strengthen a test by hand"
+        crate::output::gap_vocabulary::ADD_TEST_BY_HAND
     };
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
@@ -3009,6 +3151,10 @@ fn gap_record_from_python_no_repair_card_finding(
             .first()
             .cloned()
             .unwrap_or_else(|| unplaced.summary(Some(crate::domain::LanguageId::Python)))
+    } else if crate::output::gap_vocabulary::reached_only_through_helpers(&missing) {
+        // #20570: same reason and step as human triage.
+        manual_step = crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST;
+        crate::output::gap_vocabulary::HELPER_ONLY_REASON.to_string()
     } else if let Some(predicate) = multi_comparison {
         predicate.reason()
     } else if let Some(operand) = unresolved_operand {
@@ -3024,6 +3170,7 @@ fn gap_record_from_python_no_repair_card_finding(
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
+    let manual_step = crate::output::gap_vocabulary::python_manual_step(&missing, manual_step);
     let detail = format!(
         "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`"
     );
@@ -3055,6 +3202,7 @@ fn gap_record_from_python_no_repair_card_finding(
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -3105,6 +3253,7 @@ fn gap_record_from_python_no_repair_card_finding(
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -3407,6 +3556,7 @@ fn gap_record_from_finding_alignment_item(item: &Value, index: usize) -> Option<
             .and_then(|text| string_at(text, &["constant_name"]))
             .map(ToString::to_string),
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let static_limits = array_values_at(item, &["static_limitations"]).unwrap_or_default();
     let static_limit_kind = static_limits
@@ -3466,6 +3616,7 @@ fn gap_record_from_finding_alignment_item(item: &Value, index: usize) -> Option<
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -4063,6 +4214,8 @@ fn fallback_gap_id(record: &GapRecord) -> String {
     }
 }
 
+mod finding_summary;
+pub(crate) use finding_summary::GapFindingSummary;
 mod markdown;
 pub(crate) use markdown::render_gap_decision_ledger_markdown;
 #[cfg(test)]
@@ -4076,6 +4229,9 @@ mod tests;
 
 #[cfg(test)]
 mod candidate_actionable_ledger_tests;
+
+#[cfg(test)]
+mod identity_checks_tests;
 
 #[cfg(test)]
 mod source_currentness_authority_tests;

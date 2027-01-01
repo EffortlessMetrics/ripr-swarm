@@ -11,25 +11,35 @@ const RANK: &str = "export function rank(score: number): string {\n  return scor
 const RANK_OLD: &str = "  return score >= 90 ? \"gold\" : \"silver\";";
 
 fn finding_for(label: &str, source: &str, removed: &str, test: &str) -> Result<Finding, String> {
+    finding_on_line(label, source, 2, removed, test)
+}
+
+fn finding_on_line(
+    label: &str,
+    source: &str,
+    line: usize,
+    removed: &str,
+    test: &str,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/owner.ts"), source)?;
     ts_write_file(&root.join("tests/owner.test.ts"), test)?;
     let added = source
         .lines()
-        .nth(1)
+        .nth(line - 1)
         .ok_or_else(|| "fixture line absent".to_string())?
         .to_string();
     let changed = ChangedFile {
         path: PathBuf::from("src/owner.ts"),
         added_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 2,
+            line,
             text: added,
-            new_side_line: 2,
+            new_side_line: line,
         }],
         removed_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 2,
+            line,
             text: removed.to_string(),
-            new_side_line: 2,
+            new_side_line: line,
         }],
     };
     let result = TypeScriptAdapter.analyze_diff(
@@ -41,7 +51,7 @@ fn finding_for(label: &str, source: &str, removed: &str, test: &str) -> Result<F
     result?
         .findings
         .into_iter()
-        .find(|finding| finding.probe.location.line == 2)
+        .find(|finding| finding.probe.location.line == line)
         .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
 }
 
@@ -264,5 +274,241 @@ fn numeric_identity_needs_a_whole_call_without_global_folds() -> Result<(), Stri
         &clamp_test(&[("clamp(2)", "-0")]),
     )?;
     assert!(!finding.ripr.infect.summary.contains("same number"));
+    Ok(())
+}
+
+const PRICE: &str = "export function price(amount: number) {\n  return amount - 20;\n}\n";
+const OLD_PRICE: &str = "  return amount - 10;";
+
+fn price_test(body: &str) -> String {
+    format!("import {{ price }} from '../src/owner';\ntest('price', () => {{\n  {body}\n}});\n")
+}
+
+#[test]
+fn a_numeric_expectation_that_fails_on_both_versions_does_not_pin_an_offset() -> Result<(), String>
+{
+    for (label, source, old, check) in [
+        (
+            "wrong-price",
+            PRICE,
+            OLD_PRICE,
+            "expect(price(150)).toBe(131);",
+        ),
+        (
+            "reversed",
+            "export function price(amount: number) {\n  return amount - 10;\n}\n",
+            "  return amount - 20;",
+            "expect(price(150)).toStrictEqual(131);",
+        ),
+        (
+            "addition",
+            "export function price(amount: number) {\n  return amount + 20;\n}\n",
+            "  return amount + 10;",
+            "expect(price(150)).toEqual(131);",
+        ),
+        (
+            "two-wrong",
+            PRICE,
+            OLD_PRICE,
+            "expect(price(150)).toBe(131); expect(price(200)).toBe(191);",
+        ),
+    ] {
+        let finding = finding_for(label, source, old, &price_test(check))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|reason| reason.contains("fails on both versions") && reason.contains("131")),
+            "{:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn either_direct_pin_and_a_distinguishing_sibling_keep_credit() -> Result<(), String> {
+    for check in [
+        "expect(price(150)).toBe(140);",
+        "expect(price(150)).toBe(130);",
+        "expect(price(150)).toBe(131); expect(price(200)).toBe(180);",
+        "expect(price(150)).toBe(131); expect(price(200)).toBe(190);",
+    ] {
+        let finding = finding_for("price-pin", PRICE, OLD_PRICE, &price_test(check))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{check}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn numeric_pin_mismatch_requires_a_complete_result_and_plain_owner() -> Result<(), String> {
+    for (source, check) in [
+        (PRICE.to_owned(), "expect(price(150) + 1).toBe(131);"),
+        (PRICE.to_owned(), "expect(price(150)).toBe(expected);"),
+        (PRICE.to_owned(), "expect(price(n)).toBe(131);"),
+        (PRICE.to_owned(), "expect(price(4294967296)).toBe(131);"),
+        (PRICE.to_owned(), "expect(price(150)).toBe(131.5);"),
+        (PRICE.to_owned(), "expect(price(150)).toBe(131, 140);"),
+        (PRICE.to_owned(), "expect(price('150')).toBe(131);"),
+        (PRICE.to_owned(), "expect(price(150)).toBeCloseTo(131, 0);"),
+        (
+            PRICE.to_owned(),
+            "expect(price(150)).toBe(131); expect(price(n)).toBe(180);",
+        ),
+        (
+            PRICE.replace("function", "async function"),
+            "await expect(price(150)).resolves.toBe(131);",
+        ),
+        (
+            PRICE.replace("function", "function*"),
+            "expect(price(150)).toBe(131);",
+        ),
+        (
+            PRICE.replace(") {", ") { amount++;"),
+            "expect(price(150)).toBe(131);",
+        ),
+        (
+            PRICE.replace("amount - 20", "amount - other"),
+            "expect(price(150)).toBe(131);",
+        ),
+    ] {
+        let test = price_test(check).replace("() =>", "async () =>");
+        let finding = finding_for("price-opaque", &source, OLD_PRICE, &test)?;
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|reason| reason.contains("fails on both versions")),
+            "{source}: {check}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_different_export_or_ambiguous_file_can_change_the_answer() -> Result<(), String> {
+    let check = "expect(price(150)).toBe(131);";
+    for (source, test, sibling) in [
+        (
+            format!(
+                "{PRICE}\nconst original = price;\nfunction reset() {{ price = n => original(n) + 1; }}\nreset();\n"
+            ),
+            price_test(check),
+            None,
+        ),
+        (
+            PRICE.to_string(),
+            price_test(check),
+            Some((
+                "src/owner.js",
+                "export function price(n) { return n - 19; }",
+            )),
+        ),
+        (
+            PRICE.to_string(),
+            price_test(check).replace("../src/owner", "../src/owner.js"),
+            None,
+        ),
+    ] {
+        let finding = super::direct_comparison_tests::finding_with_sibling(
+            "ambiguous-offset",
+            &source,
+            OLD_PRICE,
+            &test,
+            sibling,
+        )?;
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|reason| reason.contains("fails on both versions")),
+            "{:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+const SHOW_OLD: &str = "    return `\"${input}\"`;";
+
+fn show(guard: &str) -> String {
+    format!(
+        "export function show(input: unknown): string {{\n  const type = typeof input;\n  if ({guard}) {{\n    return `\"${{(input as string).slice(0, 100)}}\"`;\n  }}\n  return type;\n}}\n"
+    )
+}
+
+fn show_test(calls: &[(&str, &str)]) -> String {
+    let body: String = calls
+        .iter()
+        .map(|(input, expected)| format!("  expect(show({input})).toBe({expected});\n"))
+        .collect();
+    format!(
+        "import {{ expect, test }} from \"vitest\";\nimport {{ show }} from \"../src/owner\";\ntest(\"show\", () => {{\n{body}}});\n"
+    )
+}
+
+/// #20446: no test passes a string the added `.slice(0, 100)` would cut, and
+/// the call with a number never runs the line.
+#[test]
+fn a_cut_longer_than_every_tested_string_withdraws_exposed() -> Result<(), String> {
+    let short = show_test(&[("\"foo\"", "'\"foo\"'"), ("1", "\"number\"")]);
+    for guard in ["type === \"string\"", "typeof input === \"string\""] {
+        // A module written without semicolons reads the same.
+        for source in [show(guard), show(guard).replace(";\n", "\n")] {
+            let line = source.lines().nth(3).unwrap_or_default();
+            let old = if line.ends_with(';') {
+                SHOW_OLD
+            } else {
+                SHOW_OLD.trim_end_matches(';')
+            };
+            // The number alone: its one call never runs the changed line.
+            let number = show_test(&[("1", "\"number\"")]);
+            for test in [&short, &number] {
+                let finding = finding_on_line("ts-returned-cut", &source, 4, old, test)?;
+                assert_ne!(finding.class, ExposureClass::Exposed, "{source}\n{test}");
+            }
+        }
+        let finding = finding_on_line("ts-returned-cut-short", &show(guard), 4, SHOW_OLD, &short)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{guard}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|text| text.contains("Add an input longer than 100 characters")),
+            "{:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cut_string_or_an_unread_guard_keeps_exposed() -> Result<(), String> {
+    let guard = show("type === \"string\"");
+    let long = format!("\"{}\"", "x".repeat(120));
+    let expected = format!("'\"{}\"'", "x".repeat(120));
+    let cut = show_test(&[(&long, &expected), ("1", "\"number\"")]);
+    let finding = finding_on_line("ts-returned-cut-long", &guard, 4, SHOW_OLD, &cut)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    // The number's own call is not shown to skip the line: `type` may be
+    // another binding here.
+    let rebound = guard.replace(
+        "  if (type",
+        "  for (const type of [\"string\"]) log(type);\n  if (type",
+    );
+    let short = show_test(&[("\"foo\"", "'\"foo\"'"), ("1", "\"number\"")]);
+    let finding = finding_on_line("ts-returned-cut-rebound", &rebound, 5, SHOW_OLD, &short)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }

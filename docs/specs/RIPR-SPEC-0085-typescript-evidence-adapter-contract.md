@@ -103,8 +103,8 @@ read-limit disclosure, including refusals after the first aggregate-budget
 failure. Files that still fit the remaining budget remain eligible. Ordinary
 IO failures retain their separate channel.
 
-The existing shared disclosure samples the first eight refused paths in sorted
-order. More than eight refusals add one summary with the true total in
+The existing shared disclosure samples the first eight refused paths, changed
+files first and then in sorted order. More than eight refusals add one summary with the true total in
 `affected_items`; twelve refusals therefore produce eight paths and one
 summary with `affected_items: 12`. The limited outcome remains explicit and
 recovery names the configured read caps. This bounds emitted entries without
@@ -174,6 +174,7 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
+<launch> vp test run <file>
 <launch> jest --coverage=false <file>
 <launch> ava <file>
 <launch> mocha <file>
@@ -190,10 +191,77 @@ a registered test with the same runner evidence. A quoted pattern such as
 `'a|b'` remains an argument to a single runner; an unquoted pipeline or
 command separator prevents the package-script file fallback (#17146).
 
+For a pnpm workspace whose root runs Vitest, a member's own test is run from the
+root as `pnpm exec vitest run <path from the root>` (#17529). All of this must
+hold:
+
+- `pnpm-workspace.yaml` lists the member in a block list of `packages`
+  patterns, and no `!` pattern excludes it;
+- the root installs Vitest, directly or through a catalog, its `test` script is
+  Vitest alone, and it has no `pretest`, no `jest` entry and no other package
+  manager. No root script runs Vitest with `--config`, `--root` or `--dir`;
+- the root has at most one `vitest.config.*` (or, without one, one
+  `vite.config.*`), and no `vitest.workspace` or `vitest.projects` file;
+- the member names no test runner in its dependencies or scripts, and has no
+  lockfile. It has no Jest config, and a Vitest or Vite config of its own only
+  when the root config names `projects`;
+- the test file imports `vitest`, or loads no runner module while the root
+  config or the member's own sets `globals: true`.
+
+The command names one file, so a run whose config leaves it out finds no test
+files and exits 1. A root config ripr cannot read (`projects`, a spread, a
+shared base) therefore keeps the command. A config that is read and leaves the
+file out, or any that mentions `passWithNoTests`, withholds it. Focused and
+self-skipping tests are read as in a single package. The npm rule below is
+narrower.
+
+For a private npm workspace with a package lock, an explicit member can use
+the root Vitest runner for its own changes (#17529). The root must declare
+Vitest and run `vitest` or `vitest run` directly, with no `pretest`, `posttest`
+or `jest` entry. The command is withheld in each of these cases:
+
+- The member depends on `jest`, `@types/jest`, `ts-jest`, `babel-jest`,
+  `vitest`, `mocha`, `@types/mocha` or `ava`, has a lockfile, `packageManager`
+  or `jest` entry, a `test` or `test:*` script, or any script that names a test
+  runner or `--test`. Typings such as `@types/node` are not a runner.
+- Another root script runs tests in a custom way: it names a runner other than
+  plain Vitest, or runs Vitest with anything besides `run`, `watch`, `--run`,
+  `--watch`, `--coverage`, `--ui` or `--reporter <name>`.
+- Another root script re-invokes a `test` or `test:*` script through `npm`,
+  `pnpm` or `yarn` with anything after the script name. Without arguments, the
+  target script is judged on its own.
+- A Vitest, Vite or Jest config file, `vitest.workspace` or `vitest.projects`
+  sits at the root, in the member, or in a directory above the root up to the
+  repository top.
+- The test file may hold a focused test or suite: an `only` member or option,
+  or an option value that cannot be read. Vitest then skips the related test.
+- The related test, or a `beforeEach` or `aroundEach` hook in its file, may skip
+  the test: its callback is not written in place or takes more than `expect`
+  from the test context. The options `skip`, `todo` and `fails` on the related
+  test count too, unless they are `false`.
+
+A runner is a whole script word, such as `jest` or `node_modules/.bin/jest`,
+or a word ending in `-runner`; a file name such as `tsconfig.vitest.json` is
+not one. A `-c` or `--config` flag on another tool does not count.
+The rule accepts literal members and single-level trailing `/*` patterns.
+The related test must be a call to an imported Vitest `it` or `test` at top
+level, outside `describe`, in a `.test` or `.spec` JavaScript or TypeScript
+file that is not under a `cypress` or `dist` directory. A name that Vitest
+excludes by default, such as `vite.config.test.js`, gets no command. The
+command uses the root as its working directory. A test in a sibling package
+keeps its existing route. Known limit: a script that runs tests through a
+wrapper file (`node scripts/unit.js`) is not recognized as a test run. Nor are
+other wrapper CLIs, such as `nx test` or `turbo test`, or runner packages
+outside the lists above.
+
 Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
 global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
-every test passes. That is the one runner option a producer emits, and the
-command validators accept it only directly after `jest`.
+every test passes. Jest also reads a positional argument as a regular
+expression, so a path holding any of `()[]{}+*?^$|`, such as
+`pages/[id]/x.test.ts`, is named with
+`<launch> jest --coverage=false --runTestsByPath <file>` (#20657). Those are the
+only runner options a producer emits, and the command validators accept them
+only directly after `jest`, in that order.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
@@ -203,6 +271,26 @@ resolved runner), `pnpm exec` (pnpm), `yarn` (Yarn), or `bun run` (Bun). A bare
 the package root. Each launcher runs only the installed binary: `npx` without
 `--no-install` and `bunx` fetch a missing package from the registry (npx skips
 its prompt in a non-interactive shell), which would run an unlocked version.
+
+One more option comes from the package itself (#17346). When `scripts.test` is
+one plain `jest` or `vitest` command that names a config (`--config <path>`,
+`--config=<path>` or `-c <path>`), the command passes the same config directly
+after the runner: `<launch> jest --config <path> --coverage=false <file>` or
+`<launch> vitest run --config <path> <file>`. The path must stay inside the
+package and hold only ASCII letters, digits, spaces and `.` `_` `/` `-` `@`
+`+`. A script that names any other path gets no `verify_command`, because the
+command without the flag would load a different config. The command validators
+apply the same path test and accept the flag once, in that place only.
+
+The runner may stand in another script than `scripts.test` (#22857). A `test`
+that only calls scripts of the same manifest without arguments, joined by `&&`,
+takes the framework and the config from the first of them that starts Vitest or
+Jest. A manifest without a `test` script takes the framework from a `test:*`,
+`test-*` or `unit` script that is one plain `vitest` or `jest` command without
+a config, unless such scripts name both runners. A script with a watch flag, a
+filter, an environment variable or an unknown option names no runner this way.
+This also holds for a package that lists only `@types/node`.
+A test file that names `node:test` keeps `node --test <file>`.
 
 `npm test -- <file>`, `pnpm test -- <file>` and `yarn test <file>` run the
 manifest's `scripts.test`, so they are never emitted when that script is the
@@ -241,12 +329,15 @@ method is replaced or its name is shadowed. Multiple registrations also need
 callbacks with bounded uses of their contexts. A subtest can use its parent
 to replace the runner before a later call. Another Tap import can expose
 the same runner. Jest-style registration chains are outside this profile.
-An inline callback may supply two-argument `equal` / `strictEqual` evidence
-only when its context is used solely for those calls and completion: a
-synchronous callback needs one final `t.end()`, while an async callback can
-return its lifetime without `end`. Rebinding, matcher replacement, context
-escape, opaque code, early completion, skipped assertion options and other
-methods (including `same`) withhold oracle credit. Existing registration
+An inline callback may use two-argument `equal` / `strictEqual`, two-argument
+`same`, and `throws` with one inline synchronous arrow or non-generator
+function. Tap's `same` compares recursively with coercion and supplies weak
+relational evidence. Bare `throws` checks only that an error occurred and
+supplies weak broad-error evidence. Its context is used solely for those calls
+and completion: a synchronous callback needs one final `t.end()`, while an
+async callback can return its lifetime without `end`. Rebinding, matcher
+replacement, context escape, opaque code, early completion, skipped assertion
+options and other methods withhold oracle credit. Existing registration
 skip/todo and detached-callback fences still apply. This profile does not
 establish general tap coverage, runtime adequacy, or a support-tier change.
 Tap callbacks without a modeled oracle keep unresolved assertion admission;
@@ -281,6 +372,7 @@ t.equal / t.strictEqual             -> exact_value (strong)      # tape / node:t
 t.notEqual / t.notStrictEqual       -> relational_check (weak)   # tape / node:test
 t.deepEqual                         -> exact_value (strong)      # shared
 t.notDeepEqual                      -> relational_check (weak)   # shared
+t.true / t.false                    -> exact_value (strong) for AVA's own test import, else smoke_only (smoke)  # RIPR-SPEC-0243, other assertion tables
 t.truthy / t.falsy / t.pass / t.fail / t.assert / t.ok / t.notOk -> smoke_only (smoke)
 t.throws / t.throwsAsync / t.notThrows / t.notThrowsAsync -> broad_error (weak)  # except RIPR-SPEC-0243 rule 10 (AVA message object, optionally with instanceOf)
 t.regex / t.notRegex / t.like / t.notLike -> relational_check (weak)
@@ -325,6 +417,42 @@ adapter cannot bind. Same-file inline literal rows are read one concrete case
 per row (RIPR-SPEC-0243) and do not emit it. The finding may still carry useful
 preview evidence; the limitation stays advisory and emits no repair packet by
 itself.
+
+#### An unread check is not a gap
+
+A related test can check the changed value with a call the adapter does not
+read: a matcher outside the recognized set (`toHaveTextContent`,
+`toBeInTheDocument`, a custom matcher), or a truthiness or size check on a
+Testing Library query (`expect(getByText("Paid")).toBeTruthy()`), where the
+query itself fails when the page does not show the text (#17571). Only the
+library's own lookups count (`Role`, `LabelText`, `PlaceholderText`, `Text`,
+`DisplayValue`, `AltText`, `Title`, `TestId`): `getById` and the changed
+function itself are no page query. For a
+component whose related tests read nothing it returns, a call check on a
+callback the test passes in (`expect(onPick).toHaveBeenCalledWith(4)`) counts
+too. When the best
+related oracle is `unknown`, `smoke_only` or `relational_check` and a related
+test holds such a check, the finding reads `static_unknown`, not
+`weakly_exposed`. Its missing line names the test, its line, and the matcher or
+query, and its next step asks for a check by hand, not for a new assertion.
+
+The check counts only when it may see the changed function: the observed
+expression or the matcher's argument reads its call, a local bound from it, or
+a value the test handed to it. A page query counts when the test rendered the
+component before it; a mock counts when the test passed it in or the component
+names it. A check of another function, of a literal, or of a project's own
+object with a `getByText` method keeps the finding as it is, and so does a
+check that runs before the function is first used. A name that neither the
+test file nor an import binds counts, since ripr cannot tell what it holds.
+
+A query for a literal text or accessible name that the changed line of a
+component spells, before or after the edit (`getByText("9+")` when `"9+"`
+becomes `"10+"`), is not an unread check: it can be compared with the edit, so
+the finding keeps its reading.
+
+The gap stands when no related call passes the boundary input of a changed
+comparison, or when no test input enters the changed branch: those readings do
+not depend on the matcher. This rule never adds credit.
 
 ### Source-to-test ownership and the cross-language boundary
 

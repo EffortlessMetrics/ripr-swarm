@@ -1521,6 +1521,24 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
             end: None
         })
     );
+    // #20460: char ranges read as scalar values, inclusive.
+    assert_eq!(
+        char_range("'a'..='f'"),
+        Some(PatternHead::CharRange {
+            start: Some(u32::from('a')),
+            end: Some(u32::from('f'))
+        })
+    );
+    assert_eq!(
+        char_range("'a'..'g'"),
+        Some(PatternHead::CharRange {
+            start: Some(u32::from('a')),
+            end: Some(u32::from('f'))
+        })
+    );
+    for text in ["1..=9", "b'a'..=b'z'", "'a'..=", ".."] {
+        assert_eq!(char_range(text), None, "{text}");
+    }
     // Not integer ranges: a char range, a path bound, a bare `..`, an
     // inclusive range without an end.
     for text in ["'a'..='z'", "MIN..=MAX", "..", "1..="] {
@@ -1531,6 +1549,31 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
         PatternHead::Literal(LiteralValue::Str("a..b".into()))
     );
     Ok(())
+}
+
+// #20460: exclusive and half-open bounds included. A path bound, a mixed
+// bound and an integer input are not judged.
+#[test]
+fn char_range_arms_select_by_character() {
+    for (pattern, input, expected) in [
+        ("'a'..='f'", "'a'", ArmSelection::Selects),
+        ("'a'..='f'", "'f'", ArmSelection::Selects),
+        ("'a'..='f'", "'g'", ArmSelection::SelectsOther),
+        ("'a'..'f'", "'f'", ArmSelection::SelectsOther),
+        ("'a'..", "'\\u{e9}'", ArmSelection::Selects),
+        ("..='9'", "'a'", ArmSelection::SelectsOther),
+        ("'.'..='/'", "'/'", ArmSelection::Selects),
+        ("'a'..='f'", "97", ArmSelection::Unknown),
+        ("'a'..='f'", "\"a\"", ArmSelection::Unknown),
+        ("'a'..=LAST", "'b'", ArmSelection::Unknown),
+        ("'a'..=9", "'b'", ArmSelection::Unknown),
+    ] {
+        assert_eq!(
+            judge_alternative(&pattern_head(pattern), &input_head(input)),
+            expected,
+            "{pattern} on {input}"
+        );
+    }
 }
 
 /// RIPR-SPEC-0229 example 8: widening `1..=8` to `1..=9`. The input 9
@@ -1722,6 +1765,37 @@ fn an_earlier_arm_that_may_match_blocks_selection() -> Result<(), String> {
     assert!(selector.assertion_selects("assert_eq!(width(2), 20);"));
     // The changed line must start an arm of the enclosing match.
     assert!(ArmSelector::establish(&arm_probe("10", 4), &owner(plain, "width")).is_none());
+    Ok(())
+}
+
+/// #22773: a guard runs only for an input its pattern matches, and an unbraced
+/// `if` body needs no comma.
+#[test]
+fn an_earlier_guarded_arm_that_misses_does_not_block_selection() -> Result<(), String> {
+    let selects = |arms: &str, input: &str| -> Result<bool, String> {
+        let body =
+            format!("fn width(n: u8, on: bool) -> u8 {{\n    match n {{\n{arms}    }}\n}}\n");
+        let line = body
+            .lines()
+            .position(|line| line.contains("=> 20,"))
+            .ok_or("premise: no changed arm")?;
+        let changed = body.lines().nth(line).ok_or("premise: no line")?.trim();
+        let selector =
+            ArmSelector::establish(&arm_probe(changed, line + 1), &owner(&body, "width"))
+                .ok_or_else(|| format!("premise: unread arm in {arms}"))?;
+        Ok(selector.assertion_selects(&format!("assert_eq!(width({input}, true), 20);")))
+    };
+    let guarded = "        1 if on => 10,\n        _ => 20,\n";
+    assert!(selects(guarded, "2")?);
+    assert!(!selects(guarded, "1")?);
+    let bound = "        v if on => v,\n        _ => 20,\n";
+    assert!(!selects(bound, "2")?);
+    let constant = "        LIMIT if on => 10,\n        _ => 20,\n";
+    assert!(!selects(constant, "2")?);
+    let unbraced = "        1 => if on { 10 } else { 11 }\n        3 => 12,\n        _ => 20,\n";
+    assert!(selects(unbraced, "2")?);
+    assert!(!selects(unbraced, "1")?);
+    assert!(!selects(unbraced, "3")?);
     Ok(())
 }
 
@@ -2153,4 +2227,13 @@ fn a_body_edit_the_arm_may_skip_marks_the_arm_result_remapped() -> Result<(), St
         "Kind::C => if strict { 10 } else { 20 },"
     )?);
     Ok(())
+}
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn a_value_call_is_read_after_a_wide_character() {
+    for text in ["→load(x)", "“load(x)", "\u{2028}load(x)"] {
+        assert!(contains_value_call(text), "{text}");
+    }
+    assert!(!contains_value_call("→Some(x)"));
 }

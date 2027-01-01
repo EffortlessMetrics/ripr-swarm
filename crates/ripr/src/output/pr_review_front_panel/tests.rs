@@ -440,6 +440,43 @@ fn missing_input_line_ignores_a_synthesized_required_warning() -> Result<(), Str
     Ok(())
 }
 
+/// #20561: `agent verify` reads the head source alone, so a card read against
+/// its diff keeps its own check on the panel. The same card without the
+/// marker gets the workflow's verify command.
+#[test]
+fn a_card_read_against_its_diff_keeps_its_own_verify_command() -> Result<(), String> {
+    let recheck = "ripr check --root . --base origin/main";
+    for (read_from, own) in [(Some("diff"), true), (None, false)] {
+        let mut card = serde_json::json!({
+            "seam_id": "2377220e7659a12e",
+            "missing_discriminator": "100 (equality boundary)",
+            "llm_guidance": { "command": recheck, "verify_command": recheck }
+        });
+        if let Some(read_from) = read_from {
+            card["boundary_read_from"] = serde_json::Value::from(read_from);
+        }
+        let guidance = serde_json::json!({ "comments": [], "summary_only": [card] });
+        let report = build_pr_review_front_panel_report(PrReviewFrontPanelInput {
+            pr_guidance_path: Some("comments.json".to_string()),
+            pr_guidance_json: Some(Ok(guidance.to_string())),
+            gate_decision_path: None,
+            gate_decision_json: None,
+            ..suppressed_panel_input(Some(r#"{"status":"actionable"}"#.to_string()))
+        });
+        let verify = report
+            .top_issue
+            .as_ref()
+            .and_then(|issue| issue.verify_command.as_deref())
+            .ok_or_else(|| format!("{read_from:?}: the panel names no verify command"))?;
+        if (verify == recheck) != own || verify.contains("ripr agent verify") == own {
+            return Err(format!(
+                "{read_from:?}: unexpected verify command `{verify}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// #14628 round 5: a first-action fallback that names a different artifact
 /// must not make the panel name a present, parsing proof as the missing
 /// input, and the synthesized warning must not claim the proof is missing.
@@ -1706,4 +1743,22 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
         Ok(relative) => display_path(relative),
         Err(_) => display_path(path),
     }
+}
+
+/// A backtick in a command does not close the code span it is shown in.
+#[test]
+fn a_backtick_in_a_command_stays_inside_its_code_span() -> Result<(), String> {
+    let command = "ripr agent repair 'a` ![x](https://example.com)'";
+    let mut input = blank_panel_input();
+    input.first_action_path = Some("first-action.json".to_string());
+    input.first_action_json = Some(Ok(first_action_json(Some(command))));
+    let (_issue, _json, markdown) = rendered_panel(input)?;
+    assert_eq!(
+        markdown
+            .matches(&format!("- Repair start: ``{command}``\n"))
+            .count(),
+        2,
+        "{markdown}"
+    );
+    Ok(())
 }

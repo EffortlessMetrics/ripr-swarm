@@ -118,6 +118,8 @@ impl RustAdapter {
             eprintln!("{disclosure}");
         }
         rust_index::eprint_index_limit_disclosures(&index);
+        // #6979: the same unbuilt-test drop the diff path applies.
+        super::withhold_unreached_tests(&options.root, &options.test_harnesses, &mut index, None);
         rust_index::apply_oracle_policy(&mut index, oracle_policy);
         // #13703: keep raw bytes only for files whose indexed text differs;
         // origin capture borrows the rest from the index.
@@ -184,6 +186,7 @@ impl RustAdapter {
                             // #15104: a repo scan has no diff, so no
                             // declaration changed.
                             .with_unchanged_module_declarations(&index)
+                            .with_edited_files(classify::EditedFiles::none())
                     });
                 let (mut finding, pre_cap_syntax_only) =
                     classifier::classify_probe_with_candidate_index_and_origins_with_direct_rows(

@@ -314,6 +314,9 @@ struct ConfigHiding {
     /// A nested package tsconfig that extends, references or sets `paths`
     /// remaps only files beneath its own directory (relative, `/`-separated).
     dirs: Vec<String>,
+    /// A runner config names a custom resolver, which can load any module for
+    /// any specifier.
+    resolver: bool,
 }
 
 impl ConfigHiding {
@@ -321,6 +324,7 @@ impl ConfigHiding {
         Self {
             everywhere: true,
             dirs: Vec::new(),
+            resolver: false,
         }
     }
 }
@@ -349,6 +353,12 @@ pub(super) fn has_hidden_resolution(root: &Path, alias_map: Option<&TsAliasMap>)
     hiding.everywhere || !hiding.dirs.is_empty()
 }
 
+/// [`has_hidden_resolution`], or a custom resolver in a runner config.
+pub(super) fn runner_may_remap(root: &Path, alias_map: Option<&TsAliasMap>) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    hiding.everywhere || hiding.resolver || !hiding.dirs.is_empty()
+}
+
 /// Config that lets a bare or relative specifier resolve somewhere the import
 /// scan cannot see. Checked over every `tsconfig*` / `jsconfig*` / `package.json`
 /// within a few levels of the root, since a package-level config is not loaded
@@ -368,7 +378,7 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
     let mut visited = 0usize;
     let mut hiding = ConfigHiding::default();
     while let Some((dir, depth)) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -400,6 +410,7 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
             if ALWAYS.iter().any(|marker| text.contains(marker)) || mentions_alias_key(&text) {
                 return ConfigHiding::everywhere();
             }
+            hiding.resolver |= !is_ts_config && names_custom_resolver(&text);
             if is_ts_config {
                 // TypeScript decodes JSONC keys, including `\u` escapes. The
                 // alias loader does too, so a raw spelling check could hide a
@@ -598,11 +609,22 @@ fn references_leave_the_scan(config: &serde_json::Value, dir: &Path, root: &Path
 /// `typescript/no-this-alias` is not a resolution alias.
 fn mentions_alias_key(text: &str) -> bool {
     text.match_indices("alias").any(|(at, _)| {
-        !text[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|prev| prev.is_alphanumeric() || matches!(prev, '_' | '$' | '-'))
+        !text[..at].chars().next_back().is_some_and(|prev| {
+            crate::analysis::is_name_letter(prev) || matches!(prev, '_' | '$' | '-')
+        })
     })
+}
+
+/// Whether `text` names Jest's `resolver` (a key or `--resolver`) or a Vite
+/// plugin's `resolveId`. A longer name such as `eslint-import-resolver-node`
+/// is a package.
+fn names_custom_resolver(text: &str) -> bool {
+    let joins = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '-');
+    text.contains("--resolver")
+        || text.contains("resolveId")
+        || text.match_indices("resolver").any(|(at, word)| {
+            !text[..at].ends_with(joins) && !text[at + word.len()..].starts_with(joins)
+        })
 }
 
 /// Build, transpile and test-runner configs that can alias module names.
@@ -656,7 +678,7 @@ fn package_json_name(text: &str) -> Option<String> {
 /// Literal module specifiers of one file, scanned from text so a file need not
 /// parse. Over-collecting (a specifier inside a comment) only widens the
 /// closure. `None` when the file loads modules in a way a scan cannot follow.
-fn module_specifiers(source: &str) -> Option<Vec<String>> {
+pub(super) fn module_specifiers(source: &str) -> Option<Vec<String>> {
     if OPAQUE_LOADERS.iter().any(|loader| source.contains(loader)) {
         return None;
     }
@@ -665,11 +687,11 @@ fn module_specifiers(source: &str) -> Option<Vec<String>> {
     // `from '...'`, `import '...'`: a quoted literal after the keyword.
     for keyword in ["from", "import"] {
         for (at, _) in source.match_indices(keyword) {
-            if at > 0 && is_ident_byte(bytes[at - 1]) {
+            if at > 0 && is_ident_byte(bytes, at - 1) {
                 continue;
             }
             let after = at + keyword.len();
-            if bytes.get(after).copied().is_some_and(is_ident_byte) {
+            if is_ident_byte(bytes, after) {
                 continue;
             }
             // A static `from` / `import` specifier is never a template
@@ -684,11 +706,11 @@ fn module_specifiers(source: &str) -> Option<Vec<String>> {
     }
     for call in SPECIFIER_CALLS {
         for (at, _) in source.match_indices(call) {
-            if at > 0 && is_call_name_byte(bytes[at - 1]) {
+            if at > 0 && super::is_js_name_byte_at(bytes, at - 1) {
                 continue;
             }
             let after = at + call.len();
-            if bytes.get(after).copied().is_some_and(is_call_name_byte) {
+            if super::is_js_name_byte_at(bytes, after) {
                 continue;
             }
             let rest = skip_trivia(&source[after..]);
@@ -704,10 +726,6 @@ fn module_specifiers(source: &str) -> Option<Vec<String>> {
         }
     }
     Some(specifiers)
-}
-
-fn is_call_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
 }
 
 /// `text` without leading whitespace and `/* ... */` or `// ...` comments.
@@ -727,8 +745,8 @@ fn skip_trivia(mut text: &str) -> &str {
     }
 }
 
-fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte == b'.'
+fn is_ident_byte(bytes: &[u8], at: usize) -> bool {
+    super::is_js_name_byte_at(bytes, at) || bytes.get(at) == Some(&b'.')
 }
 
 /// The literal that is the whole first argument: its closing quote must be

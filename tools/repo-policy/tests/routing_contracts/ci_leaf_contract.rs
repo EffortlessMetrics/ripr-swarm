@@ -590,14 +590,22 @@ fn run_blocks(source: &str) -> Vec<String> {
 /// Steps added by a PR that are absent from the retained predecessor, allowed
 /// only as an exact (job, whole run block) match so any other added or altered
 /// step still fails the per-job equality below.
-const PR_OWNED_STEPS: &[(&str, &str)] = &[(
-    "release-proof",
-    "cargo test -p xtask --features perl-identity reports::sarif::identity_tests",
-)];
+const PR_OWNED_STEPS: &[(&str, &str)] = &[
+    (
+        "release-proof",
+        "cargo test -p xtask --features perl-identity reports::sarif::identity_tests",
+    ),
+    // #20634: nextest runs no doctests, so the lane runs them in its own step.
+    (
+        "rust-only-features",
+        "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc",
+    ),
+];
 fn without_pr_owned_steps(job_name: &str, scripts: Vec<String>) -> Vec<String> {
     scripts
         .into_iter()
         .filter(|script| !PR_OWNED_STEPS.contains(&(job_name, script.as_str())))
+        .filter(|script| !(SWAP_JOBS.contains(&job_name) && script == SWAP_HEADROOM))
         .collect()
 }
 #[test]
@@ -666,7 +674,7 @@ fn feature_command_action_and_manual_denominators_are_unchanged() -> TestResult 
             );
         } else {
             assert_eq!(
-                without_pr_owned_steps(name, run_blocks(payload_job(name))).iter().filter(|script| !script.contains("proptest_singleton/input/Cargo.toml") && !script.contains("owner_return_pin_json_real_literal/input/Cargo.toml")).map(|script| script.replace("  [ \"${CALLED:-false}\" != true ] || return 0\n", "").replace("cargo package -p ripr --no-verify\npackage_id=\"$(cargo pkgid -p ripr)\"\npackage_version=\"${package_id##*#}\"\ntest -n \"$package_version\"\n", "cargo package -p ripr --no-verify\npackage_version=\"$(cargo pkgid -p ripr | sed 's/.*#//')\"\n").replace("cargo +1.95.0 check --locked --workspace --all-targets", "cargo check --workspace --all-targets")).map(|script| if script.contains("unlocked-target") { "cargo publish -p ripr --dry-run".to_owned() } else { script }).collect::<Vec<_>>(),
+                without_pr_owned_steps(name, run_blocks(payload_job(name))).iter().filter(|script| !script.contains("proptest_singleton/input/Cargo.toml") && !script.contains("owner_return_pin_json_real_literal/input/Cargo.toml")).map(|script| script.replace("  [ \"${CALLED:-false}\" != true ] || return 0\n", "").replace("cargo package -p ripr --no-verify\npackage_id=\"$(cargo pkgid -p ripr)\"\npackage_version=\"${package_id##*#}\"\ntest -n \"$package_version\"\n", "cargo package -p ripr --no-verify\npackage_version=\"$(cargo pkgid -p ripr | sed 's/.*#//')\"\n").replace("cargo +1.95.0 check --locked --workspace --all-targets", "cargo check --workspace --all-targets").replace("cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci", "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast")).map(|script| if script.contains("unlocked-target") { "cargo publish -p ripr --dry-run".to_owned() } else { script }).collect::<Vec<_>>(),
                 run_blocks(job(ORIGINAL, name)).iter().filter(|script| !script.contains("unlocked-target")).map(|script| script.replace(
                     "cargo package -p ripr --no-verify && tar xzf \"target/package/ripr-$(cargo pkgid -p ripr | sed 's/.*#//').crate\" -C \"$RUNNER_TEMP\"\ncd \"$RUNNER_TEMP/ripr-$(cargo pkgid -p ripr | sed 's/.*#//')\" && rm Cargo.lock && cargo generate-lockfile",
                     "cargo package -p ripr --no-verify\npackage_version=\"$(cargo pkgid -p ripr | sed 's/.*#//')\"\ntar xzf \"target/package/ripr-$package_version.crate\" -C \"$RUNNER_TEMP\"\ncd \"$RUNNER_TEMP/ripr-$package_version\"\nrm Cargo.lock\ncargo generate-lockfile"
@@ -733,9 +741,16 @@ fn feature_command_action_and_manual_denominators_are_unchanged() -> TestResult 
                 .ok_or("timeout missing")
                 .map(str::to_owned)
         };
+        // #20634: the Rust-only lane could not finish within the predecessor's
+        // 45 minutes (run 51703902944), so its one reviewed value is looser.
+        let expected = if *name == "rust-only-features" {
+            "60".to_owned()
+        } else {
+            timeout(job(ORIGINAL, name)).map_err(|e| e.to_string())?
+        };
         assert_eq!(
             timeout(child).map_err(|e| e.to_string())?,
-            timeout(job(ORIGINAL, name)).map_err(|e| e.to_string())?,
+            expected,
             "budget {name}"
         );
     }
@@ -772,7 +787,47 @@ fn explicit_msrv_selection(source: &str) -> bool {
             "uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0",
         )
         && run_blocks(child)
-            == ["cargo +1.95.0 check --locked --workspace --all-targets".to_owned()]
+            == [
+                SWAP_HEADROOM.to_owned(),
+                "cargo +1.95.0 check --locked --workspace --all-targets".to_owned(),
+            ]
+}
+
+/// The 8 GB swap block of rust-test-shards.yml, for the jobs whose build of the
+/// `ripr` lib tests can exhaust a hosted runner. It warns instead of failing.
+const SWAP_HEADROOM: &str = r#"swapfile=/mnt/ci-swapfile-8g
+if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+  echo "swap enabled:"; swapon --show
+else
+  echo "::warning::could not enable swap; the lib-test build runs without extra headroom (#15935)"
+fi
+free -m"#;
+const SWAP_JOBS: &[&str] = &["release-proof", "msrv"];
+
+/// The first run block adds the swap, so every build in the job has it.
+fn swap_precedes_every_build(source: &str, name: &str) -> bool {
+    let scripts = run_blocks(job(source, name));
+    scripts.first().map(String::as_str) == Some(SWAP_HEADROOM)
+        && scripts
+            .iter()
+            .skip(1)
+            .any(|script| script.starts_with("cargo "))
+}
+
+#[test]
+fn lib_test_builds_get_swap_before_they_compile() {
+    for name in SWAP_JOBS {
+        assert!(swap_precedes_every_build(WORKFLOW, name), "{name}");
+        let without = WORKFLOW.replace("fallocate -l 8G", "fallocate -l 1G");
+        assert!(!swap_precedes_every_build(&without, name), "{name} smaller");
+        let swap = "      - name: Add swap headroom for the ripr lib-test build\n";
+        let late =
+            job(WORKFLOW, name).replacen(swap, &format!("      - run: cargo build\n{swap}"), 1);
+        let late = WORKFLOW.replace(job(WORKFLOW, name), &late);
+        assert_ne!(late, WORKFLOW, "mutation must reach {name}");
+        assert!(!swap_precedes_every_build(&late, name), "{name} late");
+    }
 }
 
 #[test]
@@ -833,7 +888,7 @@ fn literal_runtime_commands_propagate_native_failure() -> TestResult {
         early_host_checked,
         "early editor host was not failure-injected"
     );
-    assert_eq!(count, 14, "nonempty payload denominator");
+    assert_eq!(count, 15, "nonempty payload denominator");
     Ok(())
 }
 

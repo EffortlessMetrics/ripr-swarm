@@ -154,7 +154,21 @@ fn plain_read_statements_are_a_closed_allow_list() {
     assert!(has_fstring("s = f'{d}'"));
     assert!(has_fstring("print(Rf\"{d}\")"));
     assert!(!has_fstring("s = 'if'") && !has_fstring("buf = b'a'"));
-    assert!(has_unicode_name("\u{ff58} = 0") && !has_unicode_name("x = 'a'"));
+    // A string that is or ends in `f` closes with no f-string (#23015).
+    assert!(!has_fstring("pad(\"f\", 0)") && !has_fstring("pad('of f', 0)"));
+    assert!(!has_fstring("pad(\"\"\"a 'f' b\"\"\")  # don't f\"x\""));
+    assert!(has_fstring("pad(\"f\", f\"{d}\")") && has_fstring("x = 'a' f'{d}'"));
+    for (text, name, aliases) in [
+        ("\u{ff58} = 0", "x", true),
+        ("x = 'a'", "x", false),
+        ("\u{e9}tage(None)", "x", false),
+        ("\u{e9}tage(None)", "e\u{301}tage", true),
+        ("e\u{301}tage(None)", "e\u{301}tage", false),
+        ("日付(None)", "日付", false),
+        ("\u{fb01}t(None)", "fit", true),
+    ] {
+        assert_eq!(unicode_name_may_alias(text, name), aliases, "{text} {name}");
+    }
     assert!(calls_through_a_result("RUNNERS[0](0)"));
     assert!(calls_through_a_result("make()(0)"));
     assert!(!calls_through_a_result("assert pick(1)[0] == 1"));
@@ -517,9 +531,10 @@ fn operator_namespace_mutations_withhold_only_possible_port_writes() -> Result<(
     Ok(())
 }
 
-// #11890 step (a): a compound with two swapped operands is not a single-test swap.
+// Two swapped operands are not a single-test swap (#11890); the whole-condition
+// reading (#20393) finds that both calls give either condition one result.
 #[test]
-fn compound_truthiness_swap_stays_exposed_when_two_operands_differ() -> Result<(), String> {
+fn two_swapped_operands_no_call_separates_are_weakly_exposed() -> Result<(), String> {
     let source = concat!(
         "def pick(x, y, d):\n",
         "    if x is not None and y is not None:\n",
@@ -541,7 +556,7 @@ fn compound_truthiness_swap_stays_exposed_when_two_operands_differ() -> Result<(
         "src/lib.py",
         "tests/test_lib.py",
     )?;
-    assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 

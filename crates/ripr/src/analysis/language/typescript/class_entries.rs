@@ -35,8 +35,10 @@
 //!   annotation, or a nested `class`, drops the whole method;
 //! - a generator method (`*items()`, `async *items()`) only creates an
 //!   iterator, so it is neither a caller nor a callee;
-//! - a name an instance field of the class defines (`helper = () => 2`)
-//!   replaces the prototype method on every instance and is not a callee;
+//! - a name an instance field of the class defines (`helper = wrap(f)`)
+//!   replaces the prototype method on every instance and is not a callee. An
+//!   arrow function that is the one value of its field (`arrow_fields`) is
+//!   read as the method it stands for, both as callee and as caller;
 //! - a name that appears twice in the file's class (overloads, getter and
 //!   setter pairs) is not a node, and a name some method assigns on `this`
 //!   (`this.name = ...`) or defines on `this` is shadowed on the instance and
@@ -64,6 +66,7 @@ pub(crate) fn assign_class_entries(
     owners: &mut [TypeScriptOwner],
     instance_fields: &BTreeMap<String, BTreeSet<String>>,
     repeated_names: &BTreeSet<String>,
+    arrow_fields: &BTreeSet<(String, String)>,
 ) {
     let mut by_class: BTreeMap<(PathBuf, String), Vec<usize>> = BTreeMap::new();
     for (index, owner) in owners.iter().enumerate() {
@@ -80,13 +83,19 @@ pub(crate) fn assign_class_entries(
         }
     }
     let mut assignments: Vec<(usize, Vec<TypeScriptModuleEntry>)> = Vec::new();
-    for indices in by_class.values() {
+    for ((_, class_name), indices) in &by_class {
         let members: Vec<&TypeScriptOwner> = indices.iter().map(|&index| &owners[index]).collect();
-        let fields = members
-            .first()
-            .and_then(|member| member.class_name.as_ref())
-            .and_then(|class_name| instance_fields.get(class_name));
-        assignments.extend(class_entries_for(indices, &members, fields));
+        let arrows: BTreeSet<&str> = arrow_fields
+            .iter()
+            .filter(|(class, _)| class == class_name)
+            .map(|(_, field)| field.as_str())
+            .collect();
+        assignments.extend(class_entries_for(
+            indices,
+            &members,
+            instance_fields.get(class_name),
+            &arrows,
+        ));
     }
     for (index, entries) in assignments {
         owners[index].module_entries = entries;
@@ -97,6 +106,7 @@ fn class_entries_for(
     indices: &[usize],
     members: &[&TypeScriptOwner],
     instance_fields: Option<&BTreeSet<String>>,
+    arrows: &BTreeSet<&str>,
 ) -> Vec<(usize, Vec<TypeScriptModuleEntry>)> {
     // A name that occurs twice in the class is ambiguous, so it is no node.
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -111,7 +121,8 @@ fn class_entries_for(
             // A decorator can replace the caller or the helper outright.
             member.source_text.is_some()
                 && !member.decorated
-                && instance_fields.is_none_or(|fields| !fields.contains(&member.name))
+                && (arrows.contains(member.name.as_str())
+                    || instance_fields.is_none_or(|fields| !fields.contains(&member.name)))
                 && matches!(
                     member.method_kind,
                     TypeScriptMethodKind::Ordinary
@@ -119,7 +130,8 @@ fn class_entries_for(
                         | TypeScriptMethodKind::Constructor
                 )
                 && counts.get(member.name.as_str()) == Some(&1)
-                && member.source_text.as_deref().is_some_and(is_plain_method)
+                && (arrows.contains(member.name.as_str())
+                    || member.source_text.as_deref().is_some_and(is_plain_method))
         })
         .collect();
     // Source of every method of the class (including the ones that are not
@@ -128,6 +140,14 @@ fn class_entries_for(
         .iter()
         .filter_map(|member| member.source_text.as_deref())
         .collect();
+    let rebound: BTreeSet<String> = class_sources
+        .iter()
+        .flat_map(|source| super::class_heritage::this_rebound_names(source))
+        .collect();
+    // One question about the class, not one for each method.
+    let defines_members = class_sources
+        .iter()
+        .any(|source| defines_members_on_this(source));
     let callable: BTreeSet<&str> = nodes
         .iter()
         .map(|(_, node)| *node)
@@ -136,11 +156,8 @@ fn class_entries_for(
         .filter(|name| is_safe_javascript_identifier(name))
         // An unknown field key could replace any callee.
         .filter(|_| instance_fields.is_none_or(|fields| !fields.contains("*")))
-        .filter(|name| {
-            !class_sources
-                .iter()
-                .any(|source| rebinds_this_member(source, name))
-        })
+        .filter(|_| !defines_members)
+        .filter(|name| !rebound.contains(*name))
         .collect();
 
     // Reverse edges: callee name -> names of the nodes that call it.
@@ -149,10 +166,23 @@ fn class_entries_for(
         let Some(source) = node.source_text.as_deref() else {
             continue;
         };
-        let Some(executed) = executed_this_source(source) else {
+        let executed = if arrows.contains(node.name.as_str()) {
+            arrow_as_method(source).and_then(|method| executed_this_source(&method))
+        } else {
+            executed_this_source(source)
+        };
+        let Some(executed) = executed else {
             continue;
         };
+        // Each form of call below writes the callee after `this`, so only the
+        // names written there are asked, not every method of the class.
+        let written = names_written_on_this(&executed);
         for &callee in &callable {
+            if !written.contains::<str>(callee) {
+                continue;
+            }
+            #[cfg(test)]
+            CALLEE_QUESTIONS.with(|asked| asked.set(asked.get() + 1));
             if callee != node.name
                 && (contains_member_call_name(&executed, "this", callee)
                     || runs_this_method_reference(&executed, callee))
@@ -200,6 +230,7 @@ fn class_entries_for(
                 hops: 0,
                 cross_module: None,
                 closure: false,
+                callback_factory: None,
                 commonjs_whole: false,
                 object_property: None,
                 exported_class: None,
@@ -212,6 +243,29 @@ fn class_entries_for(
         }
     }
     out
+}
+
+/// The names written straight after `this.`, `this?.` or `this!.`.
+fn names_written_on_this(text: &str) -> BTreeSet<&str> {
+    text.match_indices("this")
+        .filter_map(|(idx, this)| {
+            let rest = &text[idx + this.len()..];
+            let rest = [".", "?.", "!."]
+                .iter()
+                .find_map(|access| rest.strip_prefix(access))?;
+            let len = rest
+                .find(|ch| !is_javascript_identifier_char(ch))
+                .unwrap_or(rest.len());
+            (len > 0).then(|| &rest[..len])
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Caller and callee pairs whose text was searched on this thread.
+    pub(super) static CALLEE_QUESTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// The method source with comments, strings and templates masked, the body of
@@ -234,6 +288,24 @@ pub(super) fn executed_this_source(source: &str) -> Option<String> {
         return None;
     }
     Some(code)
+}
+
+/// The arrow function of a field (`(n) => this.add(n)`) as a method with that
+/// body. The arrow has the instance's own `this`.
+fn arrow_as_method(arrow: &str) -> Option<String> {
+    let code = super::tests_extract::byte_preserving_code_mask(arrow)?;
+    let mut depth = 0usize;
+    for (index, ch) in code.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && code[index..].starts_with("=>") => {
+                return Some(format!("run() {{ {}; }}", arrow.get(index + 2..)?));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `false` for a generator: its `*` sits before the parameter list, outside
@@ -356,7 +428,7 @@ fn has_method_shorthand(code: &str, body_start: usize) -> bool {
     })
 }
 
-fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
+pub(super) fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (index, ch) in code[..=close].char_indices().rev() {
         match ch {
@@ -600,7 +672,7 @@ pub(super) fn callback_runs_synchronously(head: &str) -> bool {
 
 /// `callee` without a trailing explicit type argument list (`map<string>`),
 /// which is erased at runtime. An arrow (`=>`) or a comparison is left as is.
-fn before_type_arguments(callee: &str) -> &str {
+pub(super) fn before_type_arguments(callee: &str) -> &str {
     if !callee.ends_with('>') {
         return callee;
     }
@@ -898,32 +970,54 @@ fn contains_word(text: &str, word: &str) -> bool {
 /// `true` when `source` assigns, deletes or defines `this.name`, so the
 /// instance may carry its own `name` in place of the prototype method.
 pub(crate) fn rebinds_this_member(source: &str, name: &str) -> bool {
+    let needle = format!("this.{name}");
+    source
+        .match_indices(&needle)
+        .any(|(idx, _)| rebinds_this_member_at(source, idx, idx + needle.len()))
+        || defines_members_on_this(source)
+}
+
+/// `true` when `source` hands `this` to a call that may define any member.
+pub(super) fn defines_members_on_this(source: &str) -> bool {
+    source.contains("defineProperty(this")
+        || source.contains("defineProperties(this")
+        || source.contains("setPrototypeOf(this")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Uses of `this.name` judged on this thread, for the work guard of
+    /// `class_heritage::this_rebound_names`.
+    pub(super) static THIS_MEMBER_USES_JUDGED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// `true` when the `this.name` written in `source[start..end]` is assigned or
+/// deleted there. False when the span is part of a longer name or path.
+pub(super) fn rebinds_this_member_at(source: &str, start: usize, end: usize) -> bool {
     const COMPOUND: [&str; 14] = [
         "+=", "-=", "*=", "/=", "%=", "**=", "||=", "&&=", "??=", "<<=", ">>=", "&=", "|=", "^=",
     ];
-    let needle = format!("this.{name}");
-    source.match_indices(&needle).any(|(idx, _)| {
-        let before_ok = source[..idx]
+    #[cfg(test)]
+    THIS_MEMBER_USES_JUDGED.with(|judged| judged.set(judged.get() + 1));
+    let before_ok = source[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
+    let after = &source[end..];
+    if !before_ok
+        || after
             .chars()
-            .next_back()
-            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
-        let after = &source[idx + needle.len()..];
-        if !before_ok
-            || after
-                .chars()
-                .next()
-                .is_some_and(is_javascript_identifier_char)
-        {
-            return false;
-        }
-        let rest = after.trim_start();
-        let assigned = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
-        let compound = COMPOUND.iter().any(|op| rest.starts_with(op));
-        let deleted = source[..idx].trim_end().ends_with("delete");
-        assigned || compound || deleted
-    }) || source.contains("defineProperty(this")
-        || source.contains("defineProperties(this")
-        || source.contains("setPrototypeOf(this")
+            .next()
+            .is_some_and(is_javascript_identifier_char)
+    {
+        return false;
+    }
+    let rest = after.trim_start();
+    let assigned = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
+    let compound = COMPOUND.iter().any(|op| rest.starts_with(op));
+    let deleted = source[..start].trim_end().ends_with("delete");
+    assigned || compound || deleted
 }
 
 /// `true` when `text` assigns, deletes from a prototype, or defines a member
@@ -976,3 +1070,6 @@ fn deletes_prototype_member_at(text: &str, dot: usize) -> bool {
     text[..dot - chain].trim_end().ends_with("delete")
         && text[dot - chain..dot].ends_with(".prototype")
 }
+
+#[cfg(test)]
+mod callee_question_tests;

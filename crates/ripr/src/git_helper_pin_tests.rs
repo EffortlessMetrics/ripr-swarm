@@ -616,12 +616,15 @@ fn filter_listing_runs_inside_the_callers_deadline() -> Result<(), String> {
     Ok(())
 }
 
-/// #15101: a status or diff call that names no submodule option still keeps
-/// git out of a submodule's working tree; an explicit caller choice, a path
-/// after `--`, and other subcommands are left as given.
+/// A status or diff call that names no submodule option still keeps git out of
+/// a submodule's working tree (#15101), and a call that compares versions gets
+/// Git's own comparison. An explicit caller choice, a path after `--`, and
+/// other subcommands are left as given.
 #[test]
-fn submodule_examining_calls_get_pointers_only() {
-    let cases: [(&[&str], &[&str]); 7] = [
+fn calls_get_the_options_their_subcommand_needs() {
+    const NO_TOOL: &str = "--no-ext-diff";
+    const NO_CONVERSION: &str = "--no-textconv";
+    let cases: [(&[&str], &[&str]); 10] = [
         (
             &["status", "--porcelain", "--", "."],
             &["status", SUBMODULE_POINTERS_ONLY, "--porcelain", "--", "."],
@@ -633,6 +636,8 @@ fn submodule_examining_calls_get_pointers_only() {
                 "core.quotePath=true",
                 "diff",
                 SUBMODULE_POINTERS_ONLY,
+                NO_TOOL,
+                NO_CONVERSION,
                 "HEAD",
             ],
         ),
@@ -642,6 +647,8 @@ fn submodule_examining_calls_get_pointers_only() {
                 "--literal-pathspecs",
                 "diff-files",
                 SUBMODULE_POINTERS_ONLY,
+                NO_TOOL,
+                NO_CONVERSION,
                 "-z",
             ],
         ),
@@ -650,6 +657,8 @@ fn submodule_examining_calls_get_pointers_only() {
             &[
                 "diff-index",
                 SUBMODULE_POINTERS_ONLY,
+                NO_TOOL,
+                NO_CONVERSION,
                 "HEAD",
                 "--",
                 "--ignore-submodules=all",
@@ -657,13 +666,42 @@ fn submodule_examining_calls_get_pointers_only() {
         ),
         (
             &["diff", "--ignore-submodules=all", "HEAD"],
-            &["diff", "--ignore-submodules=all", "HEAD"],
+            &[
+                "diff",
+                NO_TOOL,
+                NO_CONVERSION,
+                "--ignore-submodules=all",
+                "HEAD",
+            ],
+        ),
+        (
+            &["diff-tree", "--no-ext-diff", "HEAD~1", "HEAD"],
+            &[
+                "diff-tree",
+                NO_CONVERSION,
+                "--no-ext-diff",
+                "HEAD~1",
+                "HEAD",
+            ],
+        ),
+        (
+            &["diff", "HEAD", "--", "--no-ext-diff"],
+            &[
+                "diff",
+                SUBMODULE_POINTERS_ONLY,
+                NO_TOOL,
+                NO_CONVERSION,
+                "HEAD",
+                "--",
+                "--no-ext-diff",
+            ],
         ),
         (&["log", "-1", "HEAD"], &["log", "-1", "HEAD"]),
         (&["-C", "status", "ls-files"], &["-C", "status", "ls-files"]),
+        (&["-c", "a.b=c"], &["-c", "a.b=c"]),
     ];
     for (args, expected) in cases {
-        assert_eq!(with_submodule_pointers_only(args), expected, "{args:?}");
+        assert_eq!(with_required_options(args), expected, "{args:?}");
     }
 }
 
@@ -844,5 +882,99 @@ fn quoted_ssh_stand_in_runs_the_users_program() -> Result<(), String> {
     );
     assert!(fetched.is_err(), "the wrapper exits 1: {fetched:?}");
     assert!(repo.marker.exists(), "git did not run {stand_in}");
+    Ok(())
+}
+
+/// Hooks defined in configuration are switched off by name from every scope,
+/// as `core.hooksPath` already does for hook files.
+#[test]
+fn configured_hooks_are_switched_off_by_name() {
+    let stdout = listing(&[
+        ("global", "hook.Mine.event", "post-index-change"),
+        ("local", "hook.a.b.command", "run"),
+        ("local", "hook.a.b.event", "post-index-change"),
+        ("local", "hook.a.b.enabled", "true"),
+        ("local", "filter.x.clean", "run"),
+    ]);
+    assert_eq!(
+        filter_pins_from_listing(&stdout, true),
+        RepositoryFilterPins::Overrides(vec![
+            "filter.x.clean=".to_string(),
+            "hook.Mine.enabled=false".to_string(),
+            "hook.a.b.enabled=false".to_string(),
+        ])
+    );
+    // A name holding `=` cannot be overridden, whoever defined it.
+    for scope in ["local", "global"] {
+        assert_eq!(
+            filter_pins_from_listing(&listing(&[(scope, "hook.a=b.command", "run")]), true),
+            RepositoryFilterPins::Refused
+        );
+    }
+}
+
+/// Git 2.54 introduced hooks defined in configuration.
+fn git_reads_configured_hooks(root: &Path) -> Result<bool, String> {
+    let version = plain_git(root, &["version"])?;
+    let mut parts = version
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or_default()
+        .split('.')
+        .map_while(|part| part.parse::<u32>().ok());
+    match (parts.next(), parts.next()) {
+        (Some(major), Some(minor)) => Ok((major, minor) >= (2, 54)),
+        _ => Err(format!("unreadable git version: {version}")),
+    }
+}
+
+/// Real git, both kinds of call: one that lists configuration first and one
+/// that does not. The control runs only where git reads configured hooks.
+#[test]
+fn configured_hook_does_not_run() -> Result<(), String> {
+    let repo = repo("configured-hook")?;
+    let program = format!("touch '{}'", repo.marker.display());
+    plain_git(&repo.root, &["config", "hook.Local.x.command", &program])?;
+    for event in ["post-index-change", "reference-transaction"] {
+        plain_git(
+            &repo.root,
+            &["config", "--add", "hook.Local.x.event", event],
+        )?;
+    }
+    let _ = take_marker(&repo);
+    let stale = || -> Result<(), String> {
+        let past = std::time::SystemTime::now()
+            .checked_sub(Duration::from_hours(24))
+            .ok_or("system clock too early for a stale stat")?;
+        std::fs::File::options()
+            .write(true)
+            .open(repo.root.join("lib.rs"))
+            .and_then(|file| file.set_modified(past))
+            .map_err(|err| format!("age lib.rs: {err}"))
+    };
+    let index = repo.root.join(".git/index");
+    let read_index = || std::fs::read(&index).map_err(|err| format!("read index: {err}"));
+    let original = read_index()?;
+    let expect_control = git_reads_configured_hooks(&repo.root)?;
+    for args in [
+        vec!["diff", "--name-only", "HEAD"],
+        vec!["diff", "--name-only"],
+        vec!["status", "--porcelain"],
+        vec!["ls-files", "-m"],
+        vec!["ls-files", "-z"],
+        vec!["rev-parse", "HEAD"],
+    ] {
+        stale()?;
+        run_git(&repo.root, &args)?;
+        assert!(!take_marker(&repo), "ripr git {args:?} ran the hook");
+        std::fs::write(&index, &original).map_err(|err| format!("reset index: {err}"))?;
+    }
+    stale()?;
+    plain_git(&repo.root, &["status", "--porcelain"])?;
+    assert_eq!(
+        take_marker(&repo),
+        expect_control,
+        "control: plain git runs the hook exactly where git supports it"
+    );
     Ok(())
 }

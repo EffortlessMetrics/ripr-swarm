@@ -60,6 +60,26 @@ fn logical_or_is_not_closure_syntax() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn distinct_string_literals_fail_complete_direct_witness_against_another_sink() -> Result<(), String>
+{
+    let sinks = vec![sink(
+        FlowSinkKind::ReturnValue,
+        "\"--depth=2\".to_string(),",
+        4,
+    )];
+    let probe = probe_at(ProbeFamily::ReturnValue, "\"--depth=2\".to_string(),", 4);
+    let witness = current_path_witness(&probe, &sinks)
+        .ok_or_else(|| "matching literal fixture witness was absent".to_string())?;
+    assert!(complete_direct_witness(&probe, Some(&witness)));
+    let wrong = probe_at(ProbeFamily::ReturnValue, "\"--depth=1\".to_string(),", 4);
+    assert!(
+        !complete_direct_witness(&wrong, Some(&witness)),
+        "distinct string literals must not complete through `.to_string` overlap alone"
+    );
+    Ok(())
+}
+
 /// #6673: `Insufficient` contains the letters `ffi`; only an `ffi`
 /// identifier word names an FFI boundary.
 #[test]
@@ -2558,4 +2578,13 @@ fn return_call_embedding_range_literal_does_not_complete_range_bound_witness() {
     let probe = probe_at(ProbeFamily::ReturnValue, "ignore(1..n)", line);
     let sinks = vec![sink(FlowSinkKind::ReturnValue, "acc", line)];
     assert!(current_path_witness(&probe, &sinks).is_none());
+}
+
+/// #17514: the character in front of a number can be wider than one byte.
+#[test]
+fn a_float_exponent_is_read_after_a_wide_character() {
+    assert!(float_exponent_ends("\u{2028}2.5e"));
+    assert!(float_exponent_ends("→1e"));
+    assert!(!float_exponent_ends("é1e"), "`é1e` is a name, like `x1e`");
+    assert!(!float_exponent_ends("→size"));
 }

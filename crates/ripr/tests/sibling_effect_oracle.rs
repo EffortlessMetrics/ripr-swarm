@@ -195,12 +195,14 @@ fn parser_only_decoys_cannot_supply_aggregation_discrimination() -> Result<(), S
 }
 
 /// The verbatim retained module nests `format!` inside `json!` (line 101).
-/// Execution admission (#8927) refuses that file-wide, so the finding is
-/// `reachable_unrevealed` with no credit for any assertion, decoy or real.
+/// Execution admission (#8927) refuses that file-wide. Neither the call nor
+/// the file shows that the macro leaves the test, so the refusal is an
+/// analyzer limit (#20465): `static_unknown`, with no credit for any
+/// assertion, decoy or real.
 #[test]
 fn nested_macro_argument_refuses_every_assertion_in_the_retained_module() -> Result<(), String> {
     let with = effect(SOURCE, DIFF, ".or_default()")?;
-    assert_eq!(with["classification"], "reachable_unrevealed", "{with}");
+    assert_eq!(with["classification"], "static_unknown", "{with}");
     assert_eq!(with["ripr"]["discriminate"]["state"], "no", "{with}");
     let rows = with["related_tests"]
         .as_array()
@@ -589,6 +591,11 @@ fn a_scope_end_carrier_credits_the_destructor() -> Result<(), String> {
             "{shape}: {finding}"
         );
     }
+    // #10827: a function whose name only starts with `drop` shadows nothing,
+    // so an explicit `drop(g);` beside it keeps its carrier.
+    let source = drop_guard_with("fn drop_count() {}", &shared_cell_body("drop_call")?);
+    let finding = destructor_finding(&source)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 

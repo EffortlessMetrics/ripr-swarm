@@ -13,8 +13,9 @@
 use super::no_behavior::{call_arglists_with_offsets, split_top_level_args};
 use super::related_tests::{
     PythonHiddenCode, import_source_module_matches_owner, is_python_identifier_char,
-    owner_class_locals, owner_method_bound_locals, owner_module_callees, owner_result_locals,
-    python_text_hides_code, test_rebinds_import_alias, with_entry,
+    owner_class_locals, owner_method_bound_locals, owner_method_called_locals,
+    owner_module_callees, owner_result_locals, python_text_hides_code, test_rebinds_import_alias,
+    with_entry,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -118,17 +119,11 @@ impl ChangedEffect {
         }
         let (callee, args) = statement_call(line)?;
         match callee {
-            "print" => {
-                let file = split_top_level_args(args).into_iter().find_map(|arg| {
-                    let (name, value) = arg.split_once('=')?;
-                    (name.trim() == "file").then(|| value.trim().to_string())
-                });
-                match file.as_deref() {
-                    None | Some("sys.stdout") => Some(Self::Stdout),
-                    Some("sys.stderr") => Some(Self::Stderr),
-                    Some(_) => None,
-                }
-            }
+            "print" => match print_destination(args)?.as_deref() {
+                None | Some("sys.stdout") => Some(Self::Stdout),
+                Some("sys.stderr") => Some(Self::Stderr),
+                Some(_) => None,
+            },
             "sys.stdout.write" => Some(Self::Stdout),
             "sys.stderr.write" => Some(Self::Stderr),
             _ => {
@@ -308,6 +303,40 @@ pub(super) fn result_cannot_read_effect(
         ChangedEffect::CallOnParameter { receiver, .. } => mentions(&rest, receiver) <= 1,
         ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. } => false,
     }
+}
+
+/// Whether the line prints or writes to a standard stream.
+pub(super) fn writes_to_stream(line: &str) -> bool {
+    statement_call(line.trim()).is_some_and(|(callee, _)| {
+        matches!(callee, "print" | "sys.stdout.write" | "sys.stderr.write")
+    })
+}
+
+/// The `file=` value of a `print(...)` with these arguments, when it names one.
+/// `None` when an unpacked `**options` may name it.
+fn print_destination(args: &str) -> Option<Option<String>> {
+    let args = split_top_level_args(args);
+    if args.iter().any(|arg| arg.trim_start().starts_with("**")) {
+        return None;
+    }
+    Some(args.into_iter().find_map(|arg| {
+        let (name, value) = arg.split_once('=')?;
+        (name.trim() == "file").then(|| value.trim().to_string())
+    }))
+}
+
+/// Whether both lines are `print(...)` calls on the same standard stream.
+pub(super) fn prints_to_one_stream(line: &str, old_line: &str) -> bool {
+    let stream = |text: &str| {
+        let (callee, args) = statement_call(text)?;
+        if callee != "print" {
+            return None;
+        }
+        let file = print_destination(args)?;
+        matches!(file.as_deref(), None | Some("sys.stdout" | "sys.stderr"))
+            .then(|| file.unwrap_or_else(|| "sys.stdout".to_string()))
+    };
+    stream(line).is_some_and(|new| stream(old_line) == Some(new))
 }
 
 /// Python keywords and literal names an owner body may spell without
@@ -756,7 +785,23 @@ fn statement_call(line: &str) -> Option<(&str, &str)> {
 /// called only on a local bound to its class (rule 9), so a same-named method
 /// of another class does not count.
 pub(super) fn owner_calls<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Vec<(usize, &'a str)> {
-    let names = owner_call_names(test, owner);
+    calls_named(test, owner_call_names(test, owner))
+}
+
+/// [`owner_calls`], plus a method call on a local the test rebuilds from the
+/// owner's class (#20533). The relation layer credits such a call's result,
+/// so a gate that withholds result credit from a test calling the owner must
+/// count it too: left out, the test reads as one that never calls the owner
+/// and the gate stands down. Not for a reader of the receiver's state: the
+/// local names the class at each call, not one instance.
+pub(super) fn owner_calls_by_class<'a>(
+    test: &'a PythonTest,
+    owner: &PythonOwner,
+) -> Vec<(usize, &'a str)> {
+    calls_named(test, owner_call_names_by_class(test, owner))
+}
+
+fn calls_named(test: &PythonTest, names: Vec<String>) -> Vec<(usize, &str)> {
     let mut calls: Vec<(usize, &str)> = names
         .iter()
         .flat_map(|name| call_arglists_with_offsets(&test.body_text, name, false))
@@ -770,11 +815,27 @@ pub(super) fn owner_calls<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Vec<
 /// method, and the imported class itself for a classmethod or staticmethod
 /// (rule 9, #7634).
 pub(super) fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    call_names(test, owner, false)
+}
+
+/// [`owner_call_names`], plus a method call on a local the test rebuilds from
+/// the owner's class (#20533): for a gate that asks whether the test calls
+/// the owner, as [`owner_calls_by_class`].
+pub(super) fn owner_call_names_by_class(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    call_names(test, owner, true)
+}
+
+fn call_names(test: &PythonTest, owner: &PythonOwner, rebuilt: bool) -> Vec<String> {
     let mut names = Vec::new();
     if is_method_owner(owner) {
         if let Some((class, _)) = owner.qualified_name.rsplit_once('.') {
+            let locals = if rebuilt {
+                owner_method_called_locals
+            } else {
+                owner_method_bound_locals
+            };
             names.extend(
-                owner_method_bound_locals(test, owner, class, &owner.name)
+                locals(test, owner, class, &owner.name)
                     .into_iter()
                     .map(|local| format!("{local}.{}", owner.name)),
             );
@@ -791,11 +852,17 @@ pub(super) fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<St
             }
         }
     } else {
-        names.push(owner.name.clone());
+        if super::related_tests::test_binds_bare_owner_name(test, owner) {
+            names.push(owner.name.clone());
+        }
         names.extend(
             test.imports
                 .iter()
-                .filter(|import| import.imported == owner.name)
+                .filter(|import| {
+                    import.imported == owner.name
+                        && import.alias != owner.name
+                        && import_source_module_matches_owner(import, owner, &test.file)
+                })
                 .map(|import| import.alias.clone()),
         );
         names.extend(owner_module_callees(test, owner));
@@ -830,7 +897,7 @@ fn owner_call_argument_locals(
     owner: &PythonOwner,
     parameter: &str,
 ) -> Vec<String> {
-    let mut locals: Vec<String> = owner_call_arguments(test, owner, parameter)
+    let mut locals: Vec<String> = owner_call_arguments(test, owner, parameter, false)
         .into_iter()
         .filter_map(|(_, argument)| argument)
         .filter(|local| super::static_limits::is_simple_python_identifier(local))
@@ -848,6 +915,7 @@ fn owner_call_arguments<'a>(
     test: &'a PythonTest,
     owner: &PythonOwner,
     parameter: &str,
+    rebuilt: bool,
 ) -> Vec<(usize, Option<&'a str>)> {
     // The implicit receiver is bound by the owner's kind, not its name: a
     // classmethod's `klass` is skipped, a staticmethod's `cls` is not (#7634).
@@ -864,7 +932,12 @@ fn owner_call_arguments<'a>(
         .filter(|candidate| !candidate.keyword_only)
         .skip(skip)
         .position(|candidate| candidate.name == parameter && !candidate.keyword_only);
-    owner_calls(test, owner)
+    let calls = if rebuilt {
+        owner_calls_by_class(test, owner)
+    } else {
+        owner_calls(test, owner)
+    };
+    calls
         .into_iter()
         .map(|(_, arglist)| {
             let end = arglist.as_ptr().addr() - test.body_text.as_ptr().addr() + arglist.len();
@@ -906,6 +979,54 @@ pub(super) const NON_CAPTURING_FIXTURES: [&str; 6] = [
     "caplog",
 ];
 
+/// Whether `test` may put its own function in place of `print`: it names
+/// `demo.print` or `"builtins.print"` without calling it, or hands the name
+/// `"print"` to something that sets an attribute or an item.
+pub(super) fn replaces_print(test: &PythonTest) -> bool {
+    let texts = || {
+        std::iter::once(&test.body_text)
+            .chain(&test.decorators)
+            .chain(&test.replacing_helpers)
+    };
+    let sets_by_name = || {
+        ["setattr", "setitem", "patch", "__dict__", "__globals__"]
+            .iter()
+            .any(|word| texts().any(|text| text.contains(word)))
+    };
+    texts().any(|text| {
+        text.match_indices(".print").any(|(start, found)| {
+            let after = &text[start + found.len()..];
+            !after.starts_with(is_python_identifier_char) && !after.trim_start().starts_with('(')
+        })
+    }) || texts().any(|text| text.contains("\"print\"") || text.contains("'print'"))
+        && sets_by_name()
+}
+
+/// Whether `test` itself spells a way to read a standard stream: a known
+/// capture, its own function in place of `print`, or a doctest, which compares
+/// what its example prints.
+pub(super) fn spells_capture(test: &PythonTest) -> bool {
+    [
+        "capsys",
+        "capfd",
+        "readouterr",
+        "stdout",
+        "stderr",
+        "redirect_",
+        "getvalue",
+    ]
+    .iter()
+    .any(|word| {
+        test.body_text.contains(word)
+            || test.decorators.iter().any(|name| name.contains(word))
+            || test
+                .replacing_helpers
+                .iter()
+                .any(|helper| helper.contains(word))
+    }) || replaces_print(test)
+        || test.doctest_example
+}
+
 /// Whether `test` may read the changed effect's channel some way the effect
 /// branch does not model, so its result assertion keeps the credit it had
 /// before #17962 rather than a repair card asking for a check it may make.
@@ -921,23 +1042,16 @@ pub(super) fn test_may_read_effect(
 ) -> bool {
     match effect {
         ChangedEffect::Stdout | ChangedEffect::Stderr => {
-            [
-                "capsys",
-                "capfd",
-                "readouterr",
-                "stdout",
-                "stderr",
-                "redirect_",
-            ]
-            .iter()
-            .any(|word| test.body_text.contains(word))
-                || test
-                    .fixtures
-                    .iter()
-                    .any(|fixture| !NON_CAPTURING_FIXTURES.contains(&fixture.as_str()))
+            spells_capture(test)
+                || test.fixtures.iter().any(|fixture| {
+                    !NON_CAPTURING_FIXTURES.contains(&fixture.as_str())
+                        && !test.takes_parametrize_value(fixture)
+                })
         }
         ChangedEffect::FileWrite { receiver } | ChangedEffect::CallOnParameter { receiver, .. } => {
-            let calls = owner_call_arguments(test, owner, receiver);
+            // The gate's own question, so a rebuilt receiver's calls count.
+            let calls = owner_call_arguments(test, owner, receiver, true);
+            let rebuilt = rebuilt_receivers(test, owner);
             calls.is_empty()
                 || calls.iter().any(|(end, argument)| {
                     let Some(argument) = argument else {
@@ -949,14 +1063,20 @@ pub(super) fn test_may_read_effect(
                         .filter(|word| {
                             !word.is_empty() && !word.starts_with(|ch: char| ch.is_ascii_digit())
                         })
-                        .any(|word| super::term_activation::code_mention_count(later, word) > 0)
+                        .any(|word| {
+                            !rebuilt.iter().any(|local| local == word)
+                                && super::term_activation::code_mention_count(later, word) > 0
+                        })
                 })
         }
         // The instance the test called the method on may be read after the
         // call (`c.total`, `c.summary()`); one built inline in the call
         // (`C().add(3)`) is gone once the assertion has its result.
+        // A receiver the test rebuilds (#20533) is not one instance, so no
+        // later mention of it counts as a read of this call's write.
         ChangedEffect::SelfField { .. } => {
-            let calls = owner_calls(test, owner);
+            let calls = owner_calls_by_class(test, owner);
+            let rebuilt = rebuilt_receivers(test, owner);
             calls.is_empty()
                 || calls.iter().any(|(_, arglist)| {
                     let start = arglist.as_ptr().addr() - test.body_text.as_ptr().addr();
@@ -971,19 +1091,39 @@ pub(super) fn test_may_read_effect(
                         return true;
                     };
                     let root_start = receiver
-                        .rfind(|ch: char| !is_python_identifier_char(ch) && ch != '.')
-                        .map_or(0, |at| at + 1);
+                        .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+                        .len();
                     let root = receiver[root_start..].split('.').next().unwrap_or_default();
                     if root.is_empty() {
                         // `C().add(3)`: only a constructed temporary.
                         return !receiver.ends_with(')');
                     }
                     let later = test.body_text.get(end..).unwrap_or_default();
-                    super::term_activation::code_mention_count(later, root) > 0
+                    !rebuilt.iter().any(|local| local == root)
+                        && super::term_activation::code_mention_count(later, root) > 0
                 })
         }
         ChangedEffect::ModuleField { .. } => true,
     }
+}
+
+/// The locals `test` rebuilds from the owner's class (#20533): bound for a
+/// method call, but not one instance. A later mention of such a local may
+/// name another instance than the one a call ran on or received a part of,
+/// so it is never counted as a read of that call's effect.
+fn rebuilt_receivers(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    let Some((class, _)) = owner
+        .qualified_name
+        .rsplit_once('.')
+        .filter(|_| is_method_owner(owner))
+    else {
+        return Vec::new();
+    };
+    let once = owner_method_bound_locals(test, owner, class, &owner.name);
+    owner_method_called_locals(test, owner, class, &owner.name)
+        .into_iter()
+        .filter(|local| !once.contains(local))
+        .collect()
 }
 
 /// The compared operands that read the captured `stream` (`out` or `err`)

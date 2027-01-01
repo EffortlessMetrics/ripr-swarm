@@ -84,7 +84,8 @@ pub(crate) fn object_array_rows(
     let text: &str = source;
     let mut rows = Vec::new();
     for element in &table.elements {
-        let Expression::ObjectExpression(object) = element.as_expression()? else {
+        let row = super::tests_extract::runtime_expression(element.as_expression()?);
+        let Expression::ObjectExpression(object) = row else {
             return None;
         };
         let mut cells: Vec<(String, Option<String>)> = Vec::new();
@@ -154,7 +155,7 @@ pub(crate) fn row_loop_of(
     };
     let param = param.name.to_string();
     let table_name = table_name.name.to_string();
-    if !param.is_ascii() || param == table_name {
+    if param == table_name {
         return None;
     }
     // The loop registers exactly one test and nothing else, so no sibling
@@ -342,10 +343,10 @@ pub(crate) fn object_each_assertions(
     source: &SourceText<'_>,
     bindings: &TypeScriptAssertionBindings,
 ) -> Option<Vec<TypeScriptAssertion>> {
-    let [oxc_ast::ast::Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+    let [table] = each_call.arguments.as_slice() else {
         return None;
     };
-    let rows = object_array_rows(table, source)?;
+    let rows = object_array_rows(super::table_rows::table_array(table)?, source)?;
     let params = match callback {
         oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => &arrow.params,
         oxc_ast::ast::Argument::FunctionExpression(function) => &function.params,
@@ -359,19 +360,14 @@ pub(crate) fn object_each_assertions(
         return None;
     }
     match &param.pattern {
-        oxc_ast::ast::BindingPattern::BindingIdentifier(ident) => {
-            if !ident.name.is_ascii() {
-                return None;
-            }
-            member_case_assertions(
-                callback_span,
-                body_span,
-                ident.name.as_str(),
-                &rows,
-                source,
-                bindings,
-            )
-        }
+        oxc_ast::ast::BindingPattern::BindingIdentifier(ident) => member_case_assertions(
+            callback_span,
+            body_span,
+            ident.name.as_str(),
+            &rows,
+            source,
+            bindings,
+        ),
         oxc_ast::ast::BindingPattern::ObjectPattern(pattern) => {
             if pattern.rest.is_some() {
                 return None;
@@ -388,9 +384,6 @@ pub(crate) fn object_each_assertions(
                 let oxc_ast::ast::BindingPattern::BindingIdentifier(local) = &property.value else {
                     return None;
                 };
-                if !local.name.is_ascii() || !key.name.is_ascii() {
-                    return None;
-                }
                 // A repeated key (`{ input: a, input: b }`) binds two names to
                 // one shared cell: refuse it.
                 if locals.iter().any(|(name, row_key)| {
@@ -445,9 +438,9 @@ fn member_case_assertions(
 ) -> Option<Vec<TypeScriptAssertion>> {
     let text: &str = source;
     let body = text.get(body_span.clone())?;
-    // A non-ASCII identifier could abut the parameter name the ASCII scanner
-    // would then substitute inside it: fail closed.
-    if !body.is_ascii() || local_identifier_declared_in_test_body(body, param) {
+    if super::table_rows::has_unicode_space(body)
+        || local_identifier_declared_in_test_body(body, param)
+    {
         return None;
     }
     let mut assertions = Vec::new();
@@ -478,7 +471,7 @@ fn destructured_case_assertions(
 ) -> Option<Vec<TypeScriptAssertion>> {
     let text: &str = source;
     let body = text.get(body_span.clone())?;
-    if !body.is_ascii()
+    if super::table_rows::has_unicode_space(body)
         || locals
             .iter()
             .any(|(local, _)| local_identifier_declared_in_test_body(body, local))
@@ -517,7 +510,15 @@ fn reparse_row_callback(
         substituted,
         text.get(body_span.end..callback_span.end)?
     );
-    reparse_row_assertions(text, callback_span.start, &callback_text, bindings, true)
+    let original_callback = text.get(callback_span.start..callback_span.end)?;
+    reparse_row_assertions(
+        text,
+        callback_span.start,
+        &callback_text,
+        original_callback,
+        bindings,
+        true,
+    )
 }
 
 /// The body with every `param.key` read replaced by that row's literal for
@@ -629,7 +630,7 @@ pub(crate) fn substitute_member_row(
 }
 
 fn ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$'
+    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
 }
 
 fn ident_part(byte: u8) -> bool {
@@ -783,7 +784,8 @@ pub(crate) fn container_read_is_direct(
     let before_name = head[..name_start].trim_end();
     // `expect(owner(<read>))`: the callee is the whole argument of expect(.
     if before_name.strip_suffix("expect(").is_some_and(|rest| {
-        !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        !rest
+            .ends_with(|c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
     }) {
         return true;
     }

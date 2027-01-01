@@ -90,8 +90,56 @@ pub(crate) fn source_value_evidence_line_with_file(
     let context = fact.context.as_str().replace('_', " ");
     format!(
         "source {context} value {value} at {}:{}",
-        crate::output::path::display_source_path(file),
+        // The file name stays on this row of the evidence list (#17514).
+        crate::output::path::prose_path_text(&crate::output::path::display_source_path(file)),
         fact.line
+    )
+}
+
+/// Source values with the test file to name for each, when one is needed.
+pub(crate) type SourceValueRow<'a> = (&'a ValueFact, Option<&'a Path>);
+
+/// Rows that share a context and a test file, in first-seen order.
+pub(crate) fn by_context_and_file<'a>(rows: &[SourceValueRow<'a>]) -> Vec<Vec<SourceValueRow<'a>>> {
+    let mut groups: Vec<Vec<SourceValueRow<'a>>> = Vec::new();
+    for row in rows {
+        match groups
+            .iter_mut()
+            .find(|group| group[0].0.context == row.0.context && group[0].1 == row.1)
+        {
+            Some(group) => group.push(*row),
+            None => groups.push(vec![*row]),
+        }
+    }
+    groups
+}
+
+/// One row for values that share a context and file (`ripr explain`). A single
+/// value keeps the sentence every other human surface prints.
+pub(crate) fn human_source_values_line(group: &[SourceValueRow<'_>]) -> String {
+    let Some((first, file)) = group.first() else {
+        return String::new();
+    };
+    if group.len() == 1 {
+        return source_value_evidence_line_with_file(first, *file);
+    }
+    let place = file
+        .map(|file| format!(" in {}", crate::output::path::display_source_path(file)))
+        .unwrap_or_default();
+    let values = group
+        .iter()
+        .map(|(fact, _)| {
+            format!(
+                "{} (line {})",
+                crate::output::related_test_miss::single_line_evidence_text(&fact.value),
+                fact.line
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "source {} values{place}: {values}",
+        first.context.as_str().replace('_', " ")
     )
 }
 

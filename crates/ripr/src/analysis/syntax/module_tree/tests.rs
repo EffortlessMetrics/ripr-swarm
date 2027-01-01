@@ -324,6 +324,42 @@ fn scan_ignores_non_item_text_and_resolves_raw_identifiers() {
     );
 }
 
+#[test]
+fn only_a_top_level_item_macro_can_add_a_top_level_module() {
+    for (source, expected) in [
+        ("mod a;\nmod tests { cases!(one); }\n", true),
+        ("cases!(one);\nmod a;\n", false),
+        (
+            "mod a;\nmod tests { include!(concat!(\"x\", \".rs\")); }\n",
+            false,
+        ),
+        ("mod tests { cases!(mod hidden;); }\n", false),
+    ] {
+        let scan = rust_module_tree_scan(source);
+        assert!(!scan.complete, "`{source}`");
+        assert_eq!(scan.root_modules_complete, expected, "`{source}`");
+    }
+}
+
+/// #20729: the scan names the top-level inline module around an item macro
+/// it cannot expand, since the macro may declare file modules under it.
+#[test]
+fn an_inline_module_item_macro_names_its_top_level_module() {
+    for (source, expected) in [
+        ("mod a;\nmod tests { cases!(one); }\n", vec!["tests"]),
+        ("mod outer { mod inner { cases!(one); } }\n", vec!["outer"]),
+        (
+            "mod r#shared { mount!(); }\nmod shared2 { mount!(); mount!(); }\n",
+            vec!["shared", "shared2"],
+        ),
+        ("mod a;\nfn f() { log!(); }\n", vec![]),
+    ] {
+        let scan = rust_module_tree_scan(source);
+        assert!(scan.root_modules_complete, "`{source}`");
+        assert_eq!(scan.macro_module_roots, expected, "`{source}`");
+    }
+}
+
 /// #13738: the edges-only reader answers exactly what a fresh scan finds,
 /// for texts the word check passes on to the scan and for texts it answers
 /// alone.
@@ -348,7 +384,11 @@ fn edges_reader_equals_a_fresh_scans_edges() {
     ] {
         let fresh = scan_module_tree(source).edges;
         with_edges += usize::from(!fresh.is_empty());
-        assert_eq!(rust_module_tree_edges(source), fresh, "{source}");
+        assert_eq!(
+            rust_module_tree_edges(source, rust_module_tree_scan),
+            fresh,
+            "{source}"
+        );
     }
     assert_eq!(with_edges, 8, "the table must hold real edges to compare");
 }
@@ -359,7 +399,10 @@ fn edges_reader_equals_a_fresh_scans_edges() {
 fn edges_reader_parses_only_a_text_that_may_spell_an_edge() {
     let before = UNCACHED_SCANS.with(std::cell::Cell::get);
     assert_eq!(
-        rust_module_tree_edges("fn model_only_edges_reader() { modify(); x_mod(); }\n"),
+        rust_module_tree_edges(
+            "fn model_only_edges_reader() { modify(); x_mod(); }\n",
+            rust_module_tree_scan
+        ),
         Vec::new()
     );
     assert_eq!(
@@ -368,7 +411,7 @@ fn edges_reader_parses_only_a_text_that_may_spell_an_edge() {
         "no `mod` or `include` word: no scan"
     );
     assert_eq!(
-        rust_module_tree_edges("mod only_edges_reader_witness;\n"),
+        rust_module_tree_edges("mod only_edges_reader_witness;\n", rust_module_tree_scan),
         vec![default(&[], "only_edges_reader_witness")]
     );
     assert_eq!(UNCACHED_SCANS.with(std::cell::Cell::get) - before, 1);

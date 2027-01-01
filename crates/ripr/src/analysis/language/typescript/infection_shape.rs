@@ -55,10 +55,11 @@ pub(crate) fn ts_unmodeled_infection(
         });
     }
     if !predicate_seam
-        && let Some((operand, before)) = floor_multiplier(&old_code)
-        && let Some((same, after)) = floor_multiplier(&new_code)
-        && operand == same
-        && before != after
+        && let (Some(before), Some(after)) = (
+            old_code.strip_prefix("return "),
+            new_code.strip_prefix("return "),
+        )
+        && floor_multiplier_change(before.trim_start(), after.trim_start()).is_some()
     {
         return Some(UnmodeledInfection {
             shape: "floor_multiplier",
@@ -144,6 +145,21 @@ pub(super) fn standalone_literal_default_changed(
             old,
         )
         .is_some()
+}
+
+/// Whether the one changed default is a literal before and after the edit, as
+/// [`default_parameter_changed`] requires of the line text (#20530).
+pub(super) fn literal_default_changed(
+    binding: &super::unused_default_guard::ChangedDefaultBinding,
+) -> bool {
+    [&binding.old_defaults, &binding.new_defaults]
+        .iter()
+        .all(|defaults| {
+            defaults
+                .get(binding.change.index)
+                .and_then(Option::as_deref)
+                .is_some_and(is_literal)
+        })
 }
 
 /// Whether two lines have the same executable text (a trailing `//` comment
@@ -253,7 +269,7 @@ fn follows_regex_keyword(before: &[char]) -> bool {
     let text: String = before.iter().collect();
     let word = text
         .trim_end()
-        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .next()
         .unwrap_or_default();
     matches!(
@@ -314,7 +330,8 @@ fn normalize_literals(line: &str) -> Option<(String, bool)> {
             respelled |= raw != format!("\"{decoded}\"");
             out.push_str(&format!("\u{1}S{decoded}\u{1}"));
             i = next;
-        } else if !(i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '_' | '$')))
+        } else if !(i > 0
+            && (crate::analysis::is_name_letter(chars[i - 1]) || matches!(chars[i - 1], '_' | '$')))
             && (ch.is_ascii_digit()
                 || (ch == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit())))
         {
@@ -369,7 +386,9 @@ fn read_string_literal(chars: &[char], start: usize) -> Option<(String, String, 
 /// fractional/exponent forms compare by parsed value. BigInt declines.
 fn read_numeric_literal(chars: &[char], start: usize) -> Option<(String, String, usize)> {
     let mut i = start;
-    while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '.')) {
+    while i < chars.len()
+        && (crate::analysis::is_name_letter(chars[i]) || matches!(chars[i], '_' | '.'))
+    {
         i += 1;
     }
     // A `.` that ends a member access (`5.toString`) is not part of the value.
@@ -598,15 +617,24 @@ fn literal_return_changed(old: &str, new: &str) -> bool {
 
 /// Only a returned `Math.floor(name * decimal)` (#11034). A bare arithmetic
 /// edit such as `amount - 10` still follows the ordinary assertion rules.
-fn floor_multiplier(code: &str) -> Option<(&str, &str)> {
-    let (callee, args) = code.strip_prefix("return ")?.trim_start().split_once('(')?;
+pub(super) fn floor_multiplier_change<'a>(old: &'a str, new: &str) -> Option<(&'a str, f64, f64)> {
+    let (name, before) = floor_multiplier(old)?;
+    let (same, after) = floor_multiplier(new)?;
+    if name != same || before == after {
+        return None;
+    }
+    let (before, after) = (before.parse::<f64>().ok()?, after.parse::<f64>().ok()?);
+    (before.is_finite() && after.is_finite()).then_some((name, before, after))
+}
+
+fn floor_multiplier(expression: &str) -> Option<(&str, &str)> {
+    let (callee, args) = expression.split_once('(')?;
     let (operand, factor) = args.strip_suffix(')')?.split_once('*')?;
     let (operand, factor) = (operand.trim(), factor.trim());
     (callee.trim_end() == "Math.floor"
         && is_identifier(operand)
         && !matches!(operand, "true" | "false" | "null" | "this")
-        && factor.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-        && factor.parse::<f64>().is_ok_and(f64::is_finite))
+        && factor.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
     .then_some((operand, factor))
 }
 
@@ -656,7 +684,7 @@ fn is_identifier(text: &str) -> bool {
         && !text.starts_with(|c: char| c.is_ascii_digit())
         && text
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
 }
 
 /// Byte offset of the last occurrence of `word` bounded by non-identifier
@@ -666,8 +694,9 @@ fn whole_word_offset(text: &str, word: &str) -> Option<usize> {
         .filter(|(at, _)| {
             let before = text[..*at].chars().next_back();
             let after = text[*at + word.len()..].chars().next();
-            !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-                && !after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            !before.is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
+                && !after
+                    .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
         })
         .map(|(at, _)| at)
         .last()

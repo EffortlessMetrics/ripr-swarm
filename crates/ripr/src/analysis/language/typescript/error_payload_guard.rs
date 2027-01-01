@@ -16,10 +16,11 @@
 
 use super::*;
 
+pub(super) mod own_error_message;
 mod payload_call;
 
 pub(crate) use payload_call::{
-    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner,
+    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner, payload_is_owner_call,
 };
 
 /// One lexical token of a changed line, as far as rule 4 needs it.
@@ -124,10 +125,10 @@ fn tokenize(text: &str) -> Option<Vec<LineToken>> {
             }
             continue;
         }
-        if ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.' {
             let start = i;
             while i < chars.len()
-                && (chars[i].is_alphanumeric()
+                && (crate::analysis::is_name_letter(chars[i])
                     || chars[i] == '_'
                     || chars[i] == '$'
                     || chars[i] == '.')
@@ -234,7 +235,7 @@ pub(super) fn masked_invocation_may_throw(
     }
     let mut start = end;
     while start > 0
-        && (body_chars[start - 1].is_alphanumeric()
+        && (crate::analysis::is_name_letter(body_chars[start - 1])
             || matches!(body_chars[start - 1], '_' | '$' | '.'))
     {
         start -= 1;
@@ -268,17 +269,16 @@ pub(super) fn masked_invocation_may_throw(
     if word.contains('.') {
         return true;
     }
-    let before: String = body_chars[..start].iter().collect();
-    let before = before.trim_end();
+    let constructed = word_before_is(body_chars, start, "new");
     if KEYWORDS.contains(&word.as_str()) {
         return false;
     }
     // `new Error(..)` and other built-in constructions run no user code;
     // `new Custom(..)` can throw from its constructor.
-    if before.ends_with("new") && NON_THROWING_BUILTINS.contains(&word.as_str()) {
+    if constructed && NON_THROWING_BUILTINS.contains(&word.as_str()) {
         return false;
     }
-    if before.ends_with("new") && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
+    if constructed && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
         return false;
     }
     // A parameter callback may throw its own error. It is exempt only
@@ -316,7 +316,7 @@ fn calls_unknown_function_except(masked: &str, params: &[String], pure_math: boo
 /// guessed. A throwing setter or coercion hook is not read.
 pub(crate) fn removed_line_may_throw(line: &str) -> bool {
     let names = |word: &str| {
-        line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        line.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
             .any(|token| token == word)
     };
     if ["throw", "reject", "Promise", "new", "await", "yield"]
@@ -335,6 +335,26 @@ pub(crate) fn removed_line_may_throw(line: &str) -> bool {
     calls_unknown_function_except(&format!("{{{masked}"), &[], true)
 }
 
+/// Whether the text before `at`, trailing whitespace aside, ends with `word`.
+/// Reads back from `at` only as far as `word` reaches, because it is asked
+/// for every call in an owner.
+fn word_before_is(chars: &[char], at: usize, word: &str) -> bool {
+    let mut before = chars[..at].iter().rev().skip_while(|ch| ch.is_whitespace());
+    word.chars()
+        .rev()
+        .all(|expected| before.next() == Some(&expected))
+}
+
+/// Built-in error classes of which none inherits from another.
+pub(super) const SIBLING_CLASSES: [&str; 6] = [
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "EvalError",
+    "URIError",
+    "ReferenceError",
+];
+
 const NON_THROWING_BUILTINS: &[&str] = &[
     "Map", "Set", "WeakMap", "WeakSet", "Date", "Array", "Object", "RegExp",
 ];
@@ -346,13 +366,15 @@ fn inside_try_block(chars: &[char], at: usize) -> bool {
     for (index, ch) in chars[..at].iter().enumerate() {
         match ch {
             '{' => {
-                let head: String = chars[..index].iter().collect();
-                let head = head.trim_end();
-                let is_try = head.ends_with("try")
-                    && !head[..head.len() - 3]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
+                let is_try = word_before_is(chars, index, "try")
+                    && !chars[..index]
+                        .iter()
+                        .rev()
+                        .skip_while(|c| c.is_whitespace())
+                        .nth(3)
+                        .is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')
+                        });
                 stack.push(is_try);
             }
             '}' => {
@@ -417,7 +439,7 @@ fn throws_forwarded_local(throw: &[LineToken]) -> bool {
         if keyword == "throw"
             && name != "new"
             && name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
-            && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
+            && name.chars().all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
 }
 
 /// Drop a statement-ending `;`, which adds no behavior.
@@ -465,6 +487,36 @@ fn split_at_throw(tokens: &[LineToken]) -> Option<(&[LineToken], &[LineToken])> 
     Some(tokens.split_at(index))
 }
 
+/// A direct throw's runtime constructor and whether it takes just a string
+/// literal. Parentheses and TypeScript type arguments do not name a new
+/// class. A call without `new` can be a factory, so it gives no message.
+fn thrown_constructor<'s>(file: &Path, line: &'s str) -> Option<(&'s str, bool)> {
+    let arena = Allocator::default();
+    let parsed = Parser::new(&arena, line, source_type_for(file)).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        // A changed line can end at `throw new Q(`. Its class can
+        // rule out an edit, but a fragment never proves a message.
+        let raised = line.trim().strip_prefix("throw ")?.trim_start();
+        let (name, _) = raised.strip_prefix("new ")?.split_once(['(', '<'])?;
+        return Some((name.trim(), false));
+    }
+    let [Statement::ThrowStatement(raised)] = parsed.program.body.as_slice() else {
+        return None;
+    };
+    let (callee, literal) = match raised.argument.get_inner_expression() {
+        Expression::NewExpression(new) => (
+            &new.callee,
+            matches!(new.arguments.as_slice(), [Argument::StringLiteral(_)]),
+        ),
+        Expression::CallExpression(call) => (&call.callee, false),
+        _ => return None,
+    };
+    Some((
+        callee.get_inner_expression().span().source_text(line),
+        literal,
+    ))
+}
+
 /// The text of a literal operand, `None` for anything else.
 fn literal_value(token: &LineToken) -> Option<&str> {
     match token {
@@ -476,6 +528,9 @@ fn literal_value(token: &LineToken) -> Option<&str> {
 /// The facts rule 4 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ErrorChangeFacts {
+    /// Functions around the changed line that the owner only hands out. An
+    /// error in one is seen only by a test that names it (#22675).
+    pub(crate) handed_out: Vec<String>,
     /// Every token that differs between the old and new line lies inside the
     /// message argument of the thrown or rejected error (or the thrown
     /// operand itself), and the argument changed: a literal's value, or a
@@ -487,6 +542,9 @@ pub(crate) struct ErrorChangeFacts {
     pub(crate) old_message: Option<String>,
     /// The new thrown message, read the same way.
     pub(crate) new_message: Option<String>,
+    /// Both sides construct the same class of the project, which was read and
+    /// gives them the same message (#23134).
+    own_message_kept: bool,
     /// Both sides throw under the same guard, one a primitive literal and
     /// the other a built-in error (`throw "bad"` to `throw new Error("bad")`,
     /// or back): a bare `Error` class check passes on one side only.
@@ -540,6 +598,12 @@ pub(crate) struct ErrorChangeFacts {
     /// Both sides throw and the text before the throw site is the same, so
     /// the change lies inside the thrown expression (#17576).
     throw_prefix_unchanged: bool,
+    /// The properties of the thrown error the edit can move; `None` when
+    /// ripr does not follow them (#20319).
+    moved_error_keys: Option<match_object_keys::MovedErrorKeys>,
+    /// The owner was read and catches nothing, so an error it throws keeps
+    /// its message (#22811).
+    catches_nothing: bool,
 }
 
 impl ErrorChangeFacts {
@@ -634,10 +698,12 @@ impl ErrorChangeFacts {
                 _ => false,
             };
         Self {
+            handed_out: Vec::new(),
             message_only,
             builtin_class_only,
             old_message,
             new_message,
+            own_message_kept: false,
             primitive_throw_flips,
             old_string_form,
             new_string_form,
@@ -664,6 +730,8 @@ impl ErrorChangeFacts {
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
             other_throw_sites: None,
+            moved_error_keys: None,
+            catches_nothing: false,
         }
     }
 
@@ -703,28 +771,99 @@ impl ErrorChangeFacts {
         Some(message)
     }
 
+    /// When a bare class check would also accept the previous throw, return
+    /// that class and the optional literal message that distinguishes it
+    /// (#22005). Only a direct call with one replaced line supplies source
+    /// for the message proof. An unknown constructor can change the message.
+    pub(super) fn class_accepting_old_throw<'a>(
+        &'a self,
+        owner: &TypeScriptOwner,
+        index: &ReExportIndex,
+        lines: (&str, &str),
+        discriminator: &'a str,
+        message_source: Option<&str>,
+    ) -> Option<(&'a str, Option<&'a str>)> {
+        let class = discriminator
+            .strip_prefix("throws ")?
+            .split_whitespace()
+            .next()?;
+        if class == "Error" || !class.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let (old, old_literal) = thrown_constructor(&owner.file, lines.0)?;
+        // A class matcher uses instanceof. Walk only named, same-file bases.
+        // A nonempty or opaque declaration rules out assuming the constructor
+        // passes a literal through, even when the class itself would match.
+        let mut seen = std::collections::HashSet::new();
+        let mut root = old;
+        let mut plain = true;
+        while seen.insert(root) {
+            let Some(fact) = index.local_class_heritage(&owner.file, root) else {
+                break;
+            };
+            plain &= !fact.opaque && fact.empty_body;
+            root = &fact.base;
+        }
+        if !seen.contains(class) {
+            return None;
+        }
+        let message = message_source.and_then(|source| {
+            if !plain
+                || !BUILTIN_ERROR_CLASSES.contains(&root)
+                || self.other_throw_sites.as_deref() != Some(&[])
+            {
+                return None;
+            }
+            let before = self.old_message.as_deref()?;
+            let after = self.new_message.as_deref()?;
+            if !old_literal
+                || before.contains(after)
+                || thrown_constructor(&owner.file, lines.1)? != (class, true)
+            {
+                return None;
+            }
+            let body = owner.source_text.as_deref()?;
+            // Ignore only the constructor on this line. The projection
+            // separately requires one literal as the whole new argument.
+            let rest = ts_mask_literals_and_comments(&body.replacen(lines.1.trim(), "", 1));
+            if calls_unknown_function_except(&rest, &owner.params, true)
+                || rest
+                    .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                    .any(|word| matches!(word, "catch" | "finally" | "await" | "throw" | "reject"))
+                || super::throw_reach::binds_any(&owner.file, source, &[root])?
+                || super::throw_reach::binds_any(&owner.file, body, &[class, old])?
+            {
+                return None;
+            }
+            Some(after)
+        });
+        Some((class, message))
+    }
+
+    /// The old and the new class, when the change swaps one built-in error
+    /// class for a sibling of it and nothing else (#22006): naming the new one
+    /// tells the two sides apart.
+    pub(crate) fn swapped_builtin_class(&self) -> Option<(&str, &str)> {
+        self.old_builtin_class
+            .as_deref()
+            .zip(self.new_builtin_class.as_deref())
+            .filter(|(_, new)| self.builtin_class_only && self.builtin_sibling_swap_pinned(new))
+    }
+
     /// The two sides construct different built-in sibling error classes
     /// (neither inherits from the other), and `pinned` names one of them. A
     /// chai class check uses `instanceof`, so only such a swap is certain to
     /// pass on one side and fail on the other; a user class, an alias or a
     /// subclass is not.
     fn builtin_sibling_swap_pinned(&self, pinned: &str) -> bool {
-        const SIBLINGS: [&str; 6] = [
-            "TypeError",
-            "RangeError",
-            "SyntaxError",
-            "EvalError",
-            "URIError",
-            "ReferenceError",
-        ];
         match (
             self.old_builtin_class.as_deref(),
             self.new_builtin_class.as_deref(),
         ) {
             (Some(old), Some(new)) => {
                 old != new
-                    && SIBLINGS.contains(&old)
-                    && SIBLINGS.contains(&new)
+                    && SIBLING_CLASSES.contains(&old)
+                    && SIBLING_CLASSES.contains(&new)
                     && (pinned == old || pinned == new)
             }
             _ => false,
@@ -754,6 +893,25 @@ impl ErrorChangeFacts {
             })
     }
 
+    /// Read both messages through the project's own error class (#23134).
+    /// Changes nothing when the class cannot be followed.
+    pub(crate) fn with_own_error_class(
+        mut self,
+        file: &Path,
+        old_line: Option<&str>,
+        new_line: &str,
+        workspace_root: Option<&Path>,
+    ) -> Self {
+        if let (true, Some(old_line), Some(root)) = (self.message_only, old_line, workspace_root)
+            && let Some((old, new)) = own_error_messages(root, file, old_line, new_line)
+        {
+            self.own_message_kept = old == new;
+            self.old_message = Some(old);
+            self.new_message = Some(new);
+        }
+        self
+    }
+
     /// Record whether the changed line is the owner's only throw site, read
     /// from the owner's source after the change. `reject` and `new Promise` are
     /// refused too: any other way to reject could produce the pinned error.
@@ -767,7 +925,7 @@ impl ErrorChangeFacts {
     ) -> Self {
         let mut pure_math_sole = false;
         self.sole_throw_site = owner_source.is_some_and(|source| {
-            let masked = ts_mask_literals_and_comments(source);
+            let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
             // The one throw site must be the changed line itself: another
             // sole throw elsewhere says nothing about the pinned change.
             let changed_is_the_throw = masked.len() == source.len()
@@ -776,7 +934,9 @@ impl ErrorChangeFacts {
                     .zip(source.lines())
                     .find(|(masked_line, _)| {
                         masked_line
-                            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                            .split(|c: char| {
+                                !(crate::analysis::is_name_letter(c) || c == '_' || c == '$')
+                            })
                             .any(|word| word == "throw")
                     })
                     .is_some_and(|(_, line)| line.trim() == changed_line.trim());
@@ -789,8 +949,11 @@ impl ErrorChangeFacts {
                     .filter(|(at, _)| {
                         let before = masked[..*at].chars().next_back();
                         let after = masked[at + word.len()..].chars().next();
-                        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
-                            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                        !before.is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || c == '_' || c == '$'
+                        }) && !after.is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || c == '_' || c == '$'
+                        })
                     })
                     .count()
             };
@@ -806,6 +969,11 @@ impl ErrorChangeFacts {
             one_throw && !calls_unknown_function(&masked, owner_params)
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
+        self.catches_nothing = owner_source.is_some_and(|source| {
+            !ts_mask_literals_and_comments(source)
+                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+                .any(|word| matches!(word, "catch" | "finally"))
+        });
         self.other_throw_sites = owner_source.and_then(|source| {
             other_throw_sites::other_throw_sites(
                 source,
@@ -816,6 +984,32 @@ impl ErrorChangeFacts {
             )
         });
         self
+    }
+
+    /// Reads which properties of the thrown error the edit can move, from
+    /// the owner's file after the change (#20319). Only a one-for-one line
+    /// replacement whose text before the throw is unchanged is read.
+    pub(crate) fn with_moved_error_keys(
+        mut self,
+        file: &Path,
+        line: usize,
+        old_line: Option<&str>,
+        new_line: &str,
+        read_source: impl FnOnce() -> Option<String>,
+    ) -> Self {
+        if self.throw_prefix_unchanged
+            && let Some(old_line) = old_line
+            && let Some(source) = read_source()
+        {
+            self.moved_error_keys =
+                match_object_keys::moved_error_keys(file, &source, line, old_line, new_line);
+        }
+        self
+    }
+
+    /// Whether an object payload is read by the properties the edit moves.
+    pub(crate) fn reads_moved_error_keys(&self) -> bool {
+        self.moved_error_keys.is_some()
     }
 
     /// Whether another throw or reject site of the owner may throw
@@ -839,6 +1033,20 @@ impl ErrorChangeFacts {
             (Some(old), Some(new)) => matches(old) != matches(new),
             _ => false,
         }
+    }
+
+    /// Whether the change only adds a throw of a known text that `matches`
+    /// refuses (#22811). A check that passes with the new line then saw an
+    /// error of another site. A user class can change the text it is given, so
+    /// only a built-in error or a thrown literal is read.
+    fn adds_throw_of_other_message(&self, matches: impl Fn(&str) -> bool) -> bool {
+        !self.old_line_read
+            && self.catches_nothing
+            && self.new_string_form.is_some()
+            && self
+                .new_message
+                .as_deref()
+                .is_some_and(|text| !matches(text))
     }
 
     /// [`Self::separates`] for a message with interpolation holes: `text`
@@ -1205,6 +1413,22 @@ fn thrown_string_form(throw: &[LineToken]) -> Option<String> {
     }
 }
 
+/// The messages of the errors that two `throw` statements of the project's own
+/// error class construct (#23134).
+pub(super) fn own_error_messages(
+    root: &Path,
+    file: &Path,
+    old: &str,
+    new: &str,
+) -> Option<(String, String)> {
+    own_error_message::own_error_messages(file, old, new, &|path| {
+        crate::analysis::committed_source::read_source_bytes(root, path)
+            .ok()
+            .flatten()
+            .and_then(super::decode_source_bytes)
+    })
+}
+
 /// Whether an `exact_error_variant` assertion still pins the change under
 /// rule 4 (and rule 10's message guard). `false` means it reads
 /// `broad_error` / weak for this change.
@@ -1213,6 +1437,12 @@ pub(crate) fn error_payload_credits(
     facts: &ErrorChangeFacts,
 ) -> bool {
     use TypeScriptErrorPayloadKind as Kind;
+    // Jest and Vitest compare an object payload of `toThrow` by `message`.
+    if facts.own_message_kept
+        && matches!(payload.kind, Kind::ThrowsObject | Kind::RejectsThrowObject)
+    {
+        return false;
+    }
     match payload.kind {
         Kind::ThrowsClass | Kind::RejectsThrowClass | Kind::ChaiThrowClass => {
             // Every thrown error is an `Error`, so this payload is a bare
@@ -1235,11 +1465,14 @@ pub(crate) fn error_payload_credits(
             if facts.builtin_class_only {
                 return false;
             }
-            if !facts.message_only {
-                return true;
-            }
             // Jest, Vitest and chai match a string payload as a substring.
-            let Some(expected) = string_literal_value(&payload.expected) else {
+            let expected = string_literal_value(&payload.expected);
+            if !facts.message_only {
+                return !expected.is_some_and(|expected| {
+                    facts.adds_throw_of_other_message(|message| message.contains(&expected))
+                });
+            }
+            let Some(expected) = expected else {
                 return false;
             };
             facts.separates(|message| message.contains(&expected))
@@ -1307,7 +1540,16 @@ pub(crate) fn error_payload_credits(
                 return false;
             }
             if !facts.message_only {
-                return true;
+                let other =
+                    |matches: &dyn Fn(&str) -> bool| facts.adds_throw_of_other_message(matches);
+                return !match (
+                    plain_anchored_regex_text(&payload.expected),
+                    plain_unanchored_regex_text(&payload.expected),
+                ) {
+                    (Some(whole), _) => other(&|message| message == whole),
+                    (_, Some(part)) => other(&|message| message.contains(&part)),
+                    _ => false,
+                };
             }
             let Some(literal) = plain_anchored_regex_text(&payload.expected) else {
                 return false;
@@ -1337,6 +1579,21 @@ pub(crate) fn error_payload_credits(
             facts.separates_string_form(|candidate| candidate == literal)
         }
     }
+}
+
+/// Whether a `rejects.toMatchObject` payload lists no property that the edit
+/// of the thrown error can move (#20319). It says so only for the error at
+/// the throw site: the caller also asks `payload_is_owner_call`, since a
+/// function between the owner and the test may replace that error.
+pub(crate) fn matched_object_misses_edit(
+    payload: &TypeScriptErrorPayload,
+    facts: &ErrorChangeFacts,
+) -> bool {
+    payload.kind == TypeScriptErrorPayloadKind::RejectsMatchObject
+        && facts
+            .moved_error_keys
+            .as_ref()
+            .is_some_and(|keys| !keys.listed_in(&payload.expected))
 }
 
 /// The value of a single string-literal source text.
@@ -1475,6 +1732,7 @@ pub(crate) fn test_error_payload_callback_mismatch_owner(
 }
 
 mod exact_message;
+mod match_object_keys;
 mod other_throw_sites;
 
 #[cfg(test)]

@@ -394,6 +394,40 @@ fn is_iso_date_validates_format_and_ranges() {
     assert!(!is_iso_date("2026-13-01"));
     assert!(!is_iso_date("2026-09-32"));
     assert!(!is_iso_date(""));
+    // #20604: the day must exist in its month.
+    assert!(is_iso_date("2028-02-29"));
+    assert!(is_iso_date("2000-02-29"));
+    assert!(!is_iso_date("2027-02-29"));
+    assert!(!is_iso_date("1900-02-29"));
+    assert!(!is_iso_date("2027-02-30"));
+    assert!(!is_iso_date("2027-04-31"));
+    assert!(!is_iso_date("2027-00-10"));
+    assert!(!is_iso_date("2027-01-00"));
+    assert!(!is_iso_date("2027-+1-10"));
+}
+
+#[test]
+fn iso_date_problem_tells_a_missing_day_from_a_wrong_shape() {
+    use super::iso_date_problem;
+    assert_eq!(
+        iso_date_problem("2027-02-30"),
+        "is not a calendar date: February 2027 has 28 days"
+    );
+    assert_eq!(
+        iso_date_problem("2028-02-30"),
+        "is not a calendar date: February 2028 has 29 days"
+    );
+    assert_eq!(
+        iso_date_problem("2027-04-31"),
+        "is not a calendar date: April 2027 has 30 days"
+    );
+    for shape in ["2027-13-45", "2027-2-3", "soon", "2027-01-32", "2027-01-00"] {
+        assert_eq!(
+            iso_date_problem(shape),
+            "is not in YYYY-MM-DD format",
+            "{shape}"
+        );
+    }
 }
 
 #[test]
@@ -1248,6 +1282,44 @@ fn function_selector_fails_closed_on_path_name_missing_or_expired() {
         warnings.iter().any(|w| w.contains("expired")),
         "{warnings:?}"
     );
+}
+
+/// #21855: the preview adapters put their language before the file.
+#[test]
+fn owner_function_of_reads_preview_language_owners() {
+    for (file, owner, wanted) in [
+        (
+            "pricing.py",
+            "python:pricing.py::shipping",
+            Some("shipping"),
+        ),
+        (
+            "pricing.py",
+            "python:pricing.py::Cart.total",
+            Some("Cart.total"),
+        ),
+        (
+            "src/pricing.ts",
+            "typescript:src/pricing.ts::shipping",
+            Some("shipping"),
+        ),
+        (
+            "src/a.js",
+            "javascript:src/a.js::shipping",
+            Some("shipping"),
+        ),
+        ("lib/Shop.pm", "perl:lib/Shop.pm::total", Some("total")),
+        ("pricing.py", "python:other/pricing.py::shipping", None),
+        ("pricing.py", "python:pricing.py::", None),
+        ("pricing.py", "elixir:pricing.py::shipping", None),
+        ("pricing.py", "python:pricing.pyi::shipping", None),
+    ] {
+        assert_eq!(
+            owner_function_of(file, Path::new(file), Some(owner)).as_deref(),
+            wanted,
+            "{owner}"
+        );
+    }
 }
 
 #[test]

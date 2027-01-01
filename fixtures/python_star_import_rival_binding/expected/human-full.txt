@@ -46,16 +46,13 @@ Evidence
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: return n > 10 (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   - related test tests/test_core.py:4 test_limit uses strong exact value oracle: assert limit(11) == True; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - source function argument value n = 10 at line 5
-  - source function argument value n == 10 at line 5
-  - source function argument value n = 11 at line 6
 
 Weakness
-  - A strong Python oracle reaches `limit`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `limit`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_limit` (tests/test_core.py:4); if it still passes, check that a test runs `limit`, and add an assertion that fails when the line is wrong
   - missing discriminator n == 10: changed Python equality-boundary at line 2 lacks a concrete repair discriminator
 
 Next step
-  Python preview: a related test already calls `limit` with `n == 10`, but static evidence cannot confirm its assertion reads that call's result; check that the assertion observes the changed behavior rather than adding another boundary case
+  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
@@ -89,4 +86,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_star_import_rival_binding/input --diff <cwd>/fixtures/python_star_import_rival_binding/diff.patch --mode fast probe:pkg_core.py:python_preview:0403c8cd
   ripr context --root <cwd>/fixtures/python_star_import_rival_binding/input --diff <cwd>/fixtures/python_star_import_rival_binding/diff.patch --mode fast --at probe:pkg_core.py:python_preview:0403c8cd
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

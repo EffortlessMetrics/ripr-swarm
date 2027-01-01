@@ -166,7 +166,7 @@ fn tokenize_in(text: &str, extended: bool) -> Option<Vec<Token>> {
         } else if ch == '\'' {
             let after = &rest[1..];
             let end = after
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                 .unwrap_or(after.len());
             // `'static` is a lifetime; `'a'` is a char literal, unreadable.
             if end == 0 || after[end..].starts_with('\'') {
@@ -182,7 +182,7 @@ fn tokenize_in(text: &str, extended: bool) -> Option<Vec<Token>> {
             };
             let digits = &rest[2..];
             let end = digits
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                 .unwrap_or(digits.len());
             let (word, after) = digits.split_at(end);
             // A suffix (`0x0fu8`) is not a digit of the radix and is refused.
@@ -222,9 +222,9 @@ fn tokenize_in(text: &str, extended: bool) -> Option<Vec<Token>> {
             }
             tokens.push(Token::Int(digits.replace('_', "").parse().ok()?));
             rest = after;
-        } else if ch.is_ascii_alphabetic() || ch == '_' {
+        } else if ch.is_alphabetic() || ch == '_' {
             let end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                 .unwrap_or(rest.len());
             let (word, after) = rest.split_at(end);
             // `r"raw"`, `b"bytes"`, `r#"..."#`: prefixed literals are not read.
@@ -900,6 +900,66 @@ impl Expr {
         }
     }
 
+    /// Whether arithmetic is done on a reader's result, which could overflow
+    /// in the result's type.
+    fn computes_on_a_call(&self) -> bool {
+        match self {
+            Self::Not(inner) => inner.computes_on_a_call(),
+            Self::Bin(op, left, right)
+                if op.is_comparison() || matches!(op, BinOp::And | BinOp::Or) =>
+            {
+                left.computes_on_a_call() || right.computes_on_a_call()
+            }
+            Self::Neg(_) | Self::Bin(..) => self.first_call().is_some(),
+            // `min` and `len` cannot overflow, but what they are called on may.
+            Self::Method(receiver, _, args) => {
+                receiver.computes_on_a_call() || args.iter().any(Self::computes_on_a_call)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether arithmetic is done on anything but written-out values.
+    fn computes(&self) -> bool {
+        let here = match self {
+            Self::Neg(_) => true,
+            Self::Bin(op, ..) => !op.is_comparison() && !matches!(op, BinOp::And | BinOp::Or),
+            _ => false,
+        };
+        here && !self.is_literal_only()
+            || match self {
+                Self::Literal(_) | Self::Var(_) => false,
+                Self::Not(inner) | Self::Neg(inner) | Self::Cast(inner, _) => inner.computes(),
+                Self::Bin(_, left, right) | Self::Index(left, right) => {
+                    left.computes() || right.computes()
+                }
+                Self::Method(receiver, _, args) => {
+                    receiver.computes() || args.iter().any(Self::computes)
+                }
+                Self::Call(_, args) | Self::Format(_, args) | Self::Tuple(args) => {
+                    args.iter().any(Self::computes)
+                }
+                Self::If(condition, then, otherwise) => {
+                    condition.computes() || then.computes() || otherwise.computes()
+                }
+                Self::Struct(_, fields) => fields.iter().any(|(_, value, _)| value.computes()),
+            }
+    }
+
+    /// Whether this is a `usize` that a `len()` gave.
+    fn is_length(&self) -> bool {
+        match self {
+            Self::Method(receiver, method, args) => {
+                method == "len" || receiver.is_length() || args.iter().any(Self::is_length)
+            }
+            Self::Bin(op, left, right) => {
+                !op.is_comparison() && (left.is_length() || right.is_length())
+            }
+            Self::If(_, then, otherwise) => then.is_length() || otherwise.is_length(),
+            _ => false,
+        }
+    }
+
     /// No call and no variable anywhere: the expression is its own literal value.
     fn is_literal_only(&self) -> bool {
         match self {
@@ -1254,6 +1314,26 @@ impl Assertion {
         }
     }
 
+    /// Whether the assertion does arithmetic on a call's result
+    /// (`read() - 10 != 0`), which may overflow in the result's own type. This
+    /// evaluator checks a reader's arithmetic, not the assertion's.
+    pub(in crate::analysis::classify) fn computes_on_a_call(&self) -> bool {
+        match self {
+            Self::True(expr) => expr.computes_on_a_call(),
+            Self::Eq(left, right) | Self::Ne(left, right) => {
+                left.computes_on_a_call() || right.computes_on_a_call()
+            }
+        }
+    }
+
+    /// Whether an operand does arithmetic on anything but written-out values.
+    pub(in crate::analysis::classify) fn computes(&self) -> bool {
+        match self {
+            Self::True(expr) => expr.computes(),
+            Self::Eq(left, right) | Self::Ne(left, right) => left.computes() || right.computes(),
+        }
+    }
+
     pub(in crate::analysis::classify) fn call_names(&self) -> Vec<String> {
         let mut names = Vec::new();
         match self {
@@ -1406,10 +1486,13 @@ impl Machine<'_> {
             hi: i64::MAX,
             calls: true,
         };
-        let expr = match assertion {
-            Assertion::True(expr) | Assertion::Eq(expr, _) | Assertion::Ne(expr, _) => expr,
+        let call = match assertion {
+            Assertion::True(expr) => expr.first_call(),
+            Assertion::Eq(left, right) | Assertion::Ne(left, right) => {
+                left.first_call().or_else(|| right.first_call())
+            }
         };
-        eval(expr.first_call()?, &scope, Some(self))
+        eval(call?, &scope, Some(self))
     }
 }
 
@@ -1442,7 +1525,8 @@ fn eval(expr: &Expr, scope: &Scope<'_>, machine: Option<&Machine<'_>>) -> Option
             }
             let right = eval(right, scope, machine)?;
             binary(*op, left, right).filter(|value| match value {
-                Value::Int(v) => in_range(*v),
+                // `"ab".len() - 3` underflows.
+                Value::Int(v) => in_range(*v) && (*v >= 0 || !expr.is_length()),
                 _ => true,
             })
         }
@@ -1566,7 +1650,7 @@ fn eval(expr: &Expr, scope: &Scope<'_>, machine: Option<&Machine<'_>>) -> Option
                         loop {
                             match chars.next()? {
                                 '}' => break,
-                                c if c.is_ascii_alphanumeric() || c == '_' => name.push(c),
+                                c if crate::analysis::is_name_letter(c) || c == '_' => name.push(c),
                                 _ => return None,
                             }
                         }

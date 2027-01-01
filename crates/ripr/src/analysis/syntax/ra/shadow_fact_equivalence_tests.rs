@@ -512,6 +512,7 @@ fn field_assignment_path_reads_single_line_plain_self_field_writes() {
         ("self.child.count = 0;", "child.count"),
         ("self.state = State::Done;", "state"),
         ("self.total <<= 1;", "total"),
+        ("self.z\u{e4}hler = 1;", "z\u{e4}hler"),
         // A trailing comment is trivia outside the assignment node.
         ("self.total += 1 /* c */;", "total"),
     ] {
@@ -520,7 +521,6 @@ fn field_assignment_path_reads_single_line_plain_self_field_writes() {
     for statement in [
         "self.0 = 1;",
         "self.r#type = 1;",
-        "self.z\u{e4}hler = 1;",
         "self.count =\n    self.count + 1;",
         "self.label = compute(2);",
         "self.count = self.count + compute(2);",
@@ -547,4 +547,114 @@ fn field_assignment_path_reads_single_line_plain_self_field_writes() {
     ] {
         assert_eq!(path(statement), None, "{statement}");
     }
+}
+
+/// Whether the parser facts read the `score(` marked `/*here*/` as shadowed,
+/// by call offset and by call line.
+fn marked_call_is_shadowed(source: &str) -> Result<(bool, bool), String> {
+    let (nested_fn_names, let_bindings) = parser_facts(source)?;
+    let at = source
+        .find("/*here*/score(")
+        .map(|at| at + "/*here*/".len())
+        .ok_or_else(|| format!("no marked call in:\n{source}"))?;
+    let line = source
+        .get(..at)
+        .map_or(0, |head| head.matches('\n').count());
+    let authority = ShadowAuthority::ParserBodyFacts {
+        nested_fn_names: &nested_fn_names,
+        let_bindings: &let_bindings,
+    };
+    let anchor = source.find("fn ").unwrap_or(0);
+    Ok((
+        authority.body_shadows_call_at("", "score", at - anchor, line),
+        authority.body_shadows_callee_at_line("", "score", line),
+    ))
+}
+
+#[test]
+fn a_pattern_binding_shadows_calls_inside_its_scope() -> Result<(), String> {
+    for source in [
+        "fn t() {\n if let Some(score) = make() {\n /*here*/score(1);\n }\n}",
+        "fn t() {\n if let Some(score) = make() && /*here*/score(1) > 0 {}\n}",
+        "fn t() {\n while let Some(score) = next() {\n /*here*/score(1);\n }\n}",
+        "fn t() {\n match make() {\n score => /*here*/score(1),\n };\n}",
+        "fn t() {\n match make() {\n Some(score) if /*here*/score(1) > 0 => {}\n _ => {}\n }\n}",
+        "fn t() {\n let run = |score: F| {\n /*here*/score(1);\n };\n}",
+        "fn t(score: F) {\n /*here*/score(1);\n}",
+        "fn t() {\n for score in all() {\n /*here*/score(1);\n }\n}",
+        "fn t() {\n for (r#score, _) in all() { /*here*/score(1); }\n}",
+        "fn t() {\n assert!({ for score in all() { /*here*/score(1); } true });\n}",
+        "fn t() {\n assert!(match make() { Some(score) => /*here*/score(1) == 1, None => false });\n}",
+        "fn t() {\n assert_eq!(make().map(|score| /*here*/score(1)), Some(1));\n}",
+        "fn t() {\n check! {\n if let Some(score) = make() { /*here*/score(1); }\n }\n}",
+        "fn t() {\n assert!(vec![make().map(|score| /*here*/score(1))].len() == 1);\n}",
+    ] {
+        assert_eq!(marked_call_is_shadowed(source)?, (true, true), "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pattern_binding_leaves_calls_outside_its_scope_alone() -> Result<(), String> {
+    for source in [
+        "fn t() {\n if let Some(score) = make() {\n score(1);\n }\n /*here*/score(1);\n}",
+        "fn t() {\n if let Some(score) = make() {\n score(1);\n } else {\n /*here*/score(1);\n }\n}",
+        "fn t() {\n if let Some(score) = /*here*/score(1) {\n score(1);\n }\n}",
+        "fn t() {\n for score in [/*here*/score(1)] {\n score(1);\n }\n}",
+        "fn t() {\n match /*here*/score(1) {\n score => score(1),\n };\n}",
+        "fn t() {\n match make() {\n Some(score) => score(1),\n None => /*here*/score(1),\n };\n}",
+        "fn t() {\n let run = |score: F| {\n score(1);\n };\n /*here*/score(1);\n}",
+        "fn t() {\n assert!(make().map(|score| score(1)).is_some());\n /*here*/score(1);\n}",
+    ] {
+        let (by_offset, _) = marked_call_is_shadowed(source)?;
+        assert!(!by_offset, "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pattern_name_its_scope_does_not_call_is_not_recorded() -> Result<(), String> {
+    for source in [
+        "fn t() {\n for score in all() {\n assert_eq!(score, 1);\n }\n score(1);\n}",
+        "fn t() {\n all().map(|score| score.score(1) + Table::score(1));\n}",
+        "fn t() {\n let text = stringify!(|score| score(1));\n}",
+    ] {
+        let (_, let_bindings) = parser_facts(source)?;
+        assert!(
+            let_bindings.iter().all(|binding| binding.name != "score"),
+            "{source}: {let_bindings:?}"
+        );
+    }
+    Ok(())
+}
+
+/// maturin gives an rstest case a block value (#23064). Its `let` stands
+/// before the function's `fn`, so it has no offset in the body.
+#[test]
+fn a_binding_in_an_attribute_is_not_the_functions_own() -> Result<(), String> {
+    for attribute in [
+        "#[case::sub_dir({\n    let score = make();\n    if cfg!(unix) { score.zig() } else { score }\n})]",
+        "#[case({ let score = 1; score })]",
+        "#[doc = pick!(|score| score(1))]",
+        "#[doc = pick!(match make() { score => score(1) })]",
+    ] {
+        let source = format!("{attribute}\nfn t(n: u32) {{\n let kept = n;\n score(kept);\n}}");
+        let parse = SourceFile::parse(&source, Edition::CURRENT);
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)
+            .ok_or_else(|| format!("no function: {source}"))?;
+        let line_index = LineIndex::new(&source);
+        let line_of = |offset| line_index.line(offset);
+        // The oracle reader counts lines from the attributes on.
+        let (_, let_bindings) = collect_body_shadow_facts(&function, &line_of, 1);
+        let names: Vec<&str> = let_bindings
+            .iter()
+            .map(|bound| bound.name.as_str())
+            .collect();
+        assert_eq!(names, ["kept"], "{source}");
+    }
+    Ok(())
 }

@@ -194,6 +194,10 @@ fn materialize_snapshot(
                 return Err(format!("{label} snapshot timed out"));
             }
             if output.status.is_none_or(|status| !status.success()) {
+                if let Some(notice) = snapshot_not_run(label, &output.stderr) {
+                    println!("{notice}");
+                    return Err(notice);
+                }
                 return Err(snapshot_failure_reason(
                     label,
                     &output.stdout,
@@ -232,22 +236,26 @@ fn materialize_snapshot(
     }
 }
 
-fn snapshot_failure_reason(label: &str, stdout: &str, stderr: &str) -> String {
+/// What to say when the producer refused the tree for its size instead of
+/// analyzing it. Latency tracing may surround the refusal with hundreds of
+/// lines, so the last line is read after the trace is dropped. Any other
+/// failure is not a skipped run.
+fn snapshot_not_run(label: &str, stderr: &str) -> Option<String> {
     let stderr = without_analyzer_trace(stderr);
-    // Latency tracing may surround the producer's final refusal with
-    // hundreds of lines, so read the refusal after the trace is dropped.
-    // Its count and bound stay in the phase log.
-    if let Some(reason) = stderr
+    let reason = stderr
         .lines()
-        .last()
-        .and_then(|line| line.strip_prefix("ripr: pilot_cold_inventory_refused: "))
-    {
-        return format!("{label} snapshot refused: {reason}");
-    }
+        .last()?
+        .strip_prefix("ripr: pilot_cold_inventory_refused: ")?;
+    Some(format!("{label} snapshot not run: {reason}"))
+}
+
+/// A failed snapshot's reason without analyzer trace lines, which stay in the
+/// phase log and would otherwise push the error out of the bounded reason.
+fn snapshot_failure_reason(label: &str, stdout: &str, stderr: &str) -> String {
     format!(
         "{label} snapshot failed\nstdout:\n{}\nstderr:\n{}",
         stdout.trim(),
-        stderr.trim()
+        without_analyzer_trace(stderr).trim()
     )
 }
 
@@ -283,6 +291,7 @@ mod tests {
         let mut stderr =
             "ripr_repo_exposure_latency phase=index status=ok duration_ms=1\n".repeat(14);
         stderr.push_str("ripr_resource_cost_receipt token=t {}\nripr: boom\n");
+        assert_eq!(snapshot_not_run("base", &stderr), None);
         assert_eq!(
             snapshot_failure_reason("base", "", &stderr),
             "base snapshot failed\nstdout:\n\nstderr:\nripr: boom"
@@ -290,17 +299,31 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_failure_reason_names_a_cold_inventory_refusal_past_trailing_trace() {
-        let mut stderr =
-            "ripr_repo_exposure_latency phase=index status=ok duration_ms=1\n".repeat(14);
-        stderr.push_str(
-            "ripr: pilot_cold_inventory_refused: 3501 selected files exceed the limit 3500\n",
-        );
-        stderr.push_str("ripr_resource_cost_receipt token=t {}\n");
+    fn a_tree_refused_for_its_size_is_reported_as_not_run() {
+        let refusal = "ripr: pilot_cold_inventory_refused: 6900 selected Rust files exceed the cold inventory limit of 5000";
         assert_eq!(
-            snapshot_failure_reason("head", "", &stderr),
-            "head snapshot refused: 3501 selected files exceed the limit 3500"
+            snapshot_not_run("base", &format!("trace\n{refusal}\n")).as_deref(),
+            Some(
+                "base snapshot not run: 6900 selected Rust files exceed the cold inventory limit of 5000"
+            )
         );
+        // The resource receipt and latency lines that tracing writes after the
+        // refusal do not hide it.
+        let traced = format!(
+            "ripr_repo_exposure_latency phase=index status=ok duration_ms=1\n{refusal}\nripr_resource_cost_receipt token=t {{}}\n"
+        );
+        assert_eq!(
+            snapshot_not_run("head", &traced).as_deref(),
+            Some(
+                "head snapshot not run: 6900 selected Rust files exceed the cold inventory limit of 5000"
+            )
+        );
+        // The analysis ran and failed, whatever was said before that.
+        assert_eq!(
+            snapshot_not_run("head", &format!("{refusal}\nripr: parse failed\n")),
+            None
+        );
+        assert_eq!(snapshot_not_run("head", ""), None);
     }
 
     #[test]

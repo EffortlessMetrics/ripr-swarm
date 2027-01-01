@@ -162,7 +162,9 @@ ledger shape is expected to be:
 
 `ripr baseline create` writes this ledger shape from existing gate-decision
 JSON. It includes `advisory`, `acknowledged`, and `blocking` decisions; skips
-`suppressed`, configured-off, `not_applicable`, and malformed decisions; writes
+`suppressed`, configured-off, `not_applicable`, and malformed decisions, except
+that a gap ledger's `not_applicable` record of a gap that is still open is
+included, and `baseline diff` counts it as `still_present` (#21191); writes
 `reviewed = false` with an initial adoption review reason plus optional owner,
 created, review-after, and source metadata fields; refuses to overwrite without
 `--force`; and supports `--dry-run` for review without writing. It refuses a
@@ -210,6 +212,15 @@ If more than one current record matches one baseline identity, the report must
 mark the baseline entry `stale_baseline_entry` or `invalid_baseline_entry`
 instead of selecting a current record arbitrarily.
 
+A current decision may also carry `check_gap_id`, the id `ripr check` prints for
+the same gap. It joins at the same rank as `canonical_gap_id`, so an entry
+written by `ripr baseline create --from-check` stays joined (issue #20363). When
+both sides carry a canonical gap id, neither equals the other side's
+`check_gap_id`, and the ids differ, no lower rule may join them: the entry is
+`stale_baseline_entry` and the current decision is `new_policy_eligible` (issue
+#20364). When several gaps share one id, each entry covers one of them under the
+rules in RIPR-SPEC-0014 § Baseline Comparison (issue #20365).
+
 ## Canonical Identity Authority and Compatibility Window
 
 Canonical gap identity is the normal gate-baseline authority: `canonical_gap_id`
@@ -226,7 +237,7 @@ compatibility event that can never stay silent:
 - the report emits a warning per fallback-only join and counts all such items
   in `delta.legacy_fallback_match`, which generated CI summarizes;
 - when both sides carry a `canonical_gap_id` and they differ, the fallback
-  join is stale: the reviewed entry goes `stale_baseline_entry` and the current
+  join, like any other join below canonical identity, is stale: the reviewed entry goes `stale_baseline_entry` and the current
   decision stays unmatched, so a genuinely new canonical gap surfaces as
   `new_policy_eligible` instead of looking historical;
 - when the reviewed entry preserves a repository `root` that differs from the
@@ -282,6 +293,9 @@ bucket:
 - `resolved` - the baseline identity is absent from current evidence, no
   replacement identity was matched, and the two sides' producing analyzer
   builds do not disclose an identity discontinuity.
+  A gap-ledger row with `gap_state: "already_observed"` counts as absent: the
+  ledger lists every seam, and that state says the tests already catch this one
+  (issue #20367). The entry still needs a scope that covers its file.
 - `new_policy_eligible` - a current policy-eligible decision is not in the
   baseline.
 - `acknowledged` - a current decision is visible and acknowledged by label or
@@ -316,7 +330,9 @@ bucket:
   carries `"evaluation": "not_evaluated"` plus `not_evaluated_reason`
   (issue #9301). It is never `resolved`, and `baseline update
   --remove-resolved` keeps it through the shared
-  `absence_not_evaluated_reason` predicate. A `gap_ledger_artifact` scope lists
+  `absence_not_evaluated_reason` predicate. When the current decision's `status`
+  is `config_error`, the reason names the failed gate run, whatever builds the
+  two sides record (#21195). A `gap_ledger_artifact` scope lists
   only the surviving ledger records' anchor files, not the files analyzed, so it
   always yields `not_evaluated`. The ledger path can instead carry a producer
   coverage disclosure (#9599): a ledger built from a complete `ripr check
@@ -539,7 +555,7 @@ Baseline: .ripr/gate-baseline.json
 | New policy-eligible | 2 |
 | Acknowledged | 1 |
 | Suppressed | 0 |
-| Stale baseline entry | 1 |
+| Baseline entries not confirmed | 1 |
 | Invalid baseline entry | 0 |
 | Missing current input | 0 |
 
@@ -666,6 +682,62 @@ baseline as plain UTF-8; UTF-16 that cannot be decoded exactly is refused with
 the encoding named. The result is an ordinary unreviewed `gate_baseline` that
 warns it came from a check artifact, not a gate decision.
 
+#### The current side for these entries
+
+`baseline diff --current` and `baseline update --current` also accept that check
+artifact, under the same refusals (issue #21852). They also refuse a check that
+`--path` or `--exclude` narrowed; files left out by `ripr.toml` or
+`.gitattributes` do not refuse it. An entry whose `source` is
+`whole_repo_check` is judged only by such an artifact, and such an artifact
+judges only those entries. The reason is identity: a gate decision is built from
+seams, several ids the check prints have no seam of that name, and a seam can be
+`already_observed` where the check still reports the gap. On unchanged trees, 5
+of 25 entries (heck 0.5.0) and 12 of 47 (percent-encoding 2.3.2) were missing or
+already observed in a complete gap-ledger decision.
+
+An entry whose gap id has an open finding joins it by `canonical_gap_id` alone;
+no lower rule joins. Otherwise, first match wins:
+
+| The check | Entry |
+| --- | --- |
+| Reports the id as `exposed`, and the same condition (language, behavior kind, probe kind and discriminator; for TypeScript, the probe family and the changed line) as an open gap with no baseline entry | not evaluated, naming that gap |
+| Reports the id only as `exposed`, once or more per entry | `resolved`, whatever builds are recorded |
+| Reports the id with a class it could not decide | not evaluated |
+| Reports nothing in the entry's file, which is not shown to be gone | not evaluated |
+| Reports an open gap with no baseline entry (for gaps printed without an id: more of them than `summary.skipped.fallback_only`), or, in the entry's file, any unclassified finding or gap without an id | not evaluated, naming that finding |
+| Reports nothing in the entry's file, and the file is gone | `resolved` |
+| Does not print the id, and both sides record the same build | `resolved` |
+| Does not print the id, and the builds differ or one is unrecorded | not evaluated, naming both builds |
+
+The first row covers a gap that was renamed or moved while tested code took over
+its old name.
+
+Limits:
+
+- An unclassified finding in another file does not hold an entry back, because
+  most repositories have some. A gap that moves to another file and at the same
+  time takes a form ripr cannot classify therefore reads as `resolved`.
+- Gaps without an id are compared by number, so one that was fixed since the
+  baseline was made can hide one that lost its id.
+- If tested code takes over the old name, the entry is removed when the renamed
+  gap's condition was edited too, when a one-line TypeScript function was renamed
+  (its changed line contains the name), when it now has a form ripr cannot classify, or
+  when it moved into a file that `ripr.toml` or `.gitattributes` leaves out. A
+  renamed gap ripr still reports is counted as new.
+- `baseline create` accepts a check narrowed by `--exclude`, but this comparison
+  does not, and the full check lists the excluded gaps as new, which can hold
+  entries back. The file patterns in `ripr.toml` apply to both.
+
+The fifth row is there because a rename, a move or a reformat gives an open gap
+a new id. A gap id that has more open findings than entries counts as a gap with
+no entry. A file is gone when it is not under the root and every file the check
+reports on is.
+
+"Not evaluated" is `stale_baseline_entry` with `evaluation: not_evaluated`, and
+`--remove-resolved` keeps the entry. When every kept entry's id was printed by
+the current check, `update` sets the ledger's `subject.analyzer_version` to the
+build of that check.
+
 ## Required Evidence
 
 The report must include:
@@ -750,6 +822,12 @@ The implementation adds tests for:
   discriminators.
 - `baseline create --from` refusing a `config_error` gate decision while a
   completed decision with no candidates still writes an empty baseline;
+- a whole-repository check as `--current`: `exposed` resolves whatever build is
+  recorded, open and unclassified gaps stay, a missing id resolves only within
+  one build and only while no unlisted finding may be the same gap, a file
+  without findings only when it is deleted, each kind of
+  entry is judged only by its own producer, and a scoped, incomplete or bounded
+  check is refused, with delta and update agreeing on every row;
 - `baseline create --from-check`: gap-class-only entries with canonical
   identity, terse and full artifacts giving the same baseline, the entry
   joining on the identity a gate decision carries, refusal of scoped,

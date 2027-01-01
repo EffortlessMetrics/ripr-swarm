@@ -110,8 +110,8 @@ fn identifier(text: &str) -> Option<String> {
     }
     let mut chars = text.chars();
     let first = chars.next()?;
-    let plain = (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    let plain = (first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let keyword = matches!(
         text,
         "None" | "True" | "False" | "not" | "and" | "or" | "is" | "in" | "if" | "else" | "lambda"
@@ -195,6 +195,11 @@ fn keyword_at(text: &str, idx: usize, word: &str) -> bool {
             .as_bytes()
             .get(end)
             .is_none_or(|byte| !is_ident_byte(*byte))
+}
+
+/// Whether the edit is the swap this module reads, so that its refusals stand.
+pub(super) fn is_truthiness_swap(old_condition: &str, new_condition: &str) -> bool {
+    swapped_operand(old_condition, new_condition).is_some()
 }
 
 /// The one swapped single-operand test, or None when the change is not a
@@ -432,7 +437,7 @@ fn class_body_lines<'a>(source: &'a str, class_name: &str) -> Option<Vec<&'a str
         let boundary = rest
             .chars()
             .next()
-            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+            .is_none_or(|ch| !crate::analysis::is_name_letter(ch) && ch != '_');
         if !boundary {
             continue;
         }
@@ -758,7 +763,10 @@ fn parameter_only_read(
     // The changed line is a plain read statement itself: an assignment that
     // holds the swapped condition (`x = i if not x else x`) rebinds the
     // parameter. It is also subject to the f-string and non-ASCII refusals.
-    if !plain_read_statement(changed) || has_fstring(changed_line) || has_unicode_name(changed) {
+    if !plain_read_statement(changed)
+        || has_fstring(changed_line)
+        || unicode_name_may_alias(changed, name)
+    {
         return false;
     }
     owner_source
@@ -771,7 +779,7 @@ fn parameter_only_read(
             // f-string. A non-ASCII letter can NFKC-normalize to the
             // parameter name (fullwidth `ｘ`), so refuse those too.
             // An owner docstring doctest (`>>>`) can call the owner too.
-            if has_fstring(raw) || has_unicode_name(raw) || raw.contains(">>>") {
+            if has_fstring(raw) || unicode_name_may_alias(raw, name) || raw.contains(">>>") {
                 return false;
             }
             let line = strip_trailing_comment(raw).trim();
@@ -785,27 +793,82 @@ fn parameter_only_read(
         })
 }
 
-/// Whether the text holds a non-ASCII letter or digit (an identifier
-/// character that Python NFKC-normalizes).
-fn has_unicode_name(text: &str) -> bool {
-    text.chars()
-        .any(|ch| !ch.is_ascii() && ch.is_alphanumeric())
+/// Whether `text` may spell `name`, or one of its own names, in a second way
+/// that Python reads as the same name: it NFKC-normalizes identifiers, so a
+/// fullwidth `ｘ` is `x`, and `e` with a combining accent is `é`. A letter
+/// that normalizes to itself (`é`, Greek, Cyrillic, kana, Han, Hangul) is
+/// no second spelling unless combining marks are used beside it.
+fn unicode_name_may_alias(text: &str, name: &str) -> bool {
+    let (mut plain, mut marks) = (false, false);
+    for ch in text.chars().chain(name.chars()) {
+        match ch {
+            '\u{300}'..='\u{36f}' | '\u{3099}' | '\u{309a}' => marks = true,
+            '\u{c0}'..='\u{ff}'
+            | '\u{391}'..='\u{3a9}'
+            | '\u{3ac}'..='\u{3ce}'
+            | '\u{400}'..='\u{45f}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{30a1}'..='\u{30fa}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7a3}' => plain = true,
+            _ if !ch.is_ascii() && ch.is_alphanumeric() => return true,
+            _ => {}
+        }
+    }
+    plain && marks
 }
 
 /// Whether the text holds an f-string literal (`f"`, `rf'`, `Fr"`).
 fn has_fstring(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.iter().enumerate().any(|(index, byte)| {
-        if !matches!(byte, b'"' | b'\'') {
-            return false;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'#' => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            quote @ (b'"' | b'\'') => {
+                let mut start = index;
+                while start > 0
+                    && matches!(
+                        bytes[start - 1],
+                        b'r' | b'R' | b'f' | b'F' | b'b' | b'B' | b'u' | b'U'
+                    )
+                {
+                    start -= 1;
+                }
+                let standalone = start == 0 || !is_ident_byte(bytes[start - 1]);
+                if standalone && bytes[start..index].iter().any(|p| matches!(p, b'f' | b'F')) {
+                    return true;
+                }
+                // The closing quote of `"f"` opens nothing (#23015).
+                index = string_end(bytes, index, quote);
+            }
+            _ => index += 1,
         }
-        let mut start = index;
-        while start > 0 && matches!(bytes[start - 1], b'r' | b'R' | b'f' | b'F' | b'b' | b'B') {
-            start -= 1;
+    }
+    false
+}
+
+/// The index after the string literal that `quote` opens at `start`. A plain
+/// string left open ends with its line.
+fn string_end(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let triple = bytes.get(start..start + 3) == Some(&[quote; 3][..]);
+    let mut index = start + if triple { 3 } else { 1 };
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            index += 2;
+        } else if triple && bytes.get(index..index + 3) == Some(&[quote; 3][..]) {
+            return index + 3;
+        } else if !triple && (bytes[index] == b'\n' || bytes[index] == quote) {
+            return index + 1;
+        } else {
+            index += 1;
         }
-        let standalone = start == 0 || !is_ident_byte(bytes[start - 1]);
-        standalone && bytes[start..index].iter().any(|p| matches!(p, b'f' | b'F'))
-    })
+    }
+    bytes.len()
 }
 
 /// Calls that read or write the local scope by name.
@@ -873,28 +936,40 @@ fn has_assignment(line: &str) -> bool {
 /// call (`map(pick, ..)`, `alias = pick`, a callback argument), or calls a
 /// bare name the test may define itself (`w(0)` where `w` forwards to the
 /// owner), so the rows do not cover every strong input.
-fn owner_reached_indirectly(
+pub(super) fn owner_reached_indirectly(
     owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    extra_callees: &[&str],
+) -> bool {
+    reached_indirectly_by(
+        owner,
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle()),
+        extra_callees,
+    )
+}
+
+/// [`owner_reached_indirectly`] for the tests a caller picks.
+pub(super) fn reached_indirectly_by<'a, 'b: 'a>(
+    owner: &PythonOwner,
+    mut candidates: impl Iterator<Item = &'a PythonRelatedCandidate<'b>>,
     extra_callees: &[&str],
 ) -> bool {
     let method_call = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    related_candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .any(|candidate| {
-            let text = candidate.test.body_text.as_str();
-            let names = owner_call_names(owner, candidate.test, method_call);
-            has_unicode_name(text)
-                || has_fstring(text)
-                || calls_through_a_result(text)
-                || owner_call_nested_in_owner_call(text, &names, method_call)
-                || names.iter().any(|name| mentions_without_call(text, name))
-                || calls_unrecognized_callee(text, &names, method_call, extra_callees)
-        })
+    candidates.any(|candidate| {
+        let text = candidate.test.body_text.as_str();
+        let names = owner_call_names(owner, candidate.test, method_call);
+        names.iter().any(|name| unicode_name_may_alias(text, name))
+            || has_fstring(text)
+            || calls_through_a_result(text)
+            || owner_call_nested_in_owner_call(text, &names, method_call)
+            || names.iter().any(|name| mentions_without_call(text, name))
+            || calls_unrecognized_callee(text, &names, method_call, extra_callees)
+    })
 }
 
 /// Whether an owner call appears inside another owner call's argument list
@@ -1060,7 +1135,7 @@ fn calls_unrecognized_callee(
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Whether `name` (the last segment of a dotted alias) occurs as a whole

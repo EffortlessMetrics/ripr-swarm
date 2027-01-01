@@ -186,6 +186,16 @@ Baseline diff treats a nonzero `budget_stopped_seams` like
 `unevaluated_seams`: absence is not resolution. A caller abort or deadline
 during the stage still ends the attempt.
 
+The guidance lists at most ten seams. `analysis_scope.cap_omitted_seams`
+counts the ranked seams the cap dropped, and
+`cap_omitted_seams_may_include_changed_lines` says whether one of them may be
+a seam that would be placed on a changed line: its own line changed, or
+another line of its function did. `false` is a guarantee; `true` is
+conservative. The gate judges only the listed seams, so it treats a
+nonzero or malformed count as a warning, unless that statement is `false`, and
+`calibrated-gate` blocks on it (#21204). In the other modes the dropped seams
+are still unjudged: the warning is a disclosure, not a decision about them.
+
 The diff is the committed `--base`/`--head` range, but owners, tests and
 evidence are read from the files on disk. After diff discovery the command
 compares the tracked files under `--root` with the resolved `head_sha`
@@ -200,12 +210,29 @@ comparison is never read as a match. A receipt without the identity is not a
 completed producer receipt for readers that require one. The comparison is
 git's own: untracked files are not compared, and paths git was told to skip
 (`assume-unchanged`, `skip-worktree`) or normalizes (line endings) read as
-unchanged. A `--head` that never resolved to a commit id is left as the
-receipt already shows it. A CI checkout of a pull request's merge ref with
-`--head` naming the pull request's head commit is such a difference whenever
-the base has moved; the generated workflow checks out the head commit.
-Readers of `base_sha` and `head_sha` alone (the gate's `producer_subject`,
-`pr-ledger record`, the PR summary comment) do not yet act on the limitation.
+unchanged. Edits to files inside a submodule are also not compared: only the
+submodule commit the superproject records is, so a submodule with uncommitted
+edits at that commit reads as unchanged. The comparison waits no longer than
+what is left of the run's `--timeout-ms` budget; one that runs out of time is
+`worktree_head_unverified` (#19107). A `--head` that never resolved to a
+commit id has no commit to compare with, so it is `worktree_head_unverified`
+too, with a `null` identity. A receipt that ends as `failed` or
+`limited_timeout` before the comparison found a match also has a `null`
+identity; it adds no limitation of its own, and readers take it as
+`worktree_head_unverified` by the rule below. A CI checkout of a pull
+request's merge ref with `--head` naming the pull request's head commit is
+such a difference whenever the base has moved; the workflow that
+`ripr init --ci github` generates for a user's repository checks out the head
+commit.
+Readers of `base_sha` and `head_sha` carry the limitation through (#19107).
+The gate's `producer_subject` keeps the shas, which name the diff range, and
+adds `worktree_limitation` plus a decision warning, so the status is not
+`pass`. `pr-ledger record` adds the same warning to its record, from the gate
+decision or from the guidance document. The PR summary comment's last line
+says the evidence was read from a working tree that differs from the head
+commit (or was not confirmed to match it) instead of calling it evidence for
+that commit. A receipt with a `null` `reusable_cache_identity` and neither
+limitation reads as `worktree_head_unverified`.
 
 A propagated `DeadlineExceeded` finalizes the run receipt as `limited_timeout`
 with the active phase. An ordinary source error remains `failed`, even if a
@@ -294,6 +321,17 @@ Skip by default:
 - `suppressed`
 - configured-off seams
 - `opaque` seams when no useful test guidance is available
+
+Selection never drops a changed gap silently. A seam on a changed line or in a
+changed owner whose class is `activation_unknown`, `propagation_unknown`,
+`observation_unknown`, `discrimination_unknown` or `opaque`, or whose evidence
+is a static limitation, is not offered as repair guidance; it is listed in
+`suppressed[]` with reason `static_limitation`. With `--check-output`, a
+non-`exposed` Rust finding of that run that no other row covers is listed there
+too. The job summary and PR comment count the changed-line rows and do not print
+a clean result while any exists, and the gate lists them as non-blocking
+suppressed decisions (#13892, #20315). `ripr gate check` runs without
+`--check-output`, so it lists the seam rows only.
 
 The highest-value comments are seams with a missing discriminator, changed
 expression, related test target, suggested assertion shape, or candidate values.
@@ -500,7 +538,9 @@ The JSON report uses schema version `0.1`:
 - `comments[].placement.mode` - `"exact_seam_line"`,
   `"owner_function_changed_line"`, or `"same_file_changed_line"` (a changed
   line inside the seam owner's span, attributed to a nested function; never
-  merely a changed line elsewhere in the same file).
+  merely a changed line elsewhere in the same file). A displaced card whose
+  changed line is a later line of its multi-line seam expression counts as a
+  changed-line card in the job summary and PR comment (#20315).
 - `comments[].source_location` - canonical source coordinate rendered next to
   the seam ID in Markdown. If source resolution is unavailable, the row must
   render `unknown:unknown` with `source_location_unresolved` and
@@ -516,8 +556,10 @@ The JSON report uses schema version `0.1`:
 - `summary_only[]` - same item shape without a `placement` object when the seam
   cannot be safely attached to a changed line. Summary-only rows still carry
   `source_location` for navigable Markdown and JSON parity.
-- `suppressed[]` - bounded records for recommendations hidden by caps or nearby
-  test changes.
+- `suppressed[]` - records for recommendations hidden by caps or nearby test
+  changes, and for changed findings withheld as `static_limitation`. Neither
+  the array nor the notice annotations for its changed-line rows have an item
+  cap; both grow with the diff.
 - `warnings[]` - selection warnings from the agent brief selection path.
 - `limits_note` - static-evidence boundary text for downstream summaries.
 

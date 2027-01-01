@@ -374,29 +374,41 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         }
     }
 
+    let unread_conftest = |conftest: &Path| {
+        !read_conftests.contains(conftest)
+            && crate::analysis::committed_source::is_file_at(&root.join(conftest))
+    };
     super::super::fixture_substitution::apply_fixture_substitution(
         &mut all_tests,
         &substitution_by_file,
-        |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
+        unread_conftest,
     );
     super::super::fixtures::taint_admission_by_conftest(
         &mut all_tests,
         &implicit_conftests,
-        |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
+        unread_conftest,
     );
     super::super::fixtures::mark_implicit_reach_by_conftest(
         &mut all_tests,
         &reach_conftests,
-        |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
+        unread_conftest,
     );
     super::super::fixtures::taint_admission_by_conftest_declarations(
         &mut all_tests,
         &reach_conftests,
-        |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
+        unread_conftest,
     );
     super::super::fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
         crate::analysis::disk_spelling::exists_exactly(&root.join(path))
     });
+    // #20397 review: a module-level route client is kept only after the
+    // fixture pass rules out a fixture that patches it. This pipeline attaches
+    // no fixture definitions, so it reads no module-level client.
+    for test in &mut all_tests {
+        if !test.constant_rebinding.module_route_clients.is_empty() {
+            test.constant_rebinding.module_route_clients = Default::default();
+        }
+    }
     super::super::module_constants::apply_foreign_module_attribute_writes(
         &mut all_tests,
         &module_attribute_writes,
@@ -417,7 +429,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     let mut project_names = discovery_complete.then(|| {
         ProjectNameIndex::build(
             input.production_files.iter().chain(&input.ambiguous_files),
-            |path| root.join(path).exists(),
+            |path| crate::analysis::committed_source::exists_at(&root.join(path)),
         )
     });
 
@@ -562,7 +574,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
             // mode, so a nested project's package gets its own name too.
             if let Some(index) = project_names.as_mut() {
                 apply_project_module_names_with(&mut facts.owners, index, |path| {
-                    root.join(path).exists()
+                    crate::analysis::committed_source::exists_at(&root.join(path))
                 });
             }
             shadow_index.apply(&mut facts.owners);
@@ -786,11 +798,35 @@ fn rival_definition_index(
                 .insert(import.imported.as_str());
         }
     }
+    // Every directory above a test, dotted: a test also imports a module by
+    // the name it has below one of these (`charges` for
+    // `projects/orders/charges.py`, #20822).
+    let mut test_dirs: BTreeSet<String> = BTreeSet::new();
+    for test in tests {
+        let mut dir = test.file.parent();
+        while let Some(current) = dir.filter(|dir| !dir.as_os_str().is_empty()) {
+            if !test_dirs.insert(normalized_path(current).replace('/', ".")) {
+                break;
+            }
+            dir = current.parent();
+        }
+    }
     let mut index = RivalDefinitionIndex::default();
     for relative in production_files {
-        let names: BTreeSet<&str> = owner_module_paths(relative)
+        let paths = owner_module_paths(relative);
+        let below_a_test_dir = paths.first().into_iter().flat_map(|full| {
+            full.match_indices('.').filter_map(|(dot, _)| {
+                let (dir, module) = (full.get(..dot)?, full.get(dot + 1..)?);
+                test_dirs
+                    .contains(dir.strip_suffix(".src").unwrap_or(dir))
+                    .then_some(module)
+            })
+        });
+        let names: BTreeSet<&str> = paths
             .iter()
-            .filter_map(|path| names_by_module.get(path.as_str()))
+            .map(String::as_str)
+            .chain(below_a_test_dir)
+            .filter_map(|path| names_by_module.get(path))
             .flatten()
             .copied()
             .collect();
@@ -1036,11 +1072,18 @@ fn build_behavior_item(
         super::super::sink_alignment::AlignmentSite {
             literal_pair: None,
             result_selectors: result_selectors.as_deref(),
+            other_member: None,
+            // Repo mode has no old line, so no `is None` pin can be shown to
+            // discriminate an edit; fail closed (#18100 J2).
+            none_pins: None,
             module_globals: module_globals.as_slice(),
             feeds_return,
             unreturned_field_store: false,
             self_returned_fields: &[],
+            owner_source: Some(ctx.owner_source),
+            fields_apart: None,
             unread_store: false,
+            unread_members: &[],
         },
     );
     // The same credited test the finding classifier sees, so a live reader

@@ -15,6 +15,9 @@ pub const ANALYSIS_OUTCOME_CLAIM_BOUNDARY: &str = "Static analysis outcome only;
 /// Maximum character count of normalized limitation and recovery detail.
 pub const MAX_ANALYSIS_LIMITATION_DETAIL_CHARS: usize = 512;
 
+/// Ends a limitation detail that was cut at the bound.
+const DETAIL_CUT_MARK: &str = "...";
+
 /// Recovery texts of the per-file "this file could not be parsed or read"
 /// limitations (Rust syntax/nesting, Rust non-UTF-8, Python syntax). The
 /// editor keys its parse-failure disclosure on these exact producer-owned
@@ -643,11 +646,23 @@ impl AnalysisLimitation {
     }
 
     /// Attach normalized, bounded detail that does not change the typed cause.
+    /// A producer's detail can quote the user's code at any length, so a longer
+    /// text is cut and ends in `...`; refusing it would end the analysis and
+    /// lose every finding (#22854). A serialized detail over the bound is
+    /// still refused when it is read.
     pub fn with_detail(mut self, detail: impl Into<String>) -> Result<Self, String> {
-        self.bounded_detail = Some(bounded_nonempty_text(
-            "analysis limitation detail",
-            detail.into(),
-        )?);
+        let detail = detail.into();
+        let detail = detail.trim();
+        let detail = if detail.chars().count() > MAX_ANALYSIS_LIMITATION_DETAIL_CHARS {
+            let kept: String = detail
+                .chars()
+                .take(MAX_ANALYSIS_LIMITATION_DETAIL_CHARS - DETAIL_CUT_MARK.len())
+                .collect();
+            format!("{kept}{DETAIL_CUT_MARK}")
+        } else {
+            detail.to_string()
+        };
+        self.bounded_detail = Some(bounded_nonempty_text("analysis limitation detail", detail)?);
         Ok(self)
     }
 
@@ -703,6 +718,7 @@ pub struct AnalysisOutcome {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ChangedLineIndex {
     files: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    removed_lines: std::collections::BTreeMap<String, Vec<(usize, String)>>,
     configured_exclusions: std::collections::BTreeMap<String, String>,
     deleted_files: std::collections::BTreeSet<String>,
     other_file_sections: bool,
@@ -718,6 +734,31 @@ impl ChangedLineIndex {
     /// not touch that file.
     pub fn lines_of(&self, path: &str) -> Option<&std::collections::BTreeSet<usize>> {
         self.files.get(path)
+    }
+
+    /// Each changed file with its changed new-side lines.
+    pub fn changed_files(
+        &self,
+    ) -> impl Iterator<Item = (&str, &std::collections::BTreeSet<usize>)> {
+        self.files
+            .iter()
+            .map(|(path, lines)| (path.as_str(), lines))
+    }
+
+    /// Record the removed lines of one changed file, each as its place in the
+    /// new file and its text.
+    pub fn record_removed_lines(
+        &mut self,
+        path: String,
+        lines: impl IntoIterator<Item = (usize, String)>,
+    ) {
+        self.removed_lines.entry(path).or_default().extend(lines);
+    }
+
+    /// The removed lines of `path`, each as its place in the new file and its
+    /// text. Empty when the diff removes none there.
+    pub fn removed_lines_of(&self, path: &str) -> &[(usize, String)] {
+        self.removed_lines.get(path).map_or(&[], Vec::as_slice)
     }
 
     /// Record that `setting` in the operator's configuration left the

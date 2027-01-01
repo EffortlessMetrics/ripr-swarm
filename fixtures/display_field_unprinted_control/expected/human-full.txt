@@ -1,0 +1,101 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/display_field_unprinted_control/input
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 2 of 2 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+WARNING ./src/lib.rs:14
+  id: probe:src_lib.rs:field_construction:441819a3
+
+Changed
+  before: minor
+  after:  minor: patch
+
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::impl Version::new
+  gap id (for scripts): gap:rust:src/lib.rs:impl Version::new:field_construction:field_construction:minor_patch
+
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+
+Evidence
+  - reach yes: Related tests appear to reach new: renders_the_version
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches constructed field: minor: patch
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches constructed field: minor: patch (line 14)
+  - related test tests/version.rs:4 renders_the_version uses strong whole object equality oracle: assert_eq!(format!("{}", Version::new(1, 2, 3)), "1.3"); misses: no assertion pins `minor: patch`
+  - source assertion argument value "1.3" at line 5
+  - source function argument value major = 1 at line 5
+  - source function argument value minor = 2 at line 5
+  - source function argument value patch = 3 at line 5
+
+Weakness
+  - No strong discriminator was detected
+  - missing discriminator minor: patch: No field-value assertion observes the constructed field: minor: patch
+
+Next step
+  Strengthen the related assertion so it discriminates the changed behavior
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/display_field_unprinted_control/input --diff <cwd>/fixtures/display_field_unprinted_control/diff.patch --mode fast probe:src_lib.rs:field_construction:441819a3
+  ripr context --root <cwd>/fixtures/display_field_unprinted_control/input --diff <cwd>/fixtures/display_field_unprinted_control/diff.patch --mode fast --at probe:src_lib.rs:field_construction:441819a3
+
+NOTE ./src/lib.rs:14
+  id: probe:src_lib.rs:static_unknown:6e9c01aa
+
+Changed
+  before: minor,
+  expr:   minor,
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 14)
+
+Change type
+  a change ripr could not classify
+  family: static_unknown
+  delta:  unknown (kind of change not determined)
+  owner:  src/lib.rs::impl Version::new
+  gap id (for scripts): gap:rust:src/lib.rs:impl Version::new:static_unknown:static_unknown:minor
+
+Static exposure
+  static_unknown (note, confidence 0.50)
+
+Evidence
+  - reach yes: Related tests appear to reach new: renders_the_version
+  - infection unknown: Changed syntax is not mapped to a high-confidence change type
+  - propagation unknown: No propagation model is available for this changed syntax
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator unknown: Assertions exist, but oracle strength is unknown
+  - local flow reaches unknown sink (line 14) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/version.rs:4 renders_the_version uses whole object equality oracle, not graded against this probe: assert_eq!(format!("{}", Version::new(1, 2, 3)), "1.3");
+  - source assertion argument value "1.3" at line 5
+  - source function argument value major = 1 at line 5
+  - source function argument value minor = 2 at line 5
+  - source function argument value patch = 3 at line 5
+
+Weakness
+  - No strong discriminator was detected
+  - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
+
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/display_field_unprinted_control/input --diff <cwd>/fixtures/display_field_unprinted_control/diff.patch --mode fast probe:src_lib.rs:static_unknown:6e9c01aa
+  ripr context --root <cwd>/fixtures/display_field_unprinted_control/input --diff <cwd>/fixtures/display_field_unprinted_control/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:6e9c01aa

@@ -215,7 +215,7 @@ fn an_unrelated_external_library_root_does_not_hide_a_local_macro_export() -> Re
 #[test]
 fn unchanged_index_reuse_refreshes_warmed_auxiliary_macro_export_witnesses() -> Result<(), String> {
     use crate::analysis::facts::{
-        build_analysis_index_from_loaded_files, index_build_probe,
+        build_extensible_analysis_index_from_loaded_files, index_build_probe,
         reuse_cached_index_with_loaded_files,
     };
     let manifest = "[package]\nname='consumer'\nversion='0.0.0'\n[dev-dependencies]\nother={path='target/other'}\n";
@@ -242,7 +242,7 @@ fn unchanged_index_reuse_refreshes_warmed_auxiliary_macro_export_witnesses() -> 
         (PathBuf::from("tests/pin.rs"), test.as_bytes().to_vec()),
     ];
     assert!(files.iter().all(|(path, _)| !path.starts_with("target")));
-    let mut cached = build_analysis_index_from_loaded_files(&root, &files, &[])?;
+    let mut cached = build_extensible_analysis_index_from_loaded_files(&root, &files, &[])?;
     let original_hash = cached.files_content_hash.clone();
     assert!(
         cached
@@ -679,6 +679,42 @@ fn declared_test_bench_and_example_paths_are_macro_boundaries() -> Result<(), St
 }
 
 #[test]
+fn discovered_main_rs_test_targets_are_macro_boundaries() -> Result<(), String> {
+    // #22636: Cargo discovers `tests/<name>/main.rs` as a target of its own.
+    const PACKAGE: &str = "[package]\nname='demo'\nversion='0.0.0'\nedition='2021'\n";
+    for (extra, file, expected) in [
+        ("", "tests/it/main.rs", true),
+        ("", "benches/it/main.rs", true),
+        ("", "examples/it/main.rs", true),
+        ("", "tests/it/other.rs", false),
+        ("", "tests/deep/it/main.rs", false),
+        ("", "src/it/main.rs", false),
+        ("autotests=false\n", "tests/it/main.rs", false),
+        (
+            "[[test]]\nname='other'\npath='suite/other.rs'\n",
+            "tests/it/main.rs",
+            true,
+        ),
+        // Each of these roots could load the file as one of its modules.
+        ("[lib]\npath='lib.rs'\n", "tests/it/main.rs", false),
+        ("[lib]\npath='tests/lib.rs'\n", "tests/it/main.rs", false),
+        ("[lib]\npath='tests/it/lib.rs'\n", "tests/it/main.rs", false),
+        (
+            "[lib]\npath='tests/it/main.rs'\n",
+            "tests/it/main.rs",
+            false,
+        ),
+    ] {
+        let manifest = format!("{PACKAGE}{extra}");
+        let root = temp_workspace("main-rs-test-root", &[("Cargo.toml", &manifest)])?;
+        let observed = MemberCrates::new(&root).is_non_importable_target_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<(), String> {
     let root = temp_workspace(
         "binary-library-under-target",
@@ -698,6 +734,24 @@ fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<()
         ],
     )?;
     assert!(!MemberCrates::new(&root).is_binary_target_root(Path::new("fuzz/parse.rs")));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #21936: a configuration `HEAD` holds decides, also once the disk lost it.
+#[test]
+fn a_committed_cargo_configuration_missing_on_disk_keeps_features_unknown() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let files = [("Cargo.toml", PRICING), (".cargo/config", "")];
+    let root = temp_workspace("lost-config", &files)?;
+    for (committed, known) in [(None, true), (Some(&b""[..]), false)] {
+        let entries = [(".cargo/config", None), (".cargo/config.toml", committed)];
+        let overlay = CommittedSourceOverlay::from_entries(&root, entries);
+        let features = with_overlay(Some(overlay.into()), || {
+            MemberCrates::new(&root).features_possibly_enabled(Path::new("src/lib.rs"))
+        });
+        assert_eq!(features.is_some(), known, "{committed:?}");
+    }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
@@ -1134,6 +1188,71 @@ fn the_owners_own_package_names_its_library() -> Result<(), String> {
     assert_eq!(
         names(&files, "pricing/tests/t.rs", "pricing/src/lib.rs")?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_package_listed_among_its_own_dev_dependencies_names_its_library() -> Result<(), String> {
+    let inherited = "[workspace]\nmembers = [\"pricing\", \"orders\"]\n[workspace.dependencies]\npricing = { path = \"pricing\" }\n";
+    let elsewhere = "[workspace]\nmembers = [\"pricing\", \"orders\"]\n[workspace.dependencies]\npricing = { path = \"fake\" }\n";
+    let own: &[&str] = &["pricing"];
+    let nothing: &[&str] = &[];
+    // Workspace manifest, the dev-dependency entry, the names a test may use.
+    let rows = [
+        (ROOT, "pricing = { path = \".\" }", own),
+        (ROOT, "pricing = { path = \".\", features = [\"x\"] }", own),
+        (ROOT, "pricing = { path = \"../pricing\" }", own),
+        (inherited, "pricing = { workspace = true }", own),
+        (elsewhere, "pricing = { workspace = true }", nothing),
+        (ROOT, "pricing = { workspace = true }", nothing),
+        (ROOT, "pricing = \"0.1\"", nothing),
+        (
+            ROOT,
+            "pricing = { git = \"https://example.com/p\" }",
+            nothing,
+        ),
+        (
+            ROOT,
+            "pricing = { path = \".\", git = \"https://example.com/p\" }",
+            nothing,
+        ),
+        (
+            ROOT,
+            "pricing = { path = \"../orders\", package = \"orders\" }",
+            nothing,
+        ),
+        // One target binds the name to the package, another to a registry
+        // crate: which one a test sees is not known.
+        (
+            ROOT,
+            "pricing = { path = \".\" }\n[target.'cfg(windows)'.dev-dependencies]\npricing = \"0.1\"",
+            nothing,
+        ),
+    ];
+    for (root, entry, expected) in rows {
+        let manifest = format!("{PRICING}[dev-dependencies]\n{entry}\n");
+        let files = [
+            ("Cargo.toml", root),
+            ("pricing/Cargo.toml", manifest.as_str()),
+            ("orders/Cargo.toml", "[package]\nname = \"orders\"\n"),
+        ];
+        assert_eq!(
+            names(&files, "pricing/tests/t.rs", "pricing/src/lib.rs")?,
+            expected,
+            "{root}{entry}"
+        );
+    }
+    // The library may carry another name than the package.
+    let manifest = "[package]\nname = \"pricing-core\"\nversion = \"0.1.0\"\n[lib]\nname = \"pricing\"\n[dev-dependencies]\npricing = { package = \"pricing-core\", path = \".\" }\n";
+    let files = [
+        ("Cargo.toml", ROOT),
+        ("pricing/Cargo.toml", manifest),
+        ("orders/Cargo.toml", "[package]\nname = \"orders\"\n"),
+    ];
+    assert_eq!(
+        names(&files, "pricing/tests/t.rs", "pricing/src/lib.rs")?,
+        own
     );
     Ok(())
 }
@@ -1604,8 +1723,9 @@ fn target_root_answers_are_memoized_per_analysis_only() -> Result<(), String> {
 }
 
 /// #17451: an in-root link holding no manifest or Rust file keeps the
-/// library-root inventory closed; a link reaching Rust source, one leaving
-/// the root, and a `[lib] path` whose `..` steps out of a link do not.
+/// library-root inventory closed, and so does a file link with neither end
+/// named like one (#20685); a link reaching Rust source, one leaving the
+/// root, and a `[lib] path` whose `..` steps out of a link do not.
 #[cfg(unix)]
 #[test]
 fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(), String> {
@@ -1638,7 +1758,23 @@ fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(),
             None,
             false,
         ),
-        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, false),
+        (
+            "pkg/cargo.TOML",
+            PathBuf::from("pkg/brew/sub.toml"),
+            None,
+            false,
+        ),
+        (
+            "pkg/notes.RS",
+            PathBuf::from("pkg/brew/extra.txt"),
+            None,
+            false,
+        ),
+        // A manifest or Rust source stays one under another name.
+        ("notes.txt", PathBuf::from("fuzz/Cargo.toml"), None, false),
+        ("pkg/parse.txt", PathBuf::from("fuzz/parse.rs"), None, false),
+        // Neither end is named like either (#20685: `LICENSE-MIT` links).
+        ("LICENSE-MIT", PathBuf::from("pkg/brew/rg.rb"), None, true),
     ] {
         let manifest = match lib {
             Some(path) => {
@@ -1855,5 +1991,358 @@ fn a_root_with_a_literal_backslash_leaves_the_inventory_unknown() -> Result<(), 
     assert!(read_tree_manifests(&odd).is_none());
     assert!(selected_library_roots(&odd).is_none());
     let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[test]
+fn library_features_for_a_test_consumer_follows_the_dependency_edge() -> Result<(), String> {
+    let root = temp_workspace(
+        "consumer-provider-features",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected feature authority")?;
+    assert!(
+        !enabled.contains("on"),
+        "default-features = false must not enable `on`: {enabled:?}"
+    );
+    let root = temp_workspace(
+        "consumer-provider-features-default",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\" }\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected default-path dependency authority")?;
+    assert!(
+        enabled.contains("on"),
+        "a plain path dependency keeps default features: {enabled:?}"
+    );
+    let renamed_root = temp_workspace(
+        "consumer-provider-features-renamed",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\ndisc = { path = \"wscore\", package = \"wscore\" }\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&renamed_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected renamed dependency authority")?;
+    assert!(
+        enabled.contains("on"),
+        "a renamed path dependency keeps default features: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&renamed_root);
+    let workspace_member_features_root = temp_workspace(
+        "consumer-provider-features-workspace-member",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { workspace = true, features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n[workspace.dependencies]\nwscore = { path = \"wscore\", default-features = false }\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&workspace_member_features_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected workspace-member feature authority")?;
+    assert!(
+        enabled.contains("on"),
+        "member features add to the inherited workspace dependency: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&workspace_member_features_root);
+    let workspace_optional_root = temp_workspace(
+        "consumer-provider-features-workspace-optional",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = []\n[dependencies]\nwscore = { workspace = true, optional = true }\n[workspace]\nmembers = [\"wscore\"]\n[workspace.dependencies]\nwscore = { path = \"wscore\" }\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&workspace_optional_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected workspace optional dependency authority")?;
+    assert!(
+        !enabled.contains("on"),
+        "an inactive optional workspace dependency must not enable provider defaults: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&workspace_optional_root);
+    let optional_dep_feature_root = temp_workspace(
+        "consumer-provider-features-optional-dep",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", optional = true, default-features = false, features = [\"on\"] }\n[features]\ndefault = [\"use_wscore\"]\nuse_wscore = [\"dep:wscore\"]\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&optional_dep_feature_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected dep:wscore optional activation")?;
+    assert!(
+        enabled.contains("on"),
+        "dep:wscore must turn the optional edge on: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&optional_dep_feature_root);
+    let optional_feature_activation_root = temp_workspace(
+        "consumer-provider-features-optional-name-slash-feature",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", optional = true, default-features = false, features = [\"on\"] }\n[features]\ndefault = [\"wscore/on\"]\non = [\"wscore/on\"]\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&optional_feature_activation_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected wscore/on optional activation")?;
+    assert!(
+        enabled.contains("on"),
+        "wscore/on must activate the optional dependency edge: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&optional_feature_activation_root);
+    let inactive_manifest = if cfg!(unix) {
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.'cfg(windows)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+    } else if cfg!(windows) {
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.'cfg(unix)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+    } else {
+        ""
+    };
+    if !inactive_manifest.is_empty() {
+        let inactive_target_root = temp_workspace(
+            "consumer-provider-features-inactive-target",
+            &[
+                ("Cargo.toml", inactive_manifest),
+                (
+                    "wscore/Cargo.toml",
+                    "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+                ),
+                ("wscore/src/lib.rs", ""),
+                ("tests/t.rs", ""),
+            ],
+        )?;
+        let members = MemberCrates::new(&inactive_target_root);
+        let enabled = members
+            .library_features_for_test_consumer(
+                Path::new("tests/t.rs"),
+                Path::new("wscore/src/lib.rs"),
+            )
+            .ok_or("expected defaults-off edge without inactive target activation")?;
+        assert!(
+            !enabled.contains("on"),
+            "inactive target tables must not forward provider features: {enabled:?}"
+        );
+        let _ = std::fs::remove_dir_all(&inactive_target_root);
+        let active_target_root = temp_workspace(
+            "consumer-provider-features-active-target",
+            &[
+                (
+                    "Cargo.toml",
+                    if cfg!(unix) {
+                        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.'cfg(unix)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+                    } else {
+                        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.'cfg(windows)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+                    },
+                ),
+                (
+                    "wscore/Cargo.toml",
+                    "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+                ),
+                ("wscore/src/lib.rs", ""),
+                ("tests/t.rs", ""),
+            ],
+        )?;
+        let members = MemberCrates::new(&active_target_root);
+        let enabled = members
+            .library_features_for_test_consumer(
+                Path::new("tests/t.rs"),
+                Path::new("wscore/src/lib.rs"),
+            )
+            .ok_or("expected active target dependency authority")?;
+        assert!(
+            enabled.contains("on"),
+            "active target tables must forward listed provider features: {enabled:?}"
+        );
+        let _ = std::fs::remove_dir_all(&active_target_root);
+    }
+    let bogus_target_key_manifest = concat!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n",
+        "[target.'cfg(test)'.dependencies]\n",
+        "wscore = { path = \"wscore\", features = [\"on\"] }\n",
+        "[workspace]\nmembers = [\"wscore\"]\n",
+    );
+    let bogus_target_key_root = temp_workspace(
+        "consumer-provider-features-cfg-test-key",
+        &[
+            ("Cargo.toml", bogus_target_key_manifest),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&bogus_target_key_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected defaults-off edge without cfg(test) target table")?;
+    assert!(
+        !enabled.contains("on"),
+        "cfg(test) must not activate a target dependency table: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&bogus_target_key_root);
+    let feature_target_key_manifest = concat!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n",
+        "[target.'cfg(feature = \"on\")'.dependencies]\n",
+        "wscore = { path = \"wscore\", features = [\"on\"] }\n",
+        "[workspace]\nmembers = [\"wscore\"]\n",
+    );
+    let feature_target_key_root = temp_workspace(
+        "consumer-provider-features-cfg-feature-key",
+        &[
+            ("Cargo.toml", feature_target_key_manifest),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&feature_target_key_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected defaults-off edge without feature target table")?;
+    assert!(
+        !enabled.contains("on"),
+        "feature predicates must not activate target dependency tables: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&feature_target_key_root);
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        let build_target_root = temp_workspace(
+            "consumer-provider-features-explicit-build-target",
+            &[
+                (
+                    ".cargo/config.toml",
+                    "[build]\ntarget = \"wasm32-unknown-unknown\"\n",
+                ),
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.x86_64-unknown-linux-gnu.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n",
+                ),
+                (
+                    "wscore/Cargo.toml",
+                    "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+                ),
+                ("wscore/src/lib.rs", ""),
+                ("tests/t.rs", ""),
+            ],
+        )?;
+        let members = MemberCrates::new(&build_target_root);
+        let enabled = members
+            .library_features_for_test_consumer(
+                Path::new("tests/t.rs"),
+                Path::new("wscore/src/lib.rs"),
+            )
+            .ok_or("expected defaults-off edge with explicit build.target")?;
+        assert!(
+            !enabled.contains("on"),
+            "host triple keys must not activate when build.target is set: {enabled:?}"
+        );
+        let _ = std::fs::remove_dir_all(&build_target_root);
+    }
+    let same_package_root = temp_workspace(
+        "consumer-provider-features-same",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"wscore\"]\n"),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("wscore/tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&same_package_root);
+    let enabled = members
+        .library_features_for_test_consumer(
+            Path::new("wscore/tests/t.rs"),
+            Path::new("wscore/src/lib.rs"),
+        )
+        .ok_or("expected same-package features")?;
+    assert!(
+        enabled.contains("on"),
+        "wscore's own test uses its default closure: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&same_package_root);
     Ok(())
 }

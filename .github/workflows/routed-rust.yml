@@ -33,10 +33,15 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Git waits forever on a connection that goes silent. One such fetch ended a
+  # merge group's admission and stopped every group behind it (#17438). Give up
+  # after 30 silent seconds; actions/checkout and our own fetches then retry.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
 
 jobs:
   detect-docs-only:
-    if: github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')
     name: Detect Docs-Only Surface
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -145,11 +150,13 @@ jobs:
   admission:
     name: Admit PR Candidate
     needs: [detect-docs-only]
-    if: always() && (github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always() && (github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
+      checks: read
       # The history-sync route reads who last applied its label (#12437).
       issues: read
       pull-requests: read
@@ -183,6 +190,14 @@ jobs:
       constituents: ${{ steps.entry.outputs.constituents }}
       request: ${{ steps.entry.outputs.request }}
     steps:
+      # One monotonic deadline covers checkout and every constituent's downloads.
+      # Keep the last two minutes for exact admission, review and formatting.
+      - name: Start native admission clock
+        if: github.event_name == 'merge_group'
+        id: admission_clock
+        shell: bash
+        run: |
+          python3 -I -c 'import time; print("deadline=" + str(int(time.monotonic()) + 480))' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
@@ -265,7 +280,7 @@ jobs:
         with:
           ref: ${{ steps.trusted.outputs.sha }}
           path: .admission-trusted
-          sparse-checkout: .github/actions/pr-candidate-admission
+          sparse-checkout: .github/actions
           persist-credentials: false
       - name: Verify trusted admission bundle
         shell: bash
@@ -296,9 +311,13 @@ jobs:
           mode: self-test
           max-changed-files: '160'
           max-changed-lines: '3700'
+      - name: Check native queue group before history fetch
+        if: github.event_name == 'merge_group'
+        uses: ./.admission-trusted/.github/actions/queue-group-current
       - name: Resolve queued PR
         id: entry
         env:
+          QUEUE_RESOLUTION_DEADLINE: ${{ steps.admission_clock.outputs.deadline }}
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
@@ -310,7 +329,18 @@ jobs:
           GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
+          # GitHub values stay in the environment, never interpolated into the script.
+          resolve=$(cat <<'RESOLVE_QUEUED_PR'
+          set -euo pipefail
           pr="$PR_NUMBER" head="$PR_HEAD_SHA" labels="$PR_LABELS" queue_entry="" constituents="[]" tip_docs_only=""
+          download_ref() {
+            local try
+            for try in 1 2 3; do
+              timeout --kill-after=5s 120s git fetch --no-tags "$@" && return 0
+              [ "$try" = 3 ] || { echo "::warning::git fetch $* failed (try $try of 3); trying again" >&2; sleep 2; }
+            done
+            return 1
+          }
           classify_constituent_docs() {
             local files_json="$1" expected="$2" path count
             count="$(jq -r 'length' <<<"$files_json")"
@@ -337,10 +367,11 @@ jobs:
             [[ "$GROUP_HEAD_REF" =~ /pr-([0-9]+)-([0-9a-f]{40})$ ]] || { echo "::error::merge group ref names no queued PR: $GROUP_HEAD_REF"; exit 1; }
             ref_pr="${BASH_REMATCH[1]}" ref_sha="${BASH_REMATCH[2]}"
             [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base or head sha is invalid"; exit 1; }
-            { [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --no-tags --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
-            git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_BASE_SHA"
-            git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_HEAD_SHA"
+            { [ "$(git rev-parse --is-shallow-repository)" = false ] || download_ref --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
+            git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || download_ref origin "$GROUP_BASE_SHA"
+            git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || download_ref origin "$GROUP_HEAD_SHA"
             git merge-base --is-ancestor "$GROUP_BASE_SHA" "$GROUP_HEAD_SHA" || { echo "::error::group base $GROUP_BASE_SHA is not an ancestor of group head $GROUP_HEAD_SHA"; exit 1; }
+            [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "::error::queue history remains shallow for PR #${ref_pr}"; exit 1; }
             commits="$(git rev-list --reverse "${GROUP_BASE_SHA}..${GROUP_HEAD_SHA}")"
             [ -n "$commits" ] || { echo "::error::merge group ${GROUP_BASE_SHA}..${GROUP_HEAD_SHA} contains no commits"; exit 1; }
             expected_parent="$GROUP_BASE_SHA"
@@ -361,7 +392,7 @@ jobs:
               if classify_constituent_docs "$c_files" "$(jq -r '.changed_files' <<<"$current")"; then c_docs_only=true; fi
               c_head="$(jq -r '.head.sha' <<<"$current")"
               [[ "$c_head" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::PR #${c_pr} head sha is invalid: $c_head"; exit 1; }
-              fetched="$(git fetch --no-tags origin "refs/pull/${c_pr}/head" && git rev-parse FETCH_HEAD)" && [ "$fetched" = "$c_head" ] || { echo "::error::refs/pull/${c_pr}/head (${fetched:-unfetched}) is not the live head $c_head of PR #${c_pr}"; exit 1; }
+              fetched="$(download_ref origin "refs/pull/${c_pr}/head" && git rev-parse FETCH_HEAD)" && [ "$fetched" = "$c_head" ] || { echo "::error::refs/pull/${c_pr}/head (${fetched:-unfetched}) is not the live head $c_head of PR #${c_pr}"; exit 1; }
               merged="$(git merge-tree --write-tree "$expected_parent" "$c_head")" && [ "${merged%%$'\n'*}" = "$(git rev-parse "${c_sha}^{tree}")" ] || { echo "::error::queued commit ${c_sha} is not PR #${c_pr} head $c_head merged onto ${expected_parent}"; exit 1; }
               queue=$(gh api graphql -f query='query($number:Int!){repository(owner:"EffortlessMetrics",name:"ripr-swarm"){pullRequest(number:$number){headRefOid mergeQueueEntry{id}}}}' -F number="$c_pr")
               c_queue_entry=$(jq -er --arg head "$c_head" 'select(.errors == null) | .data.repository.pullRequest | select(.headRefOid == $head) | .mergeQueueEntry.id | select(type == "string" and length > 0)' <<<"$queue")
@@ -377,9 +408,42 @@ jobs:
             [ "$expected_parent" = "$GROUP_HEAD_SHA" ] || { echo "::error::merge group chain ended at $expected_parent instead of $GROUP_HEAD_SHA"; exit 1; }
             [ "$pr" = "$ref_pr" ] || { echo "::error::merge group tip PR #$pr does not match queue ref PR #$ref_pr"; exit 1; }
             { [ "$ref_sha" = "$head" ] || [ "$ref_sha" = "$GROUP_BASE_SHA" ]; } || { echo "::error::queue ref sha $ref_sha is neither the live head $head of PR #${pr} (pushed after enqueue) nor the group base $GROUP_BASE_SHA"; exit 1; }
+            now=$(python3 -I -c 'import time; print(int(time.monotonic()))')
+            (( now < QUEUE_RESOLUTION_DEADLINE )) || { echo "::error::queue resolution deadline exhausted before admission" >&2; exit 1; }
             labels="$(printf '%s' "$all_labels" | tr ',' '\n' | sed '/^$/d' | awk '!seen[$0]++' | paste -sd, -)"
           fi
           { echo "pr=$pr"; echo "head=$head"; echo "labels=$labels"; echo "queue_entry=$queue_entry"; echo "constituents=$constituents"; echo "tip_docs_only=$tip_docs_only"; echo "request=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"; } >> "$GITHUB_OUTPUT"
+          RESOLVE_QUEUED_PR
+          )
+          if [ "$EVENT_NAME" != merge_group ]; then exec bash -euo pipefail -c "$resolve"; fi
+          python3 -I - "$resolve" <<'PY'
+          import os, re, signal, subprocess, sys, time
+
+          deadline = os.environ.get("QUEUE_RESOLUTION_DEADLINE", "")
+          if not re.fullmatch("[1-9][0-9]{0,11}", deadline):
+              sys.exit("::error::missing or invalid queue resolution deadline")
+          remaining = int(deadline) - int(time.monotonic())
+          if not 0 < remaining <= 480:
+              sys.exit("::error::invalid or exhausted queue resolution deadline")
+          # A per-transfer timeout may create a separate process group. Keep
+          # all groups in a new session and hold its leader PID until cleanup.
+          child = subprocess.Popen(["bash", "-euo", "pipefail", "-c", sys.argv[1]], start_new_session=True)
+          try:
+              code = child.wait(timeout=remaining)
+          except subprocess.TimeoutExpired:
+              print("::error::queue resolution deadline exceeded before exact admission", file=sys.stderr)
+              try:
+                  for sig in ("TERM", "KILL"):
+                      subprocess.run(["pkill", "-" + sig, "--session", str(child.pid)], timeout=2, check=False)
+                      if sig == "TERM":
+                          time.sleep(0.25)
+              finally:
+                  if child.poll() is None:
+                      os.killpg(child.pid, signal.SIGKILL)
+                  child.wait(timeout=2)
+              sys.exit(124)
+          sys.exit(code if code >= 0 else 128 - code)
+          PY
       - name: Admit exact candidate
         id: candidate
         uses: ./.admission-trusted/.github/actions/pr-candidate-admission
@@ -672,6 +736,35 @@ jobs:
           esac
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
+      # A new Rust loader can invalidate the list without editing it (#19956).
+      # Run the verified first-parent scanner on the preview before H's policy build.
+      - name: Check preview relocation owners
+        if: steps.phase.outputs.proof_phase == 'admission'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] && git diff --quiet HEAD -- && git diff --cached --quiet HEAD -- \
+            || { echo "::error::relocation check preview mismatch"; exit 1; }
+          changed=0
+          git diff --quiet --no-renames HEAD^1 HEAD -- '*.rs' ':(glob)**/Cargo.toml' ':(glob)**/.gitattributes' \
+            policy/relocation-indirect-owners.txt .github/actions/pr-candidate-admission/mechanical_relocation.py || changed=$?
+          case "$changed" in
+            0) echo "Relocation inputs unchanged" ;;
+            1)
+              scanner=.github/actions/pr-candidate-admission/mechanical_relocation.py
+              report="$(python3 -I ".admission-trusted/$scanner" indirect-owners --check --repo .)" \
+                && [[ "$report" == "policy/relocation-indirect-owners.txt: current" ]] \
+                || { echo "::error::Check relocation owners with python3 $scanner indirect-owners --check. Use --write for a stale list and commit the result."; exit 1; }
+              echo "$report" ;;
+            *) echo "::error::Cannot determine changed relocation inputs"; exit 1 ;;
+          esac
+
+      - name: Check native queue group before qualification
+        if: github.event_name == 'merge_group'
+        uses: ./.admission-trusted/.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
+
       # #8198: reject formatting before any product job can be allocated.
       # H checks its preview separately. Only G/full qualification emits this receipt.
       - name: Isolate formatting toolchain
@@ -725,11 +818,13 @@ jobs:
     name: Remove merge-ready after an admission refusal
     needs: [admission]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.label.name == 'merge-ready' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       needs.admission.result == 'failure'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -799,12 +894,14 @@ jobs:
     name: Repository policy preflight for the admitted head
     needs: [admission]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.label.name == 'merge-ready' &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.status == 'admitted' &&
       needs.admission.outputs.proof_phase == 'admission'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -859,12 +956,17 @@ jobs:
     needs: [admission, detect-docs-only]
     # Hosted execution is the qualification route. H admission allocates no
     # product jobs; cancellation still revokes obsolete work (#6729, #14200).
+    # A partial retry can inherit an earlier admission. Only allocate merge-group
+    # products for the same run and attempt that Result will recheck (#8198).
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     permissions:
       contents: read
@@ -904,11 +1006,14 @@ jobs:
     name: Ripr Rust Small tests on GitHub Hosted
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-test-shards.yml
     permissions:
       contents: read
@@ -925,11 +1030,16 @@ jobs:
   # code. The required Result must stay non-green; a run cancellation can
   # reach it before or after it starts. Check the Result disposition, queue
   # removal and remaining runner time on the next native failure. PR admission
-  # and manual dispatch keep complete diagnostics.
+  # and manual dispatch keep complete diagnostics. `rust-github` is one result
+  # for the Rust gates and PR evidence jobs of rust-gates.yml (#20606): it exists
+  # only once both have ended, so a gate failure waits here for a running
+  # evidence job. Its guard before the producers also reads the groups ahead
+  # (#17438), so evidence does not start behind an entry whose required result
+  # has already failed; evidence that has started runs to its end.
   stop-group-after-gate-failure:
     name: Stop the merge group after a hosted gate failure
     needs: [rust-github]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -945,7 +1055,7 @@ jobs:
   stop-group-after-test-failure:
     name: Stop the merge group after a hosted test failure
     needs: [rust-github-tests]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -961,7 +1071,7 @@ jobs:
   # #17438: a queue edit (an ejection, removal or reorder ahead) rebuilds every
   # later composition under new native refs, but the old runs keep their Rust
   # runners until their next exact-ref guard step (#17183): 3 to 20 minutes of
-  # three hosted jobs per superseded run. Each new queue run cancels the other
+  # four hosted jobs per superseded run. Each new queue run cancels the other
   # in-progress queue runs of this workflow whose exact native ref is now
   # absent or names a different commit; that is the guard's own `superseded`
   # fact, read once from a ref collection that must also show this run's own
@@ -974,7 +1084,7 @@ jobs:
   # succeeds.
   cancel-superseded-queue-runs:
     name: Cancel superseded merge-group runs
-    if: ${{ github.event_name == 'merge_group' }}
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.event_name == 'merge_group')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -1061,7 +1171,7 @@ jobs:
   vscode-select:
     name: vscode surface
     needs: [admission]
-    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1171,8 +1281,8 @@ jobs:
 
   vscode-e2e:
     name: vscode extension e2e
-    needs: [vscode-select]
-    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
+    needs: [vscode-select, admission]
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')
     uses: ./.github/workflows/vscode-e2e.yml
     with:
       # On merge_group this is G, the composition already bound by admission.
@@ -1182,7 +1292,7 @@ jobs:
   docs-gate:
     name: Ripr Docs Gate
     needs: [admission, detect-docs-only]
-    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true')
     runs-on: ubuntu-latest
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
@@ -1194,6 +1304,10 @@ jobs:
     # makes precommit run cargo with CARGO_BUILD_JOBS=1), which ejected a
     # docs-only entry with no source failure.
     timeout-minutes: 90
+    # Let Cargo reuse compatible dependencies across Markdown tests and precommit.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: "symbols"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1224,6 +1338,22 @@ jobs:
           shared-key: ripr-swarm-rust-small-${{ runner.os }}
           # A queue ref's cache cannot warm the next merge group.
           save-if: ${{ github.event_name != 'merge_group' }}
+      # The covered_by build in precommit and the `ripr` test builds after it
+      # compile the whole `ripr` crate on a 16 GB hosted runner. On 2026-12-25
+      # and 2026-12-26 three docs-only queue entries lost their runner in the
+      # later one (runs 51807890697, 51816689799 and 51935752709). This is
+      # the same swap step the lint and test-shard jobs run (#15935). It only
+      # adds memory: a setup failure is logged and the builds still run.
+      - name: Add swap headroom for the ripr test builds
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the ripr test builds run without extra headroom (#15935)"
+          fi
+          free -m
       - name: Prepare locked workspace and fixture dependencies
         run: |
           cargo fetch --locked --manifest-path Cargo.toml
@@ -1241,6 +1371,30 @@ jobs:
           RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
           RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: cargo policy qualification-scope capture
+      # The steps below build `ripr` test targets. Since #19436 the scope spans
+      # every queue entry between protected main and this group, so one entry
+      # that edits docs/CI.md makes this job compile the `ripr` library unit
+      # tests for the CI-settings contract. Five merge-group runs lost their
+      # 16 GB runner in that step on 2026-12-25, which ejected docs-only
+      # entries with no source failure: 51765134394, 51790079762, 51807882665
+      # and 51807890697 logged `Compiling ripr`, then "runner has received a
+      # shutdown signal" and exit 143; 51816689799 reported "lost
+      # communication with the server" and kept no log. No log records memory
+      # use, so running out of memory is an inference: this compile was
+      # measured at 13-14 GB in the test shards, which lost runners the same
+      # two ways before they got this swap (#12719). Same headroom and same
+      # path as the test shards; a setup failure is logged and the build still
+      # runs. `free -m` leaves a reading in the log for the next incident.
+      - name: Add swap headroom for the docs test builds
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the build runs without extra headroom (#12719)"
+          fi
+          free -m
       # #14986: a docs-only PR edits markdown that Rust tests pin to exact
       # prose, and this is the only lane such a PR runs. #14992 routes the
       # agent-contract skills and docs/agent-context through the Rust lanes, so
@@ -1305,13 +1459,6 @@ jobs:
               README.md|docs/*.md) selected=true ;;
             esac
           done < "$changed"
-          if [ "$ci_settings" = true ]; then
-            # This libtest embeds docs/CI.md. A moved or absent test can exit 0
-            # with zero cases; require the exact passing line from this execution.
-            contract=cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract
-            cargo test --locked -p ripr --lib "$contract" -- --exact --format=pretty --color=never | tee "$changed"
-            grep -Fxq "test $contract ... ok" "$changed" || { echo "::error::missing exact CI settings contract result"; exit 1; }
-          fi
           if [ "$selected" = true ]; then
             cargo test -p ripr \
               --test cli_reference_doc \
@@ -1322,6 +1469,22 @@ jobs:
             cargo test -p repo-policy --test future_clippy
           else
             echo "No README.md, docs/*.md, docs/interop, docs/status, first-rust-test.md or coverage.md change; ripr and repo-policy markdown contract tests not needed."
+          fi
+          if [ "$ci_settings" = true ]; then
+            # These libtests embed docs/CI.md. Building every lib test module
+            # can need more memory than this runner has (#20606), so this one
+            # command compiles only the `cli` area that holds them. Its setting
+            # rebuilds `ripr`, so it runs after the commands above, which can
+            # then reuse a build. A moved or absent test can exit 0 with zero
+            # cases; require each exact passing line from this execution.
+            contracts=(
+              cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract
+              cli::commands::tests::ci_doc_describes_only_what_the_generated_workflow_has
+            )
+            RIPR_LIB_TEST_AREAS=cli cargo test --locked -p ripr --lib -- "${contracts[@]}" --exact --format=pretty --color=never | tee "$changed"
+            for contract in "${contracts[@]}"; do
+              grep -Fxq "test $contract ... ok" "$changed" || { echo "::error::missing exact CI settings contract result: $contract"; exit 1; }
+            done
           fi
       # #5531: a Markdown-only PR can hand-edit the generated registry block in
       # docs/status/SUPPORT_TIERS.md or docs/LANGUAGE_ADAPTER_PREVIEW.md, or rename a spec a registry cell cites. Both
@@ -1372,7 +1535,7 @@ jobs:
       issues: read
       pull-requests: read
     needs: [admission, admission-policy, detect-docs-only, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
-    if: always()
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1438,7 +1601,12 @@ jobs:
             [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] || return 1
             [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || return 1
             [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || return 1
-            [[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || return 1
+            [[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || {
+              local recovery="Remove and re-add merge-ready after the current run ends to request fresh admission"
+              [ "$EVENT_NAME" != merge_group ] || recovery="Re-queue the pull request after this entry ends to qualify a fresh group"
+              echo "::error::Admission does not match run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. $recovery (#8858)."
+              return 1
+            }
             read_pr() {
               local target_pr="$1" target_head="$2" response status_line headers http=unframed native=0
               pr=
@@ -1558,7 +1726,7 @@ jobs:
           # Name the refused stage in the job log. The step already fails closed;
           # without this the log shows only an exit code (#8858).
           why=before_check
-          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::eligibility recheck refused at stage $why (exit $rc) for PR #$PR_NUMBER head $EXPECTED_HEAD"; [ "$rc" -eq 0 ] || [ "$why" != admission_binding ] || [ "$GITHUB_RUN_ATTEMPT" -le 1 ] || { [ "$EVENT_NAME" = merge_group ] && echo "::error::this is attempt $GITHUB_RUN_ATTEMPT but the admitted request was minted by attempt 1: a re-run cannot pass. Re-queue the pull request to qualify a new merge group (#8858)." || echo "::error::this is attempt $GITHUB_RUN_ATTEMPT but the admitted request was minted by attempt 1: a re-run cannot pass. Remove and re-add merge-ready to start a fresh run (#8858)."; }' EXIT
+          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::eligibility recheck refused at stage $why (exit $rc) for PR #$PR_NUMBER head $EXPECTED_HEAD"' EXIT
           # Retry only a classified PR transport failure, within this admission.
           # Re-entering discards every prior PR, review page and pagination cursor.
           collection=0
@@ -1698,7 +1866,7 @@ jobs:
                     if $last_success != null and $first_failure != null and $first_failure >= $last_success
                     then $first_failure - $last_success else null end;
                   def proof_lane:
-                    .name == "Ripr Rust Small on GitHub Hosted / Rust gates" or
+                    (.name | test("^Ripr Rust Small on GitHub Hosted / (Rust gates|PR evidence)$")) or
                     (.name | test("Rust tests shard [12] of 2$"));
                   if (.total_count | type) != "number" or
                     (.jobs | type) != "array" or

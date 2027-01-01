@@ -67,8 +67,11 @@ fn given_a_method_called_through_a_typed_receivers_attribute_then_the_callers_te
     // Reach only: an exact assertion on the entry point never grades the
     // method.
     let finding = finding(PARSER_PY, LOADS_TEST_PY)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
     assert_eq!(finding.related_tests.len(), 1);
     Ok(())
 }
@@ -694,7 +697,257 @@ fn given_a_direct_test_then_a_test_through_a_typed_receiver_changes_nothing() ->
 
     // With the far test alone the method is reached, and only weakly.
     let far_only = classify(&tests[1..])?;
-    assert_eq!(far_only.class, ExposureClass::WeaklyExposed, "{far_only:?}");
+    assert_eq!(far_only.class, ExposureClass::StaticUnknown, "{far_only:?}");
     assert_eq!(far_only.related_tests.len(), 1);
+    Ok(())
+}
+
+/// #21667: the object is built where the method is called.
+const PARSE_PY: &str = "class Parser:\n    def run(self, text):\n        return len(text)\n\n    def other(self, text):\n        return text\n\n\ndef parse(text):\n    return Parser().run(text)\n";
+const PARSE_TEST_PY: &str =
+    "from src.parser import parse\n\n\ndef test_parse():\n    assert parse(\"ab\") == 2\n";
+
+#[test]
+fn given_an_object_built_where_its_method_is_called_then_the_edge_is_made() -> Result<(), String> {
+    for source in [
+        PARSE_PY.to_string(),
+        PARSE_PY.replace("Parser().run(text)", "Parser(1, strict=True).run(text)"),
+        PARSE_PY.replace("return Parser()", "return 1 + Parser()"),
+    ] {
+        assert_eq!(
+            relations(&source, PARSE_TEST_PY, "Parser.run")?,
+            vec!["test_parse via parse as helper_owner_call".to_string()],
+            "{source}"
+        );
+        assert_eq!(
+            relations(&source, PARSE_TEST_PY, "Parser.other")?,
+            Vec::<String>::new()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_an_in_place_object_of_an_undetermined_class_then_no_edge_is_made() -> Result<(), String> {
+    for (written, replacement) in [
+        // The class name is a parameter, or a local, of the function.
+        ("def parse(text):\n", "def parse(text, Parser):\n"),
+        (
+            "    return Parser()",
+            "    Parser = make()\n    return Parser()",
+        ),
+        // A comprehension binds the class name.
+        (
+            "    return Parser().run(text)",
+            "    return [Parser().run(text) for Parser in kinds][0]",
+        ),
+        // The object is not a direct construction of the class.
+        ("return Parser()", "return make(Parser)"),
+        ("return Parser()", "return Parser.build()"),
+        // The method is replaced, decorated, or the class has a base.
+        (
+            "def parse(text):\n",
+            "Parser.run = len\n\n\ndef parse(text):\n",
+        ),
+        ("    def run(", "    @cached\n    def run("),
+        ("class Parser:", "class Parser(Base):"),
+        // The call runs only if something calls the lambda.
+        (
+            "return Parser().run(text)",
+            "return lambda: Parser().run(text)",
+        ),
+    ] {
+        let source = PARSE_PY.replacen(written, replacement, 1);
+        assert_ne!(source, PARSE_PY, "the fixture edit must apply");
+        assert_eq!(
+            relations(&source, PARSE_TEST_PY, "Parser.run")?,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+/// #21667: the object is bound once in the module's own body.
+const MODULE_PARSER_PY: &str = "class Parser:\n    def run(self, text):\n        return len(text)\n\n    def other(self, text):\n        return text\n\n\nclass Rival:\n    def run(self, text):\n        return text\n\n\n_parser = Parser()\n\n\ndef parse(text):\n    return _parser.run(text)\n\n\ndef spare(text):\n    return text\n";
+
+#[test]
+fn given_an_object_the_module_binds_once_then_the_edge_is_made() -> Result<(), String> {
+    for source in [
+        MODULE_PARSER_PY.to_string(),
+        MODULE_PARSER_PY.replace("_parser = Parser()", "_parser = Parser(1, strict=True)"),
+        // Another function's own `_parser` is another name.
+        format!("{MODULE_PARSER_PY}\n\ndef build():\n    _parser = Rival()\n    return _parser\n"),
+    ] {
+        assert_eq!(
+            relations(&source, PARSE_TEST_PY, "Parser.run")?,
+            vec!["test_parse via parse as helper_owner_call".to_string()],
+            "{source}"
+        );
+        for method in ["Parser.other", "Rival.run"] {
+            assert_eq!(
+                relations(&source, PARSE_TEST_PY, method)?,
+                Vec::<String>::new(),
+                "{method}"
+            );
+        }
+    }
+    let spare_test =
+        "from src.parser import spare\n\n\ndef test_spare():\n    assert spare(\"ab\") == \"ab\"\n";
+    assert_eq!(
+        relations(MODULE_PARSER_PY, spare_test, "Parser.run")?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_module_object_that_may_be_another_then_no_edge_is_made() -> Result<(), String> {
+    for (written, replacement) in [
+        // The module binds the name again, or may.
+        (
+            "_parser = Parser()\n",
+            "_parser = Parser()\n_parser = Rival()\n",
+        ),
+        (
+            "_parser = Parser()\n",
+            "_parser = Parser()\nif FAST:\n    _parser = Rival()\n",
+        ),
+        (
+            "_parser = Parser()\n",
+            "_parser = Parser()\n\n\ndef swap():\n    global _parser\n    _parser = Rival()\n",
+        ),
+        // The statement is not a plain assignment of a construction.
+        ("_parser = Parser()\n", "_parser = make(Parser)\n"),
+        ("_parser = Parser()\n", "_parser = shared = Parser()\n"),
+        ("_parser = Parser()\n", "if FAST:\n    _parser = Parser()\n"),
+        // It is of the other class that has a `run`.
+        ("_parser = Parser()\n", "_parser = Rival()\n"),
+        // The function reads a name of its own.
+        ("def parse(text):\n", "def parse(text, _parser=None):\n"),
+        ("def parse(text):\n", "def parse(text, *_parser):\n"),
+        (
+            "    return _parser.run(text)",
+            "    _parser = Rival()\n    return _parser.run(text)",
+        ),
+        (
+            "    return _parser.run(text)",
+            "    return [_parser.run(text) for _parser in kinds][0]",
+        ),
+        // The class has a base, is bound twice, or its method is replaced.
+        ("class Parser:", "class Parser(Rival):"),
+        ("class Rival:", "class Parser:"),
+        (
+            "def parse(text):\n",
+            "_parser.run = len\n\n\ndef parse(text):\n",
+        ),
+        // The call runs only if something calls the lambda.
+        (
+            "return _parser.run(text)",
+            "return lambda: _parser.run(text)",
+        ),
+    ] {
+        let source = MODULE_PARSER_PY.replacen(written, replacement, 1);
+        assert_ne!(source, MODULE_PARSER_PY, "the fixture edit must apply");
+        assert_eq!(
+            relations(&source, PARSE_TEST_PY, "Parser.run")?,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+/// #21667: the changed function is called by a method that `parse` runs on an
+/// object it builds.
+const CONVERT_PY: &str = "def convert(text):\n    return len(text) > 0\n\n\nclass Parser:\n    def run(self, text):\n        return convert(text)\n\n    def other(self, text):\n        return text\n\n\nclass Rival:\n    def run(self, text):\n        return text\n\n\ndef parse(text):\n    return Parser().run(text)\n\n\ndef spare(text):\n    return text\n";
+
+#[test]
+fn given_a_function_called_by_a_method_run_on_a_built_object_then_the_edge_is_made()
+-> Result<(), String> {
+    for source in [
+        CONVERT_PY.to_string(),
+        CONVERT_PY.replace(
+            "    return Parser().run(text)",
+            "    p = Parser()\n    return p.run(text)",
+        ),
+        CONVERT_PY.replace(
+            "def parse(text):\n    return Parser().run(text)",
+            "_parser = Parser()\n\n\ndef parse(text):\n    return _parser.run(text)",
+        ),
+    ] {
+        assert_eq!(
+            relations(&source, PARSE_TEST_PY, "convert")?,
+            vec!["test_parse via parse as helper_owner_call".to_string()],
+            "{source}"
+        );
+        let owners = extract_owners(Path::new("src/parser.py"), &source);
+        let tests = extract_tests(Path::new("tests/test_parser.py"), PARSE_TEST_PY);
+        let found = classify_change(
+            Path::new("src/parser.py"),
+            2,
+            "    return len(text) > 0",
+            &owners,
+            &tests,
+        )
+        .ok_or_else(|| "expected a finding for the changed function line".to_string())?;
+        // Reach only: the exact assertion on `parse` is never graded.
+        assert_ne!(found.class, ExposureClass::Exposed, "{found:?}");
+        assert_eq!(found.related_tests.len(), 1);
+        assert_eq!(
+            found.related_tests[0].oracle_strength,
+            OracleStrength::Unknown
+        );
+        let expected = "helper_owner_call: parse calls convert through Parser.run (test_parse)";
+        assert!(
+            found.evidence.iter().any(|line| line == expected),
+            "{:?}",
+            found.evidence
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_method_that_does_not_run_the_function_then_no_edge_is_made() -> Result<(), String> {
+    for (written, replacement) in [
+        // Another class of the same method name, or another method.
+        ("return Parser().run(text)", "return Rival().run(text)"),
+        ("return Parser().run(text)", "return Parser().other(text)"),
+        // The class is not known.
+        ("def parse(text):\n", "def parse(text, Parser):\n"),
+        ("class Parser:", "class Parser(Base):"),
+        // The method calls something else that spells the same, or only
+        // defines a function that would make the call.
+        (
+            "def run(self, text):\n        return convert(text)",
+            "def run(self, text, convert=len):\n        return convert(text)",
+        ),
+        (
+            "        return convert(text)",
+            "        convert = len\n        return convert(text)",
+        ),
+        ("return convert(text)", "return self.convert(text)"),
+        (
+            "        return convert(text)",
+            "        def later():\n            return convert(text)\n        return text",
+        ),
+        // The function's name is bound again.
+        ("\n\nclass Parser:", "\n\nconvert = len\n\n\nclass Parser:"),
+    ] {
+        let source = CONVERT_PY.replacen(written, replacement, 1);
+        assert_ne!(source, CONVERT_PY, "the fixture edit must apply");
+        assert_eq!(
+            relations(&source, PARSE_TEST_PY, "convert")?,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    let spare_test =
+        "from src.parser import spare\n\n\ndef test_spare():\n    assert spare(\"ab\") == \"ab\"\n";
+    assert_eq!(
+        relations(CONVERT_PY, spare_test, "convert")?,
+        Vec::<String>::new()
+    );
     Ok(())
 }

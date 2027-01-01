@@ -116,8 +116,14 @@ fn nonboundary_route_and_explicit_command_share_classified_placement() -> Result
         let fixture = Fixture::new(source, before, after)?;
         let finding = fixture.finding(family)?;
         let calls = LookupCount::reset();
-        let route = stub_route_for_finding(&fixture.0, &RiprConfig::default(), &finding, &mut None)
-            .ok_or("real non-predicate finding did not resolve")?;
+        let route = stub_route_for_finding(
+            &fixture.0,
+            &RiprConfig::default(),
+            &finding,
+            None,
+            &mut None,
+        )
+        .ok_or("real non-predicate finding did not resolve")?;
         assert_eq!(
             calls.get(),
             1,
@@ -125,7 +131,7 @@ fn nonboundary_route_and_explicit_command_share_classified_placement() -> Result
         );
         assert_eq!(route.finding_id, finding.id);
         assert!(
-            matches!(route.decision, StubRouteDecision::Stub { ref file, line: 2, kind }
+            matches!(route.decision, StubRouteDecision::Stub { ref file, line: 2, kind, .. }
             if file == "src/lib.rs" && kind == family),
             "{route:?}"
         );
@@ -165,8 +171,14 @@ fn predicate_route_retains_existing_weak_test_guidance() -> Result<(), String> {
     fixture.write("tests/weak.rs", WEAK_TEST)?;
     let finding = fixture.finding("predicate")?;
     let calls = LookupCount::reset();
-    let route = stub_route_for_finding(&fixture.0, &RiprConfig::default(), &finding, &mut None)
-        .ok_or("predicate finding did not resolve")?;
+    let route = stub_route_for_finding(
+        &fixture.0,
+        &RiprConfig::default(),
+        &finding,
+        None,
+        &mut None,
+    )
+    .ok_or("predicate finding did not resolve")?;
     assert_eq!(calls.get(), 1, "predicate lost its full evidence lookup");
     let StubRouteDecision::WeakOracle { guidance } = route.decision else {
         return Err(format!(
@@ -221,7 +233,7 @@ fn routes_are_withheld_when_the_check_budget_stopped_their_lookup() -> Result<()
     // plain stub, the command `agent stub` refuses for the weak test above.
     DEADLINE_AT_INVENTORY_ENTRY_FACTS.with(|stop| stop.set(true));
     let unguarded = with_token(&AnalysisCancellationToken::new(), || {
-        stub_route_for_finding(&fixture.0, &config, &finding, &mut None)
+        stub_route_for_finding(&fixture.0, &config, &finding, None, &mut None)
     });
     let stub_routes = with_token(&AnalysisCancellationToken::new(), || {
         check_stub_routes(&fixture.0, &config, &output, &mut None)
@@ -268,8 +280,14 @@ fn predicate_inventory_still_sees_a_second_stronger_test() -> Result<(), String>
     let finding = fixture.finding("predicate")?;
     fixture.write("tests/strong.rs", "#[test]\nfn exact_at_boundary() {\n    assert_eq!(stub_inventory::discount(10, 10), 10);\n}\n")?;
     let calls = LookupCount::reset();
-    let route = stub_route_for_finding(&fixture.0, &RiprConfig::default(), &finding, &mut None)
-        .ok_or("predicate finding did not resolve")?;
+    let route = stub_route_for_finding(
+        &fixture.0,
+        &RiprConfig::default(),
+        &finding,
+        None,
+        &mut None,
+    )
+    .ok_or("predicate finding did not resolve")?;
     assert_eq!(
         calls.get(),
         1,
@@ -323,8 +341,14 @@ fn kinded_route_and_explicit_command_share_cross_language_refusal() -> Result<()
         "fixture must reach the classified cross-language refusal: {explicit:?}"
     );
 
-    let route = stub_route_for_finding(&fixture.0, &RiprConfig::default(), &finding, &mut None)
-        .ok_or("cross-language finding lost its route decision")?;
+    let route = stub_route_for_finding(
+        &fixture.0,
+        &RiprConfig::default(),
+        &finding,
+        None,
+        &mut None,
+    )
+    .ok_or("cross-language finding lost its route decision")?;
     assert!(
         matches!(
             route.decision,
@@ -348,14 +372,26 @@ fn predicate_route_reuses_complete_inventory_and_refreshes_test_edits() -> Resul
     fixture.write("tests/weak.rs", WEAK_TEST)?;
     let finding = fixture.finding("predicate")?;
     let mut seams = None;
-    let first = stub_route_for_finding(&fixture.0, &RiprConfig::default(), &finding, &mut seams)
-        .ok_or("predicate finding did not resolve")?;
+    let first = stub_route_for_finding(
+        &fixture.0,
+        &RiprConfig::default(),
+        &finding,
+        None,
+        &mut seams,
+    )
+    .ok_or("predicate finding did not resolve")?;
     assert!(matches!(
         first.decision,
         StubRouteDecision::WeakOracle { .. }
     ));
     let (repeat, builds) = observe(|| {
-        stub_route_for_finding(&fixture.0, &RiprConfig::default(), &finding, &mut seams)
+        stub_route_for_finding(
+            &fixture.0,
+            &RiprConfig::default(),
+            &finding,
+            None,
+            &mut seams,
+        )
     });
     assert_eq!(
         builds, 0,
@@ -364,7 +400,13 @@ fn predicate_route_reuses_complete_inventory_and_refreshes_test_edits() -> Resul
     assert_eq!(repeat, Some(first));
     fixture.write("tests/strong.rs", "#[test]\nfn exact_at_boundary() {\n    assert_eq!(stub_inventory::discount(10, 10), 10);\n}\n")?;
     let (changed, builds) = observe(|| {
-        stub_route_for_finding(&fixture.0, &RiprConfig::default(), &finding, &mut seams)
+        stub_route_for_finding(
+            &fixture.0,
+            &RiprConfig::default(),
+            &finding,
+            None,
+            &mut seams,
+        )
     });
     assert!(builds > 0, "a new test must invalidate full evidence");
     let changed = changed.ok_or("changed predicate route disappeared")?;

@@ -291,7 +291,7 @@ fn is_direct_call(relation: PythonRelationKind) -> bool {
 
 /// Identifier-shaped words of `text`, in one pass.
 fn identifier_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 
@@ -320,15 +320,20 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
+        parametrized_constructions: Vec::new(),
         parametrize: None,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Unittest,
+        file_watches_messages: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
+        django_requests: Default::default(),
         collected_from: None,
         doctest_example: false,
+        may_be_skipped: false,
     }
 }

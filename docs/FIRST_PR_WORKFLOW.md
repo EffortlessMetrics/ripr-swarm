@@ -229,7 +229,7 @@ accepts a root that no-config detection selects: a TypeScript project marker
 at the root that the running RIPR binary supports, detectable TypeScript
 source below `src` or `tests`, a qualifying package one level down, or a
 `package.json` with JavaScript or TypeScript files at the root or under
-`src/`, `lib/`, `test/`, `tests/` or `__tests__/` (the rule is in the
+`src/`, `lib/`, `test/`, `tests/`, `__tests__/` or `resources/` (the rule is in the
 [language adapter contract](specs/RIPR-SPEC-0026-language-adapter-contract.md);
 a `package.json` alone is not enough). When `ripr doctor` still detects
 TypeScript or JavaScript and none of those selects the root, for example a
@@ -286,6 +286,13 @@ bound is terminated, the failure names the step and `timed out after <N> second(
 the files it newly created are removed, and the run exits 2 with no packet.
 Only current cards that carry no repair start, or cards rendered from the gap
 ledger, end in no-action; the reason says which.
+
+A Rust root can also hold Python or TypeScript code. When `ripr.toml` enables
+that language and the pull request changes such code (not only its tests) and no
+`.rs` file or `Cargo.toml`, first-pr takes the gap ledger from `ripr check
+--json`, as it does at a root without a Cargo package. When the pull request
+changes Rust as well, the report reads the Rust files, and a no-action result
+says that `ripr check` lists the other languages.
 
 For a gap-ledger-backed task, create the focused agent packet:
 

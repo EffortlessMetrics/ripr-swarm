@@ -6,6 +6,7 @@
 //! its limit.
 
 use super::classify::classify_change_with_source;
+use super::fixtures_tests::workspace;
 use super::owners_tests::{extract_owners, extract_tests};
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
@@ -186,11 +187,11 @@ fn a_change_inside_the_patched_callee_reads_reached_but_unrevealed() -> Result<(
         "20",
     );
     let finding = classify(source, &other, 2, "    return 1", "    return 3")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     // A patch under another module does not replace this owner.
     let foreign = caller_test("monkeypatch.setattr(\"other.rate_for\", lambda r: 2)", "20");
     let finding = classify(source, &foreign, 2, "    return 1", "    return 3")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     // A patch applied after the assertion, or a `with` patch whose scope ends
     // before it, did not replace the owner when the assertion ran it.
     let late = [
@@ -217,7 +218,7 @@ fn a_change_inside_the_patched_callee_reads_reached_but_unrevealed() -> Result<(
         let finding = classify(source, tests, 2, "    return 1", "    return 3")?;
         assert_eq!(
             finding.class,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::StaticUnknown,
             "{tests}\n{finding:?}"
         );
     }
@@ -235,7 +236,8 @@ fn a_patched_owner_asserted_through_its_stand_in_is_not_credited() -> Result<(),
     Ok(())
 }
 
-const OWNER: &str = "def tax_for(amount, region):\n    return amount * 3\n";
+const OWNER: &str =
+    "def tax_for(amount, region):\n    return amount * 3\n    return rate_for(region)\n";
 const MOCK_TEST: &str = "def test_tax_for_with_mock(monkeypatch):\n    monkeypatch.setattr(\"src.subject.rate_for\", lambda r: other(r))\n    assert tax_for(10, \"x\") == 30\n";
 const PLAIN_TEST: &str = "def test_tax_for_plain():\n    assert tax_for(10, \"x\") == 30\n";
 
@@ -272,6 +274,180 @@ fn a_non_mock_test_is_credited_beside_a_mock_patched_sibling() -> Result<(), Str
         sibling_class(&[patched_owner, PLAIN_TEST])?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+const DEMO_NEW: &str = "def words(n):\n    return 'small' if n <= 10 else 'big'\n";
+const DEMO_OLD_LINE: &str = "    return 'small' if n < 10 else 'big'";
+const DEMO_NEW_LINE: &str = "    return 'small' if n <= 10 else 'big'";
+
+fn words_finding(files: &[(&str, &str)]) -> Result<Finding, String> {
+    let (owners, tests) = workspace(files);
+    classify_change_with_source(
+        Path::new("demo.py"),
+        2,
+        DEMO_NEW_LINE,
+        Some(DEMO_OLD_LINE),
+        &owners,
+        &tests,
+        Some(DEMO_NEW),
+    )
+    .ok_or_else(|| "expected finding for `words`".to_string())
+}
+
+/// Issue #22187 reproducer: a top-level `conftest.py` attribute store reaches
+/// tests in other folders for a full pytest run, so the substituting sibling
+/// must not be set aside when a plain exact test exists elsewhere.
+#[test]
+fn a_conftest_top_level_store_is_not_set_aside_across_folders() -> Result<(), String> {
+    let finding = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\n\ndemo.words = lambda n: 'small'\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "tests/a/test_x.py",
+            "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::Exposed,
+        "must not credit the other-folder test alone: {finding:?}"
+    );
+    Ok(())
+}
+
+/// #22187 review: a conftest top-level store still outlives the folder when the
+/// substituting sibling also uses per-test `monkeypatch` or `mock.patch`.
+#[test]
+fn a_conftest_store_outlives_even_when_the_substituting_test_mocks_too() -> Result<(), String> {
+    for (label, test_y) in [
+        (
+            "monkeypatch",
+            "import demo\n\n\ndef test_words_in_b(monkeypatch):\n    monkeypatch.setattr(demo, 'words', lambda n: 'tiny')\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "mock.patch",
+            "from unittest import mock\nimport demo\n\n\ndef test_words_in_b():\n    with mock.patch.object(demo, 'words', return_value='small'):\n        assert demo.words(3) == 'small'\n",
+        ),
+    ] {
+        let finding = words_finding(&[
+            ("demo.py", DEMO_NEW),
+            (
+                "tests/b/conftest.py",
+                "import demo\n\ndemo.words = lambda n: 'small'\n",
+            ),
+            ("tests/b/test_y.py", test_y),
+            (
+                "tests/a/test_x.py",
+                "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+            ),
+        ])?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #22187 review: a plain attribute store in the test module does not hide a
+/// co-located conftest top-level store that still reaches other folders.
+#[test]
+fn a_conftest_store_outlives_when_the_test_module_also_stores() -> Result<(), String> {
+    let finding = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\n\ndemo.words = lambda n: 'small'\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\ndemo.words = lambda n: 'tiny'\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "tests/a/test_x.py",
+            "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// Negative controls (#22187): per-test `monkeypatch`, a hook store, a lone
+/// mocked folder, and a restored body patch keep the intended sibling readings.
+#[test]
+fn conftest_store_sibling_controls_keep_prior_credit_rules() -> Result<(), String> {
+    let only_b = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\n\ndemo.words = lambda n: 'small'\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+    ])?;
+    assert_eq!(only_b.class, ExposureClass::StaticUnknown, "{only_b:?}");
+
+    let monkeypatch_autouse = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\nimport pytest\n\n\n@pytest.fixture(autouse=True)\ndef stub(monkeypatch):\n    monkeypatch.setattr(demo, 'words', lambda n: 'small')\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "tests/a/test_x.py",
+            "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_eq!(
+        monkeypatch_autouse.class,
+        ExposureClass::Exposed,
+        "{monkeypatch_autouse:?}"
+    );
+
+    let pytest_configure = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\n\n\ndef pytest_configure():\n    demo.words = lambda n: 'small'\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "tests/a/test_x.py",
+            "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_ne!(
+        pytest_configure.class,
+        ExposureClass::Exposed,
+        "{pytest_configure:?}"
+    );
+
+    let restored = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/test_words.py",
+            "import demo\n\n\ndef test_words(monkeypatch):\n    monkeypatch.setattr(demo, 'words', lambda n: 'small')\n    monkeypatch.undo()\n    assert demo.words(10) == 'small'\n\n\ndef test_words_plain():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_eq!(restored.class, ExposureClass::Exposed, "{restored:?}");
     Ok(())
 }
 
@@ -363,7 +539,7 @@ fn receiver_literal_and_target_shapes_keep_the_limit() -> Result<(), String> {
         "    base = amount * 3\n    obj = base\n    [a] = obj\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    x = (*(obj),)\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    for item in [] or obj:\n        pass\n    return rate_for(region)\n",
-        "    base = amount * 3\n    obj = base\n    raise obj\n",
+        "    base = amount * 3\n    obj = base\n    raise obj\n    return rate_for(region)\n",
         // Unpacking, `yield from`, star, `with` and `await` run protocols.
         "    base = amount * 3\n    obj = base\n    a, b = obj\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    yield from obj\n",
@@ -401,8 +577,14 @@ fn receiver_literal_and_target_shapes_keep_the_limit() -> Result<(), String> {
         "    base = amount * 3\n    key = f\"{base}-x\"\n    return rate_for(key)\n",
     ];
     for body in bodies {
+        // A patch of a function the owner never calls is no limit (#21999).
+        let call = if body.contains("rate_for") {
+            ""
+        } else {
+            "    return rate_for(region)\n"
+        };
         let source = format!(
-            "def rate_for(region):\n    return 1\n\n\ndef tax_for(amount, region):\n{body}"
+            "def rate_for(region):\n    return 1\n\n\ndef tax_for(amount, region):\n{body}{call}"
         );
         let line = source
             .lines()
@@ -476,6 +658,7 @@ fn callee_patch_limit(
         owner,
         super::approx_band::PythonBandSource {
             text: source,
+            old_text: None,
             sole_line_replacement: false,
         },
         &candidates,

@@ -4,12 +4,14 @@
 //! or eviction. There is no ordinary automatic writer. An already-selected
 //! manual main qualification may save; cache absence never skips compilation or
 //! tests. This source contract does not claim a hit, persistence or cold timing.
+//! The reusable gate also disables incremental compilation for every route:
+//! the self-hosted scratch route does not run rust-cache's environment setup.
 const CALLER: &str = include_str!("../../../../.github/workflows/routed-rust.yml");
 const GATES: &str = include_str!("../../../../.github/workflows/rust-gates.yml");
 const SHARDS: &str = include_str!("../../../../.github/workflows/rust-test-shards.yml");
 const REQUIRED_TEST_COMMAND: &str = concat!(
     "          cargo nextest --tool-config-file \"ripr-ci:$tool_config\"",
-    " run --workspace --profile ci --partition hash:${{ matrix.shard }}/2\n",
+    " run --workspace \"${test_targets[@]}\" --profile ci\n",
 );
 
 fn block<'a>(source: &'a str, name: &str, indent: usize) -> Option<&'a str> {
@@ -29,6 +31,50 @@ fn block<'a>(source: &'a str, name: &str, indent: usize) -> Option<&'a str> {
         offset += line.len();
     }
     Some(tail)
+}
+
+fn producer_disables_incremental_compilation(producer: &str) -> bool {
+    block(producer, "jobs", 0)
+        .and_then(|jobs| block(jobs, "rust-gates", 2))
+        .and_then(|job| block(job, "env", 4))
+        .is_some_and(|env| {
+            env.lines()
+                .any(|line| line.trim() == "CARGO_INCREMENTAL: \"0\"")
+        })
+}
+
+#[test]
+fn reusable_gate_disables_incremental_compilation_for_every_route() {
+    assert!(
+        producer_disables_incremental_compilation(GATES),
+        "the reusable gate must disable incremental compilation before either cache route"
+    );
+}
+
+#[test]
+fn incremental_setting_must_apply_to_the_reusable_job() {
+    let setting = "      CARGO_INCREMENTAL: \"0\"\n";
+    let missing = GATES.replacen(setting, "", 1);
+    assert_ne!(missing, GATES, "control must remove the actual setting");
+    let hosted_only = missing.replacen(
+        "      - name: Restore hosted Rust cache\n",
+        "      - name: Restore hosted Rust cache\n        env:\n          CARGO_INCREMENTAL: \"0\"\n",
+        1,
+    );
+    assert_ne!(
+        hosted_only, missing,
+        "hosted-step control must change scope"
+    );
+    for changed in [
+        missing,
+        GATES.replacen(setting, "      CARGO_INCREMENTAL: \"1\"\n", 1),
+        hosted_only,
+    ] {
+        assert!(
+            !producer_disables_incremental_compilation(&changed),
+            "missing, enabled, or hosted-step-only settings must not cover the scratch route"
+        );
+    }
 }
 
 fn step<'a>(source: &'a str, name: &str) -> &'a str {
@@ -60,9 +106,22 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
             findings.push("selected hosted producer binding changed");
         }
     }
+    // #20606: the PR evidence job reads the gates job's domain and never saves.
+    let jobs = block(gates, "jobs", 0).unwrap_or("");
+    let gate_job = block(jobs, "rust-gates", 2).unwrap_or("");
+    let evidence_job = block(jobs, "pr-evidence", 2).unwrap_or("");
+    if gates.matches("uses: Swatinem/rust-cache@").count() != 2 {
+        findings.push("rust-gates.yml has one cache writer and one restore-only reader");
+    }
     for (source, key, guard, scratch) in [
         (
-            gates,
+            evidence_job,
+            "ripr-swarm-rust-small-${{ runner.os }}",
+            "\"false\"",
+            true,
+        ),
+        (
+            gate_job,
             "ripr-swarm-rust-small-${{ runner.os }}",
             "${{ github.ref == 'refs/heads/main' }}",
             true,
@@ -109,7 +168,7 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
         (
             gates,
             "Repository policy preflight",
-            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}",
         ),
         (
             gates,
@@ -187,6 +246,23 @@ fn neither_gate_nor_shard_can_broaden_write_authority() {
 }
 
 #[test]
+fn evidence_reader_cannot_save_or_leave_the_gates_domain() {
+    for (from, to) in [
+        ("save-if: \"false\"", "save-if: \"true\""),
+        ("          save-if: \"false\"\n", ""),
+    ] {
+        let changed = GATES.replacen(from, to, 1);
+        assert_ne!(changed, GATES);
+        assert!(!findings(CALLER, &changed, SHARDS).is_empty());
+    }
+    let key = "shared-key: ripr-swarm-rust-small-${{ runner.os }}";
+    let (before, last) = GATES.rsplit_once(key).unwrap_or(("", ""));
+    let changed = format!("{before}shared-key: other-${{{{ runner.os }}}}{last}");
+    assert_ne!(before, "");
+    assert!(!findings(CALLER, &changed, SHARDS).is_empty());
+}
+
+#[test]
 fn missing_changed_or_duplicate_cache_domains_refuse() {
     for source in [GATES, SHARDS] {
         for changed in [
@@ -254,7 +330,7 @@ fn supervised_test_selection_remains_mandatory() {
         ),
         REQUIRED_TEST_COMMAND.replace("--workspace", "-p ripr"),
         REQUIRED_TEST_COMMAND.replace("--profile ci", "--profile default"),
-        REQUIRED_TEST_COMMAND.replace("hash:${{ matrix.shard }}/2", "hash:1/4"),
+        REQUIRED_TEST_COMMAND.replace(" \"${test_targets[@]}\"", " --lib"),
         REQUIRED_TEST_COMMAND.replace("--tool-config-file \"ripr-ci:$tool_config\" ", ""),
         REQUIRED_TEST_COMMAND.replace("ripr-ci:$tool_config", "other:$tool_config"),
     ] {

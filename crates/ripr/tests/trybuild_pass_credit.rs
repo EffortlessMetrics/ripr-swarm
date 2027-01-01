@@ -85,6 +85,15 @@ fn materialize_trybuild_subject(root: &Path) -> Result<(), String> {
 }
 
 fn owner_finding(root: &Path, diff_text: &str, owner: &str) -> Result<Value, String> {
+    findings(root, diff_text)?
+        .into_iter()
+        .find(|finding| {
+            finding["canonical_gap"]["owner"] == owner && finding["probe"]["expression"].is_string()
+        })
+        .ok_or_else(|| format!("missing {owner} finding"))
+}
+
+fn findings(root: &Path, diff_text: &str) -> Result<Vec<Value>, String> {
     let diff = root.join("change.diff");
     std::fs::write(&diff, diff_text).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -99,13 +108,8 @@ fn owner_finding(root: &Path, diff_text: &str, owner: &str) -> Result<Value, Str
         .map_err(|error| error.to_string())?;
     json["findings"]
         .as_array()
-        .ok_or_else(|| "missing findings".to_string())?
-        .iter()
-        .find(|finding| {
-            finding["canonical_gap"]["owner"] == owner && finding["probe"]["expression"].is_string()
-        })
         .cloned()
-        .ok_or_else(|| format!("missing {owner} finding"))
+        .ok_or_else(|| "missing findings".to_string())
 }
 
 #[test]
@@ -158,6 +162,93 @@ fn compile_fail_fixture_does_not_credit_runtime_behavior() -> Result<(), String>
         return Err(format!(
             "compile-fail fixtures must not register pass-style reach: {finding}"
         ));
+    }
+    Ok(())
+}
+
+/// The related test files of a change to `discount`, whose only test is the
+/// `tests/ui/pass_a.rs` that `runner` selects.
+fn files_related_to_discount(
+    label: &str,
+    runner: &str,
+    pass_file: &str,
+) -> Result<Vec<String>, String> {
+    let scratch = isolated_scratch(label);
+    let root = &scratch.0;
+    std::fs::create_dir_all(root.join(".git")).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(root.join("tests/ui")).map_err(|error| error.to_string())?;
+    let runner =
+        format!("#[test]\nfn ui() {{\n    let t = trybuild::TestCases::new();\n    {runner}\n}}\n");
+    for (path, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\ntrybuild = \"1\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn discount(x: i64) -> i64 {\n    if x > 100 {\n        x - 10\n    } else {\n        x\n    }\n}\n",
+        ),
+        ("tests/ui.rs", runner.as_str()),
+        ("tests/ui/pass_a.rs", pass_file),
+    ] {
+        std::fs::write(root.join(path), text).map_err(|error| error.to_string())?;
+    }
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discount(x: i64) -> i64 {\n-    if x >= 100 {\n+    if x > 100 {\n         x - 10\n";
+    let findings = findings(root, diff)?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!("{label}: expected one finding, got {findings:?}"));
+    };
+    let related = finding["related_tests"].as_array().into_iter().flatten();
+    Ok(related
+        .filter_map(|test| test["file"].as_str().map(str::to_string))
+        .collect())
+}
+
+const PASS_RUNNER: &str = "t.pass(\"tests/ui/pass_*.rs\");";
+
+#[test]
+fn the_word_test_in_a_selected_pass_file_keeps_its_credit() -> Result<(), String> {
+    for (label, pass_file) in [
+        (
+            "trybuild-word-none",
+            "fn main() {\n    assert_eq!(p::discount(100), 90);\n}\n",
+        ),
+        (
+            "trybuild-word-local",
+            "fn main() {\n    let latest = p::discount(100);\n    assert_eq!(latest, 90);\n}\n",
+        ),
+        (
+            "trybuild-word-comment",
+            "// a test of the limit\nfn main() {\n    assert_eq!(p::discount(100), 90);\n}\n",
+        ),
+    ] {
+        let related = files_related_to_discount(label, PASS_RUNNER, pass_file)?;
+        assert_eq!(related, ["tests/ui/pass_a.rs"], "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_trybuild_does_not_run_gets_no_credit_for_the_word_test() -> Result<(), String> {
+    let body = "fn main() {\n    let latest = p::discount(100);\n    assert_eq!(latest, 90);\n}\n";
+    let own_test =
+        "fn main() {}\n\n#[test]\nfn limit() {\n    assert_eq!(p::discount(100), 90);\n}\n";
+    for (label, runner, pass_file) in [
+        (
+            "trybuild-word-unselected",
+            "t.pass(\"tests/ui/ok_*.rs\");",
+            body,
+        ),
+        (
+            "trybuild-word-compile-fail",
+            "t.compile_fail(\"tests/ui/pass_*.rs\");",
+            body,
+        ),
+        ("trybuild-word-own-test", PASS_RUNNER, own_test),
+    ] {
+        let related = files_related_to_discount(label, runner, pass_file)?;
+        assert_eq!(related, Vec::<String>::new(), "{label}");
     }
     Ok(())
 }

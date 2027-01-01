@@ -169,8 +169,9 @@ where
 
 /// Availability in a test build: `Some(true)` is enabled, `Some(false)`
 /// disabled, and `None` unestablished. Unlike the test-only role query,
-/// this evaluates `test = true` and empty Boolean combinators. Feature,
-/// target and custom atoms stay unknown; no host configuration is guessed.
+/// this evaluates `test = true`, `miri = false` (only the Miri interpreter
+/// sets it) and empty Boolean combinators. Feature, target and custom atoms
+/// stay unknown; no host configuration is guessed.
 pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool> {
     attribute_build_availability(attr_text, true)
 }
@@ -830,7 +831,10 @@ fn preserving_attribute(
             };
             match name.as_str() {
                 "crate_name" => {
-                    !value.is_empty() && value.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    !value.is_empty()
+                        && value
+                            .chars()
+                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 }
                 "crate_type" => matches!(
                     value.as_str(),
@@ -1108,6 +1112,9 @@ fn availability_predicate_with(
     }
     match tokens {
         [Token::Word(name)] if name == "test" => Ok(test),
+        // Only the Miri interpreter sets `miri`; the build a reader of `test`
+        // asks about is what Cargo compiles for `cargo test` or a library.
+        [Token::Word(name)] if name == "miri" && test.is_some() => Ok(Some(false)),
         [Token::Word(_)] | [Token::Word(_), Token::Punct('='), Token::Literal] => Ok(None),
         [
             Token::Word(name),
@@ -1483,6 +1490,48 @@ fn attribute_conditionally_introduces_path(attribute: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// The files the `path = ".."` attributes a `cfg_attr` introduces can name, in
+/// a build where its condition is not known false (#20309). `None` when the
+/// attribute cannot be read, or when a `path` in it is not one plain string
+/// literal, so the file it names is unknown.
+///
+/// Every `path = ".."` in the attribute counts, a `cfg` key of that name
+/// included: a reader that asks which files may be loaded can take one too
+/// many, never one too few.
+pub(crate) fn conditional_path_literals(attribute: &str) -> Option<Vec<String>> {
+    let tokens = positioned_tokens(attribute)?;
+    let plain: Vec<Token> = tokens.iter().map(|token| token.token.clone()).collect();
+    if let [
+        Token::Punct('#'),
+        Token::Punct('['),
+        Token::Word(name),
+        Token::Punct('('),
+        inner @ ..,
+        Token::Punct(')'),
+        Token::Punct(']'),
+    ] = plain.as_slice()
+        && name == "cfg_attr"
+        && let Some(condition) = split_top_level_commas(inner).first()
+        && availability_predicate(condition, 0) == Ok(Some(false))
+    {
+        return Some(Vec::new());
+    }
+    let mut literals = Vec::new();
+    for (at, token) in plain.iter().enumerate() {
+        if !matches!(token, Token::Word(name) if rust_ident_name(name) == "path") {
+            continue;
+        }
+        let (Some(Token::Punct('=')), Some(Token::Literal), Some(Token::Punct(',' | ')'))) =
+            (plain.get(at + 1), plain.get(at + 2), plain.get(at + 3))
+        else {
+            return None;
+        };
+        let literal = preservation_string_literal(attribute, tokens.get(at + 2)?.offset)?;
+        literals.push(preservation_string_value(literal)?);
+    }
+    (!literals.is_empty()).then_some(literals)
 }
 
 /// Walks `cfg_attr(condition, introduced...)` argument tokens at a bounded

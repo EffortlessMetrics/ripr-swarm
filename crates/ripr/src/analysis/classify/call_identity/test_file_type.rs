@@ -93,6 +93,9 @@ use ra_ap_syntax::{
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
+mod named_type;
+pub(in crate::analysis::classify) use named_type::{test_names_type_beside, type_declared_beside};
+
 /// How many aliases and imports one resolution follows.
 const MAX_DEPTH: usize = 6;
 
@@ -595,7 +598,7 @@ fn method_body_is_closed(body: &str, parameters: &BTreeSet<String>) -> bool {
 }
 
 fn is_ident_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// The identifier-like words of `text`, `r#` removed.

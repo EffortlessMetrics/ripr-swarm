@@ -159,7 +159,7 @@ fn declares_struct(masked: &str, at: usize) -> bool {
             before
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         })
 }
 
@@ -171,8 +171,8 @@ fn initialized_field(expression: &str) -> Option<&str> {
     let mut chars = name.chars();
     let valid = chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     // `a::b` is a path, not `name: value`; a path inside the value
     // (`pos: usize::from(i)`) still initializes `pos`.
     (valid && !value.starts_with(':')).then_some(name)
@@ -229,8 +229,9 @@ fn enum_bodies(masked: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = masked.as_bytes();
     let mut bodies = Vec::new();
     for (at, _) in masked.match_indices("enum") {
-        let word_start =
-            at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+        let word_start = at == 0
+            || !((bytes[at - 1].is_ascii_alphanumeric() || !bytes[at - 1].is_ascii())
+                || bytes[at - 1] == b'_');
         let word_end = bytes
             .get(at + 4)
             .is_some_and(|byte| byte.is_ascii_whitespace());
@@ -270,10 +271,38 @@ fn literal_head_offsets<'m>(masked: &'m str, last: &'m str) -> impl Iterator<Ite
             let before_ok = masked[..*at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             let after = masked[at + last.len()..].trim_start();
-            before_ok && (after.starts_with('{') || after.starts_with("::<"))
+            before_ok
+                && (after.starts_with('{') || after.starts_with("::<"))
+                && !opens_match_arm(&masked[at + last.len()..])
         })
+}
+
+/// #20616: whether a `Last {..}` head whose text goes on with `after` is a
+/// whole match-arm pattern (`Last { c, index } =>` in a `Display` impl, or
+/// `Err(Last { .. }) =>`): it reads a value and builds none.
+fn opens_match_arm(after: &str) -> bool {
+    let after = after.trim_start();
+    if !after.starts_with('{') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (at, byte) in after.bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return after[at + 1..]
+                        .trim_start_matches(|ch: char| ch == ')' || ch.is_whitespace())
+                        .starts_with("=>");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The scrutinee and pattern operands of a pattern assertion, with the
@@ -334,9 +363,9 @@ fn direct_owner_call_qualifier(scrutinee: &str, owner: &str) -> Option<Vec<Strin
     let prefix = &scrutinee[..at];
     let path_ok = prefix.is_empty()
         || prefix.ends_with("::")
-            && prefix
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':');
+            && prefix.chars().all(|ch| {
+                crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == ':'
+            });
     if !path_ok
         || !closes_at_end(&scrutinee[at + head.len() - 1..])
         || !literal_arguments(&scrutinee[at + head.len()..scrutinee.len() - 1])
@@ -398,7 +427,7 @@ fn closes_at_end(text: &str) -> bool {
 
 fn has_guard(pattern_masked: &str) -> bool {
     pattern_masked
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| word == "if")
 }
 
@@ -415,7 +444,7 @@ fn single_variant_group<'p>(pattern: &'p str, masked: &str, variant: &[String]) 
             && masked[..*at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
     })?;
     let written = path_before(&masked[..at + last.len()])?;
     if written.len() >= 2
@@ -492,9 +521,9 @@ fn is_value_literal(value: &str) -> bool {
     }
     let digits = value.strip_prefix('-').unwrap_or(value);
     digits.chars().next().is_some_and(|ch| ch.is_ascii_digit())
-        && digits
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+        && digits.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == '.'
+        })
 }
 
 #[cfg(test)]

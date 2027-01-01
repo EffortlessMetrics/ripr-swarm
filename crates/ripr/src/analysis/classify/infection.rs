@@ -1,6 +1,6 @@
-use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
+use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary, extract_literals};
 use super::activation::{
-    OperatorEditRows, boundary_constant_operand_name, comparison_operands,
+    MovedConstantRows, OperatorEditRows, boundary_constant_operand_name, comparison_operands,
     definite_unread_argument_reason, has_observed_boundary_equality, is_computed_value_expression,
     list_or_unknown, operator_edit_rows_at_equality, owner_input_values, returned_comparison_view,
 };
@@ -141,8 +141,8 @@ fn owner_literal_runs(
         let name = name.trim();
         if name.is_empty()
             || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -584,7 +584,7 @@ fn closes_at_end(rest: &str) -> bool {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Byte offsets of each `name(` call-shaped use of `name` in `text`.
@@ -709,7 +709,9 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             receiver_discriminants: None,
             receiver_constructors: None,
             fold_helpers: None,
+            moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
+            old_owner: None,
         },
         true,
         InputAssertionRebinding::default(),
@@ -757,7 +759,13 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// the owner reads a receiver field and they are established.
     pub(in crate::analysis) receiver_constructors:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    /// #20541/#20914: a constant the comparison names whose declaration the
+    /// same diff moves, read with each version's own value per test row.
+    pub(in crate::analysis) moved_constant: Option<&'a super::MovedConstant>,
     pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line.
+    pub(in crate::analysis) old_owner: Option<&'a str>,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -782,11 +790,16 @@ const UNREAD_BOUNDARY_LITERAL: &str = "A related test passes the changed boundar
 
 /// Whether `infect` is an [`opaque_boundary_input`] reading (#15343,
 /// #15344): its summary already names why the input is unknown, so a
-/// generic "no detected boundary input" line would contradict it.
+/// generic "no detected boundary input" line would contradict it. The same
+/// holds when a related test passes the boundary character inside a text
+/// (#5305).
 pub(super) fn is_opaque_boundary_input(infect: &StageEvidence) -> bool {
     infect.state == StageState::Unknown
         && (infect.summary.starts_with(RSTEST_FIXTURE_INPUT)
-            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL))
+            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL)
+            || infect
+                .summary
+                .contains(super::text_boundary::TEXT_HOLDS_BOUNDARY))
 }
 
 /// Why a related test's input to `owner` is unreadable when no boundary
@@ -909,7 +922,7 @@ fn unread_macro_arguments(body: &str) -> Vec<(String, std::ops::Range<usize>, St
         let name_start = masked[..name_end]
             .char_indices()
             .rev()
-            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
             .map_or(0, |(index, ch)| index + ch.len_utf8());
         let name = &masked[name_start..name_end];
         if name.is_empty()
@@ -953,7 +966,7 @@ fn local_macro_calls(body: &str, name: &str, owner: &str) -> bool {
         if tail
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             return false;
         }
@@ -994,7 +1007,7 @@ fn balanced_close(bytes: &[u8], open: usize) -> Option<usize> {
 fn call_arguments(text: &str, owner: &str) -> Vec<String> {
     let masked = mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     masked
         .match_indices(owner)
         .filter_map(|(at, _)| {
@@ -1042,7 +1055,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         owner_file_source,
         receiver_discriminants,
         receiver_constructors,
+        moved_constant,
         index,
+        old_owner,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1111,7 +1126,18 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     }
     match probe.family {
         ProbeFamily::Predicate => {
-            let probe_literals = boundary_literals(&probe.expression);
+            let probe_literals = changed_boundary_literals(
+                &probe.expression,
+                probe.before.as_deref(),
+                |new, old| {
+                    super::activation::moved_limit_inputs(new, old, probe, owner?, related_tests)
+                },
+                |condition| {
+                    owner.map_or_else(Vec::new, |owner| {
+                        super::activation::constant_boundary_literals(condition, owner, index)
+                    })
+                },
+            );
             // #11519: a predicate that spells no literal can still compare
             // against a local whose live initializer does
             // (`val >= surrogate_start` after `let surrogate_start =
@@ -1144,6 +1170,14 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 .into_iter()
                 .flat_map(extract_literals)
                 .collect::<Vec<_>>();
+            // `1_500` and `1500` are one input.
+            let plain = input_literals.iter().filter(|literal| {
+                literal.contains('_') && literal.starts_with(|ch: char| ch.is_ascii_digit())
+            });
+            let plain = plain
+                .map(|literal| literal.replace('_', ""))
+                .collect::<Vec<_>>();
+            input_literals.extend(plain);
             input_literals.sort();
             input_literals.dedup();
             let boundary_input_literals = probe_literals
@@ -1176,6 +1210,40 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     owner_has_other_callers,
                     assertion_rebinding.possible,
                     index,
+                )
+            } else if changed_operands.is_none()
+                && !owner_has_other_callers
+                && !assertion_rebinding.possible
+                && let Some(owner) = owner
+                && moved_constant.is_some_and(|moved| {
+                    matches!(
+                        moved.row_reading(probe, owner, related_tests),
+                        MovedConstantRows::Separates
+                    )
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "A related test input evaluates `{}` with the old constant value and `{}` with the new constant value differently",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim(),
+                    ),
+                )
+            } else if !assertion_rebinding.possible
+                && let Some(call) = owner.and_then(|owner| {
+                    call_that_reaches_the_edit(probe, owner, related_tests, index)
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "`{}` and `{}` give different answers at `{call}`, which a related test calls",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
                 )
             } else if activation
                 .missing_discriminators
@@ -1235,6 +1303,17 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         probe.expression.trim()
                     ),
                 )
+            } else if changed_operands.is_none()
+                && (has_observed_boundary_equality(activation)
+                    || !boundary_input_literals.is_empty())
+                && let Some(edit) = owner.and_then(|owner| {
+                    compared_operand::unseparated_edit(probe, owner, related_tests)
+                })
+            {
+                // #21230: `p.b > 5` changed to `p.a > 5` is not an edit at
+                // the boundary, so an input of `a: 5` does not show that the
+                // versions differ.
+                StageEvidence::new(StageState::Unknown, Confidence::Low, edit.summary())
             } else if changed_operands.is_none() && has_observed_boundary_equality(activation) {
                 StageEvidence::new(
                     StageState::Yes,
@@ -1287,6 +1366,22 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         literal.1.label()
                     ),
                 )
+            } else if let Some(summary) = unresolved_boundary
+                .is_none()
+                .then_some(())
+                .filter(|()| probe_literals.is_empty())
+                .and(owner)
+                .and_then(|owner| {
+                    entered_guard_constant_boundary_summary(probe, owner, related_tests, index)
+                })
+            {
+                // #20535: a guard on a pure insertion (every line of a
+                // whole-tree check) names no missing input once a test
+                // input enters it (#12414), which left a constant bound with
+                // no reading here. Its value is the one that entry was
+                // decided with, and every related call passes the guarded
+                // parameter a readable integer that is not that value.
+                StageEvidence::new(StageState::Weak, Confidence::Medium, summary)
             } else if probe_literals.is_empty() {
                 StageEvidence::new(
                     StageState::Unknown,
@@ -1422,8 +1517,12 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             } else if let Some(reason) = owner
                 .zip(probe.before.as_deref())
                 .filter(|_| {
-                    matches!(probe.family, ProbeFamily::ReturnValue)
-                        && !integer_names_rebound
+                    // #20262: a changed struct-literal field is the same
+                    // change to the returned value.
+                    matches!(
+                        probe.family,
+                        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+                    ) && !integer_names_rebound
                         && !owner_has_other_callers
                         && !assertion_rebinding.after_module_resolution
                 })
@@ -1437,6 +1536,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
                             helpers: fold_helpers,
+                            old_owner,
                         },
                         !integer_names_rebound,
                         Some(index),
@@ -1447,13 +1547,24 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         let file = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
-                            (before, &probe.expression),
+                            (before, &probe.expression, old_owner),
                             related_tests,
                             || file.source(),
                             file.changed_lines,
                             !integer_names_rebound,
                             Some(index),
                         )
+                    })
+                    .or_else(|| {
+                        // #20337: the owner hands its literals to std methods
+                        // or `format!`, which the integer fold does not read.
+                        crate::analysis::test_grip_evidence::std_call_change_is_invisible(
+                            owner,
+                            (before, &probe.expression),
+                            related_tests,
+                            |path| Some(&*index.files().get(path)?.data().source),
+                        )
+                        .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
                     })
                 })
             {
@@ -1582,6 +1693,29 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             }
         }
     }
+}
+
+/// A related test's call at which the old and the new text of a condition with
+/// several parts, or on a field or method of a parameter, answer differently.
+/// A comparison of two plain operands is read by its boundary instead.
+fn call_that_reaches_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &RustIndex,
+) -> Option<String> {
+    let after = probe.expression.trim();
+    ["&&", "||", "."]
+        .iter()
+        .any(|part| after.contains(part))
+        .then_some(())?;
+    crate::analysis::test_grip_evidence::call_that_separates_the_edit(
+        owner,
+        (probe.before.as_deref()?.trim(), after),
+        related_tests,
+        Some(index),
+        &|name| super::argument_fold::constant_of_owner(index, owner, name),
+    )
 }
 
 /// #14815: infection for a prefix `-`/`!` added to or removed from the
@@ -2495,7 +2629,7 @@ fn chain_is_first_decision(function: &str, chain: &str) -> bool {
     if !tail.starts_with([',', ';', '}']) {
         return false;
     }
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     !head.split(|ch: char| !is_word(ch)).any(|word| {
         matches!(
             word,
@@ -2597,7 +2731,7 @@ fn is_conditional_initializer(initializer: &str) -> bool {
     let Some(after_if) = initializer.trim_start().strip_prefix("if") else {
         return false;
     };
-    !after_if.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    !after_if.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 fn conditional_literal_results(initializer: &str) -> Vec<String> {
@@ -2682,6 +2816,70 @@ fn conditional_literal_results(initializer: &str) -> Vec<String> {
     let mut literals = Vec::new();
     add_if(branch, &mut literals, 32);
     literals
+}
+
+/// [`boundary_literals`] of the conditions an edit changed. In `n > 4 && m <=
+/// 10` changed to `n > 4 && m < 10`, an input of `4` sits on the boundary of
+/// the condition both versions share, so it says nothing about the edit
+/// (#21176). Where one equality replaced another (`m == 3` to `m == 2`), an
+/// input at the old value separates the versions as well, so both count.
+///
+/// The conditions are compared by position, so both versions must have the
+/// same number of them. Every literal of the predicate stands when they do
+/// not, when the old text is unknown, and when the changed conditions spell no
+/// literal: in `c == 'a' && flag` changed to `c == 'a' && !flag`, the input
+/// `'a'` is what lets the changed condition decide.
+///
+/// Where the limit of a condition moved (`n > 5` to `n > 7`), `moved_limit`
+/// gives the inputs that tell the versions apart, and they stand for its
+/// boundary: `6` separates them, although neither version spells it. Where a
+/// changed condition compares with a named constant, `constants` gives its
+/// value (#21321).
+fn changed_boundary_literals(
+    expression: &str,
+    before: Option<&str>,
+    moved_limit: impl Fn(&str, &str) -> Option<Vec<String>>,
+    constants: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let new = boolean_conditions(expression);
+    let old = before.map(boolean_conditions).unwrap_or_default();
+    let mut literals = Vec::new();
+    if new.len() > 1 && new.len() == old.len() {
+        let layout_free = super::activation::condition_without_layout;
+        for (new, old) in new.into_iter().zip(old) {
+            if layout_free(new) == layout_free(old) {
+                continue;
+            }
+            if let Some(inputs) = moved_limit(new, old) {
+                literals.extend(inputs);
+                continue;
+            }
+            let limits = |condition: &str| {
+                let spelled = boundary_literals(condition);
+                if spelled.is_empty() {
+                    constants(condition)
+                } else {
+                    spelled
+                }
+            };
+            literals.extend(limits(new));
+            if [new, old].into_iter().all(is_equality_condition) {
+                literals.extend(limits(old));
+            }
+        }
+    }
+    if literals.is_empty() {
+        return boundary_literals(expression);
+    }
+    literals.sort();
+    literals.dedup();
+    literals
+}
+
+/// `a == b` or `a != b`, outside string and char literals.
+fn is_equality_condition(condition: &str) -> bool {
+    let masked = mask_comments_and_strings(condition);
+    masked.contains("==") || masked.contains("!=")
 }
 
 /// The literals that can be the changed predicate's boundary value. A
@@ -2781,7 +2979,7 @@ fn boolean_conditions(expression: &str) -> Vec<&str> {
 
 /// [`boolean_conditions`] with whether the peeled `!`s around each condition,
 /// on top of `negated`, leave it negated.
-fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
+pub(super) fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
     let mut condition = expression.trim();
     loop {
         let bare = condition.trim_start_matches('!');
@@ -2851,13 +3049,125 @@ fn balanced(text: &str) -> bool {
 fn unresolved_boundary_summary(reason: &str) -> String {
     // An operand that is a local or computed value comes from somewhere ripr
     // cannot trace (a test input it cannot fold, the runtime, a random draw).
-    // Name what it can read, so the unknown ends in a next step.
-    let next = if reason.starts_with("boundary operand") {
-        "; a related test that passes literal inputs on each side of the boundary would let ripr decide"
+    // Name what it can read, so the unknown ends in a next step. ripr follows
+    // some computed values from a literal input (`let half = n / 2`) and not
+    // others, so the step for a computed operand is not a promise (#20570).
+    let next = if reason.contains(super::activation::loop_operand::LOOP_BOUND_MARK) {
+        // #20297: the tests may already pass literal inputs; what ripr
+        // lacks is the loop's passes, and only a test run shows those.
+        "; reading the code cannot settle this, so run the related tests on the old and the new code to see whether they notice"
+    } else if reason.starts_with("boundary operand") {
+        "; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs"
     } else {
         ""
     };
     format!("Changed boundary input is unresolved: {reason}; activation/infection is unknown{next}")
+}
+
+/// #20535: the weak reading for an inserted guard `param <op> CONST` whose
+/// constant ripr resolved (the #12414 guard reading needs that value to say
+/// a test enters it) when no related call passes the guarded parameter the
+/// constant's value. `None` unless the probe is such a guard, its bound is a
+/// named constant with one readable integer value, and every mention of the
+/// owner in every related test is a direct call that passes the guarded
+/// parameter a readable integer, none of them the bound, in a test body
+/// that calls nothing else and uses no macro but the plain assertions. A
+/// test that may reach the owner another way (a macro, a helper, a fixture,
+/// a computed argument) may sit on the boundary unseen, so this reading
+/// declines.
+fn entered_guard_constant_boundary_summary(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let (left, right) = comparison_operands(&probe.expression)?;
+    let name = [right.as_str(), left.as_str()]
+        .into_iter()
+        .find_map(crate::analysis::value_resolution::constant_operand_name)?;
+    let guard = super::arm_selection::GuardEntry::establish_inserted_predicate(
+        probe,
+        owner,
+        |bound_name| super::arm_selection::named_integer_bound(index, owner, bound_name),
+    )?;
+    let bound = guard.integer_bound()?;
+    let mut inputs = Vec::new();
+    for test in related_tests {
+        if !calls_only_the_owner_and_plain_assertions(test, &owner.name) {
+            return None;
+        }
+        inputs.extend(guard.integer_inputs(test)?);
+    }
+    if inputs.is_empty() || inputs.iter().any(|(value, _)| *value == bound) {
+        return None;
+    }
+    inputs.sort();
+    inputs.dedup();
+    let inputs = inputs
+        .into_iter()
+        .map(|(_, shown)| shown)
+        .collect::<Vec<_>>();
+    Some(format!(
+        "Related tests pass `{}` the values [{}], and none is the changed boundary {name} [{bound}]",
+        guard.parameter(),
+        list_or_unknown(&inputs)
+    ))
+}
+
+/// Whether the test's source calls nothing but `owner` and invokes no macro
+/// but `assert!`, `assert_eq!` and `assert_ne!` (#20535). Any other call or
+/// macro (a helper, a wrapper macro, a constructor, a method on the result)
+/// may run the owner with an input the test's own owner calls do not show,
+/// so a reading that says "no related call passes this value" declines.
+fn calls_only_the_owner_and_plain_assertions(test: &TestSummary, owner: &str) -> bool {
+    let masked = mask_comments_and_strings(&test.body);
+    let bytes = masked.as_bytes();
+    // A non-ASCII byte is part of a name, so `checké(1)` is not read as `(1)`.
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if !is_word(bytes[at]) {
+            // A call on something that is not a name (`(f)(1)`, `x[0](1)`,
+            // `make()(1)`) is not an owner call either.
+            if bytes[at] == b'(' && masked[..at].trim_end().ends_with([')', ']', '}']) {
+                return false;
+            }
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && is_word(bytes[at]) {
+            at += 1;
+        }
+        let word = &masked[start..at];
+        let rest = masked[at..].trim_start();
+        let allowed = if rest.starts_with('!') && !rest.starts_with("!=") {
+            matches!(word, "assert" | "assert_eq" | "assert_ne")
+        } else if rest.starts_with('(')
+            || rest
+                .strip_prefix("::")
+                .is_some_and(|generics| generics.trim_start().starts_with('<'))
+        {
+            // The test's own name is allowed only as its declaration: a
+            // helper of the same name is a call like any other.
+            word == owner
+                || (word == test.name
+                    && masked[..start]
+                        .trim_end()
+                        .strip_suffix("fn")
+                        .is_some_and(|before| !before.ends_with(is_name_char)))
+        } else {
+            true
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 /// Numeric, char or byte: (quoted, byte-prefixed).
@@ -2920,9 +3230,10 @@ fn no_literal_boundary_summary(expression: &str) -> String {
 /// cleanly out of a compound predicate such as `ready && total < base * 3`.
 fn is_plain_path(operand: &str) -> bool {
     !operand.is_empty()
-        && operand
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':'))
+        && operand.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch)
+                || matches!(ch, '_' | '.' | ':')
+        })
         && !operand.starts_with(|ch: char| ch.is_ascii_digit())
 }
 
@@ -2937,5 +3248,6 @@ fn is_wildcard_discard(expression: &str) -> bool {
     super::text::is_wildcard_discard_binding(expression)
 }
 
+mod compared_operand;
 #[cfg(test)]
 mod tests;

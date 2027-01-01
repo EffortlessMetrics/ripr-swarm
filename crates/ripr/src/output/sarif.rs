@@ -14,7 +14,7 @@ use crate::domain::{
     ExposureClass, Finding, LanguageId, LanguageStatus, MissingDiscriminatorFact, RelatedTest,
     StageEvidence, StageState,
 };
-use crate::output::next_step::reconcile_next_step;
+use crate::output::next_step::self_contained_next_step;
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
 use crate::output::path::{CheckoutAnchor, display_path_text, path_display_lossy};
 use crate::output::perl_gap_record_projection::perl_preview_projection_json;
@@ -25,6 +25,7 @@ use crate::output::python_repair_card::{
     PythonRepairRoute, python_finding_is_heuristic_only, python_repair_card,
     python_repair_card_json_value, python_repair_route,
 };
+use crate::output::repo_exposure::{PythonRepoExposureGuidance, TsFullRepoGuidance};
 use crate::output::suppressions::{SuppressionEntry, current_iso_date};
 use crate::output::typescript_preview_card::{
     typescript_preview_card, typescript_preview_card_json_value,
@@ -213,6 +214,95 @@ fn insert_sarif_bound_properties(
     properties.insert("limited_results_bound".to_string(), json!(true));
     properties.insert("document_complete".to_string(), json!(false));
 }
+
+const SARIF_RESULTS_BOUND_NOTIFICATION_ID: &str = "limited_results_bound";
+
+/// #20332: a byte-bound cut was disclosed only in ripr's own run properties,
+/// which code scanning does not read. Like the incomplete-analysis (#17337)
+/// and seam-limit (#17411) disclosures, it gets a declared notification and a
+/// warning-level `toolExecutionNotifications` entry. The run executed and its
+/// results are valid, so `executionSuccessful` stays true; an invocation
+/// another disclosure already wrote keeps its own value and entries. No
+/// result or rule is added, and the results array and its byte budget are
+/// untouched.
+fn insert_results_bound_notification(run: &mut Value, bound: &SarifResultsBound) {
+    let omitted = bound.total - bound.rendered;
+    let descriptor = json!({
+        "id": SARIF_RESULTS_BOUND_NOTIFICATION_ID,
+        "shortDescription": {
+            "text": "ripr left results out of this file to stay within its byte budget, so a short result list is not a complete result."
+        }
+    });
+    let notification = json!({
+        "level": "warning",
+        "descriptor": { "id": SARIF_RESULTS_BOUND_NOTIFICATION_ID },
+        "message": { "text": format!(
+            "ripr left {omitted} of {} results out to stay within the {}-byte results budget, so a result missing here is not a clean result. Set {SARIF_RESULTS_BYTES_ENV} to a larger byte count, or 0 to remove the cap, and rerun.",
+            bound.total, bound.budget
+        ) },
+        "properties": {
+            "results_total": bound.total,
+            "results_omitted": omitted,
+            "results_byte_budget": bound.budget,
+            "control": SARIF_RESULTS_BYTES_ENV
+        }
+    });
+    match run["tool"]["driver"]["notifications"].as_array_mut() {
+        Some(declared) => declared.push(descriptor),
+        None => run["tool"]["driver"]["notifications"] = json!([descriptor]),
+    }
+    let existing = run
+        .get_mut("invocations")
+        .and_then(|invocations| invocations.get_mut(0))
+        .and_then(|invocation| invocation.get_mut("toolExecutionNotifications"))
+        .and_then(Value::as_array_mut);
+    match existing {
+        Some(entries) => entries.push(notification),
+        None => {
+            run["invocations"] = json!([
+                {
+                    "executionSuccessful": true,
+                    "toolExecutionNotifications": [notification]
+                }
+            ]);
+        }
+    }
+}
+
+/// What a rendered SARIF document says its byte bound left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SarifCut {
+    pub(crate) omitted: u64,
+    pub(crate) total: u64,
+    pub(crate) budget: u64,
+}
+
+/// The byte-bound cut a rendered SARIF document discloses, read from the run
+/// properties [`insert_sarif_bound_properties`] writes, so the log and job
+/// summary lines cannot disagree with the file. `None` for an uncut document.
+pub(crate) fn sarif_results_cut(document: &Value) -> Option<SarifCut> {
+    let properties = document.get("runs")?.get(0)?.get("properties")?;
+    let number = |name: &str| properties.get(name).and_then(Value::as_u64);
+    Some(SarifCut {
+        omitted: number("results_omitted").filter(|omitted| *omitted > 0)?,
+        total: number("results_total")?,
+        budget: number("results_byte_budget")?,
+    })
+}
+
+/// The `ripr check` stderr line for a byte-bounded SARIF document.
+pub(crate) fn sarif_results_cut_warning(rendered: &str) -> Option<String> {
+    // Only a bounded document names the property; skip parsing the rest.
+    if !rendered.contains("\"results_omitted\"") {
+        return None;
+    }
+    let cut = sarif_results_cut(&serde_json::from_str(rendered).ok()?)?;
+    Some(format!(
+        "ripr: warning: SARIF results were cut: {} of {} left out to stay within the {}-byte results budget; set {SARIF_RESULTS_BYTES_ENV} to a larger byte count, or 0 to remove the cap, and rerun",
+        cut.omitted, cut.total, cut.budget
+    ))
+}
+
 /// Match the producers' Unicode scalar-value columns. SARIF 2.1.0 §3.14.27
 /// requires this declaration for nonempty text results; empty runs may carry it.
 const SARIF_COLUMN_KIND: &str = "unicodeCodePoints";
@@ -381,13 +471,24 @@ fn fold_same_line_results(results: Vec<Value>) -> (Vec<Value>, usize) {
     (kept, folded)
 }
 
+/// What a repo-scoped SARIF run discloses beside its results.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RepoSarifDisclosures<'a> {
+    pub(crate) limit_info: Option<&'a SeamLimitInfo>,
+    pub(crate) evidence_limitations: &'a [AnalysisLimitation],
+    /// The repo-exposure diff-first guidance (#20511): a Python or
+    /// TypeScript root has no repo seams, so an empty result list is not a
+    /// clean scan.
+    pub(crate) ts_guidance: Option<&'a TsFullRepoGuidance>,
+    pub(crate) python_guidance: Option<&'a PythonRepoExposureGuidance>,
+}
+
 /// Render repo-scoped classified seams as SARIF, keeping only the leading
 /// results that fit `results_budget` pretty-printed bytes (`None` renders
 /// all). Omitted results are disclosed in the run properties.
 pub(crate) fn render_repo_seams_sarif_with_budget(
     classified: &[ClassifiedSeam],
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
+    disclosures: RepoSarifDisclosures<'_>,
     config: &RiprConfig,
     results_budget: Option<usize>,
     anchor: &CheckoutAnchor,
@@ -402,13 +503,7 @@ pub(crate) fn render_repo_seams_sarif_with_budget(
         .filter_map(|(entry, ordinal)| seam_result(entry, ordinal, config, anchor))
         .collect::<Vec<_>>();
     let (results, results_bound) = bound_sarif_results(results, results_budget);
-    sarif_document_repo_seam(
-        rules,
-        results,
-        limit_info,
-        evidence_limitations,
-        results_bound.as_ref(),
-    )
+    sarif_document_repo_seam(rules, results, disclosures, results_bound.as_ref())
 }
 
 /// Render diff-scoped Findings as minified SARIF (#13195): the
@@ -447,15 +542,13 @@ pub(crate) fn render_refusal_sarif_compact(
 /// values match \--format repo-sarif\ exactly.
 pub(crate) fn render_repo_seams_sarif_compact(
     classified: &[ClassifiedSeam],
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
+    disclosures: RepoSarifDisclosures<'_>,
     config: &RiprConfig,
     anchor: &CheckoutAnchor,
 ) -> Result<String, String> {
     Ok(render_repo_seams_sarif_compact_with_budget(
         classified,
-        limit_info,
-        evidence_limitations,
+        disclosures,
         config,
         sarif_results_byte_budget()?,
         anchor,
@@ -464,16 +557,14 @@ pub(crate) fn render_repo_seams_sarif_compact(
 
 fn render_repo_seams_sarif_compact_with_budget(
     classified: &[ClassifiedSeam],
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
+    disclosures: RepoSarifDisclosures<'_>,
     config: &RiprConfig,
     results_budget: Option<usize>,
     anchor: &CheckoutAnchor,
 ) -> String {
     minify_sarif_document(&render_repo_seams_sarif_with_budget(
         classified,
-        limit_info,
-        evidence_limitations,
+        disclosures,
         config,
         results_budget,
         anchor,
@@ -527,13 +618,106 @@ pub(crate) fn evidence_limitation_value(limitation: &AnalysisLimitation) -> Valu
     Value::Object(entry)
 }
 
+/// The diff-first entries (#20511): the `limitations[]` value and the
+/// notification text for each guidance that fired. Same category, file count
+/// and repair route as `repo-exposure-json`.
+fn diff_first_limitations(disclosures: RepoSarifDisclosures<'_>) -> Vec<(Value, String)> {
+    let mut entries = Vec::new();
+    if let Some(guidance) = disclosures.ts_guidance {
+        entries.push((
+            json!({
+                "category": TsFullRepoGuidance::CATEGORY,
+                "ts_file_count": guidance.ts_file_count,
+                "analysis_model": "diff_first",
+                "repair_route": TsFullRepoGuidance::REPAIR_ROUTE
+            }),
+            format!(
+                "This report has no results for the {} TypeScript/JavaScript file(s) in this repository, so an empty result list is not a clean result. {}",
+                guidance.ts_file_count,
+                TsFullRepoGuidance::REPAIR_ROUTE
+            ),
+        ));
+    }
+    if let Some(guidance) = disclosures.python_guidance {
+        entries.push((
+            json!({
+                "category": PythonRepoExposureGuidance::CATEGORY,
+                "python_file_count": guidance.python_file_count,
+                "analysis_model": "diff_first",
+                "repair_route": PythonRepoExposureGuidance::REPAIR_ROUTE
+            }),
+            format!(
+                "This report has no results for the {} Python file(s) in this repository. {}",
+                guidance.python_file_count,
+                PythonRepoExposureGuidance::REPAIR_ROUTE
+            ),
+        ));
+    }
+    entries
+}
+
+/// Notification id for a root whose language has no repo-wide seams (#20511).
+const SARIF_DIFF_FIRST_NOTIFICATION_ID: &str = "language_diff_first";
+
+/// `run` with one declared notification and one warning-level
+/// `toolExecutionNotifications` entry per diff-first language (#20511), added
+/// beside any another disclosure already wrote. A run without such a language
+/// comes back unchanged.
+fn with_diff_first_notifications(mut run: Value, disclosures: RepoSarifDisclosures<'_>) -> Value {
+    let notifications = diff_first_limitations(disclosures)
+        .into_iter()
+        .map(|(limitation, text)| {
+            json!({
+                "level": "warning",
+                "descriptor": { "id": SARIF_DIFF_FIRST_NOTIFICATION_ID },
+                "message": { "text": text },
+                "properties": limitation
+            })
+        })
+        .collect::<Vec<_>>();
+    if notifications.is_empty() {
+        return run;
+    }
+    let descriptor = json!({
+        "id": SARIF_DIFF_FIRST_NOTIFICATION_ID,
+        "shortDescription": {
+            "text": "The repository's source is analyzed only through a diff, so this repo-wide report has no results for it."
+        }
+    });
+    match run["tool"]["driver"]["notifications"].as_array_mut() {
+        Some(declared) => declared.push(descriptor),
+        None => run["tool"]["driver"]["notifications"] = json!([descriptor]),
+    }
+    let existing = run
+        .get_mut("invocations")
+        .and_then(|invocations| invocations.get_mut(0))
+        .and_then(|invocation| invocation.get_mut("toolExecutionNotifications"))
+        .and_then(Value::as_array_mut);
+    match existing {
+        Some(entries) => entries.extend(notifications),
+        None => {
+            run["invocations"] = json!([
+                {
+                    "executionSuccessful": true,
+                    "toolExecutionNotifications": notifications
+                }
+            ]);
+        }
+    }
+    run
+}
+
 fn sarif_document_repo_seam(
     rules: Vec<Value>,
     results: Vec<Value>,
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
+    disclosures: RepoSarifDisclosures<'_>,
     results_bound: Option<&SarifResultsBound>,
 ) -> String {
+    let RepoSarifDisclosures {
+        limit_info,
+        evidence_limitations,
+        ..
+    } = disclosures;
     let mut props = Map::new();
     props.insert("tool".to_string(), json!("ripr"));
     props.insert(
@@ -572,6 +756,13 @@ fn sarif_document_repo_seam(
         );
         limitations.extend(evidence_limitations.iter().map(evidence_limitation_value));
     }
+    // `run_status` stays as it is, as in repo-exposure JSON
+    // (RIPR-SPEC-0074): the Rust and Perl seam scan itself completed.
+    limitations.extend(
+        diff_first_limitations(disclosures)
+            .into_iter()
+            .map(|(limitation, _)| limitation),
+    );
     if !limitations.is_empty() {
         props.insert("limitations".to_string(), Value::Array(limitations));
     }
@@ -592,10 +783,13 @@ fn sarif_document_repo_seam(
         "properties": props
     });
     insert_repo_seam_notifications(&mut run, limit_info, evidence_limitations);
+    if let Some(bound) = results_bound {
+        insert_results_bound_notification(&mut run, bound);
+    }
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
-        "runs": [run]
+        "runs": [with_diff_first_notifications(run, disclosures)]
     }))
 }
 
@@ -670,10 +864,10 @@ fn evidence_failed_notifications(limitations: &[AnalysisLimitation]) -> (Value, 
                 "level": "warning",
                 "descriptor": { "id": SARIF_EVIDENCE_FAILED_NOTIFICATION_ID },
                 "message": { "text": match limitation.path.as_deref() {
-                    Some(path) => format!(
+                    Some(path) => without_embedded_links(format!(
                         "Rust path `{path}` could not be read and was skipped; tests and owners in it are not considered, so this inventory is not a complete result. {}",
                         limitation.recovery.detail
-                    ),
+                    )),
                     None => format!(
                         "The seam-evidence pass failed; every seam is an opaque stand-in and this inventory is not a complete result. {}",
                         limitation.recovery.detail
@@ -788,6 +982,9 @@ fn sarif_document(
     });
     if let Some(outcome) = analysis_outcome.filter(|outcome| !outcome.kind.is_complete()) {
         insert_incomplete_analysis_notification(&mut run, outcome);
+    }
+    if let Some(bound) = disclosures.results_bound {
+        insert_results_bound_notification(&mut run, bound);
     }
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
@@ -945,7 +1142,7 @@ fn render_refusal_sarif_scoped(
                             {
                                 "level": "error",
                                 "descriptor": { "id": SARIF_REFUSAL_NOTIFICATION_ID },
-                                "message": { "text": notice.message },
+                                "message": { "text": without_embedded_links(notice.message.to_string()) },
                                 "properties": {
                                     "identity": notice.identity,
                                     "repair_route": notice.repair_route
@@ -989,7 +1186,7 @@ fn finding_result(
     result.insert("level".to_string(), json!(level));
     result.insert(
         "message".to_string(),
-        json!({ "text": finding_message(finding) }),
+        json!({ "text": without_embedded_links(finding_message(finding)) }),
     );
     result.insert(
         "locations".to_string(),
@@ -1044,7 +1241,7 @@ fn seam_result(
     result.insert("level".to_string(), json!(level));
     result.insert(
         "message".to_string(),
-        json!({ "text": seam_message(entry) }),
+        json!({ "text": without_embedded_links(seam_message(entry)) }),
     );
     result.insert(
         "locations".to_string(),
@@ -1251,11 +1448,11 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
         "missing_discriminators".to_string(),
         missing_discriminators(&finding.activation.missing_discriminators),
     );
-    // RIPR-SPEC-0088 §PR8: use the shared reconciliation fn so SARIF
-    // suggested_next_action agrees with the human and JSON surfaces.
+    // RIPR-SPEC-0088 §PR8: reconcile like other surfaces; SARIF inlines the
+    // not-credited reason because alerts lack the human `Not credited:` line.
     properties.insert(
         "suggested_next_action".to_string(),
-        json!(reconcile_next_step(finding)),
+        json!(self_contained_next_step(finding)),
     );
     Value::Object(properties)
 }
@@ -1618,7 +1815,9 @@ fn finding_message(finding: &Finding) -> String {
         let missing = bounded_single_line(missing, MAX_ROUTE_GUIDANCE_CHARS);
         parts.push(sentence(&format!("Missing check: {missing}")));
     }
-    let expression = bounded_single_line(&finding.probe.expression, MAX_EXPRESSION_CHARS);
+    let source =
+        super::flow_sink_line::wrapped_python_preview(finding).unwrap_or(&finding.probe.expression);
+    let expression = bounded_single_line(source, MAX_EXPRESSION_CHARS);
     let subject = if expression.is_empty() {
         "The changed code".to_string()
     } else {
@@ -1645,7 +1844,7 @@ fn finding_message(finding: &Finding) -> String {
     // is never cut, so a blocked-state or complete-packet disclosure at its end
     // survives; only whitespace and the internal analyzer-routing sentence go.
     if finding.recommended_next_step.is_some() {
-        let step = alert_next_step(&reconcile_next_step(finding));
+        let step = alert_next_step(&self_contained_next_step(finding));
         if !step.is_empty() {
             parts.push(format!("Next step: {step}"));
         }
@@ -1698,6 +1897,19 @@ fn finding_class_message_predicate(finding: &Finding) -> &'static str {
             "may be reached by tests, but static analysis cannot tell whether a wrong result reaches an assertion"
         }
         ExposureClass::StaticUnknown => "could not be judged by static analysis",
+    }
+}
+
+/// Message text with no SARIF embedded link in it. A viewer turns
+/// `[text](target)` inside `message.text` into a link (SARIF 2.1.0 §3.11.6),
+/// also between backticks, and ripr writes none itself: one can only come from
+/// repository text, such as a string literal in the changed code. A space
+/// between the two halves keeps the text readable and stops the link.
+fn without_embedded_links(text: String) -> String {
+    if text.contains("](") {
+        text.replace("](", "] (")
+    } else {
+        text
     }
 }
 
@@ -2241,8 +2453,10 @@ pub(crate) fn render_repo_seams_sarif(
 ) -> String {
     render_repo_seams_sarif_with_budget(
         classified,
-        limit_info,
-        &[],
+        RepoSarifDisclosures {
+            limit_info,
+            ..RepoSarifDisclosures::default()
+        },
         config,
         Some(DEFAULT_SARIF_RESULTS_BYTES),
         &CheckoutAnchor::unknown(),

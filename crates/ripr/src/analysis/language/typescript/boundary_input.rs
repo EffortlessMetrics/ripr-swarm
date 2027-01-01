@@ -45,6 +45,11 @@ pub(crate) const TYPESCRIPT_BOUNDARY_INPUT_PREFIX: &str = "typescript_boundary_i
 /// (#4759), consumed by the same projection.
 pub(crate) const TYPESCRIPT_BOUNDARY_PARAMETERS_PREFIX: &str = "typescript_boundary_parameters: ";
 
+/// Evidence prefix for a changed comparison of an owner parameter with
+/// `null`, `undefined`, `true` or `false` (#21888), consumed by the same
+/// projection.
+pub(crate) const TYPESCRIPT_BOUNDARY_KEYWORD_PREFIX: &str = "typescript_boundary_keyword: ";
+
 /// The statically derived call input that hits a changed predicate boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TypeScriptBoundaryInput {
@@ -296,6 +301,138 @@ pub(crate) fn ts_boundary_parameters_in_source(
     })
 }
 
+/// The evidence line for an edit that only puts a keyword in the place of one
+/// strictly compared literal (`value === "a"` to `value === null`), where the
+/// other side is a read-only owner parameter and `discriminator` is the missing
+/// check. A call then tells the versions apart only through an argument equal
+/// to one of the two values, so the projection can refuse any other. An edit
+/// of the operator, or of anything else on the line, gives no fact.
+pub(crate) fn ts_boundary_keyword_in_source(
+    source: &str,
+    line: usize,
+    line_text: &str,
+    old_line_text: &str,
+    discriminator: &str,
+    owner: &TypeScriptOwner,
+) -> Option<String> {
+    let (index, parameter, keyword) = keyword_comparison(discriminator, owner)?;
+    let replaced = replaced_operand(old_line_text, line_text, parameter, keyword)?;
+    // The tree under `--root` may not be the diff's post-image.
+    if source.lines().nth(line.checked_sub(1)?)?.trim() != line_text.trim() {
+        return None;
+    }
+    let request = ModuleRequest {
+        parameters: vec![parameter.to_string()],
+        owner_start_line: owner.start_line,
+        owner_end_line: owner.end_line,
+        constant: None,
+        changed_line: line,
+        changed_text: line_text.to_string(),
+    };
+    module_reads(owner, source, request, false)?;
+    Some(format!(
+        "{TYPESCRIPT_BOUNDARY_KEYWORD_PREFIX}parameter={parameter};index={index};operand={keyword};replaced={replaced}"
+    ))
+}
+
+/// The parameter's position, its name and the keyword of `value == null`.
+fn keyword_comparison<'d>(
+    discriminator: &'d str,
+    owner: &TypeScriptOwner,
+) -> Option<(usize, &'d str, &'d str)> {
+    let (left, right) = discriminator.split_once(" == ")?;
+    let (left, right) = (left.trim(), right.trim());
+    // `params` is recorded only for a fixed positional signature.
+    owner.arity?;
+    let (parameter, keyword) = match (is_keyword_value(left), is_keyword_value(right)) {
+        (false, true) => (left, right),
+        (true, false) => (right, left),
+        _ => return None,
+    };
+    let index = owner.params.iter().position(|param| param == parameter)?;
+    Some((index, parameter, keyword))
+}
+
+fn is_keyword_value(operand: &str) -> bool {
+    matches!(operand, "null" | "undefined" | "true" | "false")
+}
+
+/// The literal that stood where `new` has `keyword`, when that is the only
+/// difference between the lines and `parameter` is strictly compared with it.
+fn replaced_operand<'o>(
+    old: &'o str,
+    new: &str,
+    parameter: &str,
+    keyword: &str,
+) -> Option<&'o str> {
+    let operators = ["===", "!=="];
+    new.match_indices(keyword).find_map(|(at, _)| {
+        let (before, after) = (&new[..at], &new[at + keyword.len()..]);
+        // `true` in `true_value` is no keyword.
+        if before.ends_with(is_name_char) || after.starts_with(is_name_char) {
+            return None;
+        }
+        let replaced = old.strip_prefix(before)?.strip_suffix(after)?;
+        let whole = |text: &str| {
+            text.strip_suffix(parameter)
+                .is_some_and(|rest| !rest.ends_with(|c: char| is_name_char(c) || c == '.'))
+        };
+        let compared = operators.iter().any(|operator| {
+            before
+                .trim_end()
+                .strip_suffix(operator)
+                .is_some_and(|rest| whole(rest.trim_end()))
+                || after
+                    .trim_start()
+                    .strip_prefix(operator)
+                    .and_then(|rest| rest.trim_start().strip_prefix(parameter))
+                    .is_some_and(|rest| {
+                        !rest.starts_with(|c: char| is_name_char(c) || matches!(c, '.' | '[' | '('))
+                    })
+        });
+        (compared && is_primitive_literal(replaced)).then_some(replaced)
+    })
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
+}
+
+/// One keyword value, plain integer or quoted text without an escape.
+fn is_primitive_literal(text: &str) -> bool {
+    let quoted = |quote: char| {
+        text.strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+            .is_some_and(|inner| !inner.contains([quote, '\\']))
+    };
+    is_keyword_value(text) || integer_literal(text).is_some() || quoted('"') || quoted('\'')
+}
+
+/// [`ts_boundary_keyword_in_source`], read from the owner's module through the
+/// workspace root.
+pub(crate) fn ts_boundary_keyword_for_change(
+    line: usize,
+    line_text: &str,
+    old_line_text: &str,
+    discriminator: &str,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    // Do not read the module for a comparison without a keyword.
+    keyword_comparison(discriminator, owner)?;
+    let source = super::bounded_read::normalize_crlf(super::read_source_text(
+        &workspace_root?.join(&owner.file),
+    )?);
+    ts_boundary_keyword_in_source(
+        &source,
+        line,
+        line_text,
+        old_line_text,
+        discriminator,
+        owner,
+    )
+}
+
 /// Run the module rules for `request` on the owner's module token stream.
 /// `None` when any rule fails; otherwise the resolved constant value, if the
 /// request names a constant.
@@ -303,6 +440,17 @@ fn module_admits(
     owner: &TypeScriptOwner,
     source: &str,
     request: ModuleRequest,
+) -> Option<Option<i64>> {
+    module_reads(owner, source, request, true)
+}
+
+/// [`module_admits`], where `every_call` also asks that the changed line runs
+/// on every call.
+fn module_reads(
+    owner: &TypeScriptOwner,
+    source: &str,
+    request: ModuleRequest,
+    every_call: bool,
 ) -> Option<Option<i64>> {
     let file = owner.file.clone();
     let owned_source = source.to_string();
@@ -336,7 +484,7 @@ fn module_admits(
             .parameters
             .iter()
             .all(|parameter| parameter_is_read_only(source, &tokens, &request, parameter))
-            && changed_line_runs_on_every_call(source, &tokens, &request))
+            && (!every_call || changed_line_runs_on_every_call(source, &tokens, &request)))
         .then_some(constant)
     })
     .ok()?
@@ -363,7 +511,7 @@ fn line_tokens(line: &str) -> Vec<String> {
         }
         let word_len = rest
             .char_indices()
-            .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$'))
             .map_or(rest.len(), |(at, _)| at);
         let len = if word_len > 0 {
             word_len
@@ -514,8 +662,9 @@ fn slashes_are_plain_division(line: &str) -> bool {
             let before = line[..at].trim_end();
             match before.chars().next_back() {
                 Some(')' | ']') => true,
-                Some(ch) if ch.is_alphanumeric() || ch == '_' || ch == '$' => {
-                    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+                Some(ch) if crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' => {
+                    let is_word =
+                        |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
                     // `rfind` yields the separator's start byte; step over its
                     // whole UTF-8 width so a multibyte separator (`€`, `…`)
                     // cannot split a character.
@@ -536,10 +685,10 @@ fn slashes_are_plain_division(line: &str) -> bool {
 /// or `const|let|var NAME =`.
 fn statement_opens_with_comparison(prefix: &[&str]) -> bool {
     let is_name = |word: &str| {
-        word.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+        word.starts_with(|ch: char| ch.is_alphabetic() || ch == '_' || ch == '$')
             && word
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
     };
     match prefix {
         ["if", "("] | ["return"] => true,
@@ -883,6 +1032,14 @@ fn parameter_is_read_only(
             continue;
         }
         if !occurrence_is_plain_read(source, tokens, at) {
+            return false;
+        }
+        let start = tokens[at].start;
+        let end = tokens[at].end;
+        if super::wrapped_identifier_write::wrapped_identifier_write(
+            source[..start].trim_end(),
+            source[end..].trim_start(),
+        ) {
             return false;
         }
     }

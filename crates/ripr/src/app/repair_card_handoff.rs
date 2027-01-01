@@ -494,7 +494,67 @@ fn seam_suggested_assertion(
 fn witness_exact_blocker(witness: Option<&DiagnosticWitness>) -> Option<String> {
     witness
         .and_then(|witness| witness.missing_discriminators.first())
-        .map(|fact| format!("{}: {}", fact.value, fact.reason))
+        .map(discriminator_blocker)
+}
+
+fn discriminator_blocker(fact: &crate::domain::MissingDiscriminatorFact) -> String {
+    format!("{}: {}", fact.value, fact.reason)
+}
+
+/// The missing discriminator a card names. The check finding can hold none
+/// while the seam's packet is ready on the seam's own fact, for example when a
+/// second condition follows in the same function (#21859); the packet's fact
+/// then stands in, so a ready card never says that none was found.
+fn card_exact_blocker(
+    entry: &ClassifiedSeam,
+    readiness: &RepairRouteReadiness,
+    witness: Option<&DiagnosticWitness>,
+) -> Option<String> {
+    witness_exact_blocker(witness).or_else(|| {
+        (witness.is_some() && readiness.is_repair_ready())
+            .then(|| entry.evidence.missing_discriminators.first())
+            .flatten()
+            .map(discriminator_blocker)
+    })
+}
+
+/// Drop the witness limits the seam packet answers (#21859), and with the
+/// missing-discriminator limit gone, the `static_limitation` it caused. Every
+/// other limit, and the state it causes, stays.
+fn lift_answered_limits(
+    instruction: &mut FixInstructionSummary,
+    limitations: &mut Vec<String>,
+    names_discriminator: bool,
+    names_assertion: bool,
+) {
+    for (answered, kind, detail) in [
+        (
+            names_discriminator,
+            "missing_discriminator_unavailable",
+            crate::domain::WITNESS_LIMIT_NO_DISCRIMINATOR,
+        ),
+        (
+            names_assertion,
+            "suggested_assertion_unavailable",
+            crate::domain::WITNESS_LIMIT_NO_ASSERTION,
+        ),
+    ] {
+        if answered {
+            instruction.limitation_kinds.retain(|held| held != kind);
+            limitations.retain(|held| held != detail);
+        }
+    }
+    let other_limit = instruction
+        .limitation_kinds
+        .iter()
+        .any(|kind| kind.contains("missing_discriminator") || kind.contains("static_limit"));
+    if names_discriminator
+        && instruction.state == FixInstructionState::StaticLimitation
+        && instruction.has_fix_site
+        && !other_limit
+    {
+        instruction.state = FixInstructionState::FixSiteReady;
+    }
 }
 
 /// The test goal a repair card states for one seam: its witness-derived
@@ -512,7 +572,7 @@ pub(crate) fn card_test_goal(
 ) -> CardTestGoal {
     let readiness = repair_packet_eligibility(entry).readiness;
     CardTestGoal {
-        missing_discriminator: witness_exact_blocker(witness),
+        missing_discriminator: card_exact_blocker(entry, &readiness, witness),
         suggested_assertion: witness
             .and_then(|witness| witness.suggested_assertion.clone())
             .or_else(|| seam_suggested_assertion(entry, &readiness)),
@@ -558,6 +618,24 @@ pub(crate) fn assemble_repair_card(
             .unwrap_or_else(FixInstructionSummary::unavailable)
     };
     instruction.has_suggested_assertion |= seam_assertion.is_some();
+    let mut limitations: Vec<String> = facts
+        .witness
+        .map(|witness| {
+            witness
+                .limitations
+                .iter()
+                .map(|limitation| limitation.detail.trim())
+                .filter(|detail| !detail.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    lift_answered_limits(
+        &mut instruction,
+        &mut limitations,
+        eligibility.eligible() && card_exact_blocker(entry, readiness, facts.witness).is_some(),
+        seam_assertion.is_some(),
+    );
     attach_fix_instruction_identities(&mut instruction, facts);
 
     // Edit cage: the exact derivation the seam packet states (#4330), so the
@@ -637,7 +715,7 @@ pub(crate) fn assemble_repair_card(
         .map(|witness| witness.changed_expression.trim())
         .filter(|expression| !expression.is_empty())
         .unwrap_or_else(|| entry.seam.expression());
-    let exact_blocker = witness_exact_blocker(facts.witness);
+    let exact_blocker = card_exact_blocker(entry, readiness, facts.witness);
     let has_observer_setup = facts
         .witness
         .is_some_and(|witness| witness.expected_sink.is_some());
@@ -645,19 +723,6 @@ pub(crate) fn assemble_repair_card(
         .witness
         .and_then(|witness| witness.suggested_assertion.clone())
         .or(seam_assertion);
-    let limitations: Vec<String> = facts
-        .witness
-        .map(|witness| {
-            witness
-                .limitations
-                .iter()
-                .map(|limitation| limitation.detail.trim())
-                .filter(|detail| !detail.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-
     // The card never presents a runnable route the shared instruction
     // vocabulary and repair-route readiness gate would not expose.
     let route_exposed = eligibility.eligible()
@@ -1161,8 +1226,23 @@ pub(crate) fn bound_no_path_start_refusal<'a>(
         || partial_index_abstention(finding))
         && finding.is_candidate_actionable()
         && super::gap_bound_repair::finding_is_static_limited(finding)
+        && !workspace_reads_uncalled_value(finding, entry)
         && finding_names_seam_by_location(finding, entry, candidate_seams))
     .then_some(finding)
+}
+
+/// Whether the seam inventory, which reads the whole workspace, found that
+/// nothing calls the changed function whose return value this is (#20755),
+/// while `check` indexed too few files to say so: its default run leaves out a
+/// workspace member that does not depend on the changed one, and an instant
+/// run reads less still. The narrower
+/// reading is no reason to refuse the start `ripr pilot` prints for the same
+/// seam. A finding that names its own static limit keeps its veto.
+pub(crate) fn workspace_reads_uncalled_value(
+    finding: &crate::domain::Finding,
+    entry: &ClassifiedSeam,
+) -> bool {
+    finding.static_limit_kind.is_none() && entry.evidence.owner_is_uncalled_value()
 }
 
 /// A `static_unknown` finding that abstains from a definite no-path only

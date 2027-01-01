@@ -15,7 +15,8 @@
 //! Measured 2026-12-08 on Linux x86_64 (dev profile, cold cache), identical in
 //! every run and with 1, 2 or 4 CPUs except the TypeScript worker count:
 //! Rust five-gap diff 149 file parses and 153 syntax parses, TypeScript five-gap
-//! diff 66 parse jobs on 3 workers, Python five-gap diff 123 module parses.
+//! diff 66 parse jobs on 3 workers, Python five-gap diff 123 module parses. Each
+//! bound below names a newer measurement where there is one.
 //! Ceilings have about 25% headroom (more on the tiny worker count): a few
 //! extra parses for a good reason pass, a per-probe or per-test reparse does
 //! not. A deliberate cost raises a ceiling in the same change and says why; a
@@ -23,7 +24,7 @@
 //! `parse-work-budget` lines.
 //!
 //! Not covered: snippet parses outside each language's shared parser (see
-//! `analysis/work_counts.rs`), time inside one parse, and large inputs, which
+//! `ripr-contract` `analysis/work_counts.rs`), time inside one parse, and large inputs, which
 //! the nightly size-scaling lane judges.
 use super::run_command_with_env;
 use std::path::Path;
@@ -55,7 +56,10 @@ const RUST_BOUNDS: [Bound; 2] = [
     ("rust_syntax_parses", 75, 191),
 ];
 
-/// Measured 66 jobs on every CPU count. Workers: 1 on one CPU, 3 on two or
+/// Measured 56 jobs on 2026-12-26, down from 76: each side of a changed line is
+/// read for its comparison once, not three times (#17484). With the fixes then
+/// queued it was 62, down from 82, which left no room under the ceiling. The
+/// ceiling stays, so there is room again. Workers: 1 on one CPU, 3 on two or
 /// more, because TypeScript fact prefetch adds calling threads
 /// (`fact_prefetch::workers`, at most one per file in the window). One worker
 /// per calling thread is the design (#17053); a worker per parse would start
@@ -123,6 +127,19 @@ pub(super) fn judge(subject: &str, counts: [u64; 5], bounds: &[Bound]) -> Result
         }
     }
     Ok(())
+}
+
+/// One unsigned field of the single `ripr_work_counts` line on `stderr`.
+#[cfg(any(feature = "lang-rust", feature = "lang-python"))]
+pub(super) fn work_count(stderr: &str, field: &str) -> Result<u64, String> {
+    // The shared reader refuses a missing, repeated or malformed line.
+    counts_from_stderr(stderr)?;
+    stderr
+        .lines()
+        .find_map(|line| line.strip_prefix(LINE_PREFIX))
+        .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+        .and_then(|row| row[field].as_u64())
+        .ok_or_else(|| format!("work-count line has no unsigned `{field}`"))
 }
 
 fn check_counts(project: &Path, diff: &str, expected_findings: usize) -> TestResult<[u64; 5]> {

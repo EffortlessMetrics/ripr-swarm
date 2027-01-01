@@ -6,6 +6,7 @@
 use super::collection_config::{COLLECT_IGNORE, apply_collection_config, config_file_names};
 use super::source_facts::extract_source_facts;
 use super::test_activation::activation_control;
+use super::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +35,7 @@ fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
 
 /// Controls on the only test of `test_file` after the collection pass over a
 /// scratch workspace holding `files`.
-fn controls_of(
+pub(super) fn controls_of(
     label: &str,
     files: &[(&str, &str)],
     test_file: &str,
@@ -519,6 +520,49 @@ fn python_files_option_withholds_credit_for_unmatched_file_names() -> Result<(),
         ],
         "pytest.collection(python_files)",
     )
+}
+
+/// `[tool.pytest.ini_options]` alone is one section: a module it names is
+/// collected, as it is with the same option in `pytest.ini` (#22812).
+#[test]
+fn a_module_named_by_pyproject_python_files_keeps_credit() -> Result<(), String> {
+    let named = "tests/calc_tests.py";
+    let option = "python_files = [\"tests.py\", \"*_tests.py\"]\n";
+    let controls = |label: &str, config: &str| {
+        controls_of(
+            label,
+            &[("pyproject.toml", config), (named, TEST_BODY)],
+            named,
+        )
+    };
+    let one = format!("[tool.black]\nline-length = 88\n\n[tool.pytest.ini_options]\n{option}");
+    assert!(controls("pyproject-names", &one)?.is_empty());
+    let native = format!("[tool.pytest]\n{option}");
+    assert!(controls("pyproject-native", &native)?.is_empty());
+
+    // A second section with options of its own leaves the default names, and
+    // so does a section that does not set the option.
+    let both = format!("[tool.pytest]\nminversion = \"9\"\n\n{one}");
+    for (label, config) in [
+        ("pyproject-both", both.as_str()),
+        (
+            "pyproject-unset",
+            "[tool.pytest.ini_options]\nminversion = \"8\"\n",
+        ),
+        ("pyproject-none", "[tool.black]\nline-length = 88\n"),
+    ] {
+        assert_eq!(
+            controls(label, config)?,
+            ["pytest.collection(module name)"],
+            "{label}"
+        );
+    }
+    let other = one.replace("*_tests.py", "check_*.py");
+    assert_eq!(
+        controls("pyproject-other", &other)?,
+        ["pytest.collection(python_files)"]
+    );
+    Ok(())
 }
 
 #[test]
@@ -1267,6 +1311,37 @@ fn collection_item_keyword_filter_reads_paths_and_added_markers() -> Result<(), 
     Ok(())
 }
 
+/// #22134: a conftest or plugin with an open bracket, as while someone types,
+/// may add the keyword. The check never ended on it.
+#[test]
+fn a_module_with_an_open_bracket_may_add_the_keyword() -> Result<(), String> {
+    let mark = "import pytest\n\ndef mark(item):\n    item.add_marker(pytest.mark.fast";
+    let named = "pytest_plugins = ['tests.plugin']\n";
+    let (open, closed) = (format!("{mark}\n"), format!("{mark})\n"));
+    let (open_names, no_marks) = (named.replace(']', ""), "X = 1\n");
+    for (name, conftest, plugin, withheld) in [
+        ("open-conftest", open.as_str(), no_marks, true),
+        ("closed-conftest", closed.as_str(), no_marks, false),
+        ("open-plugin", named, open.as_str(), true),
+        ("closed-plugin", named, closed.as_str(), false),
+        ("open-plugin-list", open_names.as_str(), no_marks, true),
+        ("closed-plugin-list", named, no_marks, false),
+    ] {
+        let files = [
+            ("tests/conftest.py", SLOW_FILTER),
+            ("conftest.py", conftest),
+            ("tests/plugin.py", plugin),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        if withheld {
+            assert_withheld(name, &files, super::collection_item_filter::CONTROL)?;
+        } else {
+            assert_credited(name, &files)?;
+        }
+    }
+    Ok(())
+}
+
 /// #18521 review: a mark on the class, a base class or the class body reaches
 /// its methods, and no others.
 #[test]
@@ -1361,11 +1436,11 @@ fn collection_item_reorders_notifications_and_rebound_hooks_keep_credit() -> Res
 }
 
 /// #17845 review: a condition-free `xfail` row runs as an ordinary case under
-/// `--runxfail`, so the cases that leave it out are not the input set. A
-/// project whose pytest configuration sets (or may set) that option keeps
-/// the table unread; without it the row stays out.
+/// `--runxfail`, so the cases that leave it out may not be every input. A
+/// project whose pytest configuration sets (or may set) that option marks the
+/// table; the rows that run are read either way (#21977).
 #[test]
-fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
+fn runxfail_in_addopts_marks_an_xfail_table_as_open() -> Result<(), String> {
     let test_file = "tests/test_calc.py";
     let source = "import pytest\nfrom calc import price\n\n\n@pytest.mark.parametrize(\"n\", [1, pytest.param(70, marks=pytest.mark.xfail)])\ndef test_price(n):\n    assert price(n) == 2 * n\n";
     let read = |label: &str,
@@ -1389,18 +1464,18 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
                     .iter()
                     .filter_map(|case| case.get("n").cloned())
                     .collect(),
-                cases.dropped_expected_failures,
+                cases.may_have_more,
             )
         }))
     };
-    let kept: Option<PythonParametrizeCasesView> = Some((vec!["1".to_string()], true));
-    assert_eq!(read("xfail-no-config", None)?, kept);
+    let table = |open: bool| Some((vec!["1".to_string()], open));
+    assert_eq!(read("xfail-no-config", None)?, table(false));
     assert_eq!(
         read(
             "xfail-plain-addopts",
             Some(("pytest.ini", "[pytest]\naddopts = -q\n"))
         )?,
-        kept
+        table(false)
     );
     for (label, path, text) in [
         (
@@ -1425,12 +1500,180 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
             "[pytest]\naddopts = -o xfail_strict=true\n",
         ),
     ] {
-        assert_eq!(read(label, Some((path, text)))?, None, "{label}");
+        assert_eq!(read(label, Some((path, text)))?, table(true), "{label}");
+    }
+    Ok(())
+}
+
+/// #20843: a `SyntaxWarning` fails the run only when the configuration turns
+/// warnings into errors, or is not read whole.
+#[test]
+fn a_configuration_that_may_fail_on_warnings_is_recorded_on_the_test() -> Result<(), String> {
+    let test_file = "tests/test_calc.py";
+    for (label, path, text, expected) in [
+        ("warn-none", "pytest.ini", "[pytest]\naddopts = -q\n", false),
+        (
+            "warn-ignore",
+            "pytest.ini",
+            "[pytest]\nfilterwarnings =\n    ignore::DeprecationWarning\n",
+            false,
+        ),
+        (
+            "warn-ini",
+            "pytest.ini",
+            "[pytest]\nfilterwarnings =\n    error\n    ignore::DeprecationWarning\n",
+            true,
+        ),
+        (
+            "warn-toml",
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\nfilterwarnings = [\"error\", \"ignore:x:UserWarning\"]\n",
+            true,
+        ),
+        (
+            "warn-addopts",
+            "pytest.ini",
+            "[pytest]\naddopts = -W error\n",
+            true,
+        ),
+        (
+            "warn-addopts-and-ini",
+            "pytest.ini",
+            "[pytest]\naddopts = -W error\nfilterwarnings =\n    ignore::DeprecationWarning\n",
+            true,
+        ),
+        (
+            "warn-override",
+            "pytest.ini",
+            "[pytest]\naddopts = -o filterwarnings=error\n",
+            true,
+        ),
+    ] {
+        let root = scratch(label)?;
+        write(&root, test_file, TEST_BODY)?;
+        write(&root, path, text)?;
+        let mut tests = extract_source_facts(Path::new(test_file), TEST_BODY).tests;
+        apply_collection_config(&mut tests, &HashMap::new(), &root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!tests.is_empty(), "{label}");
+        assert!(
+            tests.iter().all(|test| test.warning_may_fail == expected),
+            "{label}"
+        );
     }
     Ok(())
 }
 
 type PythonParametrizeCasesView = (Vec<String>, bool);
+
+#[test]
+fn conftest_runxfail_only_marks_affected_tables() -> Result<(), String> {
+    let root = scratch("xfail-hook")?;
+    let source = "import pytest\n\n@pytest.mark.parametrize('n', [1, pytest.param(70, marks=pytest.mark.xfail)])\ndef test_price(n):\n    assert n > 0\n";
+    let sets = "def pytest_configure(config):\n    config.option.runxfail = True\n";
+    let result = (|| {
+        for (hook, path, mark, open) in [
+            (sets, "project/test_price.py", "xfail", true),
+            (sets, "project/tests/test_price.py", "xfail", true),
+            (sets, "other/test_price.py", "xfail", false),
+            (sets, "project/test_skip.py", "skip", false),
+            (
+                "def pytest_load_initial_conftests(args):\n    args.append('--runxfail')\n",
+                "project/test_price.py",
+                "xfail",
+                true,
+            ),
+            (
+                "def pytest_configure(config):\n    setattr(config.option, 'runxfail', True)\n",
+                "project/test_price.py",
+                "xfail",
+                true,
+            ),
+            // A comment, a docstring and a read change nothing (#21977).
+            (
+                "# CI also runs this suite with --runxfail\n",
+                "project/test_price.py",
+                "xfail",
+                false,
+            ),
+            (
+                "\"\"\"CI also runs this suite with --runxfail.\"\"\"\n",
+                "project/test_price.py",
+                "xfail",
+                false,
+            ),
+            (
+                "def strict(request):\n    config = request.config\n    return config.option.runxfail or config.getoption('runxfail')\n",
+                "project/test_price.py",
+                "xfail",
+                false,
+            ),
+        ] {
+            write(&root, "project/conftest.py", hook)?;
+            let text = source.replace("pytest.mark.xfail", &format!("pytest.mark.{mark}"));
+            let mut tests = extract_source_facts(Path::new(path), &text).tests;
+            apply_collection_config(&mut tests, &HashMap::new(), &root);
+            let [test] = tests.as_slice() else {
+                return Err(format!("{path}: expected one test"));
+            };
+            let table = test.parametrize.as_ref();
+            let rows = table.map(|table| table.cases.len());
+            assert_eq!(rows, Some(1), "{hook}{path}");
+            assert_eq!(
+                table.map(|table| table.may_have_more),
+                Some(open),
+                "{hook}{path}"
+            );
+            assert!(activation_control(test).is_none(), "{path}");
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// The table's rows decide the verdict whatever the conftest says about
+/// `--runxfail` (#21977): a row that reaches the edit earns the credit, and
+/// without one the finding stays weak. It names the missing input only when no
+/// expected-failure row may hold it.
+#[test]
+fn runxfail_never_turns_a_table_that_misses_the_edit_into_credit() -> Result<(), String> {
+    let source = "def price(q):\n    if q > 3:\n        return 2\n    return 0\n";
+    let owners = extract_source_facts(Path::new("calc.py"), source).owners;
+    let read = |hook: &str, rows: &str| -> Result<(ExposureClass, bool), String> {
+        let root = scratch("xfail-verdict")?;
+        let file = "tests/test_calc.py";
+        let text = format!(
+            "import pytest\nfrom calc import price\n\n\n@pytest.mark.parametrize('q', [{rows}, pytest.param(7, marks=pytest.mark.xfail)])\ndef test_price(q):\n    assert price(q) == 0\n"
+        );
+        write(&root, "tests/conftest.py", hook)?;
+        let mut tests = extract_source_facts(Path::new(file), &text).tests;
+        apply_collection_config(&mut tests, &HashMap::new(), &root);
+        let _ = std::fs::remove_dir_all(&root);
+        let finding = classify_change_with_source(
+            Path::new("calc.py"),
+            2,
+            "    if q > 3:",
+            Some("    if q >= 3:"),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or("a changed guard should classify")?;
+        Ok((
+            finding.class,
+            !finding.activation.missing_discriminators.is_empty(),
+        ))
+    };
+    let sets = "def pytest_configure(config):\n    config.option.runxfail = True\n";
+    for hook in ["", "# CI also runs this suite with --runxfail\n", sets] {
+        let (class, names_input) = read(hook, "1, 2")?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{hook}");
+        assert_eq!(names_input, hook != sets, "{hook}");
+        assert_eq!(read(hook, "1, 3")?.0, ExposureClass::Exposed, "{hook}");
+    }
+    Ok(())
+}
 
 /// The editor server refreshes on exactly the files this pass reads: a name
 /// added here without the watcher list would leave the editor stale after an
@@ -1441,4 +1684,114 @@ fn editor_watcher_names_every_pytest_config_file_this_pass_reads() {
         config_file_names(),
         crate::config::PYTEST_CONFIG_FILE_NAMES.to_vec()
     );
+}
+
+#[test]
+fn an_annotated_collect_ignore_is_read_like_a_plain_one() -> Result<(), String> {
+    // #21212 (tox `tests/conftest.py`): an annotated binding and a guarded
+    // append that names another file leave this test collected.
+    assert_credited(
+        "annotated-other",
+        &[
+            (
+                "tests/conftest.py",
+                "import sys\nfrom typing import Final\n\ncollect_ignore: Final[list[str]] = []\nif sys.implementation.name == 'pypy':\n    collect_ignore.append('util/test_spinner.py')\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+    )?;
+    // The same binding naming this file withholds it.
+    assert_withheld(
+        "annotated-this",
+        &[
+            (
+                "tests/conftest.py",
+                "collect_ignore: list[str] = ['test_calc.py']\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+        "pytest.collection(collect_ignore)",
+    )?;
+    // An annotation with no value, or a value it cannot read, stays unevaluated.
+    for (label, conftest) in [
+        ("bare", "collect_ignore: list[str]\n"),
+        ("computed", "collect_ignore: list[str] = make_list()\n"),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(unevaluated conftest)",
+        )?;
+    }
+    Ok(())
+}
+
+/// #21908: nested projects resolve `testpaths` from their own pytest config.
+#[test]
+fn nested_project_testpaths_do_not_inherit_repository_root() -> Result<(), String> {
+    let root_config = "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n";
+    let shop_config = "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\npythonpath = [\".\"]\n";
+    let shop_test = "from shop import price\n\n\ndef test_price():\n    assert price(2) == 6\n";
+    let shop_owner = "def price(n):\n    return n * 3\n";
+    let credited = controls_of(
+        "nested-shop",
+        &[
+            ("pyproject.toml", root_config),
+            ("examples/shop/pyproject.toml", shop_config),
+            ("examples/shop/shop.py", shop_owner),
+            ("examples/shop/tests/test_shop.py", shop_test),
+        ],
+        "examples/shop/tests/test_shop.py",
+    )?;
+    if !credited.is_empty() {
+        return Err(format!("nested shop test should collect, got {credited:?}"));
+    }
+    let withheld = controls_of(
+        "nested-shop-unit",
+        &[
+            ("pyproject.toml", root_config),
+            (
+                "examples/shop/pyproject.toml",
+                "[tool.pytest.ini_options]\ntestpaths = [\"unit\"]\n",
+            ),
+            ("examples/shop/shop.py", shop_owner),
+            ("examples/shop/tests/test_shop.py", shop_test),
+        ],
+        "examples/shop/tests/test_shop.py",
+    )?;
+    if withheld
+        .iter()
+        .any(|name| name == "pytest.collection(testpaths)")
+    {
+        return Ok(());
+    }
+    Err(format!("expected testpaths withholding, got {withheld:?}"))
+}
+
+#[test]
+fn blank_nested_pytest_ini_blocks_parent_testpaths() -> Result<(), String> {
+    let shop_test = "from shop import price\n\n\ndef test_price():\n    assert price(2) == 6\n";
+    let shop_owner = "def price(n):\n    return n * 3\n";
+    let credited = controls_of(
+        "blank-nested-ini",
+        &[
+            (
+                "pyproject.toml",
+                "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+            ),
+            ("examples/shop/pytest.ini", "[pytest]\n"),
+            ("examples/shop/shop.py", shop_owner),
+            ("examples/shop/tests/test_shop.py", shop_test),
+        ],
+        "examples/shop/tests/test_shop.py",
+    )?;
+    if credited.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "blank nested pytest.ini should stop root testpaths, got {credited:?}"
+    ))
 }

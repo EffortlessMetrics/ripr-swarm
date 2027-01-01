@@ -200,8 +200,13 @@ fn unsupported_inputs_stay_unknown() {
     assert_eq!(agree("f(n)", "f(n) + 1", &params, &["1"]), None);
     assert_eq!(agree("n + 1", "n + 2", &params, &["seed"]), None);
     assert_eq!(agree("n + 1", "n + 2", &params, &[]), None);
-    // mixed-type coercion is not modelled
-    assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), None);
+    // mixed-type coercion is not modelled, except joining to text
+    assert_eq!(agree("n - 1", "n - 2", &params, &["\"a\""]), None);
+    assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), Some(false));
+    assert_eq!(agree("1 + n", "2 + n", &params, &["\"a\""]), Some(false));
+    // the same text on both sides, and no near input separates them
+    assert_eq!(agree("n + 1", "n + \"1\"", &params, &["\"a\""]), None);
+    assert_eq!(agree("n + 0.5", "n + 1", &params, &["\"a\""]), None);
 }
 
 /// #19680: `replaceAll` edited to `replace` agrees on an input with one
@@ -399,4 +404,70 @@ fn the_readers_that_keep_credit_refuse_arrays() {
         ),
         None
     );
+}
+
+#[test]
+fn a_floor_multiplier_can_separate_far_from_the_asserted_input() {
+    let old = "Math.floor(n * 0.9)";
+    let new = "Math.floor(n * 0.8)";
+    let probe =
+        |expr| separating_floor_parameter(Path::new("owner.ts"), old, expr, &["n".to_string()]);
+    assert_eq!(probe(new), Some("n"));
+    assert_eq!(probe("Math.floor(n * 0.90)"), None);
+    assert_eq!(probe("Math.floor(n * 0.9000000000000001)"), Some("n"));
+    // These two spellings round to the same JavaScript number.
+    assert_eq!(probe("Math.floor(n * 0.90000000000000001)"), None);
+    // Even the largest safe integer cannot separate these products.
+    assert_eq!(
+        separating_floor_parameter(
+            Path::new("owner.ts"),
+            "Math.floor(n * 0.000000000000000001)",
+            "Math.floor(n * 0.000000000000000002)",
+            &["n".to_string()],
+        ),
+        None
+    );
+    assert_eq!(probe("Math.floor(n * 0.81) + 1"), None);
+}
+
+/// #20446: an added cut is separated by a string longer than it, however far
+/// that is from the asserted input.
+#[test]
+fn an_added_cut_agrees_on_a_shorter_string_and_differs_on_a_longer_one() {
+    let long = format!("\"{}\"", "x".repeat(101));
+    for cut in ["slice", "substring", "substr"] {
+        let new = format!("s.{cut}(0, 100)");
+        assert_eq!(agree("s", &new, &["s"], &["\"foo\""]), Some(true), "{cut}");
+        assert_eq!(agree("s", &new, &["s"], &["\"\""]), Some(true), "{cut}");
+        assert_eq!(agree("s", &new, &["s"], &[&long]), Some(false), "{cut}");
+    }
+    // Past the longest probe the two are not shown to differ.
+    assert_eq!(agree("s", "s.slice(0, 20000)", &["s"], &["\"foo\""]), None);
+    // `s.slice(0)` is `s` for every string.
+    assert_eq!(agree("s", "s.slice(0)", &["s"], &["\"foo\""]), None);
+}
+
+#[test]
+fn erased_types_and_the_older_cut_methods_evaluate_like_javascript() {
+    for (old, new) in [
+        ("`\"${s}\"`", "`\"${(s as string).slice(0, 100)}\"`"),
+        ("s!", "(s satisfies string).trim()"),
+    ] {
+        assert_eq!(agree(old, new, &["s"], &["\"foo\""]), Some(true), "{new}");
+    }
+    for (cut, whole) in [
+        ("s.substring(2, 0)", "\"fo\""),
+        ("s.substring(-1, 2)", "\"fo\""),
+        ("s.substr(1, 1)", "\"o\""),
+        ("s.substr(-2)", "\"oo\""),
+    ] {
+        // Both sides are read, and equal only at this input.
+        assert_eq!(agree(cut, whole, &["s"], &["\"foo\""]), Some(true), "{cut}");
+    }
+    assert_eq!(
+        agree("s.substr(-2, 1)", "\"o\"", &["s"], &["\"foo\""]),
+        None
+    );
+    // A negative count cuts everything, so no input separates the two.
+    assert_eq!(agree("s.substr(1, -1)", "\"\"", &["s"], &["\"foo\""]), None);
 }

@@ -21,7 +21,9 @@
 //! claim an existing file does not exist (#5101).
 
 use crate::analysis::NoDefaultBaseStep;
-use crate::config::{CONFIG_FILE_NAME, ConfigValidationMachine, RiprConfig, load_for_root_failure};
+use crate::config::{
+    CONFIG_FILE_NAME, ConfigLoadFailure, ConfigValidationMachine, RiprConfig, load_for_root_failure,
+};
 use crate::domain::NextActionDoctorRecovery;
 use crate::domain::{
     CanonicalNextActionV1, LanguageId, LanguageStatus, NextActionCurrentness, NextActionDiffSource,
@@ -137,6 +139,27 @@ fn output_location_refusal(root: &Path, cache_dir_env: Option<&str>) -> Option<S
     crate::atomic_file::ensure_default_output_contained_with(root, cache_dir_env).err()
 }
 
+/// Name of the advisory doctor adds when only `ripr pilot` would refuse:
+/// `RIPR_CACHE_DIR` waives [`OUTPUT_LOCATION_CHECK`] for `ripr check`, but
+/// pilot's reports still go under `target/ripr` (#9365).
+pub(crate) const PILOT_OUTPUT_LOCATION_CHECK: &str = "pilot_output_location";
+
+/// Pilot's refusal of its default report directory, or `None`.
+fn pilot_location_refusal(root: &Path) -> Option<String> {
+    crate::atomic_file::pilot_report_output_refusal(root).err()
+}
+
+fn record_pilot_location_refusal(report: &mut DoctorReport, refusal: &str) {
+    let refusal = refusal
+        .strip_prefix("refusing to write ripr output: ")
+        .unwrap_or(refusal)
+        .replacen(". Next step: ", "; ", 1);
+    report.add_advisory_check(
+        PILOT_OUTPUT_LOCATION_CHECK,
+        format!("`ripr pilot` refuses its default report directory here: {refusal}"),
+    );
+}
+
 fn record_output_location_refusal(report: &mut DoctorReport, refusal: &str) {
     // The human screen splits evidence into state and fix at the first
     // `; `. One guard refusal carries its recovery after `Next step:`.
@@ -161,6 +184,9 @@ const BARE_REPOSITORY_EVIDENCE_MARK: &str = "is a bare Git repository with no wo
 /// ripr does not analyze, so the first-command selection reads the same fact
 /// the check line printed (#17269).
 const ONLY_UNANALYZED_SOURCE_MARK: &str = "it holds only source ripr does not analyze";
+/// Opening of the Rust skip reason used when the config load failed. The
+/// reduced-build case replaces exactly this reason, so both sites share it.
+const CONFIG_UNREAD_SKIP_PREFIX: &str = "ripr.toml could not be read, and ";
 
 fn bare_repository_evidence(root: &Path) -> String {
     format!(
@@ -244,6 +270,9 @@ pub(crate) enum DoctorFirstCommand {
     /// and would hit the same error. Name the config correction, not a
     /// check command (#8168).
     InvalidConfig,
+    /// The `config` check failed with no `ripr.toml` to correct: detection
+    /// found a language this binary was built without (#20845).
+    LanguageNotInBuild(LanguageId),
     /// A cargo_toml or required-runtime failure already named its `Fix:`.
     /// `ripr check` would hit the same prerequisite, so name the repairs
     /// above rather than a check command (#8168).
@@ -311,7 +340,9 @@ impl DoctorFirstCommand {
             .iter()
             .any(|check| check.name == "config" && check.status == DoctorCheckStatus::Fail)
         {
-            Self::InvalidConfig
+            report
+                .uncompiled_detected_language
+                .map_or(Self::InvalidConfig, Self::LanguageNotInBuild)
         } else if report.checks.iter().any(|check| {
             check.name == OUTPUT_LOCATION_CHECK && check.status == DoctorCheckStatus::Fail
         }) {
@@ -400,6 +431,7 @@ impl DoctorFirstCommand {
             | Self::UnbornHead
             | Self::DamagedRefs
             | Self::InvalidConfig
+            | Self::LanguageNotInBuild(_)
             | Self::FailedPrerequisites
             | Self::NoAnalyzableSource => None,
         }
@@ -427,12 +459,13 @@ impl DoctorFirstCommand {
         let note = match step {
             NoDefaultBaseStep::OtherBranch { name, commits } => {
                 let plural = if *commits == 1 { "" } else { "s" };
+                let name = crate::terminal_text::terminal_safe_inline(name.clone());
                 format!(
-                    "- Base note: no default base here; `{name}` lacks {commits} commit{plural} of HEAD, which this compares. Pass another `--base` if the work started elsewhere."
+                    "- Base note: no usable default base here; `{name}` lacks {commits} commit{plural} of HEAD, which this compares. Pass another `--base` if the work started elsewhere."
                 )
             }
             NoDefaultBaseStep::LastCommit => {
-                "- Base note: there is no default base here; this compares the last commit, plus any uncommitted tracked edits. Pass an older commit to `--base` if this work has more than one.".to_string()
+                "- Base note: there is no usable default base here; this compares the last commit, plus any uncommitted tracked edits. Pass an older commit to `--base` if this work has more than one.".to_string()
             }
             NoDefaultBaseStep::FirstCommit => format!(
                 "- Base note: this branch has one commit, so there is no earlier commit to compare. Edit a tracked file (or `git add` a new one) and this command reads the uncommitted change{}.",
@@ -446,7 +479,7 @@ impl DoctorFirstCommand {
             }
             NoDefaultBaseStep::ConfiguredBase => {
                 return vec![
-                    "- Recommended first command: correct `analysis.base_ref` in ripr.toml as the Git check above says, then rerun `ripr doctor`"
+                    "- Recommended first command: correct `analysis.base_ref` in ripr.toml and rerun `ripr doctor`, or pass `--base`; see the Git check above"
                         .to_string(),
                 ];
             }
@@ -502,7 +535,21 @@ impl DoctorFirstCommand {
         root: &Path,
     ) -> Vec<String> {
         match (self, report.no_default_base.as_ref()) {
-            (Self::NoDefaultBase, Some(step)) => self.no_default_base_lines(step, root),
+            (Self::NoDefaultBase, Some(step)) => {
+                let mut lines = self.no_default_base_lines(step, root);
+                // The line explains the root a command names; these steps
+                // print no command.
+                let names_command = !matches!(
+                    step,
+                    NoDefaultBaseStep::ShallowClone
+                        | NoDefaultBaseStep::ConfiguredBase
+                        | NoDefaultBaseStep::Unknown
+                );
+                if names_command && root != Path::new(".") {
+                    lines.extend(enclosed_root_line(root));
+                }
+                lines
+            }
             _ => self.recommendation_lines_for(root),
         }
     }
@@ -527,6 +574,12 @@ impl DoctorFirstCommand {
         if line.is_empty() || root == Path::new(".") {
             return Ok(line.to_string());
         }
+        // #20825: a subdirectory of a Cargo package analyzes nothing, so the
+        // command names the directory that does.
+        let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
+        let root = enclosing
+            .as_ref()
+            .map_or(root, |found| found.analysis_root.as_path());
         let flags = line.strip_prefix("ripr check").unwrap_or_default();
         let bound = match root.canonicalize() {
             Ok(resolved) => doctor_command_root_display(root, &resolved)?,
@@ -556,6 +609,10 @@ impl DoctorFirstCommand {
                 "- Recommended first command: correct `ripr.toml` so it loads, then rerun `ripr doctor`"
                     .to_string(),
             ],
+            Self::LanguageNotInBuild(language) => vec![format!(
+                "- Recommended first command: use a ripr binary built with Cargo feature `{}`, then rerun `ripr doctor`",
+                language.required_feature()
+            )],
             Self::FailedPrerequisites => vec![
                 "- Recommended first command: fix the `!` checks above, then rerun `ripr doctor`"
                     .to_string(),
@@ -572,6 +629,10 @@ impl DoctorFirstCommand {
                 "- Recommended first command: {}, then run `ripr doctor --root <path>`",
                 bare_root_work_tree_route_or_plain(root)
             )],
+            Self::OutsideGit if pilot_location_refusal(root).is_some() => vec![
+                "- Recommended first command: fix the `ripr pilot` report location above to explore without Git history, or fix the Git check, then rerun `ripr doctor`"
+                    .to_string(),
+            ],
             Self::OutsideGit => {
                 use crate::agent::loop_commands::shell_arg;
                 // Whole-repository pilot exploration is a runnable command
@@ -610,6 +671,11 @@ impl DoctorFirstCommand {
             }
             Self::UnbornHead => {
                 use crate::agent::loop_commands::shell_arg;
+                let analysis_root_line = enclosed_root_line(root);
+                let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
+                let root = enclosing
+                    .as_ref()
+                    .map_or(root, |found| found.analysis_root.as_path());
                 // #5259: the diff has no base until the first commit exists,
                 // so the line names the commit-first path (the same repair
                 // the check-time default-base error states) and keeps
@@ -633,10 +699,21 @@ impl DoctorFirstCommand {
                             &shell_arg(bound_arg.as_deref().unwrap_or(".")),
                         );
                         let route = crate::domain::unborn_first_commit_route(&check);
+                        // #9365: offer pilot only where it would run.
+                        let pilot = pilot_location_refusal(root).is_none();
+                        let explore = |command: &str| {
+                            if pilot {
+                                format!(
+                                    "; or, without Git history, explore the repository: `{command}`"
+                                )
+                            } else {
+                                String::new()
+                            }
+                        };
                         let mut lines = vec![format!(
                             "- Recommended first command: this repository has no commits yet, \
-                             so `ripr check` has no base to diff; {route}; or, without Git \
-                             history, explore the repository: `{bash}`"
+                             so `ripr check` has no base to diff; {route}{}",
+                            explore(&bash)
                         )];
                         if let crate::output::markdown::PowershellForm::Translated(powershell) =
                             crate::output::markdown::powershell_form(&bash)
@@ -648,10 +725,11 @@ impl DoctorFirstCommand {
                             let ps_route = crate::domain::unborn_first_commit_route(&ps_check);
                             lines.push(format!(
                                 "- Recommended first command (PowerShell): this repository has \
-                                 no commits yet, so `ripr check` has no base to diff; {ps_route}; or, without \
-                                 Git history, explore the repository: `{powershell}`"
+                                 no commits yet, so `ripr check` has no base to diff; {ps_route}{}",
+                                explore(&powershell)
                             ));
                         }
+                        lines.extend(analysis_root_line);
                         lines
                     }
                     Err(error) => Self::recommendation_lines(Err(error)),
@@ -660,7 +738,11 @@ impl DoctorFirstCommand {
             // Without a recorded step no base is established.
             Self::NoDefaultBase => self.no_default_base_lines(&NoDefaultBaseStep::Unknown, root),
             Self::SavedDiff | Self::Worktree | Self::DefaultCheck => {
-                Self::recommendation_lines(self.command_line_for_root(root))
+                let mut lines = Self::recommendation_lines(self.command_line_for_root(root));
+                if root != Path::new(".") {
+                    lines.extend(enclosed_root_line(root));
+                }
+                lines
             }
         }
     }
@@ -1234,7 +1316,7 @@ pub(crate) struct DoctorSegmentTiming {
 /// here can change a check's status or the exit code.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DoctorEnvironmentFacts {
-    /// What the root marker scan found, whether or not the configuration
+    /// What doctor found in the selected tree, whether or not the configuration
     /// enables it.
     pub(crate) detected_languages: Vec<DoctorDetectedLanguage>,
     /// Source languages no adapter reads.
@@ -1276,7 +1358,7 @@ pub(crate) struct DoctorReport {
     /// The command adapter fills it; core evaluation leaves it unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) binary: Option<super::doctor_binary::DoctorBinaryIdentity>,
-    /// What the root marker scan found, whether or not the configuration
+    /// What doctor found in the selected tree, whether or not the configuration
     /// enables it (additive in schema `0.4`). Distinct from `languages`, which
     /// is what `ripr.toml` enables.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1333,6 +1415,11 @@ pub(crate) struct DoctorReport {
     /// `--timings` restores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) segments: Vec<DoctorSegmentTiming>,
+    /// Set when the `config` check failed only because detection found a
+    /// language this binary was built without, with no `ripr.toml` (#20845).
+    /// The `config` check evidence carries the words; this picks the recovery.
+    #[serde(skip)]
+    pub(crate) uncompiled_detected_language: Option<LanguageId>,
     /// The next step when no default base exists, probed once by the command
     /// adapter for the human screen. In memory only; never serialized.
     #[serde(skip)]
@@ -1365,6 +1452,7 @@ impl DoctorReport {
             canonical_next_action: None,
             elapsed_ms: None,
             segments: Vec::new(),
+            uncompiled_detected_language: None,
             no_default_base: None,
         }
     }
@@ -1745,6 +1833,13 @@ pub(crate) fn doctor_recovery_for_first_command(
             "config".to_string(),
             "correct `ripr.toml` so it loads, then rerun `ripr doctor`".to_string(),
         ),
+        DoctorFirstCommand::LanguageNotInBuild(language) => (
+            "config".to_string(),
+            format!(
+                "use a ripr binary built with Cargo feature `{}`, then rerun `ripr doctor`",
+                language.required_feature()
+            ),
+        ),
         DoctorFirstCommand::DamagedRefs => (
             "git_head".to_string(),
             "correct or restore the ref metadata and its read access using the Git check, then rerun `ripr doctor`".to_string(),
@@ -1781,6 +1876,21 @@ pub(crate) fn doctor_recovery_for_first_command(
                 bare_root_work_tree_route_or_plain(root)
             ),
         ),
+        // #9365: outside Git the only route is pilot; where its reports are
+        // refused there is no command left, so the state is a recovery. That
+        // location is the smaller fix: pilot then runs without Git.
+        DoctorFirstCommand::OutsideGit
+            if report
+                .checks
+                .iter()
+                .any(|check| check.name == PILOT_OUTPUT_LOCATION_CHECK) =>
+        {
+            (
+                PILOT_OUTPUT_LOCATION_CHECK.to_string(),
+                "fix the `ripr pilot` report location above to explore without Git history, or fix the Git check, then rerun `ripr doctor`"
+                    .to_string(),
+            )
+        }
         DoctorFirstCommand::OutsideGit
         | DoctorFirstCommand::UnbornHead
         | DoctorFirstCommand::NoDefaultBase
@@ -1883,8 +1993,14 @@ pub(crate) fn safe_next_action_recovery_line(
         Err(_) => doctor_recovery_for_first_command(first, report, root)?.check_name,
     };
     Some(match check_name.as_str() {
+        PILOT_OUTPUT_LOCATION_CHECK => {
+            "- Safe next action: fix the `ripr pilot` report location (see below) to explore without Git history, or fix the Git check"
+        }
         "root_directory" => {
             "- Safe next action: fix the selected root first (see below); no check command can run until it exists"
+        }
+        "config" if report.uncompiled_detected_language.is_some() => {
+            "- Safe next action: follow the `! Config` fix above; no check command can run at this root until then"
         }
         "config" => {
             "- Safe next action: correct `ripr.toml` so it loads; no check command can run until it does"
@@ -1964,7 +2080,7 @@ pub(crate) fn rust_toolchain_scope(
         }
         let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
         return RustToolchainScope::NotInScope(format!(
-            "ripr.toml could not be read, and Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
+            "{CONFIG_UNREAD_SKIP_PREFIX}Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
             names.join(", ")
         ));
     };
@@ -2197,6 +2313,27 @@ const NESTED_CARGO_TOML_MAX_DEPTH: usize = 8;
 /// Cap on directories visited during the nested walk so doctor cannot stall
 /// from `$HOME` or a large tree that has no Cargo.toml.
 const NESTED_CARGO_TOML_MAX_DIRS: usize = 512;
+
+/// Why the recommended command names another root than the selected one
+/// (#20825), and which `ripr.toml` that command leaves behind.
+fn enclosed_root_line(root: &Path) -> Option<String> {
+    let found = crate::analysis::rust_subdirectory_of_cargo_package(root)?;
+    let mut line = format!(
+        "- Analysis root: the selected root is inside the {} at {}, so the command names \
+         the root that analyzes it",
+        found.noun(),
+        human_path(&found.package_root)
+    );
+    let selected = std::fs::canonicalize(root).ok()?.join(CONFIG_FILE_NAME);
+    if selected.is_file() {
+        line.push_str(&format!(
+            "; that command does not load {}, so move its settings to {}",
+            human_path(&selected),
+            human_path(&found.analysis_root.join(CONFIG_FILE_NAME))
+        ));
+    }
+    Some(line)
+}
 
 /// Where doctor found a Cargo.toml for the `cargo_toml` check (#7466).
 enum CargoTomlFound {
@@ -2599,6 +2736,10 @@ fn evaluate_doctor_core_with_probe_for_detection(
         Ok(loaded) => Ok(loaded.clone()),
         Err(failure) => Err(failure.human_display(root, cfg!(windows))),
     };
+    report.uncompiled_detected_language = match &config {
+        Err(ConfigLoadFailure::DetectedLanguageUnavailable { language, .. }) => Some(*language),
+        _ => None,
+    };
     let rust_scope = rust_scope_after_partial_detection(
         rust_toolchain_scope(&config_human, detected, located.is_some()),
         detection_partial,
@@ -2607,6 +2748,22 @@ fn evaluate_doctor_core_with_probe_for_detection(
     );
     let rust_scope =
         only_unanalyzed_source_scope(root, &config_human, detected, located.is_some(), rust_scope);
+    // With no `ripr.toml`, the skip reason must not say one could not be read.
+    // Only that reason is replaced: the unanalyzed-source and partial-detection
+    // reasons carry their own facts and stay as they are.
+    let rust_scope = match rust_scope {
+        RustToolchainScope::NotInScope(reason)
+            if report.uncompiled_detected_language.is_some()
+                && reason.starts_with(CONFIG_UNREAD_SKIP_PREFIX) =>
+        {
+            let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
+            RustToolchainScope::NotInScope(format!(
+                "Rust not detected at this root (no Cargo.toml or .rs files); detected: {}",
+                names.join(", ")
+            ))
+        }
+        scope => scope,
+    };
     let root_started = std::time::Instant::now();
     let root_path = DoctorRootPath::classify(root);
     let (root_status, root_evidence) = root_path.root_directory_evidence(root);
@@ -2614,6 +2771,9 @@ fn evaluate_doctor_core_with_probe_for_detection(
     // evidence does not offer a pilot command the same guard refuses.
     let output_refusal = (root_status == DoctorStatus::Pass)
         .then(|| output_location_refusal(root, std::env::var("RIPR_CACHE_DIR").ok().as_deref()))
+        .flatten();
+    let pilot_refusal = (root_status == DoctorStatus::Pass && output_refusal.is_none())
+        .then(|| pilot_location_refusal(root))
         .flatten();
     report.add_check("root_directory", root_status, Some(root_evidence));
     report.mark_check_elapsed("root_directory", root_started.elapsed());
@@ -2732,7 +2892,7 @@ fn evaluate_doctor_core_with_probe_for_detection(
                 DoctorStatus::Fail,
                 Some(outside_work_tree_evidence(
                     root,
-                    output_refusal.is_some(),
+                    output_refusal.is_some() || pilot_refusal.is_some(),
                     matches!(
                         &rust_scope,
                         RustToolchainScope::NotInScope(reason)
@@ -2760,9 +2920,22 @@ fn evaluate_doctor_core_with_probe_for_detection(
     if let Some(refusal) = &output_refusal {
         record_output_location_refusal(&mut report, refusal);
     }
+    if let Some(refusal) = &pilot_refusal {
+        record_pilot_location_refusal(&mut report, refusal);
+    }
+    let empty_languages = config
+        .as_ref()
+        .ok()
+        .and_then(|config| crate::config::empty_enabled_languages_advisory(config, root));
     match &config {
-        Ok(config) if !config.load_warnings.is_empty() => {
-            report.add_advisory_check("config", config.load_warnings.join("; "))
+        Ok(config) if !config.load_warnings.is_empty() || empty_languages.is_some() => {
+            let warnings: Vec<&str> = config
+                .load_warnings
+                .iter()
+                .chain(&empty_languages)
+                .map(String::as_str)
+                .collect();
+            report.add_advisory_check("config", warnings.join("; "))
         }
         Ok(config) => report.add_check(
             "config",
@@ -2969,16 +3142,19 @@ fn doctor_tool_command(tool: impl AsRef<OsStr>) -> std::process::Command {
     {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let pathext = std::env::var("PATHEXT").ok();
-        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
+        // A relative entry would name a shim inside the analyzed checkout.
+        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .collect();
         if let Some(shim) =
             resolve_windows_batch_shim(tool, &dirs, pathext.as_deref(), &|p| p.is_file())
         {
-            // A relative PATH entry was checked against this process's
-            // directory; pin that before a probe moves the child's cwd.
-            program = std::path::absolute(&shim).unwrap_or(shim).into_os_string();
+            program = shim.into_os_string();
         }
     }
-    std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
+    command
 }
 
 /// Resolve a Windows batch shim (`<tool>.cmd`/`<tool>.bat`) on PATH for a bare

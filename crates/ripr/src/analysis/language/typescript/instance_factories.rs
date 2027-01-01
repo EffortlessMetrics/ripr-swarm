@@ -34,14 +34,18 @@
 //! - it is the only top-level declaration of its name: a plain (not async, not
 //!   generator) function declaration that is never assigned, or a `const`
 //!   binding of a plain arrow or function expression;
-//! - it is exported (directly, by `export { local as exported }`, or as the
-//!   default export);
+//! - it is exported (directly, by `export { local as exported }`, as the
+//!   default export, named or anonymous, or as a CommonJS module's one whole
+//!   export);
 //! - every `return` the function itself runs (nested functions and classes
 //!   are not entered) is `new Class(...)` of the owner's class, and the last
 //!   top-level statement is a `return` or `throw`, so no path yields
-//!   something else;
-//! - its parameters never mention the class name and its body mentions the
-//!   class name only as `new Class`, so nothing shadows or aliases the class.
+//!   something else. A leading pass-through `if (p instanceof Class) return
+//!   p;` of a plain parameter also qualifies (see [`pass_through_guard`],
+//!   #20623), unless the file declares a class that extends `Class`;
+//! - its parameters mention the class name only inside a type annotation, and
+//!   its body mentions it only as `new Class` (or in that guard), so nothing
+//!   shadows or aliases the class.
 //!
 //! The owner's class must be declared once in the file and never reassigned,
 //! declare the getter once, carry no instance field, `this.<getter> =`
@@ -64,6 +68,8 @@ const INSTANCE_FACTORY_MAX_PER_OWNER: usize = 16;
 struct FactoryDeclaration<'a> {
     local: &'a str,
     class_name: Option<String>,
+    /// Offset of the `const` binding name; `None` for a function declaration.
+    declarator_at: Option<usize>,
 }
 
 /// Record, on each getter or ordinary-method owner, the exported and static
@@ -99,6 +105,13 @@ pub(crate) fn assign_instance_factories(
             &mut exports,
         );
     }
+    // `module.exports = box;` (or `= v => new Box(v)`): `require()` hands
+    // back the factory itself (#20493).
+    let commonjs_factory = commonjs_whole_factory(program, text, &wanted, &declarations)
+        .filter(|(local, _, _)| declared_counts.get(local).is_none_or(|count| *count == 1))
+        .filter(|(local, declarator_at, _)| {
+            *local == ANONYMOUS_DEFAULT || only_binding_of(text, local, *declarator_at)
+        });
     let static_factories = static_factories(program, text, &wanted);
     let class_member_sources = class_member_sources(owners);
     let (supers, decorated_classes) = class_supers(program);
@@ -156,11 +169,31 @@ pub(crate) fn assign_instance_factories(
                     hops: 0,
                     cross_module: None,
                     closure: false,
+                    callback_factory: None,
                     commonjs_whole: false,
                     object_property: None,
                     exported_class: None,
                 });
             }
+        }
+        if let Some((_, _, built)) = &commonjs_factory
+            && built == class_name
+        {
+            entries.push(TypeScriptModuleEntry {
+                name: "default".to_string(),
+                exported_as_default: true,
+                class_member: None,
+                decorated: None,
+                instance_factory: true,
+                instance_kind: TypeScriptInstanceKind::ExportedFactory,
+                hops: 0,
+                cross_module: None,
+                closure: false,
+                commonjs_whole: true,
+                object_property: None,
+                exported_class: None,
+                callback_factory: None,
+            });
         }
         // Exported factories keep their slots: a class with many static
         // factories must not displace one a test already relates through.
@@ -179,6 +212,7 @@ pub(crate) fn assign_instance_factories(
                 hops: 0,
                 cross_module: None,
                 closure: false,
+                callback_factory: None,
                 commonjs_whole: false,
                 object_property: None,
                 exported_class: None,
@@ -531,6 +565,8 @@ fn collect_statement<'a>(
                     {
                         record_export(exports, name, "default");
                     }
+                } else if let Some(class_name) = function_factory_class(func, text, wanted) {
+                    push_anonymous_default(class_name, declarations, declared_counts, exports);
                 }
             }
             ExportDefaultDeclarationKind::Identifier(ident) => {
@@ -539,9 +575,105 @@ fn collect_statement<'a>(
             ExportDefaultDeclarationKind::ClassDeclaration(class) => {
                 count_class(class, declared_counts);
             }
-            _ => {}
+            // `export default v => new Box(v)` and `export default
+            // function (v) {...}` bind no local name. `default` is reserved,
+            // so it cannot collide with one as their stand-in (#20493).
+            other => {
+                if let Some(class_name) = other
+                    .as_expression()
+                    .and_then(|value| value_factory_class(value, text, wanted))
+                {
+                    push_anonymous_default(class_name, declarations, declared_counts, exports);
+                }
+            }
         },
         _ => {}
+    }
+}
+
+/// The local name standing for an anonymous default-exported factory.
+const ANONYMOUS_DEFAULT: &str = "default";
+
+fn push_anonymous_default<'a>(
+    class_name: String,
+    declarations: &mut Vec<FactoryDeclaration<'a>>,
+    declared_counts: &mut BTreeMap<&'a str, usize>,
+    exports: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    *declared_counts.entry(ANONYMOUS_DEFAULT).or_default() += 1;
+    declarations.push(FactoryDeclaration {
+        local: ANONYMOUS_DEFAULT,
+        class_name: Some(class_name),
+        declarator_at: None,
+    });
+    record_export(exports, ANONYMOUS_DEFAULT, "default");
+}
+
+/// The class an arrow or function expression builds, when it is a factory.
+fn value_factory_class(
+    value: &Expression<'_>,
+    text: &str,
+    wanted: &BTreeSet<&str>,
+) -> Option<String> {
+    match unwrap_type_wrappers(value) {
+        Expression::ArrowFunctionExpression(arrow) => arrow_factory_class(arrow, text, wanted),
+        Expression::FunctionExpression(func) => function_factory_class(func, text, wanted),
+        _ => None,
+    }
+}
+
+/// `true` when the top-level declaration is the only thing in `text` that
+/// binds `local`. A CommonJS module is a sloppy script unless it says
+/// otherwise, so a block, `if`, `switch`, `try` or labelled `function local`
+/// rebinds the top-level one (Annex B.3.3), which the top-level declaration
+/// count does not see. `declarator_at` is the offset of the `const` binding
+/// name, `None` for a function declaration. Both masks must agree, so a `/`
+/// misread cannot hide a second spelling.
+fn only_binding_of(text: &str, local: &str, declarator_at: Option<usize>) -> bool {
+    [
+        super::tests_extract::byte_preserving_code_mask(text),
+        super::tests_extract::byte_preserving_division_mask(text),
+    ]
+    .into_iter()
+    .all(|mask| {
+        mask.is_some_and(|code| {
+            let functions = super::tests_extract::function_declaration_names(&code)
+                .iter()
+                .filter(|(name, _)| name == local)
+                .count();
+            functions == usize::from(declarator_at.is_none())
+                && super::tests_extract::strict_identifier_writes(&code)
+                    .iter()
+                    .all(|(name, at)| name != local || Some(*at) == declarator_at)
+        })
+    })
+}
+
+/// `(local, declarator offset, class)` when the module's one whole CommonJS
+/// export is a qualifying factory: a top-level factory by name, or an inline function
+/// (whose local is [`ANONYMOUS_DEFAULT`]).
+fn commonjs_whole_factory<'a>(
+    program: &'a oxc_ast::ast::Program<'a>,
+    text: &str,
+    wanted: &BTreeSet<&str>,
+    declarations: &[FactoryDeclaration<'a>],
+) -> Option<(&'a str, Option<usize>, String)> {
+    let named = |name: &'a str| {
+        declarations
+            .iter()
+            .find(|declaration| declaration.local == name)
+            .and_then(|declaration| {
+                let class_name = declaration.class_name.clone()?;
+                Some((name, declaration.declarator_at, class_name))
+            })
+    };
+    match super::owners::sole_whole_export_value(program)? {
+        super::owners::WholeExport::Name(name) => named(name),
+        super::owners::WholeExport::Value(value) => match unwrap_type_wrappers(value) {
+            Expression::Identifier(ident) => named(ident.name.as_str()),
+            inline => value_factory_class(inline, text, wanted)
+                .map(|class_name| (ANONYMOUS_DEFAULT, None, class_name)),
+        },
     }
 }
 
@@ -586,6 +718,7 @@ fn collect_function<'a>(
     declarations.push(FactoryDeclaration {
         local: name,
         class_name,
+        declarator_at: None,
     });
     qualifies.then_some(name)
 }
@@ -610,19 +743,17 @@ fn collect_variables<'a>(
             .init
             .as_ref()
             .filter(|_| is_const)
-            .and_then(|init| match unwrap_type_wrappers(init) {
-                Expression::ArrowFunctionExpression(arrow) => {
-                    arrow_factory_class(arrow, text, wanted)
-                }
-                Expression::FunctionExpression(func) => function_factory_class(func, text, wanted),
-                _ => None,
-            });
+            .and_then(|init| value_factory_class(init, text, wanted));
         if class_name.is_some() {
             names.push(name);
         }
         declarations.push(FactoryDeclaration {
             local: name,
             class_name,
+            declarator_at: match &declarator.id {
+                oxc_ast::ast::BindingPattern::BindingIdentifier(id) => Some(id.span.start as usize),
+                _ => None,
+            },
         });
     }
     names
@@ -637,16 +768,13 @@ fn function_factory_class(
         return None;
     }
     let body = func.body.as_ref()?;
-    let mut returned = Vec::new();
-    collect_returns(&body.statements, &mut returned);
-    let class_name = single_class(&returned, wanted)?;
-    if !ends_in_return_or_throw(&body.statements)
-        || span_mentions_word(text, func.params.span, &class_name)
-        || !only_new_mentions(text, body.span, &class_name)
-    {
-        return None;
-    }
-    Some(class_name)
+    // `function Box(v) { return new Box(v) }`: the function's own name shadows
+    // the class, so it constructs itself.
+    block_factory_class(&func.params, body, text, wanted).filter(|class_name| {
+        func.id
+            .as_ref()
+            .is_none_or(|id| id.name != class_name.as_str())
+    })
 }
 
 fn arrow_factory_class(
@@ -657,25 +785,163 @@ fn arrow_factory_class(
     if arrow.r#async {
         return None;
     }
+    if !arrow.expression {
+        return block_factory_class(&arrow.params, &arrow.body, text, wanted);
+    }
+    let Some(Statement::ExpressionStatement(statement)) = arrow.body.statements.first() else {
+        return None;
+    };
+    let class_name = single_class(&[new_class_name(&statement.expression)], wanted)?;
+    (!params_mention_class(&arrow.params, text, &class_name)
+        && only_new_mentions(span_text(text, arrow.body.span), &class_name))
+    .then_some(class_name)
+}
+
+/// The class a function with a block body builds on every path, or `None`.
+fn block_factory_class(
+    params: &FormalParameters<'_>,
+    body: &oxc_ast::ast::FunctionBody<'_>,
+    text: &str,
+    wanted: &BTreeSet<&str>,
+) -> Option<String> {
     let mut returned = Vec::new();
-    if arrow.expression {
-        let Some(Statement::ExpressionStatement(statement)) = arrow.body.statements.first() else {
-            return None;
-        };
-        returned.push(new_class_name(&statement.expression));
-    } else {
-        collect_returns(&arrow.body.statements, &mut returned);
-        if !ends_in_return_or_throw(&arrow.body.statements) {
-            return None;
+    let mut guards = Vec::new();
+    for statement in &body.statements {
+        match pass_through_guard(statement, params) {
+            Some(guard) => guards.push(guard),
+            None => collect_statement_returns(statement, &mut returned),
         }
     }
     let class_name = single_class(&returned, wanted)?;
-    if span_mentions_word(text, arrow.params.span, &class_name)
-        || !only_new_mentions(text, arrow.body.span, &class_name)
+    let body_text = span_text(text, body.span);
+    if !ends_in_return_or_throw(&body.statements) || params_mention_class(params, text, &class_name)
     {
         return None;
     }
-    Some(class_name)
+    if guards.is_empty() {
+        return only_new_mentions(body_text, &class_name).then_some(class_name);
+    }
+    // The parameter may hold an instance of a subclass, whose own member
+    // could run instead, and `Symbol.hasInstance` can admit any value.
+    if guards.iter().any(|guard| {
+        guard.class_name != class_name
+            || super::tests_extract::identifier_written_strictly(body_text, guard.parameter)
+    }) || declares_subclass_of(text, &class_name)
+        || text.contains("hasInstance")
+    {
+        return None;
+    }
+    // Every mention outside the guards' tests must still be a `new`.
+    let mut rest = String::with_capacity(body_text.len());
+    let mut copied = body.span.start;
+    for guard in &guards {
+        rest.push_str(span_text(
+            text,
+            oxc_span::Span::new(copied, guard.test.start),
+        ));
+        copied = guard.test.end;
+    }
+    rest.push_str(span_text(text, oxc_span::Span::new(copied, body.span.end)));
+    only_new_mentions(&rest, &class_name).then_some(class_name)
+}
+
+/// `if (p instanceof Class) return p;`: a call handed an existing instance
+/// gives that instance back.
+struct PassThroughGuard<'a> {
+    parameter: &'a str,
+    class_name: &'a str,
+    test: oxc_span::Span,
+}
+
+/// Reads `statement` as a pass-through guard: no `else`, a lone `return p`
+/// (braced or not) of the very parameter tested, and `p` a plain parameter
+/// with no default value. Anything else is judged like any other statement,
+/// so its `return p` refuses the factory.
+fn pass_through_guard<'a>(
+    statement: &'a Statement<'a>,
+    params: &'a FormalParameters<'a>,
+) -> Option<PassThroughGuard<'a>> {
+    let Statement::IfStatement(branch) = statement else {
+        return None;
+    };
+    if branch.alternate.is_some() {
+        return None;
+    }
+    let Expression::BinaryExpression(test) = unwrap_type_wrappers(&branch.test) else {
+        return None;
+    };
+    if test.operator != oxc_syntax::operator::BinaryOperator::Instanceof {
+        return None;
+    }
+    let (Expression::Identifier(tested), Expression::Identifier(class)) = (&test.left, &test.right)
+    else {
+        return None;
+    };
+    let returned = match &branch.consequent {
+        Statement::BlockStatement(block) => match block.body.as_slice() {
+            [only] => only,
+            _ => return None,
+        },
+        other => other,
+    };
+    let Statement::ReturnStatement(returned) = returned else {
+        return None;
+    };
+    let Some(Expression::Identifier(value)) = returned.argument.as_ref() else {
+        return None;
+    };
+    let parameter = value.name.as_str();
+    let is_plain_parameter = params.items.iter().any(|param| {
+        param.initializer.is_none() && binding_identifier_name(&param.pattern) == Some(parameter)
+    });
+    (tested.name.as_str() == parameter && is_plain_parameter).then(|| PassThroughGuard {
+        parameter,
+        class_name: class.name.as_str(),
+        test: test.span,
+    })
+}
+
+/// `true` when a parameter list names the class anywhere but in a parameter's
+/// own type annotation: a parameter, a destructured name or a default value
+/// spelled like the class shadows or aliases it, while a type
+/// (`input: number | Colord`) is erased.
+fn params_mention_class(params: &FormalParameters<'_>, text: &str, class_name: &str) -> bool {
+    let annotations = params
+        .items
+        .iter()
+        .map(|param| param.type_annotation.as_ref())
+        .chain([params
+            .rest
+            .as_ref()
+            .and_then(|rest| rest.type_annotation.as_ref())])
+        .flatten()
+        .map(|annotation| annotation.span);
+    let mut start = params.span.start;
+    for annotation in annotations {
+        if span_mentions_word(
+            text,
+            oxc_span::Span::new(start, annotation.start),
+            class_name,
+        ) {
+            return true;
+        }
+        start = annotation.end;
+    }
+    span_mentions_word(
+        text,
+        oxc_span::Span::new(start, params.span.end),
+        class_name,
+    )
+}
+
+/// `true` when the file writes `extends Class` anywhere. A generic bound or a
+/// comment spelled that way also counts, which only withholds a factory.
+fn declares_subclass_of(text: &str, class_name: &str) -> bool {
+    word_offsets(text, class_name).any(|at| {
+        text[..at]
+            .trim_end_matches(|ch: char| ch.is_whitespace() || ch == '(')
+            .ends_with("extends")
+    })
 }
 
 /// The one class every returned value constructs, when it is a wanted class.
@@ -758,9 +1024,12 @@ fn word_offsets<'t>(text: &'t str, word: &'t str) -> impl Iterator<Item = usize>
     text.match_indices(word).filter_map(move |(idx, _)| {
         let before = text[..idx].chars().next_back();
         let after = text[idx + word.len()..].chars().next();
-        (before.is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
-            && after.is_none_or(|ch| !is_javascript_identifier_char(ch)))
-        .then_some(idx)
+        // A member (`shop.Cart`) is another name; a spread or a rest binding
+        // (`...Cart`) is this one.
+        let starts = before.is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+            || text[..idx].ends_with("...");
+        let ends = after.is_none_or(|ch| !is_javascript_identifier_char(ch));
+        (starts && ends).then_some(idx)
     })
 }
 
@@ -768,9 +1037,8 @@ fn span_mentions_word(text: &str, span: oxc_span::Span, word: &str) -> bool {
     word_offsets(span_text(text, span), word).next().is_some()
 }
 
-/// `true` when every mention of `word` in the span is the operand of a `new`.
-fn only_new_mentions(text: &str, span: oxc_span::Span, word: &str) -> bool {
-    let body = span_text(text, span);
+/// `true` when every mention of `word` in `body` is the operand of a `new`.
+fn only_new_mentions(body: &str, word: &str) -> bool {
     word_offsets(body, word).all(|idx| {
         body[..idx]
             .trim_end()

@@ -45,8 +45,8 @@ impl<'a> Resolver<'a> {
         for row in &finding.related_tests {
             for test in self
                 .lookup
-                .matching(row)
-                .filter(|t| t.line == row.line && t.framework == PythonFramework::Pytest)
+                .matching_at(row)
+                .filter(|t| t.framework == PythonFramework::Pytest)
             {
                 let file = normalized_path(&test.file);
                 let Some(parent) = test.file.parent() else {

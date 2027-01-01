@@ -2490,7 +2490,7 @@ fn typescript_literal_threshold_packet_is_complete_and_controls_fail_closed() ->
         decoy_untouched(&vdecoy)?;
         let projected = out.contains("the repair packet is complete");
         if fails_closed {
-            need(&out, "repair packet is not ready", variant)?;
+            need(&out, "No repair is started for this finding", variant)?;
             if projected {
                 return Err(format!("{variant} projected a delegatable packet:\n{out}"));
             }
@@ -5725,7 +5725,13 @@ fn python_runtime_deadline_reaps_primary_and_stops_descendant() -> Result<(), St
                     .and_then(|(_, tail)| tail.split_whitespace().next());
                 Ok(matches!(state, Some("Z" | "X")))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            // ENOENT: reaped before open. ESRCH: reaped between open and read.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+            {
+                Ok(true)
+            }
             Err(error) => Err(format!("inspect owned descendant: {error}")),
         }
     };

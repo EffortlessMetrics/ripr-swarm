@@ -11,6 +11,8 @@
 //! - A project `.venv/bin/python` or `venv/bin/python` (POSIX only) replaces
 //!   `python`, root-relative, because that is the interpreter the project's
 //!   pytest lives in.
+//!   A `python -m unittest` route names it too (#20823): the test imports the
+//!   project's dependencies there, and `unittest` is in every venv.
 //! - When that venv statically lacks pytest, or its layout cannot be read
 //!   statically, the route confidence drops below `high`.
 //! - A Windows-layout project venv caps a PATH pytest command at medium.
@@ -51,7 +53,8 @@
 mod django_settings;
 mod import_scan;
 mod related_routes;
-mod uv_workspace;
+mod root_venv;
+mod unittest_pytest_route;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
 };
@@ -105,7 +108,7 @@ pub(super) fn owns_python_project(dir: &Path) -> bool {
 /// ([`owns_python_project`]) and contains `test_file`, as a root-relative
 /// POSIX path. `None` when the owning project is the root (or no directory
 /// below it owns one), so the command stays root-relative exactly as before.
-fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
+pub(super) fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
     let path = Path::new(test_file);
     let parts: Vec<&str> = path
         .components()
@@ -132,7 +135,7 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 /// repair. Other foreign tests keep their root-relative PATH commands.
 /// When the nested project has no venv but the root has one, PATH `python`
 /// may not hold pytest, so the route drops to `medium` unless the project
-/// runs in the root venv as a uv workspace member.
+/// runs in the root venv as a uv workspace member or a Poetry path dependency.
 ///
 /// Windows keeps the root-relative route, because the rooted
 /// `(cd -- <dir> && ...)` form every surface prints is POSIX shell syntax.
@@ -146,7 +149,7 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding], tests: &[super::Py
 fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest], windows: bool) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
-    let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
+    let mut root_venv_projects: BTreeMap<String, bool> = BTreeMap::new();
     let mut related = (!windows && !tests.is_empty() && !findings.is_empty())
         .then(|| related_routes::Resolver::new(tests));
     for finding in findings
@@ -163,8 +166,8 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
             .find_map(|line| line.strip_prefix(TEST_FILE))
             .and_then(|file| nested_project_dir(root, file))
             .filter(|dir| {
-                !*uv_members.entry(dir.clone()).or_insert_with(|| {
-                    uv_workspace::runs_in_the_root_venv(root, dir, root_decision.venv_python)
+                !*root_venv_projects.entry(dir.clone()).or_insert_with(|| {
+                    root_venv::runs_in_the_root_venv(root, dir, root_decision.venv_python)
                 })
             })
             .and_then(|dir| {
@@ -205,11 +208,9 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
             nested.as_ref().map(|(dir, _)| dir.as_str()),
         );
         let Some((dir, foreign)) = nested else {
-            root_decision.rewrite_evidence(&mut finding.evidence, &[]);
             if kept_at_root {
                 cap_confidence(&mut finding.evidence, "medium");
             }
-            cap_unestablished_src_import(root, None, &mut finding.evidence);
             let test_file = project_test_file(&finding.evidence, None);
             django_settings::route_through_manage_py(
                 root,
@@ -222,28 +223,47 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
                 test_file.as_deref(),
                 &mut finding.evidence,
             );
+            unittest_pytest_route::route_unittest_through_pytest(
+                root,
+                root,
+                &[],
+                &mut finding.evidence,
+                windows,
+            );
+            root_decision.rewrite_evidence(&mut finding.evidence, &[]);
+            cap_unestablished_src_import(root, None, &mut finding.evidence);
+            root_decision.rewrite_unittest(&mut finding.evidence, &[]);
             continue;
         };
         let decision = decisions
             .entry(Some(dir.clone()))
             .or_insert_with(|| PytestVerifyInterpreter::at(&root.join(&dir)));
-        decision.rewrite_evidence(&mut finding.evidence, &foreign);
         if decision.venv_python.is_none() && root_decision.venv_python.is_some() {
             cap_confidence(&mut finding.evidence, "medium");
         }
-        cap_unestablished_src_import(&root.join(&dir), Some(&dir), &mut finding.evidence);
+        let project = root.join(&dir);
         let test_file = project_test_file(&finding.evidence, Some(&dir));
         django_settings::route_through_manage_py(
-            &root.join(&dir),
+            &project,
             test_file.as_deref(),
             &foreign,
             &mut finding.evidence,
         );
         django_settings::cap_unconfigured_django(
-            &root.join(&dir),
+            &project,
             test_file.as_deref(),
             &mut finding.evidence,
         );
+        unittest_pytest_route::route_unittest_through_pytest(
+            root,
+            &project,
+            &foreign,
+            &mut finding.evidence,
+            windows,
+        );
+        decision.rewrite_evidence(&mut finding.evidence, &foreign);
+        cap_unestablished_src_import(&project, Some(&dir), &mut finding.evidence);
+        decision.rewrite_unittest(&mut finding.evidence, &foreign);
     }
 }
 
@@ -453,7 +473,7 @@ fn absorb_src_import_module(
         if depth >= LOCAL_HELPER_IMPORT_DEPTH || chain.contains(&path) {
             return SrcImportNeed::HelperBound;
         }
-        let helper_text = match std::fs::read_to_string(&path) {
+        let helper_text = match crate::bounded_input::read_repository_artifact(&path) {
             Ok(text) => text,
             Err(_) => return SrcImportNeed::Unreadable,
         };
@@ -841,6 +861,31 @@ impl PytestVerifyInterpreter {
             .map_or(evidence.len(), |at| at + 1);
         evidence.insert(at, format!("{VENV_PYTEST}{}", self.pytest_fact()));
     }
+
+    /// Name the venv interpreter in the unittest commands of `evidence`, with
+    /// the same `foreign` exemption as [`Self::rewrite_evidence`]. Runs after
+    /// the Django pass, which reads the PATH spelling and may choose
+    /// `manage.py test` instead. The confidence stays: `unittest` needs no
+    /// install.
+    fn rewrite_unittest(&self, evidence: &mut [String], foreign: &[usize]) {
+        let Some(venv_python) = self.venv_python else {
+            return;
+        };
+        for (index, line) in evidence.iter_mut().enumerate() {
+            if foreign.contains(&index) {
+                continue;
+            }
+            for prefix in [SUGGESTED, PER_TEST] {
+                if let Some(label) = line
+                    .strip_prefix(prefix)
+                    .and_then(|command| command.strip_prefix(PATH_UNITTEST))
+                {
+                    *line = format!("{prefix}{venv_python} -m unittest {label}");
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// Move the PATH pytest commands of `evidence` into the project `dir` and name
@@ -980,3 +1025,5 @@ fn strip_dir_from_unittest_selector(selector: &str, dir: &str) -> Option<String>
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unittest_pytest_route_tests;

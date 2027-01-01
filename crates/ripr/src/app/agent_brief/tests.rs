@@ -1802,7 +1802,7 @@ fn agent_brief_selector_normalizes_windows_style_paths() {
     );
 }
 
-fn weak_at(file: &str, line: usize, owner: &str) -> ClassifiedSeam {
+pub(super) fn weak_at(file: &str, line: usize, owner: &str) -> ClassifiedSeam {
     classified(
         file,
         line,
@@ -2132,7 +2132,7 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
     );
     same_file.evidence.propagate = stage(StageState::Unknown);
     // On a changed line but configured off (strongly gripped by default)
-    // or not a gap class: neither is a withheld gap.
+    // or acknowledged as intentional: neither is a withheld gap.
     let configured_off = classified(
         "src/pricing.rs",
         7,
@@ -2143,14 +2143,23 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
     let not_gap = classified(
         "src/pricing.rs",
         8,
-        "pricing::unknown",
+        "pricing::intended",
         "n >= 3",
+        SeamGripClass::Intentional,
+    );
+    // #20315: a `*_unknown` class names a static limitation, so it is
+    // itemized like the evidence-limited gap class above.
+    let unknown = classified(
+        "src/pricing.rs",
+        9,
+        "pricing::unknown",
+        "n >= 4",
         SeamGripClass::ActivationUnknown,
     );
-    let seams = vec![same_file, configured_off, not_gap, withheld];
+    let seams = vec![same_file, configured_off, not_gap, withheld, unknown];
     let working_set = AgentBriefResolvedWorkingSet::base(
         "main",
-        [3, 7, 8]
+        [3, 7, 8, 9]
             .into_iter()
             .map(|line| AgentBriefLine::new("src/pricing.rs", line))
             .collect(),
@@ -2158,8 +2167,12 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
     let expected_id = seams[3].seam.id().as_str().to_string();
 
     let direct = select(&seams, &working_set, 3);
-    assert_eq!(direct.omitted_by_policy, 4);
-    assert_eq!(direct.withheld_changed_gaps.len(), 1, "{direct:?}");
+    assert_eq!(direct.omitted_by_policy, 5);
+    assert_eq!(direct.withheld_changed_gaps.len(), 2, "{direct:?}");
+    let limited = &direct.withheld_changed_gaps[1];
+    assert_eq!(limited.seam_id, seams[4].seam.id().as_str());
+    assert_eq!(limited.class, "activation_unknown");
+    assert!(limited.on_changed_line);
     let gap = &direct.withheld_changed_gaps[0];
     assert_eq!(gap.seam_id, expected_id);
     assert_eq!(gap.file, PathBuf::from("src/pricing.rs"));
@@ -2182,6 +2195,47 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
     }
     let streamed = bounded.selection()?;
     assert_eq!(streamed.withheld_changed_gaps, direct.withheld_changed_gaps);
+    Ok(())
+}
+
+#[test]
+fn a_switched_off_changed_gap_is_itemized_in_both_selection_paths() -> Result<(), String> {
+    // #21216: the class is off for every seam here, but only the gap on the
+    // changed line is changed behavior a reader must hear about.
+    let config = tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")?;
+    let seams = vec![
+        classified(
+            "src/pricing.rs",
+            40,
+            "pricing::other",
+            "n > 1",
+            SeamGripClass::WeaklyGripped,
+        ),
+        classified(
+            "src/pricing.rs",
+            3,
+            "pricing::total",
+            "n >= 100",
+            SeamGripClass::WeaklyGripped,
+        ),
+    ];
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 3)]);
+    let direct = select_with_config(&seams, &working_set, 3, &config);
+    assert_eq!(direct.withheld_changed_gaps.len(), 1, "{direct:?}");
+    let gap = &direct.withheld_changed_gaps[0];
+    assert_eq!((gap.line, gap.reason), (3, SEVERITY_OFF_CHANGED_GAP_REASON));
+    assert!(gap.message.contains("ripr.toml"), "{}", gap.message);
+
+    let mut bounded =
+        BoundedAgentBrief::new(&working_set, 3, AgentBriefPolicy::from_config(&config))?;
+    for (ordinal, entry) in seams.iter().enumerate() {
+        bounded.observe(ordinal, entry.clone())?;
+    }
+    assert_eq!(
+        bounded.selection()?.withheld_changed_gaps,
+        direct.withheld_changed_gaps
+    );
     Ok(())
 }
 
@@ -2322,7 +2376,10 @@ fn brief_names_a_head_only_arm_seam_result() -> Result<(), String> {
         omitted_by_policy: 0,
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
     };
     attach_agent_brief_arm_results(&root, &mut selection);
     let results = selection

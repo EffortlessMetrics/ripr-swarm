@@ -33,7 +33,8 @@
 //! - a config without `testMatch` uses Jest's defaults, which match
 //!   `test.js`, so it excludes nothing;
 //! - a `package.json` script that runs `jest` with `--config` / `-c`,
-//!   `--testMatch`, `--testRegex`, `--projects`, `--rootDir` or `--roots`,
+//!   `--testMatch`, `--testRegex`, `--projects`, `--rootDir`, `--roots`,
+//!   `--testPathIgnorePatterns`, `--modulePathIgnorePatterns` or `--preset`,
 //!   two configs in one directory, a `package.json` that runs `jest` in a
 //!   directory without a config (Jest's defaults), or another `jest*config*`
 //!   file in the workspace refuses;
@@ -63,11 +64,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Jest config file names Jest itself looks for.
-const JEST_CONFIG_EXTENSIONS: [&str; 7] = ["js", "ts", "mjs", "cjs", "mts", "cts", "json"];
+pub(super) const JEST_CONFIG_EXTENSIONS: [&str; 7] =
+    ["js", "ts", "mjs", "cjs", "mts", "cts", "json"];
 /// Config keys whose presence means this reader cannot bound the run.
 const REFUSED_KEYS: [&str; 4] = ["testRegex", "projects", "preset", "rootDir"];
 /// Jest CLI flags that change which files are tests.
-const REFUSED_FLAGS: [&str; 9] = [
+const REFUSED_FLAGS: [&str; 14] = [
     "--config",
     "--testMatch",
     "--test-match",
@@ -77,6 +79,11 @@ const REFUSED_FLAGS: [&str; 9] = [
     "--rootDir",
     "--root-dir",
     "--roots",
+    "--testPathIgnorePatterns",
+    "--test-path-ignore-patterns",
+    "--modulePathIgnorePatterns",
+    "--module-path-ignore-patterns",
+    "--preset",
 ];
 /// Jest's default `testMatch`.
 const JEST_DEFAULT_TEST_MATCH: [&str; 2] = [
@@ -104,12 +111,14 @@ const TEST_CALL_NAMES: [&str; 13] = [
 /// test name and still be another runner's test.
 const NAMESPACED_TEST_CALLS: [&str; 4] = ["Deno.test", "QUnit.test", "QUnit.module", "Bun.test"];
 /// Module specifiers that mark a file as test code.
-const TEST_MODULES: [&str; 17] = [
+const TEST_MODULES: [&str; 19] = [
     "node:test",
     "tap",
     "tape",
     "ava",
     "uvu",
+    "ubqtest",
+    "@japa/runner",
     "zora",
     "vitest",
     "mocha",
@@ -228,7 +237,7 @@ pub(crate) fn looks_like_test_source(source: &str) -> bool {
 /// ``it.each` ``. A preceding identifier character or `.` (`regex.test(`)
 /// does not count.
 fn call_at(source: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     source.match_indices(name).any(|(at, _)| {
         if source[..at]
             .chars()
@@ -270,7 +279,7 @@ pub(crate) fn is_name_only_runtime_test_file(file: &Path) -> bool {
 /// A `tsd`/`vitest --typecheck` type test (`*.test-d.ts`). Its assertions
 /// are type-level calls `looks_like_test_source` does not read, and Jest's
 /// config never decides whether it is a test, so it is never reclassified.
-fn is_type_test_file(file: &Path) -> bool {
+pub(crate) fn is_type_test_file(file: &Path) -> bool {
     file.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem.ends_with(".test-d") || stem.ends_with(".spec-d"))
@@ -278,7 +287,7 @@ fn is_type_test_file(file: &Path) -> bool {
 
 /// A `jest*config*` source other than `jest.config.<ext>`: a config only a
 /// `--config` flag (perhaps outside any manifest) selects.
-fn is_extra_jest_config(file: &Path) -> bool {
+pub(super) fn is_extra_jest_config(file: &Path) -> bool {
     let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
@@ -354,7 +363,7 @@ fn dir_jest(root: &Path, dir: &str) -> DirJest {
     }
 }
 
-enum JestScript {
+pub(super) enum JestScript {
     None,
     Plain,
     Refused,
@@ -362,7 +371,7 @@ enum JestScript {
 
 /// Whether a `package.json` script runs `jest`, and with a flag that changes
 /// which files are tests.
-fn jest_script(script: &str) -> JestScript {
+pub(super) fn jest_script(script: &str) -> JestScript {
     let tokens: Vec<&str> = script
         .split(|c: char| c.is_whitespace() || matches!(c, '&' | '|' | ';' | '(' | ')'))
         .filter(|token| !token.is_empty())
@@ -416,7 +425,7 @@ fn json_config_patterns(config: &serde_json::Value) -> Option<Vec<String>> {
     }
 }
 
-fn default_patterns() -> Vec<String> {
+pub(super) fn default_patterns() -> Vec<String> {
     JEST_DEFAULT_TEST_MATCH
         .iter()
         .map(|pattern| (*pattern).to_string())
@@ -426,13 +435,29 @@ fn default_patterns() -> Vec<String> {
 /// `testMatch` of a JS/TS config source. `None` when it does not parse or
 /// this reader cannot bound it.
 fn js_config_patterns(file: &Path, source: &str) -> Option<Vec<String>> {
+    read_exported_config(file, source, &["testMatch", "testRegex"], object_patterns)
+}
+
+/// Reads the one object literal a JS/TS Jest config exports. `None` when it
+/// does not parse, exports anything else, or accesses one of `keys` as a
+/// member anywhere, which may rewrite the exported object.
+pub(super) fn read_exported_config<T: Send + 'static>(
+    file: &Path,
+    source: &str,
+    keys: &'static [&'static str],
+    read: fn(&ObjectExpression<'_>) -> Option<T>,
+) -> Option<T> {
     let file = file.to_path_buf();
-    parse_on_worker(&file, source, |file, source, allocator| {
+    parse_on_worker(&file, source, move |file, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(file)).parse();
         if !ret.errors.is_empty() {
             return None;
         }
-        let mut writes = MemberWrites::default();
+        let mut writes = MemberWrites {
+            keys,
+            found: false,
+            references: Vec::new(),
+        };
         oxc_ast_visit::Visit::visit_program(&mut writes, &ret.program);
         if writes.found {
             return None;
@@ -486,7 +511,7 @@ fn js_config_patterns(file: &Path, source: &str) -> Option<Vec<String>> {
             }
             _ => return None,
         };
-        object_patterns(object)
+        read(object)
     })
     .ok()
     .flatten()
@@ -558,7 +583,7 @@ fn object_patterns(object: &ObjectExpression<'_>) -> Option<Vec<String>> {
 }
 
 /// The strings of a literal pattern array (or a single literal).
-fn literal_patterns(value: &Expression<'_>) -> Option<Vec<String>> {
+pub(super) fn literal_patterns(value: &Expression<'_>) -> Option<Vec<String>> {
     match value.get_inner_expression() {
         Expression::StringLiteral(literal) => Some(vec![literal.value.to_string()]),
         Expression::ArrayExpression(array) => array
@@ -580,8 +605,8 @@ fn literal_patterns(value: &Expression<'_>) -> Option<Vec<String>> {
 /// = ..`, `config['testRegex']`): the exported object may not be what Jest
 /// reads. It also records every identifier reference, so an exported binding
 /// used anywhere but its export is refused (Devin on #18252).
-#[derive(Default)]
 struct MemberWrites {
+    keys: &'static [&'static str],
     found: bool,
     /// Every identifier reference, by name.
     references: Vec<String>,
@@ -596,7 +621,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for MemberWrites {
         &mut self,
         member: &oxc_ast::ast::StaticMemberExpression<'a>,
     ) {
-        if matches!(member.property.name.as_str(), "testMatch" | "testRegex") {
+        if self.keys.contains(&member.property.name.as_str()) {
             self.found = true;
         }
         oxc_ast_visit::walk::walk_static_member_expression(self, member);
@@ -607,8 +632,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for MemberWrites {
         member: &oxc_ast::ast::ComputedMemberExpression<'a>,
     ) {
         match member.expression.get_inner_expression() {
-            Expression::StringLiteral(literal)
-                if !matches!(literal.value.as_str(), "testMatch" | "testRegex") => {}
+            Expression::StringLiteral(literal) if !self.keys.contains(&literal.value.as_str()) => {}
             Expression::NumericLiteral(_) => {}
             _ => self.found = true,
         }
@@ -619,7 +643,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for MemberWrites {
 /// Spellings of the absolute workspace root: as given (made absolute) and
 /// canonical. Jest matches `**/` patterns against an absolute path, so a
 /// literal segment can match a directory above the workspace.
-fn absolute_root_spellings(root: &Path) -> Vec<String> {
+pub(super) fn absolute_root_spellings(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(path) = std::path::absolute(root) {
         out.push(normalized_path(&path));
@@ -634,7 +658,7 @@ fn absolute_root_spellings(root: &Path) -> Vec<String> {
 
 /// Whether Jest may run `file` (normalized, workspace-relative) for one
 /// pattern of the config in `config_dir`. `true` whenever unsure.
-fn pattern_may_match(
+pub(super) fn pattern_may_match(
     pattern: &str,
     config_dir: &str,
     file: &str,

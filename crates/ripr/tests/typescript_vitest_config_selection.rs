@@ -1,4 +1,4 @@
-//! #17986: a Vitest test file the project's Vitest config leaves out never
+//! #17986: a test file the project's Vitest or Jest config leaves out never
 //! runs, so its tests earn no credit.
 
 #![cfg(feature = "lang-typescript")]
@@ -107,7 +107,7 @@ fn read(files: &[(&str, &str)], test_file: &str, header: &str) -> Result<Reading
         class: class.to_string(),
         names_selection: finding
             .to_string()
-            .contains("outside what the project's Vitest config runs"),
+            .contains("config runs, so its tests do not run"),
     })
 }
 
@@ -428,6 +428,361 @@ fn only_a_script_beside_the_config_withdraws() -> Result<(), String> {
             "{why}: {}",
             reading.class
         );
+    }
+    Ok(())
+}
+
+/// #17986 slice four: a file that uses Vitest's globals imports no runner
+/// module. It is weighed only under a literal `globals: true`.
+#[test]
+fn a_globals_file_the_config_leaves_out_earns_no_credit() -> Result<(), String> {
+    for (test, test_file) in [
+        (
+            r#"{ globals: true, exclude: ["test/m.test.ts"] }"#,
+            "test/m.test.ts",
+        ),
+        (
+            r#"{ globals: true, include: ["test/**/*.spec.ts"] }"#,
+            "test/m.test.ts",
+        ),
+        // Vitest's default include does not name this file.
+        ("{ globals: true }", "test/m.ts"),
+    ] {
+        let reading = read(
+            &[
+                ("package.json", MANIFEST),
+                ("vitest.config.ts", &config(test)),
+            ],
+            test_file,
+            "",
+        )?;
+        assert_ne!(reading.class, "exposed", "{test} {test_file}");
+        assert!(reading.names_selection, "{test} {test_file}");
+    }
+    // The control: the same globals file where the config runs it.
+    let selected = read(
+        &[
+            ("package.json", MANIFEST),
+            (
+                "vitest.config.ts",
+                &config(r#"{ globals: true, exclude: ["test/other.test.ts"] }"#),
+            ),
+        ],
+        "test/m.test.ts",
+        "",
+    )?;
+    assert_eq!(selected.class, "exposed");
+    assert!(!selected.names_selection);
+    Ok(())
+}
+
+/// Another runner may run a file Vitest leaves out, and without literal
+/// `globals: true` Vitest is not known to be the runner of the file.
+#[test]
+fn a_globals_file_another_runner_may_run_keeps_the_reading() -> Result<(), String> {
+    let excluded = config(r#"{ globals: true, exclude: ["test/m.test.ts"] }"#);
+    for (why, manifest, config_text, header) in [
+        (
+            "another runner in a script",
+            r#"{"name":"probe","type":"module","scripts":{"test":"vitest run","legacy":"jest"}}"#,
+            excluded.as_str(),
+            "",
+        ),
+        (
+            "another runner in devDependencies",
+            r#"{"name":"probe","type":"module","scripts":{"test":"vitest run"},"devDependencies":{"jest":"^29.0.0"}}"#,
+            excluded.as_str(),
+            "",
+        ),
+        (
+            "a runner config key",
+            r#"{"name":"probe","type":"module","scripts":{"test":"vitest run"},"jest":{}}"#,
+            excluded.as_str(),
+            "",
+        ),
+        (
+            "no globals key",
+            MANIFEST,
+            r#"export default { test: { exclude: ["test/m.test.ts"] } };"#,
+            "",
+        ),
+        (
+            "globals off",
+            MANIFEST,
+            r#"export default { test: { globals: false, exclude: ["test/m.test.ts"] } };"#,
+            "",
+        ),
+        (
+            "the file loads another runner",
+            MANIFEST,
+            excluded.as_str(),
+            "import { it, expect } from \"@jest/globals\";\n",
+        ),
+    ] {
+        let reading = read(
+            &[
+                ("package.json", manifest),
+                ("vitest.config.ts", config_text),
+            ],
+            "test/m.test.ts",
+            header,
+        )?;
+        assert_eq!(reading.class, "exposed", "{why}");
+        assert!(!reading.names_selection, "{why}");
+    }
+    Ok(())
+}
+
+/// The other runner may be named only by its own configuration file (it is
+/// installed further up), by a wrapper, or by the path a script runs.
+#[test]
+fn a_globals_file_a_runner_outside_the_manifest_names_may_run_keeps_the_reading()
+-> Result<(), String> {
+    let excluded = config(r#"{ globals: true, exclude: ["test/m.test.ts"] }"#);
+    let read_with = |manifest: &str, extra: Option<&str>| {
+        let mut files = vec![
+            ("package.json", manifest),
+            ("vitest.config.ts", excluded.as_str()),
+        ];
+        files.extend(extra.map(|name| (name, "")));
+        read(&files, "test/m.test.ts", "")
+    };
+    for name in [
+        "jest.config.js",
+        "jest.config.ts",
+        ".mocharc.json",
+        "karma.conf.js",
+        "bunfig.toml",
+        "deno.json",
+        "test/jest.config.js",
+    ] {
+        let reading = read_with(MANIFEST, Some(name))?;
+        assert_eq!(reading.class, "exposed", "{name}");
+        assert!(!reading.names_selection, "{name}");
+    }
+    for script in ["react-scripts test", "ng test", "node test/m.test.js"] {
+        let manifest = format!(
+            r#"{{"name":"probe","type":"module","scripts":{{"test":"vitest run","unit":"{script}"}}}}"#
+        );
+        let reading = read_with(&manifest, None)?;
+        assert_eq!(reading.class, "exposed", "{script}");
+        assert!(!reading.names_selection, "{script}");
+    }
+    // Controls: a file and a script that name no runner change nothing.
+    let manifest =
+        r#"{"name":"probe","type":"module","scripts":{"test":"vitest run","ci":"npm run test"}}"#;
+    for reading in [
+        read_with(MANIFEST, Some("eslint.config.js"))?,
+        read_with(manifest, None)?,
+    ] {
+        assert_ne!(reading.class, "exposed");
+        assert!(reading.names_selection);
+    }
+    Ok(())
+}
+
+/// A `globals` value static analysis cannot read leaves the file patterns
+/// standing for a file that imports `vitest`.
+#[test]
+fn unreadable_globals_do_not_restore_credit_to_a_vitest_file() -> Result<(), String> {
+    for (label, config_text) in [
+        ("literal", config(r#"{ globals: true, include: ["unit/**/*.test.ts"] }"#)),
+        (
+            "shorthand",
+            "import { globals } from \"./settings\";\nexport default { test: { globals, include: [\"unit/**/*.test.ts\"] } };\n"
+                .to_string(),
+        ),
+        (
+            "doubled",
+            config(r#"{ globals: true, globals: true, include: ["unit/**/*.test.ts"] }"#),
+        ),
+    ] {
+        let reading = read(
+            &[
+                ("package.json", MANIFEST),
+                ("settings.ts", "export const globals = true;\n"),
+                ("vitest.config.ts", &config_text),
+            ],
+            "test/m.test.ts",
+            "import { it, expect } from \"vitest\";\n",
+        )?;
+        assert_ne!(reading.class, "exposed", "{label}");
+        assert!(reading.names_selection, "{label}");
+    }
+    Ok(())
+}
+
+/// The npm package `test` runs its own files, whatever Vitest leaves out.
+#[test]
+fn a_file_the_npm_test_package_runs_keeps_the_reading() -> Result<(), String> {
+    let excluded = config(r#"{ globals: true, exclude: ["test/m.test.ts"] }"#);
+    let with_package = r#"{"name":"probe","type":"module","scripts":{"test":"vitest run"},"devDependencies":{"test":"^3.3.0","vitest":"^3.0.0"}}"#;
+    for (label, manifest, header) in [
+        ("import", MANIFEST, "import it from \"test\";\n"),
+        ("named", MANIFEST, "import { test as it } from \"test\";\n"),
+        ("dependency", with_package, ""),
+    ] {
+        let reading = read(
+            &[("package.json", manifest), ("vitest.config.ts", &excluded)],
+            "test/m.test.ts",
+            header,
+        )?;
+        assert_eq!(reading.class, "exposed", "{label}");
+        assert!(!reading.names_selection, "{label}");
+    }
+    Ok(())
+}
+
+fn jest_manifest(config: &str) -> String {
+    format!(
+        r#"{{"name":"probe","scripts":{{"test":"jest"}},"devDependencies":{{"jest":"^30","ts-jest":"^29"}}{config}}}"#
+    )
+}
+
+const JEST_GLOBALS: &str = "import { it, expect } from \"@jest/globals\";\n";
+
+#[test]
+fn a_file_the_jest_config_leaves_out_earns_no_credit() -> Result<(), String> {
+    for header in ["", JEST_GLOBALS] {
+        for (config, test_file) in [
+            (
+                r#","jest":{"testMatch":["<rootDir>/unit/**/*.test.ts"]}"#,
+                "test/m.test.ts",
+            ),
+            (
+                r#","jest":{"testPathIgnorePatterns":["/node_modules/","/test/"]}"#,
+                "test/m.test.ts",
+            ),
+            (
+                r#","jest":{"modulePathIgnorePatterns":["<rootDir>/test/"]}"#,
+                "test/m.test.ts",
+            ),
+            (
+                r#","jest":{"preset":"ts-jest","roots":["<rootDir>/src","<rootDir>/unit"]}"#,
+                "test/m.test.ts",
+            ),
+            // Jest's defaults need `__tests__` or a `.test` / `.spec` name.
+            ("", "test/m.ts"),
+        ] {
+            let manifest = jest_manifest(config);
+            let reading = read(&[("package.json", &manifest)], test_file, header)?;
+            assert_eq!(reading.class, "static_unknown", "{config} {header}");
+            assert!(reading.names_selection, "{config} {header}");
+        }
+        let reading = read(
+            &[
+                ("package.json", &jest_manifest("")),
+                (
+                    "jest.config.js",
+                    "module.exports = { testPathIgnorePatterns: ['/test/'] };\n",
+                ),
+            ],
+            "test/m.test.ts",
+            header,
+        )?;
+        assert_eq!(reading.class, "static_unknown", "{header}");
+        assert!(reading.names_selection, "{header}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_jest_may_run_keeps_the_reading() -> Result<(), String> {
+    let plain = jest_manifest("");
+    let ignoring = "module.exports = { testPathIgnorePatterns: ['/test/'] };\n";
+    let named = plain.replace("\"jest\":\"^30\"", "\"jest\":\"^30\",\"mocha\":\"^11\"");
+    let other_script = plain.replace("\"test\":\"jest\"", "\"test\":\"node run.js\"");
+    let other_config = plain.replace(
+        "\"test\":\"jest\"",
+        "\"test\":\"jest\",\"e2e\":\"jest --config e2e.json\"",
+    );
+    let other_ignored = plain.replace(
+        "\"test\":\"jest\"",
+        "\"test\":\"jest\",\"e2e\":\"jest --testPathIgnorePatterns /unit/\"",
+    );
+    for (label, files) in [
+        (
+            "the defaults run it",
+            vec![("package.json", plain.as_str())],
+        ),
+        (
+            "another folder is ignored",
+            vec![
+                ("package.json", plain.as_str()),
+                (
+                    "jest.config.js",
+                    "module.exports = { testPathIgnorePatterns: ['/unit/'] };\n",
+                ),
+            ],
+        ),
+        (
+            "an expression that is not a literal path",
+            vec![
+                ("package.json", plain.as_str()),
+                (
+                    "jest.config.js",
+                    "module.exports = { testPathIgnorePatterns: ['/(test|e2e)/'] };\n",
+                ),
+            ],
+        ),
+        (
+            "projects",
+            vec![
+                ("package.json", plain.as_str()),
+                (
+                    "jest.config.js",
+                    "module.exports = { projects: ['<rootDir>'], testPathIgnorePatterns: ['/test/'] };\n",
+                ),
+            ],
+        ),
+        (
+            "a second Jest config",
+            vec![
+                ("package.json", plain.as_str()),
+                ("jest.config.js", ignoring),
+                ("jest.e2e.config.js", "module.exports = {};\n"),
+            ],
+        ),
+        (
+            "another script picks a config",
+            vec![
+                ("package.json", other_config.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "another script replaces the ignored paths",
+            vec![
+                ("package.json", other_ignored.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "no script runs jest",
+            vec![
+                ("package.json", other_script.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "another runner is installed",
+            vec![
+                ("package.json", named.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "another file loads it",
+            vec![
+                ("package.json", plain.as_str()),
+                ("jest.config.js", ignoring),
+                ("unit/all.test.ts", "import \"../test/m.test\";\n"),
+            ],
+        ),
+    ] {
+        let reading = read(&files, "test/m.test.ts", "")?;
+        assert_eq!(reading.class, "exposed", "{label}");
+        assert!(!reading.names_selection, "{label}");
     }
     Ok(())
 }

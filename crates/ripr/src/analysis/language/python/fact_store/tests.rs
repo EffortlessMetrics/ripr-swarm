@@ -104,6 +104,44 @@ fn stored_facts_restore_every_interned_field() -> Result<(), String> {
     Ok(())
 }
 
+/// The names a file with a dynamic writer still shows bound again (#21238) are
+/// one stored list, shared by its functions, and survive the store.
+#[test]
+fn opaque_module_rebound_names_are_stored_once_per_file() -> Result<(), String> {
+    let source = "from other import *\n\n\ndef one():\n    return 1\n\n\ndef two():\n    return 2\n\n\none = two\n";
+    let facts = extract_source_facts(Path::new("src/names.py"), source);
+    let stored = StoredFacts::from_facts(&facts);
+    let shown: Vec<_> = stored
+        .owner_opaque_rebound_names
+        .values
+        .iter()
+        .filter(|names| !names.is_empty())
+        .collect();
+    assert_eq!(shown.len(), 1);
+    assert!(
+        shown
+            .iter()
+            .all(|names| names.iter().any(|name| name == "one"))
+    );
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    let sharing = restored
+        .owners
+        .iter()
+        .filter(|owner| {
+            owner
+                .class_facts
+                .opaque_module_rebound_names
+                .iter()
+                .any(|name| name == "one")
+        })
+        .count();
+    assert_eq!(sharing, 2);
+    assert_eq!(restored, served_view(facts));
+    Ok(())
+}
+
 #[test]
 fn module_instances_and_subclasses_survive_store_and_load_once_per_module() -> Result<(), String> {
     let source = "from rules import Target\n\n\nclass Sub(Target):\n    pass\n\n\nSUBJECT = Target()\n\n\ndef test_one():\n    assert SUBJECT.total(1)\n\n\ndef test_two():\n    assert Sub().total(1)\n";
@@ -148,6 +186,36 @@ fn module_instances_and_subclasses_survive_store_and_load_once_per_module() -> R
         assert_eq!(test.constant_rebinding.module_instances.len(), 1);
         assert_eq!(test.constant_rebinding.module_subclasses.len(), 1);
     }
+    Ok(())
+}
+
+#[test]
+fn module_classes_are_stored_once_and_shared_again_on_load() -> Result<(), String> {
+    let source = "class TestFirst:\n    def test_same(self):\n        assert 1\n\nclass TestLast:\n    def test_same(self):\n        assert 2\n";
+    let facts = extract_source_facts(Path::new("tests/test_classes.py"), source);
+    assert_eq!(facts.tests.len(), 2);
+    assert_eq!(facts.tests[0].module_classes.len(), 2);
+    let stored = StoredFacts::from_facts(&facts);
+    assert_eq!(stored.rebinding_modules.values.len(), 1);
+    assert_eq!(stored.rebinding_modules.values[0].module_classes.len(), 2);
+    let mut damaged = stored.clone();
+    damaged.rebinding_modules.indexes.pop();
+    assert!(damaged.into_facts().is_none());
+    assert!(
+        stored
+            .facts
+            .tests
+            .iter()
+            .all(|test| test.module_classes.is_empty())
+    );
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    assert_eq!(restored, served_view(facts));
+    assert!(Arc::ptr_eq(
+        &restored.tests[0].module_classes,
+        &restored.tests[1].module_classes
+    ));
     Ok(())
 }
 
@@ -361,12 +429,12 @@ fn run_adapter(root: &Path) -> Result<LanguageDiffResult, String> {
         resolve_tsconfig_paths: false,
         perl_facts_path: None,
         perl_producer_failure: None,
+        scip_index_path: None,
+        scip_manifest_path: None,
         git_timeout: None,
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
-        scip_index_path: None,
-        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -547,4 +615,90 @@ fn store_prunes_old_builds_and_schemas_and_a_hit_marks_this_build_used() -> Resu
     })();
     let _ = std::fs::remove_dir_all(&root);
     checks
+}
+
+/// A test file with `tests` tests and as many attribute writes, class-level
+/// names and helper calls: every list below is the module's, not the test's.
+fn module_with_tests(tests: usize) -> String {
+    let mut source = String::from(
+        "import pytest\nimport rules\nfrom rules import total\n\nLIMIT = 7\nBAND = pytest.approx(1.5, rel=0.1)\n\n\ndef priced(amount):\n    cart = [amount, amount]\n    return total(cart)\n\n\n",
+    );
+    for n in 0..tests {
+        source.push_str(&format!(
+            "CAP_{n} = {n}\n\n\ndef make_{n}():\n    return rules\n\n\ndef test_{n}():\n    rules.written_{n} = {n}\n    assert priced({n}) == {n}\n\n\n"
+        ));
+    }
+    source
+}
+
+#[test]
+fn module_wide_test_facts_are_stored_once_per_file() -> Result<(), String> {
+    let facts = extract_source_facts(Path::new("tests/test_rules.py"), &module_with_tests(3));
+    assert_eq!(facts.tests.len(), 3);
+    for test in &facts.tests {
+        let rebinding = &test.constant_rebinding;
+        assert!(rebinding.rewritten_names.iter().any(|n| n == "written_2"));
+        assert!(rebinding.helper_names.iter().any(|n| n == "make_2"));
+        assert!(!rebinding.module_constants.is_empty());
+        assert!(!rebinding.module_approx_bands.is_empty());
+        assert!(
+            rebinding
+                .outside_test_names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|n| n == "priced"))
+        );
+        assert_eq!(test.value_helpers.len(), 1, "{}", test.name);
+    }
+    let stored = StoredFacts::from_facts(&facts);
+    assert_eq!(stored.rebinding_modules.values.len(), 1);
+    assert_eq!(stored.test_value_helpers.values.len(), 1);
+    let rebound = &stored.owner_module_rebound_names;
+    assert!(rebound.indexes.len() > 3);
+    // The module's own owner has none; its functions share the other.
+    assert_eq!(
+        rebound
+            .values
+            .iter()
+            .filter(|names| !names.is_empty())
+            .count(),
+        1
+    );
+    // `LIMIT` and the three `CAP_n` are one list, not one per function.
+    let constants = &stored.owner_module_constants;
+    assert!(constants.values.iter().any(|list| list.len() >= 4));
+    assert!(constants.values.len() <= 2, "{}", constants.values.len());
+    assert_eq!(stored.test_value_helpers.tests, [[0], [0], [0]]);
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    assert_eq!(restored, served_view(facts.clone()));
+
+    let mut short = StoredFacts::from_facts(&facts);
+    short.test_value_helpers.tests.pop();
+    assert_eq!(short.into_facts(), None);
+    let mut dangling = StoredFacts::from_facts(&facts);
+    dangling.test_value_helpers.values.clear();
+    assert_eq!(dangling.into_facts(), None);
+    Ok(())
+}
+
+/// Twice the tests must store about twice the bytes. A module list repeated
+/// per test stores about four times as many, which is what filled the per-run
+/// store budget and kept large test files cold.
+#[test]
+fn stored_bytes_grow_with_the_file_and_not_with_its_square() -> Result<(), String> {
+    let stored_bytes = |tests: usize| -> Result<usize, String> {
+        let facts =
+            extract_source_facts(Path::new("tests/test_rules.py"), &module_with_tests(tests));
+        assert_eq!(facts.tests.len(), tests);
+        serde_json::to_vec(&StoredFacts::from_facts(&facts))
+            .map(|bytes| bytes.len())
+            .map_err(|err| err.to_string())
+    };
+    let (small, large) = (stored_bytes(100)?, stored_bytes(200)?);
+    assert!(
+        large * 10 < small * 23,
+        "100 tests store {small} bytes and 200 tests store {large}"
+    );
+    Ok(())
 }

@@ -3,7 +3,9 @@
 //! method called through a tuple-constructor receiver (`Money(2).add(..)`),
 //! under the standard operator trait the test file imports.
 
+use super::super::lexical_tuple_one_field_builtin_integer;
 use super::*;
+use std::path::Path;
 
 const ADD_LIB: &str = "use std::ops::Add;\n\n#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\nimpl Add for Money {\n    type Output = Money;\n    fn add(self, other: Money) -> Money {\n        Self(other.0 + self.0)\n    }\n}\n";
 const ADD_CHANGED: &str = "Self(other.0 + self.0)";
@@ -90,6 +92,21 @@ fn a_projection_that_does_not_read_the_changed_value_is_not_a_pin() -> Result<()
         assert_eq!(admitted_by_add_pin(ADD_LIB, &tests)?, 0, "{label}");
     }
     Ok(())
+}
+
+#[test]
+fn lexical_one_field_tuple_struct_accepts_trailing_comma_not_second_field() {
+    let reject = index(&[(LIB, "pub struct Money(pub i64, pub i64);\n")]);
+    assert!(
+        lexical_tuple_one_field_builtin_integer(&reject, Path::new(LIB), "Money").is_none(),
+        "multi-field tuple struct"
+    );
+    let accept = index(&[(LIB, "pub struct Money(pub i64,);\n")]);
+    assert_eq!(
+        lexical_tuple_one_field_builtin_integer(&accept, Path::new(LIB), "Money"),
+        Some("i64"),
+        "single field with trailing comma"
+    );
 }
 
 #[test]
@@ -360,6 +377,240 @@ fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
         let tests = test_file(std_add, body);
         let admitted = admitted_with_before(ADD_LIB, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
         assert_eq!(admitted, 1, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn plus_agreeing_matches_not_admitted() -> Result<(), String> {
+    for (label, call, expected) in [
+        (
+            "operands both versions agree on",
+            "matches!(plus(Money(2), Money(2)), Money(4))",
+            0,
+        ),
+        (
+            "operands the versions tell apart",
+            "matches!(plus(Money(2), Money(3)), Money(5))",
+            1,
+        ),
+    ] {
+        let tests = format!(
+            "use demo::{{Money, plus}};\n\n#[test]\nfn adds() {{\n    assert!({call});\n}}\n"
+        );
+        let admitted = admitted_with_before(
+            PLUS_LIB,
+            "plus",
+            "Money(a.0 + b.0)",
+            "Money(a.0 * b.0)",
+            &tests,
+        )?;
+        assert_eq!(admitted, expected, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rule6_withholds_repeated_literal_binding_operands() -> Result<(), String> {
+    let lib = PLUS_LIB.replace("Money(a.0 + b.0)", "Money(a.0 * b.0)");
+    let tests = "use demo::{Money, plus};\n\n#[test]\nfn agreeing() {\n    let a = Money(2);\n    assert_eq!(plus(a, a), Money(4));\n}\n";
+    let index = index(&[(LIB, &lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.family = ProbeFamily::CallDeletion;
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "agreeing")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|fact| fact.text.contains("plus(a, a)"))
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax));
+    Ok(())
+}
+
+#[test]
+fn rule6_withholds_bound_result_operands() -> Result<(), String> {
+    let lib = PLUS_LIB.replace("Money(a.0 + b.0)", "Money(a.0 * b.0)");
+    let tests = "use demo::{Money, plus};\n\n#[test]\nfn agreeing() {\n    let r = plus(Money(2), Money(2));\n    assert_eq!(r, Money(4));\n}\n";
+    let index = index(&[(LIB, &lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.family = ProbeFamily::CallDeletion;
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "agreeing")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|fact| fact.text.contains("assert_eq!(r, Money(4))"))
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax));
+    Ok(())
+}
+
+#[test]
+fn rule6_withholds_constructor_token_on_matches_agreeing_plus() -> Result<(), String> {
+    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\npub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}\n";
+    let tests =
+        "#[test]\nfn agreeing() {\n    assert!(matches!(plus(Money(2), Money(2)), Money(4)));\n}\n";
+    let index = index(&[(LIB, lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.family = ProbeFamily::CallDeletion;
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "agreeing")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|fact| fact.text.contains("matches!"))
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
+        "agreeing matches should withhold the constructor token"
+    );
+    Ok(())
+}
+
+#[test]
+fn rule6_refuses_mut_literal_binding_operands() -> Result<(), String> {
+    let lib = PLUS_LIB.replace("Money(a.0 + b.0)", "Money(a.0 * b.0)");
+    let tests = "use demo::{Money, plus};\n\n#[test]\nfn separating() {\n    let mut a = Money(2);\n    assert_eq!(plus(a, a), Money(4));\n}\n";
+    let index = index(&[(LIB, &lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "separating")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .first()
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        !pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
+        "mut bindings must not withhold"
+    );
+    Ok(())
+}
+
+#[test]
+fn rule6_refuses_field_assignment_on_literal_binding() -> Result<(), String> {
+    let lib = PLUS_LIB.replace("Money(a.0 + b.0)", "Money(a.0 * b.0)");
+    let tests = "use demo::{Money, plus};\n\n#[test]\nfn separating() {\n    let a = Money(2);\n    a.0 = 3;\n    assert_eq!(plus(a, a), Money(6));\n}\n";
+    let index = index(&[(LIB, &lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "separating")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .first()
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        !pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
+        "field assignment before the call must not withhold"
+    );
+    Ok(())
+}
+
+#[test]
+fn rule6_refuses_unrelated_operator_syntax_on_free_function_owner() -> Result<(), String> {
+    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\nimpl std::ops::Add for Money {\n    type Output = Money;\n    fn add(self, other: Money) -> Money {\n        Money(self.0 * other.0)\n    }\n}\n\npub fn add(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}\n";
+    let tests = "use demo::Money;\nuse std::ops::Add;\n\n#[test]\nfn separating() {\n    assert_eq!(add(Money(2), Money(3)), Money(2) + Money(2));\n}\n";
+    let index = index(&[(LIB, lib), (TESTS, tests)]);
+    let owner = owner(&index, "add");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "separating")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .first()
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        !pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
+        "unrelated operator syntax must not stand in for a free-function call"
+    );
+    Ok(())
+}
+
+#[test]
+fn operator_syntax_withholds_when_mul_to_plus_agrees_on_literals() -> Result<(), String> {
+    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\nimpl std::ops::Add for Money {\n    type Output = Money;\n    fn add(self, other: Money) -> Money {\n        Money(self.0 + other.0)\n    }\n}\n";
+    for (label, assertion, expected) in [
+        (
+            "operands both versions agree on",
+            "    assert_eq!(Money(2) + Money(2), Money(4));",
+            true,
+        ),
+        (
+            "operands the versions tell apart",
+            "    assert_eq!(Money(2) + Money(3), Money(5));",
+            false,
+        ),
+    ] {
+        let tests = test_file("use std::ops::Add;\n", assertion);
+        let index = index(&[(LIB, lib), (TESTS, &tests)]);
+        let owner = owner(&index, "add");
+        let mut probe = return_probe(owner, "Money(self.0 + other.0)");
+        probe.before = Some("Money(self.0 * other.0)".to_string());
+        let pin =
+            OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+                .ok_or_else(|| "tuple withhold pin".to_string())?;
+        // Operator syntax withholds credit and is never a pin of its own.
+        assert_eq!(admitted_texts(&index, &pin).len(), 0, "{label}");
+        let syntax = OwnerPinSyntax::default();
+        let withheld = index.tests().iter().any(|test| {
+            test.assertions
+                .iter()
+                .any(|fact| pin.agreeing_tuple_rule6_withholds_token(test, fact, &index, &syntax))
+        });
+        assert_eq!(withheld, expected, "{label}");
     }
     Ok(())
 }

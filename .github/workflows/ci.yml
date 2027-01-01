@@ -115,6 +115,19 @@ jobs:
           shared-key: ripr-release-proof-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Compiling the `ripr` lib tests with `lang-perl` lost the hosted runner
+      # (shutdown signal, exit 143) in every run that reached a verdict from
+      # 2026-12-24 to 2026-12-26. Same 8 GB file as rust-test-shards.yml.
+      - name: Add swap headroom for the ripr lib-test build
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the lib-test build runs without extra headroom (#15935)"
+          fi
+          free -m
       # The routed Rust workflow owns ordinary merge-safety and repository
       # policy. This job retains only proof that is unique to the legacy lane.
       - name: Check Perl feature adapter
@@ -189,7 +202,15 @@ jobs:
       ((contains(toJSON(inputs), '"subject_sha"') && needs.source-identity.result == 'success' && inputs.run_rust_only) ||
       (!contains(toJSON(inputs), '"subject_sha"') && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready')))))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # #20634, run 51703902944: under one-binary-at-a-time `cargo test` this job
+    # spent 11m49s building, 5.6 minutes in library tests and about 27 minutes
+    # in integration targets, and the former 45-minute limit cancelled it as the
+    # doctests started. nextest runs the test binaries in parallel: run
+    # 51725777519 took 30.5 minutes (9m49s build, 19 minutes of tests, 16
+    # seconds of doctests). The `ci` profile ends a hung test only after 20
+    # minutes, so 60 minutes lets that named diagnostic arrive before the job
+    # limit does.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -253,6 +274,12 @@ jobs:
         with:
           shared-key: ripr-rust-only-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install nextest
+        if: steps.surface.outputs.rust == 'true'
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: nextest@0.9.149
+          fallback: none
       - name: Prepare locked owner-return fixture dependencies
         if: steps.surface.outputs.rust == 'true'
         run: cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
@@ -267,7 +294,13 @@ jobs:
 
       - name: Test --no-default-features --features lang-rust
         if: steps.surface.outputs.rust == 'true'
-        run: cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast
+        run: cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci
+
+      # nextest does not run doctests. `!cancelled()` keeps them reporting after a
+      # test failure, as `cargo test --no-fail-fast` did.
+      - name: Doctest --no-default-features --features lang-rust
+        if: ${{ !cancelled() && steps.surface.outputs.rust == 'true' }}
+        run: cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc
 
   msrv:
     # The build/release compiler is newer than the declared minimum. Select
@@ -293,6 +326,18 @@ jobs:
         with:
           shared-key: ripr-msrv-1.95-${{ runner.os }}
           save-if: false
+      # `--all-targets` checks the `ripr` lib tests too, beside `xtask`. Run
+      # 51918200205 lost its runner here (shutdown signal, exit 143).
+      - name: Add swap headroom for the ripr lib-test build
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the lib-test build runs without extra headroom (#15935)"
+          fi
+          free -m
       - run: cargo +1.95.0 check --locked --workspace --all-targets
 
   # #12252: pull requests run the extension e2e from routed-rust.yml, where the

@@ -616,6 +616,27 @@ fn inline_comment_body_starts_the_repair_when_the_card_carries_it() {
     assert!(!blank.contains("Start the repair"), "{blank}");
 }
 
+/// #20561: a card read against its diff closes with its own check, because
+/// `ripr agent verify` reads the head source alone.
+#[test]
+fn inline_comment_body_verifies_a_diff_read_card_with_its_own_check() {
+    let recheck = "ripr check --root . --base origin/main";
+    let mut card = serde_json::json!({
+        "missing_discriminator": "100 (equality boundary)",
+        "boundary_read_from": "diff",
+        "llm_guidance": { "verify_command": recheck }
+    });
+    let body = comment_body(&card);
+    assert!(body.contains(&format!("Verify:\n`{recheck}`")), "{body}");
+    assert!(!body.contains("ripr agent"), "{body}");
+
+    // Without the marker the verify command belongs to the repair workflow
+    // and the comment names it as before.
+    card["boundary_read_from"] = Value::Null;
+    let body = comment_body(&card);
+    assert!(body.contains("Verify:\n`ripr agent verify`"), "{body}");
+}
+
 #[test]
 fn inline_comment_publish_plan_matches_fixture_corpus() -> Result<(), String> {
     for case in fixture_cases()? {
@@ -665,6 +686,35 @@ fn inline_comment_publish_plan_uses_spec0068_inline_cap_token() -> Result<(), St
             .all(|skipped| skipped.skip_reason != "cap_reached"),
         "SPEC-0068 collapses the historical publish-plan cap_reached token"
     );
+    Ok(())
+}
+
+/// #20325: the plan carries how many findings the report itself left out, so
+/// the review text can state them; a complete report adds no field.
+#[test]
+fn the_plan_counts_findings_the_review_report_left_out() -> Result<(), String> {
+    let summary = |scope: Value| -> Result<Value, String> {
+        let guidance = serde_json::json!({
+            "analysis_scope": scope, "comments": [], "summary_only": [], "suppressed": []
+        });
+        let report = plan_for_guidance(&guidance.to_string(), None);
+        let rendered = render_comment_publish_plan_json(&report)?;
+        let plan: Value = serde_json::from_str(&rendered).map_err(|err| err.to_string())?;
+        Ok(plan["summary"].clone())
+    };
+    let capped = summary(serde_json::json!({
+        "cap_omitted_seams": 5, "unevaluated_seams": 2, "budget_stopped_seams": 3
+    }))?;
+    assert_eq!(capped["cap_omitted_seams"], 5);
+    assert_eq!(capped["unevaluated_seams"], 5);
+    let whole = summary(serde_json::json!({"cap_omitted_seams": 0}))?;
+    assert!(whole.get("cap_omitted_seams").is_none(), "{whole}");
+    assert!(whole.get("unevaluated_seams").is_none(), "{whole}");
+    // A cap that dropped only unchanged code is not this pull request's news.
+    let unchanged = summary(serde_json::json!({
+        "cap_omitted_seams": 5, "cap_omitted_seams_may_include_changed_lines": false
+    }))?;
+    assert!(unchanged.get("cap_omitted_seams").is_none(), "{unchanged}");
     Ok(())
 }
 
@@ -953,6 +1003,31 @@ fn the_fixed_seam_counted_as_a_policy_omission_does_not_hold_its_comment() {
         planned(&report),
         [("resolve", "ripr:gone:src/lib.rs:16", Some(42))]
     );
+}
+
+#[test]
+fn an_unjudged_seam_outside_the_fixed_function_does_not_hold_its_comment() {
+    // #20321: the test was added, and the only seam ripr could not judge is
+    // in a function the pull request did not change. The producer lists the
+    // changed function (lines 14 to 20) as fully judged.
+    let planned_for = |start: u64, end: u64| {
+        let guidance = scoped_with(NOTHING_REPORTED, |scope| {
+            scope["omitted_by_policy"] = serde_json::json!(2);
+            scope["static_limited_omitted_seams"] = serde_json::json!(1);
+            scope["fully_judged_changed_functions"] = serde_json::json!([
+                {"file": "src/lib.rs", "owner": "f", "start_line": start, "end_line": end}
+            ]);
+        });
+        let report = plan_for_guidance(&guidance, Some(&existing_fixed_gap(false)));
+        (
+            report.operations[0].operation.clone(),
+            report.summary.safe_to_publish,
+        )
+    };
+    assert_eq!(planned_for(14, 20), ("resolve".to_string(), true));
+    // Control: the listed function is another one, so the unjudged seam may
+    // sit in the comment's own function.
+    assert_eq!(planned_for(17, 30), ("delete".to_string(), false));
 }
 
 #[test]
@@ -1638,6 +1713,7 @@ fn inline_comment_publish_plan_helper_edges_remain_explicit() {
         "A related test reaches this path.",
         Some("add boundary assertion"),
         "Add an exact assertion.",
+        &[],
         NextStep::Verify("cargo xtask fixtures boundary_gap"),
     );
     assert_eq!(
@@ -1822,4 +1898,114 @@ fn the_default_off_line_is_printed_only_outside_inline_mode() {
         markdown.contains("- blocked: 0\n- default: inline comments are off\n\nSkipped:\n"),
         "{markdown}"
     );
+}
+
+fn planned_body(item: Value) -> String {
+    let guidance = serde_json::json!({
+        "comments": [item], "summary_only": [], "suppressed": []
+    });
+    plan_for_guidance(&guidance.to_string(), None)
+        .operations
+        .first()
+        .and_then(|operation| operation.body.clone())
+        .unwrap_or_default()
+}
+
+fn seam_item(suggested_test: Value) -> Value {
+    serde_json::json!({
+        "id": "a", "gap_state": "actionable", "dedupe_key": "ripr:a:src/lib.rs:2",
+        "kind": "predicate_boundary", "owner": "src/lib.rs::Cart::discount",
+        "seam": {"file": "src/lib.rs", "line": 2, "expression": "total >= 200"},
+        "placement": {"path": "src/lib.rs", "line": 2},
+        "missing_discriminator": "200 (equality boundary)",
+        "suggested_test": suggested_test,
+        "llm_guidance": {"repair_command": "ripr agent repair --root . --seam-id a --phase before"}
+    })
+}
+
+#[test]
+fn a_seam_card_names_the_function_test_file_related_test_and_assertion() {
+    // #20324: comments.json carried all four; the comment printed none.
+    let body = planned_body(seam_item(serde_json::json!({
+        "recommended_file": "tests/t.rs",
+        "related_test": {"name": "discount_big", "file": "tests/t.rs", "line": 3},
+        "assertion_shape": "assert_eq!(discount(/* total == 200 */), /* expected */)"
+    })));
+    assert!(
+        body.contains(
+            "\n\nTest to add:\n- Function: `Cart::discount`\n- Test file: `tests/t.rs`\n- Related test to follow: `discount_big` at `tests/t.rs:3`\n- Assertion shape: `assert_eq!(discount(/* total == 200 */), /* expected */)`\n\nStart the repair:\n"
+        ),
+        "{body}"
+    );
+    // The facts do not disturb the sections the plan summary reads back.
+    assert_eq!(
+        repair_from_body(Some(&body)).as_deref(),
+        Some("Add one focused boundary assertion for `200 (equality boundary)`.")
+    );
+    assert!(start_repair_from_body(Some(&body)).is_some());
+}
+
+#[test]
+fn a_seam_card_prints_only_the_test_facts_it_has() {
+    // Control: a fact comments.json does not state is left out, not guessed.
+    let body = planned_body(seam_item(serde_json::json!({
+        "recommended_file": "not_applicable", "related_test": null, "assertion_shape": null
+    })));
+    assert!(
+        body.contains("\n\nTest to add:\n- Function: `Cart::discount`\n\n"),
+        "{body}"
+    );
+    let mut bare = seam_item(serde_json::json!({}));
+    bare["owner"] = serde_json::json!(" ");
+    let body = planned_body(bare);
+    assert!(body.starts_with("### ripr gap: "), "{body}");
+    assert!(!body.contains("Test to add"), "{body}");
+}
+
+#[test]
+fn repository_text_in_the_test_facts_stays_one_literal_line_each() {
+    let body = planned_body(seam_item(serde_json::json!({
+        "recommended_file": "tests/@team`<b>.rs",
+        "related_test": {"name": "a\n\n# b @me", "file": null, "line": null},
+        "assertion_shape": format!("assert!({})", "x".repeat(5_000))
+    })));
+    assert!(
+        body.contains("\n- Test file: ``tests/@team`<b>.rs``\n- Related test to follow: `a  # b @me`\n- Assertion shape: `assert!(xxx"),
+        "{body}"
+    );
+    assert!(body.contains("[ripr elided "), "{}", body.len());
+    assert!(body.len() < 3_000, "{}", body.len());
+}
+
+#[test]
+fn a_gap_ledger_card_takes_its_test_file_from_the_repair_route() {
+    let item = |route: Value| {
+        serde_json::json!({
+            "id": "g", "gap_state": "actionable", "dedupe_key": "g",
+            "placement": {"path": "src/calc.py", "line": 2},
+            "suggested_test": {
+                "recommended_file": "test_discount",
+                "related_test": {"name": "test_discount", "file": null, "line": null},
+                "assertion_shape": "assert discount(100) == 90"
+            },
+            "repair_card": {
+                "gap_kind": "MissingBoundaryAssertion",
+                "repair": "assert discount(100) == 90",
+                "repair_route": route, "verify_command": "pytest"
+            }
+        })
+    };
+    let body = planned_body(item(
+        serde_json::json!({"target_file": "tests/test_calc.py"}),
+    ));
+    assert!(
+        body.contains(
+            "\n\nTest to add:\n- Test file: `tests/test_calc.py`\n- Related test to follow: `test_discount`\n\nVerify:"
+        ),
+        "{body}"
+    );
+    // `recommended_file` holds a test's name here, so it is never printed as
+    // a file.
+    let body = planned_body(item(serde_json::json!({})));
+    assert!(!body.contains("Test file"), "{body}");
 }

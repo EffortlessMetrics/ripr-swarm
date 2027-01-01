@@ -1,10 +1,12 @@
 //! Resolved registry-edge receipts for audited external semantics.
 
 use super::{
-    MetadataProbeFailure, SOURCE, digest, metadata_probe_result, parse, read_optional, snapshot,
+    MetadataProbeFailure, SOURCE, digest, metadata_probe_answer, parse, platform_metadata_probe,
+    read_optional, resolved_input, snapshot, workspace_metadata_probe,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// serde_json releases whose `json!` expansion is audited for the closed
 /// literal grammar (RIPR-SPEC-0197): `src/macros.rs` is byte-identical across
@@ -41,6 +43,9 @@ pub(crate) struct RegistryIdentity {
     /// question hundreds of syscalls (#14116).
     canonical_manifest_paths: Vec<Option<PathBuf>>,
     proptest_target_configs: BTreeMap<PathBuf, String>,
+    /// Workspace manifests whose edge to the crate the lockfile proves, when
+    /// Cargo had no resolved graph to offer. `None` reads the graph.
+    lock_edges: Option<BTreeSet<PathBuf>>,
     pub(crate) validation_digest: String,
 }
 
@@ -71,13 +76,18 @@ pub(crate) fn eligible_proptest_root(root: &Path) -> bool {
 /// that does not lock the crate. This is the one lockfile reader of the audited
 /// registry profiles.
 fn locked_packages(root: &Path, name: &str) -> Option<Vec<toml::Value>> {
-    let lock = root
+    static LAST_LOCKFILE: LastLockfile = LastLockfile::new();
+    locked_packages_with(&LAST_LOCKFILE, root, name)
+}
+
+fn locked_packages_with(last: &LastLockfile, root: &Path, name: &str) -> Option<Vec<toml::Value>> {
+    let bytes = root
         .ancestors()
         .map(|directory| directory.join("Cargo.lock"))
-        .find(|path| path.is_file())
-        .and_then(|path| read_optional(&path).flatten())
-        .and_then(|bytes| parse(&bytes))?;
-    let packages = lock.get("package")?.as_array()?;
+        .find(|path| crate::analysis::committed_source::is_file_at(path))
+        .and_then(|path| read_optional(&path).flatten())?;
+    let lock = last.parsed(bytes);
+    let packages = lock.as_ref().as_ref()?.get("package")?.as_array()?;
     Some(
         packages
             .iter()
@@ -85,6 +95,49 @@ fn locked_packages(root: &Path, name: &str) -> Option<Vec<toml::Value>> {
             .cloned()
             .collect(),
     )
+}
+
+/// The lockfile parsed last, under its exact bytes (#11613). A check asks
+/// about each directory and crate name of a workspace, and parsed the same
+/// lockfile, half a megabyte in zed, for every one. The file is still read
+/// for each question, so an edited lockfile never gets the old answer.
+struct LastLockfile(Mutex<Option<ParsedLockfile>>);
+
+struct ParsedLockfile {
+    bytes: Vec<u8>,
+    /// `None` when the bytes are no TOML document.
+    lock: Arc<Option<toml::Value>>,
+}
+
+impl LastLockfile {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn parsed(&self, bytes: Vec<u8>) -> Arc<Option<toml::Value>> {
+        // Held over the parse, which waits for no other lock: the workers of
+        // one check ask together, and one parse then answers all of them.
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(parsed) = last.as_ref()
+            && parsed.bytes == bytes
+        {
+            return Arc::clone(&parsed.lock);
+        }
+        #[cfg(test)]
+        LOCKFILE_PARSES.with(|count| count.set(count.get() + 1));
+        let lock = Arc::new(parse(&bytes));
+        *last = Some(ParsedLockfile {
+            bytes,
+            lock: Arc::clone(&lock),
+        });
+        lock
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many lockfiles this thread parsed.
+    static LOCKFILE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// RIPR-SPEC-0369: whether the lockfile locks `name` exactly once, from the
@@ -187,9 +240,7 @@ fn proptest_target_configurations(
     let root = root.canonicalize().ok()?;
     let mut configurations = BTreeMap::new();
     for package in metadata.get("packages")?.as_array()? {
-        let manifest = Path::new(package.get("manifest_path")?.as_str()?)
-            .canonicalize()
-            .ok()?;
+        let manifest = resolved_input(Path::new(package.get("manifest_path")?.as_str()?))?;
         if !manifest.starts_with(&root) {
             continue;
         }
@@ -202,9 +253,7 @@ fn proptest_target_configurations(
             {
                 continue;
             }
-            let source = Path::new(target.get("src_path")?.as_str()?)
-                .canonicalize()
-                .ok()?;
+            let source = resolved_input(Path::new(target.get("src_path")?.as_str()?))?;
             let directory = source.parent()?;
             if !directory.starts_with(&root) || !proptest_configuration_allowed(directory) {
                 return None;
@@ -273,7 +322,7 @@ impl RegistryIdentity {
     /// `extern crate alloc` and `::core`. Reuse the resolved consumer metadata;
     /// a canonical proptest edge cannot authorize a substituted standard root.
     pub(crate) fn proptest_standard_crates_unshadowed(&self, root: &Path, file: &Path) -> bool {
-        let Ok(file) = root.join(file).canonicalize() else {
+        let Some(file) = resolved_input(&root.join(file)) else {
             return false;
         };
         let Some(packages) = self
@@ -294,7 +343,7 @@ impl RegistryIdentity {
                             target
                                 .get("src_path")
                                 .and_then(serde_json::Value::as_str)
-                                .and_then(|path| Path::new(path).canonicalize().ok())
+                                .and_then(|path| resolved_input(Path::new(path)))
                                 .as_ref()
                                 == Some(&file)
                         })
@@ -408,7 +457,7 @@ impl RegistryIdentity {
         {
             return false;
         }
-        let Ok(file) = root.join(file).canonicalize() else {
+        let Some(file) = resolved_input(&root.join(file)) else {
             return false;
         };
         let Some(directory) = file.parent() else {
@@ -436,7 +485,7 @@ impl RegistryIdentity {
             else {
                 return false;
             };
-            let Ok(manifest_path) = Path::new(manifest).canonicalize() else {
+            let Some(manifest_path) = resolved_input(Path::new(manifest)) else {
                 return false;
             };
             if !self.admits_manifest(&manifest_path)
@@ -509,7 +558,7 @@ impl RegistryIdentity {
                         target
                             .get("src_path")
                             .and_then(serde_json::Value::as_str)
-                            .and_then(|path| Path::new(path).canonicalize().ok())
+                            .and_then(|path| resolved_input(Path::new(path)))
                             .as_ref()
                             == Some(&file)
                             && target.get("test").and_then(serde_json::Value::as_bool) == Some(true)
@@ -555,9 +604,9 @@ impl RegistryIdentity {
                     .ancestors()
                     .take_while(|dir| dir.starts_with(root))
                     .map(|dir| dir.join("Cargo.toml"))
-                    .find(|path| path.is_file())
+                    .find(|path| crate::analysis::committed_source::is_file_at(path))
             })
-            .and_then(|path| path.canonicalize().ok())
+            .and_then(|path| resolved_input(&path))
         else {
             return false;
         };
@@ -621,6 +670,9 @@ impl RegistryIdentity {
             .collect();
         if contexts.len() != deps.len() {
             return false;
+        }
+        if let Some(settled) = &self.lock_edges {
+            return settled.contains(manifest);
         }
         let Some(nodes) = self
             .metadata
@@ -753,7 +805,7 @@ pub(super) fn json_member_manifests(root: &Path, members: &[String]) -> Option<V
             directories.insert(root.join(member));
             continue;
         };
-        let entries = match std::fs::read_dir(root.join(parent)) {
+        let entries = match crate::analysis::committed_source::read_dir_at(&root.join(parent)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return None,
@@ -763,7 +815,7 @@ pub(super) fn json_member_manifests(root: &Path, members: &[String]) -> Option<V
                 return None;
             }
             let path = entry.ok()?.path();
-            if path.is_dir() {
+            if crate::analysis::committed_source::is_dir_at(&path) {
                 directories.insert(path);
             }
         }
@@ -824,9 +876,7 @@ pub(super) fn json_manifest_digests(
 ) -> Option<BTreeMap<PathBuf, String>> {
     let mut digests = BTreeMap::new();
     for package in metadata.get("packages")?.as_array()? {
-        let path = PathBuf::from(package.get("manifest_path")?.as_str()?)
-            .canonicalize()
-            .ok()?;
+        let path = resolved_input(Path::new(package.get("manifest_path")?.as_str()?))?;
         if path.starts_with(root) {
             let bytes = read_optional(&path)??;
             digests.insert(path, digest(&bytes));
@@ -847,7 +897,7 @@ fn canonical_manifest_paths(metadata: &serde_json::Value) -> Option<Vec<Option<P
                 package
                     .get("manifest_path")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|path| Path::new(path).canonicalize().ok())
+                    .and_then(|path| resolved_input(Path::new(path)))
             })
             .collect(),
     )
@@ -882,6 +932,84 @@ fn decode_registry_metadata(bytes: &[u8]) -> Result<serde_json::Value, MetadataP
     serde_json::from_slice(bytes).map_err(|_error| MetadataProbeFailure::InvalidJson)
 }
 
+/// Workspace manifests whose own lockfile entry names `crate_name`, from
+/// `--no-deps` metadata and the lockfile alone. Offline Cargo refuses the
+/// resolved graph while any locked package is missing from disk, as in a fresh
+/// clone or a CI job that only runs ripr.
+///
+/// The caller has established one locked `crate_name` at an audited version,
+/// source and checksum, and refused every patch, replacement and alternate
+/// source. A lock Cargo would have to change proves nothing about the version
+/// it would then pick, so every member's declarations must already be locked:
+/// each by name, and each crates.io requirement by a locked version it admits.
+fn lock_proven_edges(
+    metadata: &serde_json::Value,
+    lock: &toml::Value,
+    crate_name: &str,
+) -> Option<BTreeSet<PathBuf>> {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let locked = lock.get("package")?.as_array()?;
+    let field = |package: &toml::Value, key: &str| {
+        package
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_string)
+    };
+    let mut settled = BTreeSet::new();
+    for package in metadata.get("packages")?.as_array()? {
+        let (name, version) = (text(package, "name")?, text(package, "version")?);
+        let mut entries = locked.iter().filter(|entry| {
+            field(entry, "name").as_ref() == Some(&name)
+                && field(entry, "version").as_ref() == Some(&version)
+                && entry.get("source").is_none()
+        });
+        let entry = entries.next()?;
+        if entries.next().is_some() {
+            return None;
+        }
+        // `name`, `name version` or `name version (source)`.
+        let edges: BTreeSet<&str> = entry
+            .get("dependencies")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|edge| edge.as_str()?.split_whitespace().next())
+            .collect();
+        for dependency in package.get("dependencies")?.as_array()? {
+            let wanted = text(dependency, "name")?;
+            if !edges.contains(wanted.as_str()) {
+                return None;
+            }
+            if text(dependency, "source").as_deref() != Some(SOURCE) {
+                continue;
+            }
+            let requirement = semver::VersionReq::parse(&text(dependency, "req")?).ok()?;
+            if !locked.iter().any(|entry| {
+                field(entry, "name").as_ref() == Some(&wanted)
+                    && field(entry, "source").as_deref() == Some(SOURCE)
+                    && field(entry, "version")
+                        .and_then(|version| semver::Version::parse(&version).ok())
+                        .is_some_and(|version| requirement.matches(&version))
+            }) {
+                return None;
+            }
+        }
+        if edges.contains(crate_name) {
+            settled.insert(
+                Path::new(&text(package, "manifest_path")?)
+                    .canonicalize()
+                    .ok()?,
+            );
+        }
+    }
+    Some(settled)
+}
+
 fn verified_registry_identity_result(
     root: &Path,
     crate_name: &'static str,
@@ -903,11 +1031,27 @@ fn verified_registry_identity_result(
     let Some(before) = snapshot(&root) else {
         return Ok(None);
     };
-    let bytes = metadata_probe_result(&root)?;
+    // `json!` needs the edge alone, which the lockfile can prove when Cargo
+    // has no graph. The other providers read resolved features and targets.
+    let mut from_lock = false;
+    let mut platform = None;
+    let bytes = if crate_name == "serde_json" {
+        match platform_metadata_probe(&root, None) {
+            Err(MetadataProbeFailure::UnsuccessfulExit(Some(_))) => {
+                from_lock = true;
+                workspace_metadata_probe(&root)?
+            }
+            settled => settled?,
+        }
+    } else {
+        let answer = metadata_probe_answer(&root)?;
+        platform = answer.platform;
+        answer.bytes
+    };
     let metadata = decode_registry_metadata(&bytes)?;
     // All existing identity checks still refuse admission. A refused provider
     // must not be redescribed as a missing dependency or failed Cargo process.
-    let Some((package_id, manifest_digests)) = (|| {
+    let Some((package_id, manifest_digests, lock_edges)) = (|| {
         let workspace = Path::new(metadata.get("workspace_root")?.as_str()?)
             .canonicalize()
             .ok()?;
@@ -929,6 +1073,15 @@ fn verified_registry_identity_result(
         {
             return None;
         }
+        if from_lock {
+            let edges = lock_proven_edges(&metadata, &lock, crate_name)?;
+            let package_id = format!("{SOURCE}#{crate_name}@{version}");
+            return Some((
+                package_id,
+                json_manifest_digests(&metadata, &root)?,
+                Some(edges),
+            ));
+        }
         let packages = metadata.get("packages")?.as_array()?;
         let found: Vec<_> = packages
             .iter()
@@ -944,13 +1097,19 @@ fn verified_registry_identity_result(
         }
         let package_id = package.get("id")?.as_str()?.to_string();
         let manifest_digests = json_manifest_digests(&metadata, &root)?;
-        Some((package_id, manifest_digests))
+        Some((package_id, manifest_digests, None))
     })() else {
         return Ok(None);
     };
     // Preserve the existing confirming probe. This is not an added diagnostic
     // retry: either original probe may supply the observed operational failure.
-    let confirmed_bytes = metadata_probe_result(&root)?;
+    // It repeats the question that was answered, so one passing refusal cannot
+    // make a full graph and a host-only graph disagree.
+    let confirmed_bytes = if from_lock {
+        workspace_metadata_probe(&root)?
+    } else {
+        platform_metadata_probe(&root, platform.as_deref())?
+    };
     Ok((|| {
         if bytes != confirmed_bytes || manifest_digests != json_manifest_digests(&metadata, &root)?
         {
@@ -969,6 +1128,7 @@ fn verified_registry_identity_result(
             package_id,
             manifest_digests: manifest_digests.clone(),
             proptest_target_configs: BTreeMap::new(),
+            lock_edges: lock_edges.clone(),
             validation_digest: digest(
                 &serde_json::to_vec(&(
                     after,
@@ -986,3 +1146,6 @@ fn verified_registry_identity_result(
 
 #[cfg(test)]
 mod metadata_diagnostic_tests;
+
+#[cfg(test)]
+mod lock_proof_tests;

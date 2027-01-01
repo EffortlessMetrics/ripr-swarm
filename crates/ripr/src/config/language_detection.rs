@@ -144,6 +144,16 @@ pub(crate) fn nested_python_packages_unclaimed(root: &Path) -> Vec<std::path::Pa
     )
 }
 
+/// Whether Python packages below `root` turn the Python adapter on when no
+/// `enabled` list is set. At a root no other language claims, any package
+/// does (#20828). Below a Rust or web root, a package outside test, sample
+/// and documentation directories does (#22769).
+pub(crate) fn nested_python_turns_adapter_on(root: &Path) -> bool {
+    let mut budget = WalkBudget::new(DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES);
+    super::python::has_nested_python_product_package(root, &mut || budget.step())
+        || !nested_python_packages_unclaimed(root).is_empty()
+}
+
 fn nested_python_packages_if_unclaimed(
     root: &Path,
     rust_or_web: impl FnOnce(&mut WalkBudget) -> bool,
@@ -154,6 +164,46 @@ fn nested_python_packages_if_unclaimed(
         return Vec::new();
     }
     super::python::nested_python_package_roots_bounded(root, &mut || budget.step())
+}
+
+/// Doctor reports Python packages under a Rust or web root, also those that do
+/// not turn Python on ([`nested_python_turns_adapter_on`]), without requesting
+/// Python runtime probes.
+/// Spend only the entries remaining after root detection. Keep its original
+/// scope separate so that a listing cutoff cannot alter a core check.
+///
+/// The entries that remain are those of a fresh allowance (#21979): both walks
+/// read the same tree, so one count for the two would call a tree partly read
+/// at half its size.
+pub(crate) fn doctor_language_inventory(
+    root: &Path,
+    detection: &LanguageDetectionOutcome,
+) -> LanguageDetectionOutcome {
+    let detected = &detection.languages;
+    let claimed = shallow_has_file(root, "jsconfig.json")
+        || detected.iter().any(|id| {
+            matches!(
+                id,
+                LanguageId::Rust | LanguageId::TypeScript | LanguageId::JavaScript
+            )
+        });
+    if detection.partial || detected.contains(&LanguageId::Python) || !claimed {
+        return detection.clone();
+    }
+    let mut budget = WalkBudget::new(detection.entry_budget);
+    let nested_python =
+        !super::python::nested_python_package_roots_bounded(root, &mut || budget.step()).is_empty();
+    let languages = LanguageId::ALL
+        .into_iter()
+        .filter(|id| detected.contains(id) || (*id == LanguageId::Python && nested_python))
+        .collect();
+    LanguageDetectionOutcome {
+        languages,
+        partial: budget.partial,
+        // Both walks read the same tree.
+        entries_visited: budget.visited.max(detection.entries_visited),
+        entry_budget: detection.entry_budget,
+    }
 }
 
 /// Detect which languages have concrete file markers in this workspace.
@@ -358,3 +408,5 @@ fn has_perl_project_markers(root: &Path) -> bool {
 mod javascript_project_tests;
 #[cfg(test)]
 mod nested_python_tests;
+#[cfg(test)]
+mod walk_tests;

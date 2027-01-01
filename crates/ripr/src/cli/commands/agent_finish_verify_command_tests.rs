@@ -26,15 +26,20 @@ fn item() -> serde_json::Value {
 
 /// A root holding `packet` as the shared gap packet, and the digest of it.
 fn root_with(packet: &str) -> Result<(Root, String), String> {
+    root_with_packet_at(
+        crate::app::gap_bound_repair::GAP_BOUND_PACKET_ARTIFACT,
+        packet,
+    )
+}
+
+fn root_with_packet_at(artifact: &str, packet: &str) -> Result<(Root, String), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = Root(std::env::temp_dir().join(format!(
         "ripr-finish-verify-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )));
-    let path = root
-        .0
-        .join(crate::app::gap_bound_repair::GAP_BOUND_PACKET_ARTIFACT);
+    let path = root.0.join(artifact);
     let parent = path.parent().ok_or("packet path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     std::fs::write(&path, packet).map_err(|error| error.to_string())?;
@@ -149,5 +154,89 @@ fn a_command_cannot_forge_another_line_and_a_reported_run_prints_none() -> Resul
         finish_line(&root.0, &root.0.join("no-receipt.json"), false),
         None
     );
+    Ok(())
+}
+
+/// #21103: a Rust finish named no command, though its packet had one.
+#[test]
+fn a_rust_finish_repeats_the_agent_packets_suggested_command() -> Result<(), String> {
+    let artifact = crate::agent::loop_commands::WORKFLOW_AGENT_PACKET_ARTIFACT;
+    let rust = packet(&serde_json::json!([{
+        "suggested_test_command": "cargo test needs_wrap_boundary_test",
+        "recommended_test": { "name": "needs_wrap_boundary_test", "file": "src/lib.rs" },
+    }]));
+    let (root, digest) = root_with_packet_at(artifact, &rust)?;
+    let bound = receipt("advisory", "improved", &digest);
+    let expected = "  test command from the repair packet (run from the repository root; ripr did not run it; written for `needs_wrap_boundary_test`, so run your test instead if you added a different one): cargo test needs_wrap_boundary_test";
+    assert_eq!(line(&root.0, &bound).as_deref(), Some(expected));
+
+    // An earlier Python attempt's packet beside it is not the bound one.
+    let stale = root
+        .0
+        .join(crate::app::gap_bound_repair::GAP_BOUND_PACKET_ARTIFACT);
+    std::fs::write(&stale, packet(&serde_json::json!([item()])))
+        .map_err(|error| error.to_string())?;
+    assert_eq!(line(&root.0, &bound).as_deref(), Some(expected));
+
+    // A digest neither file has prints nothing.
+    let other = receipt("advisory", "improved", &sha256(b"other"));
+    assert_eq!(line(&root.0, &other), None);
+
+    // Each packet is read through its own command field only.
+    let (root, digest) = root_with_packet_at(artifact, &packet(&serde_json::json!([item()])))?;
+    let bound = receipt("advisory", "improved", &digest);
+    assert_eq!(line(&root.0, &bound), None);
+    Ok(())
+}
+
+/// #22077: a named pipe at the packet path must be refused rather than opened
+/// for a blocking read. The writer side completes a handshake only when the
+/// reader actually opens the pipe, so an unfixed reader returns the command and
+/// fails here without hanging either thread.
+#[cfg(unix)]
+#[test]
+fn a_fifo_packet_is_refused_without_blocking_on_either_route() -> Result<(), String> {
+    for (index, (artifact, field)) in super::BOUND_PACKETS.iter().enumerate() {
+        let root = Root(std::env::temp_dir().join(format!(
+            "ripr-finish-fifo-{}-{}-{index}",
+            std::process::id(),
+            line!()
+        )));
+        let _ = std::fs::remove_dir_all(&root.0);
+        let packet_path = root.0.join(artifact);
+        let parent = packet_path
+            .parent()
+            .ok_or("packet path has no parent")?
+            .to_path_buf();
+        std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+
+        let mut with_command = item();
+        with_command[*field] = serde_json::json!(COMMAND);
+        let body = packet(&serde_json::json!([with_command]));
+        let digest = sha256(body.as_bytes());
+        let bound = receipt("advisory", "improved", &digest);
+        nix::unistd::mkfifo(&packet_path, nix::sys::stat::Mode::S_IRWXU)
+            .map_err(|err| format!("mkfifo {}: {err}", packet_path.display()))?;
+
+        let writer = std::thread::spawn(move || {
+            for _ in 0..50 {
+                if let Ok(fd) = nix::fcntl::open(
+                    &packet_path,
+                    nix::fcntl::OFlag::O_WRONLY | nix::fcntl::OFlag::O_NONBLOCK,
+                    nix::sys::stat::Mode::empty(),
+                ) {
+                    let mut file = std::fs::File::from(fd);
+                    let _ = std::io::Write::write_all(&mut file, body.as_bytes());
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        let shown = line(&root.0, &bound);
+        writer
+            .join()
+            .map_err(|panic| format!("fifo writer thread panicked: {panic:?}"))?;
+        assert_eq!(shown, None, "FIFO packet must be refused: {artifact}");
+    }
     Ok(())
 }

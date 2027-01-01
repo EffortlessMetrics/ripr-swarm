@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return token.strip() in self._valid","line":6}
       ],
       "evidence": ["owner: TokenValidator.validate", "owner_kind: method", "missing_discriminator: return value == <expected value>", "test_framework: pytest (test_billing_validate)", "test_verify_command: python -m pytest tests/test_billing.py::test_billing_validate (test_billing_validate)", "related_test_relation: syntactic_call (test_billing_validate)", "test_oracle: exact_value strong (test_billing_validate)"],
-      "missing": ["A strong Python oracle reaches `validate`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["`test_billing_validate` (tests/test_billing.py:4) calls a method named `validate`, but ripr found no test file that imports `TokenValidator`, so it may run another class, and ripr cannot tell whether it would notice this change. Break the changed line and run the tests; if none fails, add a test that calls `validate` on a `TokenValidator`."],
       "assertion_texts": {
       },
       "activation": {

@@ -14,9 +14,9 @@ enough to establish that the input was fully analyzable.
 
 ## Behavior
 
-The generated agent loop uses bounded Agent output to discover a gap, then a
-single post-edit Agent-format check for both verification and completion.
-Its final `verify=` line (#13516) projects the complete outcome, analysis
+The generated agent instructions ask for one bounded Agent-format check, read as
+a list of places to look, and never for a second one (#21275).
+The report's final `verify=` line (#13516) projects the complete outcome, analysis
 completeness, full summary counts and worktree/partial/no-scope disclosures,
 including untracked source excluded from the diff in a language enabled for
 the run (`untracked_source_excluded`), from one app-owned verdict
@@ -50,6 +50,18 @@ the consumer may finish with those limits disclosed. It upgrades no finding
 and establishes no test adequacy; `no_static_path`, `weakly_exposed` and
 `reachable_unrevealed` findings, weak related tests and suppressed unexposed
 findings keep the refusal.
+A test that pinned the function before the change says nothing about the
+changed line, so when the run carries its changed-line index the vouching test
+of a candidate-current finding must be one the analyzed diff adds: the line
+the test starts on is an added line (#20302). Until an added test reaches the
+function, a limit with no named static cause is listed as an
+`unconfirmed_gaps=` row under a non-terminal `open=` line asking for one exact
+test of the changed line, and the record stays `verify=refused`; the loop then
+has one bounded round of work instead of ending with no test written. Rows
+packed past the bounded related-test list no longer refuse a finding that an
+added exact test vouches for. A line another finding reads `exposed` on keeps
+the diff-blind rule, as does a run without the index. No class, stage or count
+changes, and an older test edited in place does not count as added.
 Explain navigation retains its printed format for artifact replay with an
 explicit suppression policy, since that combination refuses Agent format.
 

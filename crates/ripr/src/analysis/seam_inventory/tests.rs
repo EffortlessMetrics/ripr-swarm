@@ -2211,6 +2211,67 @@ fn diff_only_rust_files_names_build_scripts_and_automation_only() -> Result<(), 
     Ok(())
 }
 
+/// #21746: untracked `build.rs` after a removal commit is diff-only Rust.
+#[test]
+fn untracked_diff_only_rust_files_names_untracked_build_script() -> Result<(), String> {
+    use super::untracked_diff_only_rust_files;
+    use super::workspace::DiffOnlySource;
+    let temp = make_tempdir("untracked-build")?;
+    let root = temp.join("crate");
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = 'c'\nversion = '0.1.0'\nedition = '2024'\n",
+    )?;
+    write_file(&root.join("src/lib.rs"), "pub fn a() {}\n")?;
+    write_file(&root.join("build.rs"), "fn main() {}\n")?;
+    crate::git::run_git(&root, &["init", "-q"]).map_err(|err| format!("git init: {err}"))?;
+    crate::git::run_git(&root, &["add", "-A"]).map_err(|err| format!("git add: {err}"))?;
+    crate::git::run_git(
+        &root,
+        &[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+    )
+    .map_err(|err| format!("git commit: {err}"))?;
+    crate::git::run_git(&root, &["rm", "-q", "build.rs"])
+        .map_err(|err| format!("git rm: {err}"))?;
+    crate::git::run_git(
+        &root,
+        &[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "drop build",
+        ],
+    )
+    .map_err(|err| format!("git commit drop: {err}"))?;
+    write_file(&root.join("build.rs"), "fn main() { println!(\"x\"); }\n")?;
+    write_file(&root.join("notes.txt"), "ignore me\n")?;
+    let named = untracked_diff_only_rust_files(
+        &root,
+        &RiprConfig::default(),
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_dir_all(&temp);
+    assert_eq!(
+        named,
+        vec![(PathBuf::from("build.rs"), DiffOnlySource::BuildScript)]
+    );
+    Ok(())
+}
+
 /// Rewrite `path` with identical content until the inode change time
 /// advances, so ctime-based assertions hold on filesystems with coarse
 /// timestamp granularity. Bounded so a filesystem that never bumps
@@ -2778,7 +2839,7 @@ fn reuse_treats_unchanged_bom_and_lossy_files_as_current() -> Result<(), String>
         (PathBuf::from("src/lib.rs"), bom),
         (PathBuf::from("src/b.rs"), lossy),
     ];
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &files, &[])?;
+    let core = rust_index::build_extensible_analysis_index_from_loaded_files(&root, &files, &[])?;
     let before = core.file_fact_cache.hits + core.file_fact_cache.misses;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &files, &[])?;
     let after = reused.file_fact_cache.hits + reused.file_fact_cache.misses;
@@ -2828,9 +2889,11 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     let core_files = loaded(&["src/lib.rs", "src/other.rs"]);
     let all_files = loaded(&["src/lib.rs", "src/other.rs", "tests/it.rs"]);
 
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[])?;
+    let core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])?;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &all_files, &[])?;
-    let fresh = rust_index::build_analysis_index_from_loaded_files(&root, &all_files, &[])?;
+    let fresh =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &all_files, &[])?;
 
     // Full facts, not name lists: calls and assertions are where
     // helper credit and stale flat memberships would inflate or
@@ -2891,7 +2954,8 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     // Dropped file: a core file absent from the main list must
     // disappear from the flat test/function views, not survive as
     // related-test evidence.
-    let dropped_core = rust_index::build_analysis_index_from_loaded_files(&root, &all_files, &[])?;
+    let dropped_core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &all_files, &[])?;
     let dropped_target = loaded(&["src/lib.rs", "src/other.rs"]);
     let dropped_reused = rust_index::reuse_cached_index_with_loaded_files(
         dropped_core,
@@ -2900,7 +2964,7 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
         &[],
     )?;
     let dropped_fresh =
-        rust_index::build_analysis_index_from_loaded_files(&root, &dropped_target, &[])?;
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &dropped_target, &[])?;
     if facts_of(&dropped_reused.index) != facts_of(&dropped_fresh.index) {
         return Err("dropped-file reuse must carry the fresh build's full facts".into());
     }
@@ -2920,7 +2984,8 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     // Changed file: the main list carries new bytes for a core file;
     // its old facts must be replaced, not duplicated next to the new
     // ones in the flat views.
-    let changed_core = rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[])?;
+    let changed_core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])?;
     let changed_lib_text = std::fs::read_to_string(root.join("src/lib.rs"))
         .map_err(|err| err.to_string())?
         .replace("total >= 100", "total >= 90");
@@ -2941,7 +3006,7 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     let changed_reused =
         rust_index::reuse_cached_index_with_loaded_files(changed_core, &root, &changed_files, &[])?;
     let changed_fresh =
-        rust_index::build_analysis_index_from_loaded_files(&root, &changed_files, &[])?;
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &changed_files, &[])?;
     if facts_of(&changed_reused.index) != facts_of(&changed_fresh.index) {
         return Err("changed-file reuse must carry the fresh build's full facts".into());
     }
@@ -2978,9 +3043,10 @@ fn reuse_equals_fresh(
     core: &[(PathBuf, Vec<u8>)],
     target: &[(PathBuf, Vec<u8>)],
 ) -> Result<(RustIndex, RustIndex), String> {
-    let core_index = rust_index::build_analysis_index_from_loaded_files(root, core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(root, core, &[])?;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core_index, root, target, &[])?;
-    let fresh = rust_index::build_analysis_index_from_loaded_files(root, target, &[])?;
+    let fresh = rust_index::build_extensible_analysis_index_from_loaded_files(root, target, &[])?;
     let reused_json = serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
     let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
     if reused_json != fresh_json {
@@ -3054,7 +3120,8 @@ fn reuse_of_changed_file_removing_include_matches_fresh() -> Result<(), String> 
     ];
     let root = reuse_fixture_root("reuse-include-remove", &before)?;
     let core = bytes_of(&before);
-    let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
     if core_index.index.include_parents.is_empty() {
         let _ = std::fs::remove_dir_all(&root);
         return Err("fixture must produce an include parent".into());
@@ -3084,7 +3151,8 @@ fn reuse_with_added_unknown_path_target_matches_fresh() -> Result<(), String> {
     let target_src = [core_src[0], core_src[1], extra];
     let root = reuse_fixture_root("reuse-unknown-path", &core_src)?;
     let core = bytes_of(&core_src);
-    let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
     let orphan = PathBuf::from("src/orphan.rs");
     let outside = |index: &RustIndex| {
         index
@@ -3132,7 +3200,8 @@ fn reuse_reviving_cargo_test_skipped_tests_matches_fresh() -> Result<(), String>
             "[package]\nname = \"reusefix\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[lib]\ntest = false\n",
         )?;
         let core = bytes_of(&core_src);
-        let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+        let core_index =
+            rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
         let premise = (
             util_tests(&core_index.index),
             core_index
@@ -3144,7 +3213,8 @@ fn reuse_reviving_cargo_test_skipped_tests_matches_fresh() -> Result<(), String>
         let target = bytes_of(&target_src);
         let reused =
             rust_index::reuse_cached_index_with_loaded_files(core_index, &root, &target, &[])?;
-        let fresh = rust_index::build_analysis_index_from_loaded_files(&root, &target, &[])?;
+        let fresh =
+            rust_index::build_extensible_analysis_index_from_loaded_files(&root, &target, &[])?;
         let reused_json = serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
         let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
         if reused_json != fresh_json {
@@ -3414,7 +3484,8 @@ fn same_run_reuse_extends_past_stable_includes_and_matches_fresh() -> Result<(),
                 .copied()
                 .collect::<Vec<_>>();
             let target = bytes_of(&target_src);
-            let core_index = rust_index::build_analysis_index_from_loaded_files(root, &core, &[])?;
+            let core_index =
+                rust_index::build_extensible_analysis_index_from_loaded_files(root, &core, &[])?;
             if core_index.index.include_parents.is_empty() {
                 return Err(format!("{label}: the core must resolve an include parent"));
             }
@@ -3441,7 +3512,8 @@ fn same_run_reuse_extends_past_stable_includes_and_matches_fresh() -> Result<(),
             {
                 return Err(format!("{label}: every added file must be indexed"));
             }
-            let fresh = rust_index::build_analysis_index_from_loaded_files(root, &target, &[])?;
+            let fresh =
+                rust_index::build_extensible_analysis_index_from_loaded_files(root, &target, &[])?;
             let reused_json =
                 serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
             let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
@@ -3476,7 +3548,7 @@ fn reuse_treats_bom_only_changed_file_as_current() -> Result<(), String> {
     let mut with_bom = b"\xEF\xBB\xBF".to_vec();
     with_bom.extend_from_slice(text.as_bytes());
     let bom = vec![(PathBuf::from("src/lib.rs"), with_bom)];
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &plain, &[])?;
+    let core = rust_index::build_extensible_analysis_index_from_loaded_files(&root, &plain, &[])?;
     let before = core.file_fact_cache.hits + core.file_fact_cache.misses;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &bom, &[])?;
     let after = reused.file_fact_cache.hits + reused.file_fact_cache.misses;
@@ -3544,6 +3616,7 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
         &lib,
         &evidence,
         &mut None,
+        false,
         &|seams| {
             seams
                 .iter()
@@ -4017,8 +4090,9 @@ fn check_shaped_sequence_builds_one_workspace_and_one_route_index() -> Result<()
     let core_files = loaded(&["src/lib.rs"]);
     let all_files = loaded(&["src/lib.rs", "tests/it.rs"]);
 
-    let (core, workspace_builds) =
-        observe(|| rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[]));
+    let (core, workspace_builds) = observe(|| {
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])
+    });
     let core = core?;
     if workspace_builds != 1 {
         return Err(format!(
@@ -6386,6 +6460,89 @@ fn bound_seams_inventory_evaluates_only_seams_that_can_bind() -> Result<(), Stri
     Ok(())
 }
 
+/// [`bound_seams_layout`] plus a file whose private field write is read
+/// weakly by its own test, so field admission needs a grip context for it.
+fn bound_seams_layout_with_weakly_read_field(root: &Path) -> Result<(), String> {
+    bound_seams_layout(root)?;
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub mod pricing;\npub mod checkout;\npub mod unrelated;\npub mod counter;\n",
+    )?;
+    write_file(
+        &root.join("src/counter.rs"),
+        "pub struct C {\n    count: u32,\n}\n\nimpl C {\n    pub fn new() -> Self {\n        C { count: 0 }\n    }\n\n    pub fn bump(&mut self) {\n        self.count = 2;\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn t() {\n        let mut c = C::new();\n        c.bump();\n        assert!(c.count > 0);\n    }\n}\n",
+    )
+}
+
+/// Grip contexts built while `work` ran on this thread: each build reports
+/// one `evidence_context_tests` start.
+fn grip_contexts_built<T>(work: impl FnOnce() -> T) -> (T, usize) {
+    let (result, phases) = crate::analysis::resource_cost::record_latency_phases(work);
+    let built = phases
+        .iter()
+        .filter(|phase| phase.phase == "evidence_context_tests" && phase.status == "start")
+        .count();
+    (result, built)
+}
+
+/// #20591: the bound inventory's repo-wide limit walk, its scoped walk and
+/// its evidence pass read one grip context for the one index, whichever of
+/// them first needs it, and the classified seams equal the unstaged path's.
+#[test]
+fn bound_seams_inventory_builds_one_grip_context() -> Result<(), String> {
+    let config = RiprConfig::default();
+    let render = |entries: Vec<&ClassifiedSeam>| {
+        serde_json::to_value(entries).map_err(|error| format!("serialize: {error}"))
+    };
+    // `pricing.rs`: only the limit walk's admission needs the context (the
+    // field write sits outside the scope). `counter.rs`: the scoped walk's
+    // admission needs it too.
+    for (changed_file, owner) in [
+        ("src/pricing.rs", "discounted_total"),
+        ("src/counter.rs", "bump"),
+    ] {
+        let root = make_tempdir("bound-seams-one-context")?;
+        bound_seams_layout_with_weakly_read_field(&root)?;
+        let changed = [PathBuf::from(changed_file)];
+        let owners = [owner.to_string()];
+        let (bound, built) = grip_contexts_built(|| {
+            inventory_diff_scoped_bound_seams_at_with_config(&root, &config, &changed, &owners)
+        });
+        let bound = bound?;
+        let full = inventory_diff_scoped_classified_seams_at_with_config(
+            &root, &config, &changed, &owners,
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(built, 1, "{changed_file}: one grip context per inventory");
+        assert!(
+            !bound.classified.is_empty(),
+            "{changed_file}: fixture must hold changed-file seams"
+        );
+        if changed_file == "src/counter.rs" {
+            assert!(
+                bound
+                    .classified
+                    .iter()
+                    .any(|entry| entry.seam.expression().starts_with("self.count")),
+                "the weakly read field write is admitted over the seeded context"
+            );
+        }
+        let full_changed = render(
+            full.classified
+                .iter()
+                .filter(|entry| entry.seam.file().ends_with(changed_file))
+                .collect(),
+        )?;
+        assert_eq!(
+            render(bound.classified.iter().collect())?,
+            full_changed,
+            "{changed_file}"
+        );
+    }
+    Ok(())
+}
+
 /// A file holding `functions` predicate seams, every one called by a test
 /// with a different oracle, so the seams do not all share one class.
 fn many_seams_layout(root: &Path, functions: usize) -> Result<(), String> {
@@ -6565,6 +6722,48 @@ fn bound_seams_inventory_reuse_keeps_the_repo_seam_limit_fact() -> Result<(), St
     Ok(())
 }
 
+/// RIPR-SPEC-0215, #21684: counting the whole repository for an MCP refresh
+/// needs arm identities, but only inventories that return seams need spans.
+#[test]
+fn repo_seam_limit_counts_match_arms_without_parsing_their_spans() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let path = PathBuf::from("src/choices.rs");
+    let source =
+        "pub fn choose(n: u8) -> u8 {\n    match n {\n        0 => 1,\n        _ => 2,\n    }\n}\n";
+    let index = index_from_files(&[(path.clone(), source)])?;
+    // The second visit must not count a seam twice.
+    let paths = [path.clone(), path];
+    let full = inventory_seams_from_index(&paths, &index);
+    let arms_with_spans = full
+        .iter()
+        .filter(|seam| seam.kind() == SeamKind::MatchArm && seam.span().is_some())
+        .count();
+    assert_eq!(arms_with_spans, 2, "the fixture must include both arms");
+
+    let before = crate::analysis::syntax::nesting_parse_calls();
+    let (fact, _) = repo_seam_limit_from_index(&paths, &index)?;
+    assert!(
+        fact?.is_none(),
+        "the small inventory must fit the default cap"
+    );
+    assert_eq!(
+        crate::analysis::syntax::nesting_parse_calls() - before,
+        0,
+        "the limit walk must not reparse the file for match-arm geometry"
+    );
+
+    let count = inventory_seams_from_index_bounded(&paths, &index, Some(0))?;
+    assert_eq!(count.total_unique, full.len());
+    assert_eq!(count.peak_retained, 0);
+    assert!(count.seams.is_empty());
+    let retained = inventory_seams_from_index_bounded(&paths, &index, Some(full.len()))?;
+    assert_eq!(
+        retained.seams, full,
+        "returning arms still needs full spans"
+    );
+    Ok(())
+}
+
 /// A bound-seams run's repo seam-limit fact, as `inventory_diff_scoped_bound_seams_at_with_config` reports it.
 type BoundSeamsLimitFact = Option<Result<Option<SeamLimitInfo>, String>>;
 
@@ -6654,6 +6853,7 @@ fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files(
             return Err(format!("{name}: the cut must still be reported: {fact:?}"));
         };
         assert!(info.is_truncated(), "{name}: {info:?}");
+        assert_eq!(info.analyzed, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT, "{name}");
         assert_eq!(info.source, SeamLimitSource::Default, "{name}");
         // Pin the band, so the declined control cannot pass merely because
         // its total is already past the ceiling (and the positive case, which

@@ -143,6 +143,26 @@ fn raw_hashes_before_quote(bytes: &[u8], quote_index: usize) -> Option<usize> {
     Some(hashes)
 }
 
+/// Position of the last closing `#` (the closing quote when there is
+/// none) of the raw string whose opening quote is at `quote_index`, or
+/// `None` when that quote opens no raw string or the raw string is never
+/// closed. For structural scanners that track plain strings themselves:
+/// a raw string's inner `"` and `\` are content (#7990).
+pub(in crate::analysis) fn raw_string_close(bytes: &[u8], quote_index: usize) -> Option<usize> {
+    if bytes.get(quote_index) != Some(&b'"') {
+        return None;
+    }
+    let hashes = raw_hashes_before_quote(bytes, quote_index)?;
+    (quote_index + 1..bytes.len()).find_map(|at| {
+        let close = at + hashes;
+        (bytes[at] == b'"'
+            && bytes
+                .get(at + 1..=close)
+                .is_some_and(|tail| tail.iter().all(|&byte| byte == b'#')))
+        .then_some(close)
+    })
+}
+
 /// Erase comment and string contents from `text`: every masked byte
 /// becomes a space, newlines (wherever they occur) survive, and total
 /// length is preserved, so downstream line-based extraction keeps exact
@@ -302,6 +322,7 @@ struct Scanned {
 /// the delimiter offsets of every terminated string literal and the LF offsets
 /// at which line comments return to code.
 fn scan(text: &str) -> Scanned {
+    crate::analysis::work_counts::record_rust_text_read(text.len());
     // Only `/` (comments), `"` (strings) and `'` (character literals) change
     // anything: a text with none of them is its own masked form. The
     // lexical assertion readers mask many short quote-free fragments per

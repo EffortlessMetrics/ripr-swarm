@@ -259,9 +259,9 @@ fn normalized(text: &str) -> String {
 
 /// Parser-backed read of one test body for [`overridden_fields_read`]: tree
 /// and a line index built once per matching body text per worker thread.
-struct TestBodySyntax {
-    tree: SourceFile,
-    lines: LineIndex,
+pub(super) struct TestBodySyntax {
+    pub(super) tree: SourceFile,
+    pub(super) lines: LineIndex,
 }
 
 /// Stable test identity within one index; body bytes are checked separately.
@@ -334,7 +334,7 @@ fn parse_test_body_syntax(body: &str) -> Option<Rc<TestBodySyntax>> {
     })
 }
 
-fn cached_test_body_syntax(test: &TestSummary) -> Option<Rc<TestBodySyntax>> {
+pub(super) fn cached_test_body_syntax(test: &TestSummary) -> Option<Rc<TestBodySyntax>> {
     let identity = TestBodyIdentity {
         file: test.file.clone(),
         start_line: test.start_line,
@@ -1450,7 +1450,7 @@ fn method_touches_field_read_only(
     verified: &mut Vec<String>,
     hops: usize,
 ) -> bool {
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // The signature's `&mut self` is not a use.
     let Some(body_start) = masked.find('{') else {
         return false;
@@ -1643,7 +1643,7 @@ fn cannot_store_within(
     }
     let masked =
         crate::analysis::extract::mask_comments_and_strings(&block.syntax().text().to_string());
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked.match_indices("self").all(|(at, word)| {
         if masked[..at].chars().next_back().is_some_and(ident) {
             return true;
@@ -1875,9 +1875,9 @@ fn is_plain_literal(text: &str) -> bool {
         || quoted('"')
         || quoted('\'')
         || (text.starts_with(|ch: char| ch.is_ascii_digit())
-            && text
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+            && text.chars().all(|ch| {
+                crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == '.'
+            }))
 }
 
 fn is_path_named(expression: &ast::Expr, name: &str) -> bool {
@@ -1931,8 +1931,8 @@ fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 #[cfg(test)]

@@ -149,3 +149,37 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn a_function_deep_in_a_long_file_reads_as_it_does_alone() {
+    // 400 functions before and after: the answer for a line depends only on
+    // its own function.
+    let filler = |from: usize| -> String {
+        (from..from + 400)
+            .map(|index| format!("def pad{index}(a):\n    return a[{index}]\n\n\n"))
+            .collect()
+    };
+    let before = filler(0);
+    let source = format!("{before}{TOTAL}\n\n{}", filler(400));
+    let shift = before.lines().count();
+    for line in 1..=6 {
+        assert_eq!(
+            no_raise_can_follow(&source, shift + line),
+            no_raise_can_follow(TOTAL, line),
+            "line {line}"
+        );
+    }
+    assert!(no_raise_can_follow(&source, shift + 5));
+    assert!(!no_raise_can_follow(&source, shift + 2));
+    // Inside a filler function a subscript follows.
+    assert!(!no_raise_can_follow(&source, 2));
+}
+
+/// #17514: the character in front of a callee can be wider than one byte.
+#[test]
+fn a_call_is_read_after_a_wide_character() {
+    for text in ["“load(x)", "→load(x)", "\u{3000}load(x)"] {
+        assert!(super::line_can_raise(text), "{text}");
+    }
+    assert!(!super::line_can_raise("→return (x)"));
+}

@@ -37,9 +37,12 @@ fn assert_pending_marker_with_recovery(
         ));
     }
     let marker = &items[0];
-    if marker["severity"] != 3 {
+    // A running first analysis needs nothing from the user, so only that
+    // state is a Hint.
+    let severity = if recovery == "analysis_running" { 4 } else { 3 };
+    if marker["severity"] != severity {
         return Err(format!(
-            "marker must be Information (3), got {}",
+            "{recovery}: marker severity must be {severity}, got {}",
             marker["severity"]
         ));
     }
@@ -254,6 +257,7 @@ fn push_marker_recovery_shows_running_when_a_retry_starts_after_a_failure() {
     let failed = AnalysisPendingRecovery::AnalysisFailed {
         kind: AnalysisFailureKind::AnalysisError,
         detail: "workspace analysis failed: not a Git work tree.".to_string(),
+        next_step: None,
     };
     assert_eq!(
         Backend::push_marker_recovery(failed.clone(), true),
@@ -265,8 +269,11 @@ fn push_marker_recovery_shows_running_when_a_retry_starts_after_a_failure() {
         AnalysisPendingRecovery::AnalysisRunning
     );
     assert_eq!(
-        Backend::push_marker_recovery(AnalysisPendingRecovery::FixConfiguration, true),
-        AnalysisPendingRecovery::FixConfiguration
+        Backend::push_marker_recovery(
+            AnalysisPendingRecovery::FixConfiguration { detail: None },
+            true
+        ),
+        AnalysisPendingRecovery::FixConfiguration { detail: None }
     );
 }
 
@@ -301,10 +308,7 @@ fn analysis_pending_blocked_routes_win_over_a_running_attempt() -> Result<(), St
         .inner()
         .set_configuration_failure("changed ripr.toml input is invalid");
     let report = document_report(&harness, &uri, None)?;
-    assert_eq!(
-        result_id(&report)?,
-        "ripr:analysis-pending:fix_configuration"
-    );
+    assert!(result_id(&report)?.starts_with("ripr:analysis-pending:fix_configuration:"));
     Ok(())
 }
 
@@ -461,8 +465,16 @@ fn analysis_pending_blocked_root_names_its_own_recovery_route() -> Result<(), St
     assert_pending_marker(&restored["items"])
 }
 
-const WITHDRAWN_FIX_CONFIGURATION_RESULT_ID: &str =
-    "ripr:analysis-pending:fix_configuration:withdrawn";
+/// The withdrawal identity for the configuration error these tests latch.
+fn withdrawn_configuration_id() -> String {
+    let recovery = AnalysisPendingRecovery::FixConfiguration {
+        detail: Some("changed ripr.toml input is invalid".to_string()),
+    };
+    format!(
+        "ripr:analysis-pending:{}:withdrawn",
+        recovery.payload_identity()
+    )
+}
 
 /// The #8731 withdrawal marker: a configuration failure latched after a
 /// snapshot committed must serve a typed marker that names the pause, not
@@ -544,7 +556,7 @@ fn analysis_pending_document_pull_withdraws_committed_snapshot_when_configuratio
     )?;
     let served = document_report(&harness, &uri, None)?;
     let served_id = result_id(&served)?;
-    if served_id == WITHDRAWN_FIX_CONFIGURATION_RESULT_ID {
+    if served_id == withdrawn_configuration_id() {
         return Err(format!(
             "pre-failure serving must not use the pending identity: {served_id}"
         ));
@@ -555,20 +567,14 @@ fn analysis_pending_document_pull_withdraws_committed_snapshot_when_configuratio
         .inner()
         .set_configuration_failure("changed ripr.toml input is invalid");
     let withdrawn = document_report(&harness, &uri, None)?;
-    assert_eq!(
-        result_id(&withdrawn)?,
-        WITHDRAWN_FIX_CONFIGURATION_RESULT_ID
-    );
+    assert_eq!(result_id(&withdrawn)?, withdrawn_configuration_id());
     assert_withdrawal_marker(&withdrawn["items"])?;
     // The stale served identity must not answer `unchanged` behind the
     // withdrawal: the client re-renders the marker instead of keeping the
     // pre-failure payload.
     let transitioned = document_report(&harness, &uri, Some(served_id))?;
     assert_eq!(transitioned["kind"], "full");
-    assert_eq!(
-        result_id(&transitioned)?,
-        WITHDRAWN_FIX_CONFIGURATION_RESULT_ID
-    );
+    assert_eq!(result_id(&transitioned)?, withdrawn_configuration_id());
     Ok(())
 }
 
@@ -612,7 +618,7 @@ fn analysis_pending_workspace_pull_withdraws_committed_snapshot_when_configurati
     }
     assert_eq!(
         items[0]["resultId"],
-        serde_json::json!(WITHDRAWN_FIX_CONFIGURATION_RESULT_ID)
+        serde_json::json!(withdrawn_configuration_id())
     );
     assert_withdrawal_marker(&items[0]["items"])?;
 
@@ -620,7 +626,7 @@ fn analysis_pending_workspace_pull_withdraws_committed_snapshot_when_configurati
         &harness,
         vec![PreviousResultId {
             uri: uri.clone(),
-            value: WITHDRAWN_FIX_CONFIGURATION_RESULT_ID.to_string(),
+            value: withdrawn_configuration_id(),
         }],
     )?;
     let cached_items = cached["items"]
@@ -630,6 +636,48 @@ fn analysis_pending_workspace_pull_withdraws_committed_snapshot_when_configurati
         return Err(format!("expected one unchanged item, got {cached}"));
     }
     assert_eq!(cached_items[0]["kind"], "unchanged");
+    Ok(())
+}
+
+/// #21100: the notice names the configuration error itself, without the
+/// parser's source excerpt or the path, and another error is another payload.
+#[test]
+fn a_configuration_failure_notice_names_the_error() -> Result<(), String> {
+    let harness = drained_parity_backend()?;
+    select_root(&harness);
+    let uri = parity_uri("pending.rs")?;
+    let misspelled = "/work/app/ripr.toml: invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | modee = \"draft\"\n  | ^^^^^\nunknown field `modee`, expected one of `mode`, `include_unchanged_tests`, `base_ref`, `production_like_targets`, `test_harnesses`\n\ndid you mean `mode`?\n";
+    harness
+        .service
+        .inner()
+        .set_configuration_failure(misspelled);
+    let first = document_report(&harness, &uri, None)?;
+    let message = first["items"][0]["message"]
+        .as_str()
+        .ok_or_else(|| format!("no message: {first}"))?;
+    for wanted in [
+        "invalid ripr.toml: TOML parse error at line 2, column 1; unknown key, expected one of `mode`",
+        "did you mean `mode`?",
+        "`ripr doctor` prints it in full",
+    ] {
+        if !message.contains(wanted) {
+            return Err(format!("expected `{wanted}` in: {message}"));
+        }
+    }
+    for refused in ["modee =", "draft", "/work", "<path>", "^^^"] {
+        if message.contains(refused) {
+            return Err(format!("did not expect `{refused}` in: {message}"));
+        }
+    }
+
+    harness.service.inner().set_configuration_failure(
+        "/work/app/ripr.toml: invalid ripr.toml: TOML parse error at line 9, column 4\n",
+    );
+    let second = document_report(&harness, &uri, Some(result_id(&first)?))?;
+    assert_eq!(second["kind"], "full");
+    if result_id(&second)? == result_id(&first)? {
+        return Err("another error must not keep the served identity".to_string());
+    }
     Ok(())
 }
 

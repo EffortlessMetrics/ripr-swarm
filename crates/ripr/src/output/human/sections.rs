@@ -19,12 +19,13 @@ use crate::output::preview_card_projection::{
     PREVIEW_RECEIPT_STATUS, PREVIEW_VERIFY_STATUS, PreviewCardProjection, PreviewCardRawEvidenceRef,
 };
 use crate::output::python_repair_card::{
-    PythonRepairCard, manual_python_raw, python_repair_card, rooted_pytest_action,
+    NO_VERIFIED_COMMAND, PythonRepairCard, manual_python_raw, one_line_command, python_repair_card,
+    rooted_pytest_action,
 };
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use crate::output::typescript_preview_card::{
     TypeScriptPreviewCard, bun_cross_language_advisory_packet, stable_byte_proof_mode,
-    typescript_preview_card, unactivated_typescript_input,
+    typescript_input_gap, typescript_preview_card,
 };
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
@@ -97,6 +98,12 @@ fn is_reach_limitation(kind: &crate::domain::StaticLimitKind) -> bool {
     )
 }
 
+/// Printed under a related test whose assertion ripr could not tie to the
+/// change: neither a gap nor coverage is established, and running that test on
+/// both versions decides. ripr does not run it, so the line cannot assume that
+/// it passes now, and it does not say what two equal runs mean.
+const SETTLE_STEP: &str = "  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change\n";
+
 fn next_step_prefix(step: &str) -> &'static str {
     const NEXT_STEP_PREFIX: &str = "  Next step: ";
     const NEXT_STEP_NESTED_PREFIX: &str = "  Next step — ";
@@ -109,6 +116,21 @@ fn next_step_prefix(step: &str) -> &'static str {
         Some(idx) if idx <= NESTED_LABEL_MAX => NEXT_STEP_NESTED_PREFIX,
         _ => NEXT_STEP_PREFIX,
     }
+}
+
+/// #20589: the check screen already says that no repair starts for a preview
+/// finding, and why, so its instruction stops where the instruction ends. A
+/// tail that names its own cause stays. JSON, SARIF and `human-full` print the
+/// producer's whole sentence.
+fn without_packet_refusal(step: &str) -> String {
+    const REFUSAL: &str = " no actionable repair packet is emitted";
+    const NO_CAUSE: &str = " until verify, receipt, and edit-boundary fields are available";
+    let text = step.trim_end().trim_end_matches('.');
+    text.strip_suffix(NO_CAUSE)
+        .unwrap_or(text)
+        .strip_suffix(REFUSAL)
+        .and_then(|head| head.strip_suffix(';').or_else(|| head.strip_suffix(" and")))
+        .map_or_else(|| step.to_string(), str::to_string)
 }
 
 /// The severity word the human finding renderer prints: the shared effective
@@ -184,6 +206,7 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
         ) || infection_reach_limit
+            || crate::output::next_step::partial_reach_search(finding)
             || untraced_reach_weak_finding(finding))
             && finding.activation.missing_discriminators.is_empty())
     {
@@ -203,7 +226,7 @@ pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
 }
 
 /// The digest's one missing-evidence line as `(label, value)`.
-fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
+pub(super) fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     // #9033: the digest names the first entry the full form's Weakness list
     // would also show, so a one-line pointer never names an entry that
     // `--format human-full` dropped as a restatement of its Evidence block.
@@ -346,8 +369,7 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
         })
         .or_else(|| unresolved_fixture_hint(finding))
         .or_else(|| {
-            unactivated_typescript_input(finding)
-                .map(|reason| trim_field_period(reason).to_string())
+            typescript_input_gap(finding).map(|input| trim_field_period(input.reason()).to_string())
         })
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
@@ -355,6 +377,17 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
         })
         .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
+                .map(|hint| {
+                    // "does not observe" is a reading ripr did not make when
+                    // it could not follow the test's own check (#20570).
+                    if hint == crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+                        && crate::output::gap_vocabulary::existing_check_unread(finding)
+                    {
+                        crate::output::gap_vocabulary::EXISTING_CHECK_UNREAD_SENTENCE.to_string()
+                    } else {
+                        hint
+                    }
+                })
                 .filter(|_| !limit_names_the_reason)
         })
         .filter(|hint| !limit_restates_hint(hint))
@@ -384,17 +417,28 @@ pub(crate) fn render_finding_digest_with_config(
     finding: &Finding,
     config: &RiprConfig,
     root: &Path,
+    findings: &[Finding],
 ) -> String {
-    name_finding_language(finding, render_finding_digest_block(finding, config, root))
+    name_finding_language(
+        finding,
+        render_finding_digest_block(finding, config, root, findings),
+    )
 }
 
-fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Path) -> String {
+/// `findings` is the whole report: the changed statement of `finding` may
+/// continue on lines that are findings of their own.
+fn render_finding_digest_block(
+    finding: &Finding,
+    config: &RiprConfig,
+    root: &Path,
+    findings: &[Finding],
+) -> String {
     let mut out = String::new();
     let severity = display_severity(finding, config);
     out.push_str(&format!(
         "  File: {}:{}\n",
         crate::output::path::human_location_text(root, &finding.probe.location.file),
-        finding.probe.location.line
+        super::triage::finding_line_text(finding)
     ));
     if should_render_language_metadata(finding) {
         if let Some(language) = finding.language {
@@ -447,7 +491,13 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     let changed = crate::output::flow_sink_line::with_arm_result(finding, changed);
     let changed = evidence_value(finding, crate::domain::TYPESCRIPT_DEFAULT_CONTEXT_PREFIX)
         .unwrap_or(&changed);
-    out.push_str(&format!("  Changed behavior: {}\n", one_line(changed)));
+    match changed_statement::whole_statement(finding, changed, findings) {
+        Some((first, last, statement)) => out.push_str(&format!(
+            "  Changed behavior (lines {first}-{last}): {}\n",
+            one_line(&statement)
+        )),
+        None => out.push_str(&format!("  Changed behavior: {}\n", one_line(changed))),
+    }
     if let Some((label, value)) = &digest_missing {
         let prefix = format!("  {label}: ");
         if prefix.chars().count() + value.chars().count() <= LINE_BUDGET {
@@ -458,6 +508,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         }
     }
     if let Some(test) = crate::output::related_test_miss::headline_related_test_for_finding(finding)
+        .map(|headline| named_test::named_by_the_action(finding).unwrap_or(headline))
     {
         // #4320: the digest shows only the first related-test row; carry the
         // total so the reader knows how much reaching-test evidence exists
@@ -500,16 +551,25 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         .unwrap_or_default();
         out.push_str(&format!(
             "  {label}: {}:{} {}{why}\n",
-            display_path(&test.file),
+            crate::output::path::prose_path_text(&display_path(&test.file)),
             test.line,
-            test.name
+            // A test title is repository text: it stays on this row (#17514).
+            crate::output::path::prose_path_text(&test.name)
         ));
+        // #21212: an unknown the reader can settle by running one test.
+        if test.miss == Some(RelatedTestMiss::ObservationUnconfirmed) {
+            out.push_str(SETTLE_STEP);
+        }
     } else if !finding.related_tests.is_empty() {
         out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
     }
     if let Some(placement) = repair_placement_from_evidence(finding) {
         out.push_str(&format!("  Suggested test file: {}\n", placement.test_file));
-        out.push_str(&format!("  Suggested test: {}\n", placement.test_name));
+        let label = match crate::output::python_repair_card::python_new_test_beside(finding) {
+            Some(_) => "Add a new test beside",
+            None => "Suggested test",
+        };
+        out.push_str(&format!("  {label}: {}\n", placement.test_name));
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  Test node: {node_id}\n"));
         }
@@ -538,7 +598,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         // #4323: wrap, never truncate. The guidance leads with context and
         // ends with the imperative, so a hard cut deletes the remedy. Text
         // that fits the line budget keeps its single line.
-        let next_step = reconcile_next_step(finding);
+        let next_step = without_packet_refusal(&reconcile_next_step(finding));
         let prefix = next_step_prefix(&next_step);
         // #7756: labelled field line — no trailing period on the value.
         let collapsed =
@@ -1036,7 +1096,10 @@ fn render_finding_block(
         severity.to_ascii_uppercase(),
         // The shared finding-location owner (#5996): the header line an
         // agent joins against check JSON, MCP items and LSP packets.
-        crate::analysis::finding_location_text(root, &finding.probe.location.file),
+        crate::output::path::prose_path_text(&crate::analysis::finding_location_text(
+            root,
+            &finding.probe.location.file
+        )),
         finding.probe.location.line
     ));
     // #4321: name the finding this block carries, so a reader routed here by
@@ -1090,7 +1153,11 @@ fn render_finding_block(
         plain_delta(&finding.probe.delta),
     ));
     if let Some(owner) = &finding.probe.owner {
-        out.push_str(&format!("  owner:  {owner}\n"));
+        // An owner symbol can carry its file's name.
+        out.push_str(&format!(
+            "  owner:  {}\n",
+            crate::output::path::prose_path_text(&owner.0)
+        ));
     }
     if let Some(gap) = &finding.canonical_gap {
         out.push_str(&format!(
@@ -1165,6 +1232,7 @@ fn render_finding_block(
         }
     }
 
+    let partial_search = crate::output::next_step::partial_reach_search(finding);
     let stop_reasons = finding.effective_stop_reasons();
     if !stop_reasons.is_empty() {
         out.push_str("\nStop reasons:\n");
@@ -1175,6 +1243,11 @@ fn render_finding_block(
                 reason.describe(),
                 reason.as_str()
             ));
+            // A proc-macro abstention can accompany a stopped search.
+            // Preserve its own guidance instead of prescribing a test.
+            if *reason == crate::domain::StopReason::StaticProbeUnknown && partial_search {
+                continue;
+            }
             // A gap-evidence stop always rides a named static limitation, whose
             // `Next:` line is specific; the generic stop-reason line would
             // compete with it.
@@ -1213,13 +1286,21 @@ fn render_finding_block(
                     static_limit_kind.next_step_for_language(finding.language),
                 )
             });
+        // An incomplete search has its own explanation and rerun advice.
+        // The default helper-path remedy would prescribe a test here.
+        let description = match finding.missing.first() {
+            Some(cause) if partial_search => std::borrow::Cow::Borrowed(cause.as_str()),
+            _ => description,
+        };
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",
             static_limit_kind.as_str(),
             description
         ));
-        out.push_str(&format!("  Next: {next}\n"));
+        if !partial_search {
+            out.push_str(&format!("  Next: {next}\n"));
+        }
     }
 
     // RIPR-SPEC-0115/0117: when a Rust reach limitation (on a no_static_path
@@ -1269,11 +1350,11 @@ fn render_finding_block(
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
     } else if let Some(card) = typescript_preview_card(finding) {
         let explain = wording == JsonPointerWording::ExplainNamesCheck;
-        push_typescript_preview_card(&mut out, &card, explain);
+        push_typescript_preview_card(&mut out, &card, finding, root, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
-        push_typescript_repair_packet_field_note(&mut out, finding, explain);
+        push_typescript_repair_packet_field_note(&mut out, finding, root, explain);
     } else if let Some((card, _)) = perl_preview_projection_for(finding) {
         push_shared_preview_card(&mut out, &card);
     } else if let Some(placement) = finding
@@ -1285,7 +1366,11 @@ fn render_finding_block(
         // gets no repair placement, as JSON omits one.
         out.push_str("\nRepair placement\n");
         out.push_str(&format!("  suggested file: {}\n", placement.test_file));
-        out.push_str(&format!("  suggested test: {}\n", placement.test_name));
+        out.push_str(&format!(
+            "  {}: {}\n",
+            suggested_test_label(finding),
+            placement.test_name
+        ));
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  pytest node: {node_id}\n"));
         }
@@ -1458,6 +1543,7 @@ fn push_raw_ref(out: &mut String, raw_ref: &PreviewRawEvidenceRef) {
         if let Some(leg) = &raw_ref.leg {
             out.push_str(&format!("{leg} "));
         }
+        let file = crate::output::path::prose_path_text(file);
         out.push_str(&format!("{file}:{line}"));
         if let Some(kind) = &raw_ref.kind {
             out.push_str(&format!(" ({kind})"));
@@ -1496,6 +1582,7 @@ fn push_python_repair_card(
     root: &Path,
     plain_wording: bool,
 ) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("\nPython repair card (preview/advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!("  canonical gap: {}\n", card.canonical_gap_id));
@@ -1505,10 +1592,13 @@ fn push_python_repair_card(
     ));
     out.push_str(&format!("  repair action: {}\n", card.repair_action));
     out.push_str(&format!("  changed owner: {}\n", card.changed_owner));
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        one_line(&card.changed_behavior)
+    ));
     out.push_str(&format!(
         "  current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         "  {}: {}\n",
@@ -1521,16 +1611,23 @@ fn push_python_repair_card(
     ));
     out.push_str(&format!(
         "  recommended test shape: {}\n",
-        card.recommended_test_shape
+        one_line(&card.recommended_test_shape)
     ));
     out.push_str(&format!(
         "  suggested assertion: {}\n",
         card.suggested_assertion
     ));
-    out.push_str(&format!("  suggested file: {}\n", card.suggested_test_file));
-    out.push_str(&format!("  suggested test: {}\n", card.suggested_test_name));
+    out.push_str(&format!(
+        "  suggested file: {}\n",
+        one_line(&card.suggested_test_file)
+    ));
+    out.push_str(&format!(
+        "  {}: {}\n",
+        suggested_test_label(finding),
+        card.suggested_test_name
+    ));
     if let Some(node_id) = &card.suggested_test_node_id {
-        out.push_str(&format!("  pytest node: {node_id}\n"));
+        out.push_str(&format!("  pytest node: {}\n", one_line(node_id)));
     }
     push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
@@ -1545,9 +1642,7 @@ fn push_python_repair_card(
             raw
         ));
     } else {
-        out.push_str(
-            "  verify: no verified command; select and run a project test from the selected root\n",
-        );
+        out.push_str(&format!("  verify: {NO_VERIFIED_COMMAND}\n"));
     }
     if let Some(command) = &card.receipt_command {
         out.push_str(&format!("  receipt command: {command}\n"));
@@ -1570,22 +1665,37 @@ fn push_python_repair_card(
     }
 }
 
-fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, explain: bool) {
+fn push_typescript_preview_card(
+    out: &mut String,
+    card: &TypeScriptPreviewCard,
+    finding: &Finding,
+    root: &Path,
+    explain: bool,
+) {
+    let names = crate::output::path::LineBreakNames::of_findings(root, [finding]);
     out.push_str("\nTypeScript preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
         "  authority: {} ({}/{})\n",
         card.authority_boundary, card.language, card.language_status
     ));
-    out.push_str(&format!("  owner: {}\n", card.owner));
+    out.push_str(&format!(
+        "  owner: {}\n",
+        crate::output::path::prose_path_text(&card.owner)
+    ));
     if let Some(owner_kind) = &card.owner_kind {
         out.push_str(&format!("  owner kind: {owner_kind}\n"));
     }
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        names.spell_in(&card.changed_behavior)
+    ));
     if let Some(test) = &card.related_test {
         out.push_str(&format!(
             "  related test: {}:{} {}\n",
-            test.file, test.line, test.name
+            crate::output::path::prose_path_text(&test.file),
+            test.line,
+            crate::output::path::prose_path_text(&test.name)
         ));
     }
     out.push_str(&format!(
@@ -1710,12 +1820,14 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, 
         ));
     }
     if let Some(command) = &card.verify_command {
+        let verify = one_line_command(crate::output::python_repair_card::human_verify_display(
+            root,
+            card.verify_cwd.as_deref(),
+            command,
+        ));
         out.push_str(&format!(
             "  verify: {}\n",
-            crate::output::python_repair_card::rooted_verify_display(
-                card.verify_cwd.as_deref(),
-                command
-            )
+            verify.as_deref().unwrap_or(NO_VERIFIED_COMMAND)
         ));
     }
     // #18348: in `explain`, the Preview actionability block above already
@@ -1765,6 +1877,7 @@ fn push_card_limits(out: &mut String, card: &TypeScriptPreviewCard) {
 pub(crate) fn push_typescript_repair_packet_field_note(
     out: &mut String,
     finding: &Finding,
+    root: &Path,
     explain: bool,
 ) {
     // Only emit for TypeScript/JavaScript preview findings.
@@ -1800,12 +1913,19 @@ pub(crate) fn push_typescript_repair_packet_field_note(
                     .map(|l| l.to_string())
                     .unwrap_or_else(|| "?".to_string());
                 let owner = anchor.owner.as_deref().unwrap_or("unknown");
-                out.push_str(&format!("  source: {owner} at {file}:{line}\n"));
+                out.push_str(&format!(
+                    "  source: {} at {}:{line}\n",
+                    crate::output::path::prose_path_text(owner),
+                    crate::output::path::prose_path_text(file)
+                ));
             }
             // Related test + oracle from repair_route
             if let Some(route) = &record.repair_route {
                 if let Some(related) = &route.related_test {
-                    out.push_str(&format!("  related test: {related}\n"));
+                    out.push_str(&format!(
+                        "  related test: {}\n",
+                        crate::output::path::prose_path_text(related)
+                    ));
                 }
                 if let Some(shape) = &route.assertion_shape {
                     out.push_str(&format!("  oracle: {shape}\n"));
@@ -1820,7 +1940,8 @@ pub(crate) fn push_typescript_repair_packet_field_note(
             if let Some(verify) = record.verification_commands.first() {
                 out.push_str(&format!(
                     "  verify: {}\n",
-                    crate::output::python_repair_card::rooted_verify_display(
+                    crate::output::python_repair_card::human_verify_display(
+                        root,
                         record.verify_cwd.as_deref(),
                         verify
                     )
@@ -2022,6 +2143,9 @@ fn partial_path_hint(ripr: &RiprEvidence) -> &'static str {
     }
 }
 
+/// Hint for a finding reached only by formatting a test-helper-built value
+/// (#5334, RIPR-SPEC-0297): reach evidence only, so it names no weak oracle.
+const HELPER_VALUE_REACH_ONLY_HINT: &str = "a related test formats a helper-built value, but ripr cannot tell whether its assertion observes this change";
 /// Hint for a callee-only finding (#7003): its reach evidence disclaims
 /// owner invocation, so the hint must not claim a reaching test. It agrees
 /// with the reach line printed beneath it (F5-10) the way the
@@ -2120,7 +2244,11 @@ fn classification_hint(
     }
     match class {
         ExposureClass::WeaklyExposed => {
-            if reveal.discriminate.state == StageState::Weak {
+            if reveal.discriminate.summary == crate::analysis::HELPER_VALUE_REACH_ONLY {
+                // #5334: the assertion may well observe the change, so do
+                // not say that it does not.
+                Some(HELPER_VALUE_REACH_ONLY_HINT.to_string())
+            } else if reveal.discriminate.state == StageState::Weak {
                 // #4381: the shared missing-discriminator sentence lives in
                 // output::gap_vocabulary; quote the constant, never re-type it.
                 Some(crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE.to_string())
@@ -2203,6 +2331,9 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
         || finding.owner_kind.is_some()
 }
 
+mod changed_statement;
+mod named_test;
+
 #[cfg(test)]
 mod classification_hint_tests;
 
@@ -2214,3 +2345,15 @@ mod next_step_prefix_tests;
 
 #[cfg(test)]
 mod one_line_tests;
+
+/// The label of the test a repair names: the one to edit, or the one a new
+/// test goes beside (#22006).
+fn suggested_test_label(finding: &Finding) -> &'static str {
+    match crate::output::python_repair_card::python_new_test_beside(finding) {
+        Some(_) => "add a new test beside",
+        None => "suggested test",
+    }
+}
+
+#[cfg(test)]
+mod settle_step_tests;

@@ -128,6 +128,13 @@ pub(crate) fn explain_finding_with_config_navigation_mode_and_progress(
     // uncommitted edits were never excluded, and a worktree retry cannot
     // replay the supplied patch, so the clause stays silent there.
     let committed_history = input.diff_file.is_none() && input.git_candidate.is_none();
+    // Like context, select from the full findings without preparing the
+    // human check report. Its unlinked Python test note costs a workspace
+    // walk (#6340, #17656). ExplainFormat renders only the selected finding.
+    let input = CheckInput {
+        format: super::OutputFormat::Json,
+        ..input
+    };
     let output = if worktree {
         check_with_progress(input, config, AnalysisProgressScope::Worktree, sink)?
     } else {
@@ -407,7 +414,10 @@ pub(crate) fn no_finding_matched_fresh_run(
         if !worktree
             && committed_history
             && selector.contains(':')
-            && crate::analysis::working_tree_has_tracked_changes(root)
+            && crate::analysis::working_tree_has_tracked_changes(
+                root,
+                crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+            )
         {
             message.push_str(&format!(
                 ". Uncommitted tracked edits exist in this repository and are not analyzed without `--worktree`; if the finding came from uncommitted edits, retry `{retry_command}` (or list worktree finding ids with `{worktree_list_command}`)"

@@ -291,7 +291,8 @@ fn property_value(entries: &[String], prop: &str) -> Value {
     }
 }
 
-const OBJECT_PROTOTYPE_MEMBERS: [&str; 8] = [
+/// An ordinary object can inherit these keys even when the literal omits them.
+pub(super) const OBJECT_PROTOTYPE_MEMBERS: [&str; 12] = [
     "constructor",
     "toString",
     "valueOf",
@@ -300,6 +301,10 @@ const OBJECT_PROTOTYPE_MEMBERS: [&str; 8] = [
     "propertyIsEnumerable",
     "toLocaleString",
     "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
 ];
 
 /// `true` when the owner's parameter list gives `name` a default value, or
@@ -337,7 +342,7 @@ fn parameter_entry_default<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
         return None;
     }
     let rest = entry.strip_prefix(name)?;
-    if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$') {
+    if rest.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$') {
         return None;
     }
     Some(

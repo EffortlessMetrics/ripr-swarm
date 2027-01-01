@@ -19,6 +19,7 @@ fn test_row(bindings: &[(&str, &str)]) -> CallRow {
         elements: std::collections::BTreeMap::new(),
         dict_keys: std::collections::BTreeMap::new(),
         lengths: Default::default(),
+        call_start: None,
         bindings: bindings
             .iter()
             .map(|(parameter, value)| {
@@ -304,6 +305,8 @@ fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
         "    match 1:\n        case int() as x if x > 0:\n            pass\n",
         "    async for x in rows():\n        pass\n",
         "    async for _, x in rows():\n        pass\n",
+        "    for (\n        x,\n    ) in rows():\n        pass\n",
+        "    async for (\n        x,\n    ) in rows():\n        pass\n",
         // Bracketed `as` targets and function-local imports.
         "    with pair() as (x, other):\n        pass\n",
         "    with pair() as (other, x):\n        pass\n",
@@ -417,15 +420,15 @@ fn rebound_scan_reads_a_non_ascii_identifier_as_a_rebinding() -> Result<(), Stri
     // A non-ASCII line after the guard is outside the linear scan, while an
     // ASCII line before the guard is scanned and binds nothing. The whole-owner
     // reading still sees it.
-    let later = "def quote(kind, x):\n    y = x\n    if kind == \"error\":\n        return y + 1\n    caf\u{e9} = x\n    return caf\u{e9}\n";
+    let later = "def quote(kind, x):\n    y = x\n    if kind == \"error\":\n        return y + 1\n    caf\u{1d4ee} = x\n    return caf\u{1d4ee}\n";
     assert!(!parameter_rebound_before(later, 1, 2, "kind"));
     let owner = quote_owner(later)?;
     assert!(name_may_be_rebound_in_owner(later, &owner, "kind"));
     // Inside a loop the scan covers the whole owner, so the later line counts.
-    let looped = "def quote(kind, x):\n    for y in range(x):\n        if kind == \"error\":\n            return y + 1\n        caf\u{e9} = y\n    return 0\n";
+    let looped = "def quote(kind, x):\n    for y in range(x):\n        if kind == \"error\":\n            return y + 1\n        caf\u{1d4ee} = y\n    return 0\n";
     assert!(parameter_rebound_before(looped, 1, 2, "kind"));
     // Non-ASCII code in another function of the module is outside the range.
-    let sibling = "def other(x):\n    caf\u{e9} = x\n    return caf\u{e9}\n\ndef quote(kind, x):\n    if kind == \"error\":\n        return x + 1\n    return x\n";
+    let sibling = "def other(x):\n    caf\u{1d4ee} = x\n    return caf\u{1d4ee}\n\ndef quote(kind, x):\n    if kind == \"error\":\n        return x + 1\n    return x\n";
     assert!(!parameter_rebound_before(sibling, 5, 5, "kind"));
     let owner = quote_owner(sibling)?;
     assert!(!name_may_be_rebound_in_owner(sibling, &owner, "kind"));
@@ -442,9 +445,15 @@ fn exact_binding_lines_do_not_take_a_non_ascii_local_for_a_rebinding() -> Result
     let owner = quote_owner(source)?;
     assert!(owner_binding_lines(source, &owner, "kind").is_empty());
     assert!(!name_rebound_in_owner(source, &owner, "kind"));
-    // The refusing scans still refuse on it.
-    assert!(parameter_rebound_before(source, 1, 2, "kind"));
-    assert!(name_may_be_rebound_in_owner(source, &owner, "kind"));
+    // Neither do the refusing scans: `größe` has one spelling, so it cannot
+    // name `kind` (#21281).
+    assert!(!parameter_rebound_before(source, 1, 2, "kind"));
+    assert!(!name_may_be_rebound_in_owner(source, &owner, "kind"));
+    // A separate accent is a second spelling, and they still refuse on it.
+    let accent = source.replace("gr\u{f6}", "gro\u{308}");
+    let owner = quote_owner(&accent)?;
+    assert!(parameter_rebound_before(&accent, 1, 2, "kind"));
+    assert!(name_may_be_rebound_in_owner(&accent, &owner, "kind"));
     Ok(())
 }
 
@@ -870,21 +879,62 @@ fn rebinding_scan_keeps_reads_and_attributes_readable() {
     );
 }
 
+/// The colon that ends a header is no annotation (#22125).
+#[test]
+fn rebinding_scan_reads_a_name_before_the_header_colon() {
+    let row = test_row(&[("total", "100.0")]);
+    for (above, bound) in [
+        (
+            "    match total:\n        case 0:\n            return 1\n",
+            false,
+        ),
+        ("    if total:\n        print(1)\n", false),
+        ("    if not total:\n        return 1\n", false),
+        (
+            "    if rate:\n        pass\n    elif total:\n        pass\n",
+            false,
+        ),
+        ("    while not total:\n        break\n", false),
+        ("    for _ in range(3) or total:\n        pass\n", false),
+        // These bind the name.
+        ("    total: float = 2000\n", true),
+        ("    if rate: total: float = 2000\n", true),
+        ("    if (total := 2000):\n        pass\n", true),
+        ("    if total: total = 2000\n", true),
+        (
+            "    match rate:\n        case total:\n            pass\n",
+            true,
+        ),
+        ("    with rate as total:\n        pass\n", true),
+        ("    for total in [2000]:\n        pass\n", true),
+    ] {
+        let source =
+            format!("def quote(total, rate):\n{above}    if total > 1000:\n        return 42\n");
+        let line = source.lines().count() - 2;
+        let expected = if bound { None } else { Some(false) };
+        assert_eq!(
+            eval_comparison("total > 1000", line, &row, &[], &source, 0),
+            expected,
+            "{above}"
+        );
+    }
+}
+
 #[test]
 fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
     let source = "def quote(x):\n    if x > 0:\n        first = 1\n        a = 1; b = 2\n        next = 2\n        return first\n        late = 3\n";
     let owner = quote_owner(source)?;
     let guard = Some(vec![(1, "x > 0".to_owned())]);
-    assert_eq!(entered_if_conditions(&owner, source, 3), guard);
-    assert_eq!(entered_if_conditions(&owner, source, 4), None);
-    assert_eq!(entered_if_conditions(&owner, source, 5), guard);
-    assert_eq!(entered_if_conditions(&owner, source, 7), None);
+    assert_eq!(entered_if_conditions(&owner, source, 3, false), guard);
+    assert_eq!(entered_if_conditions(&owner, source, 4, false), None);
+    assert_eq!(entered_if_conditions(&owner, source, 5, false), guard);
+    assert_eq!(entered_if_conditions(&owner, source, 7, false), None);
     let broken = format!("{source}    '''unterminated\n");
     assert!(
         rustpython_parser::lexer::lex(&broken, rustpython_parser::Mode::Module)
             .any(|token| token.is_err())
     );
-    assert_eq!(entered_if_conditions(&owner, &broken, 3), guard);
+    assert_eq!(entered_if_conditions(&owner, &broken, 3, false), guard);
     Ok(())
 }
 
@@ -907,5 +957,29 @@ fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
     let edited = long.replace("rate = rate + 1", "pass");
     assert!(owner_binding_lines(&edited, &owner, "rate").is_empty());
     assert_eq!(scans() - start, 2);
+    Ok(())
+}
+
+/// #20731: a docstring's `depth : int` is text, not an annotated assignment.
+#[test]
+fn a_line_inside_a_string_binds_nothing() -> Result<(), String> {
+    let source = "def quote(depth=None):\n    \"\"\"Clip.\n\n    depth : int\n        Maximum depth.\n    \"\"\"\n    return depth\n";
+    let owner = quote_owner(source)?;
+    assert!(owner_binding_lines(source, &owner, "depth").is_empty());
+    assert!(!name_rebound_in_owner(source, &owner, "depth"));
+    // The same text as code, and code after the closing quotes, still bind.
+    let code = source.replace("    return depth", "    depth : int = 3\n    return depth");
+    let owner = quote_owner(&code)?;
+    assert_eq!(
+        owner_binding_lines(&code, &owner, "depth"),
+        vec![(6, "depth : int = 3")]
+    );
+    let closing = "def quote(depth=None):\n    note = \"\"\"\n    depth : int\n    \"\"\"; depth = 3\n    return depth\n";
+    let owner = quote_owner(closing)?;
+    let lines: Vec<usize> = owner_binding_lines(closing, &owner, "depth")
+        .into_iter()
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!lines.contains(&2), "{lines:?}");
     Ok(())
 }

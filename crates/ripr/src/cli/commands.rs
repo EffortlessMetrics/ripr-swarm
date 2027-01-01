@@ -18,7 +18,6 @@ use crate::cli::commands_timestamps::generated_at_unix_ms;
 const ZERO_STATUS_REQUIRES_DELTA: &str = "zero status requires --delta <path>; pass the baseline debt delta JSON that `ripr baseline diff` writes, for example `--delta target/ripr/reports/baseline-debt-delta.json`";
 const CALIBRATE_REQUIRES_MUTANTS_JSON: &str = "calibrate cargo-mutants requires --mutants-json <path>; run `cargo mutants` first, then pass its `mutants.out` directory or `mutants.out/outcomes.json`";
 const CALIBRATE_REQUIRES_REPO_EXPOSURE_JSON: &str = "calibrate cargo-mutants requires --repo-exposure-json <path>; capture one with `ripr check --format repo-exposure-json > repo-exposure.json`, then pass `--repo-exposure-json repo-exposure.json`";
-const PR_REVIEW_FRONT_PANEL_REQUIRES_INPUT: &str = "pr-review front-panel requires at least one explicit artifact input; pass one, for example `--pr-guidance target/ripr/review/comments.json` (run `ripr help pr-review` for the list)";
 
 #[path = "commands/agent.rs"]
 mod agent;
@@ -26,6 +25,8 @@ mod agent;
 pub(crate) mod agent_card;
 #[path = "commands/agent_dispatch.rs"]
 mod agent_dispatch;
+#[path = "commands/agent_finish_check_reading.rs"]
+mod agent_finish_check_reading;
 #[path = "commands/agent_finish_verify_command.rs"]
 mod agent_finish_verify_command;
 #[path = "commands/agent_gap_packet.rs"]
@@ -436,48 +437,11 @@ pub(super) fn pr_ledger(args: &[String]) -> Result<(), String> {
 }
 
 pub(super) fn pr_comments(args: &[String]) -> Result<(), String> {
-    // The bare group prints its help, like every other group. It used to
-    // imply `plan` (#2013, when `plan` was the only subcommand) and so wrote
-    // the default plan files for a command that named no action (#15985).
-    let Some((subcommand, rest)) = args.split_first() else {
-        help::print_group_help("pr-comments", args);
-        return Ok(());
-    };
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        help::print_group_help("pr-comments", args);
-        return Ok(());
-    }
-    let subcommand = subcommand.as_str();
-    match subcommand {
-        "plan" => pr_comments_plan(rest),
-        "existing" => pr_comments_github::pr_comments_existing(rest),
-        "requests" => pr_comments_github::pr_comments_requests(rest),
-        "summary" => pr_comments_github::pr_comments_summary(rest),
-        _ => Err(unknown_value(
-            "pr-comments subcommand",
-            subcommand,
-            &["plan", "existing", "requests", "summary"],
-        )),
-    }
+    pr::pr_comments(args)
 }
 
 pub(super) fn pr_review(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        help::print_pr_review_help();
-        return Ok(());
-    }
-    let Some((subcommand, rest)) = args.split_first() else {
-        help::print_pr_review_help();
-        return Ok(());
-    };
-    if subcommand != "front-panel" {
-        return Err(unknown_value(
-            "pr-review subcommand",
-            subcommand,
-            &["front-panel"],
-        ));
-    }
-    pr_review_front_panel(rest)
+    pr::pr_review(args)
 }
 
 pub(super) fn coverage_grip(args: &[String]) -> Result<(), String> {
@@ -605,205 +569,6 @@ fn ripr_zero_status(args: &[String]) -> Result<(), String> {
     // run in the terminal or in `2>&1` CI logs.
     emit_report_warnings(output::ripr_zero_status::ripr_zero_status_warnings(&report));
     reads.finish("zero status")
-}
-
-fn pr_comments_plan(args: &[String]) -> Result<(), String> {
-    let mut options = parse_pr_comments_plan_options(args)?;
-    // #18181: `--root` anchors the default and relative plan paths; the
-    // guidance and existing-comments inputs are read as typed.
-    let mut resolved_root = PathBuf::from(&options.root);
-    resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
-    options.root = resolved_root.display().to_string();
-    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
-    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
-    refuse_output_naming_input(
-        "pr-comments plan",
-        &[("--out", &options.out), ("--out-md", &options.out_md)],
-        &[
-            ("--pr-guidance", options.pr_guidance.as_deref()),
-            ("--existing-comments", options.existing_comments.as_deref()),
-        ],
-    )?;
-    crate::cli::commands_context::ensure_command_root(
-        Path::new(&options.root),
-        "pr-comments plan",
-    )?;
-    let pr_guidance_path = options
-        .pr_guidance
-        .as_ref()
-        .map(|path| output::pr_inline_comment_publish_plan::display_path(path));
-    let existing_comments_path = options
-        .existing_comments
-        .as_ref()
-        .map(|path| output::pr_inline_comment_publish_plan::display_path(path));
-    let input = output::pr_inline_comment_publish_plan::CommentPublishPlanInput {
-        root: options.root,
-        generated_at: comment_publish_plan_generated_at()?,
-        mode: options.mode,
-        max_inline_comments: options.max_inline_comments,
-        pr_guidance_path,
-        pr_guidance_json: options
-            .pr_guidance
-            .as_ref()
-            .map(|path| read_optional_text_for_report("PR guidance", path)),
-        existing_comments_path,
-        existing_comments_json: options
-            .existing_comments
-            .as_ref()
-            .map(|path| read_optional_text_for_report("existing comments", path)),
-        permission: output::pr_inline_comment_publish_plan::CommentPermissionContext {
-            pull_request: options.pull_request,
-            event_name: options.event_name,
-            head_repo: options.head_repo,
-            base_repo: options.base_repo,
-            token_available: options.token_available,
-            write_permission: options.write_permission,
-        },
-    };
-    let report = output::pr_inline_comment_publish_plan::build_comment_publish_plan_report(input);
-    let rendered_json =
-        output::pr_inline_comment_publish_plan::render_comment_publish_plan_json(&report)?;
-    let rendered_md =
-        output::pr_inline_comment_publish_plan::render_comment_publish_plan_markdown(&report);
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    Ok(())
-}
-
-fn pr_review_front_panel(args: &[String]) -> Result<(), String> {
-    let options = parse_pr_review_front_panel_options(args)?;
-    // #15249: the shared root refusal, before any artifact is read or a report
-    // is written. `--root` is the report's label; its outputs follow `--out`.
-    crate::cli::commands_context::ensure_command_root_dir(
-        Path::new(&options.root),
-        "pr-review front-panel",
-    )?;
-    let pr_guidance_path = options
-        .pr_guidance
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let first_action_path = options
-        .first_action
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let assistant_proof_path = options
-        .assistant_proof
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let assistant_health_path = options
-        .assistant_health
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let ledger_path = options
-        .ledger
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let baseline_delta_path = options
-        .baseline_delta
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let zero_status_path = options
-        .zero_status
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let gate_decision_path = options
-        .gate_decision
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let recommendation_calibration_path = options
-        .recommendation_calibration
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let mutation_calibration_path = options
-        .mutation_calibration
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let coverage_frontier_path = options
-        .coverage_frontier
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let receipt_path = options
-        .receipt
-        .as_ref()
-        .map(|path| output::pr_review_front_panel::display_path(path));
-    let input = output::pr_review_front_panel::PrReviewFrontPanelInput {
-        root: options.root,
-        generated_at: pr_review_front_panel_generated_at()?,
-        out_md_path: output::pr_review_front_panel::display_path(&options.out_md),
-        pr_guidance_path,
-        first_action_path,
-        assistant_proof_path,
-        assistant_health_path,
-        ledger_path,
-        baseline_delta_path,
-        zero_status_path,
-        gate_decision_path,
-        recommendation_calibration_path,
-        mutation_calibration_path,
-        coverage_frontier_path,
-        receipt_path,
-        pr_guidance_json: options
-            .pr_guidance
-            .as_ref()
-            .map(|path| read_report_input_plain("PR guidance", path)),
-        first_action_json: options
-            .first_action
-            .as_ref()
-            .map(|path| read_report_input_plain("first useful action", path)),
-        assistant_proof_json: options
-            .assistant_proof
-            .as_ref()
-            .map(|path| read_report_input_plain_typed("assistant proof", path)),
-        assistant_health_json: options
-            .assistant_health
-            .as_ref()
-            .map(|path| read_report_input_plain("assistant loop health", path)),
-        ledger_json: options
-            .ledger
-            .as_ref()
-            .map(|path| read_report_input_plain("PR evidence ledger", path)),
-        baseline_delta_json: options
-            .baseline_delta
-            .as_ref()
-            .map(|path| read_report_input_plain("baseline debt delta", path)),
-        zero_status_json: options
-            .zero_status
-            .as_ref()
-            .map(|path| read_report_input_plain("RIPR Zero status", path)),
-        gate_decision_json: options
-            .gate_decision
-            .as_ref()
-            .map(|path| read_report_input_plain("gate decision", path)),
-        recommendation_calibration_json: options
-            .recommendation_calibration
-            .as_ref()
-            .map(|path| read_report_input_plain("recommendation calibration", path)),
-        mutation_calibration_json: options
-            .mutation_calibration
-            .as_ref()
-            .map(|path| read_report_input_plain("mutation calibration", path)),
-        coverage_frontier_json: options
-            .coverage_frontier
-            .as_ref()
-            .map(|path| read_report_input_plain("coverage/grip frontier", path)),
-        receipt_json: options
-            .receipt
-            .as_ref()
-            .map(|path| read_report_input_plain("receipt", path)),
-    };
-    let report = output::pr_review_front_panel::build_pr_review_front_panel_report(input);
-    let rendered_json = output::pr_review_front_panel::render_pr_review_front_panel_json(&report)?;
-    let rendered_md = output::pr_review_front_panel::render_pr_review_front_panel_markdown(&report);
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    emit_report_warnings(
-        &output::pr_review_front_panel::pr_review_front_panel_input_warnings(&report),
-    );
-    Ok(())
 }
 
 fn coverage_grip_frontier(args: &[String]) -> Result<(), String> {
@@ -1341,380 +1106,6 @@ fn parse_ripr_zero_status_options(args: &[String]) -> Result<RiprZeroStatusOptio
     })
 }
 
-fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptions, String> {
-    let mut root = ".".to_string();
-    let mut root_explicit = false;
-    let mut pr_guidance = None;
-    let mut existing_comments = None;
-    let mut mode = output::pr_inline_comment_publish_plan::CommentMode::Off;
-    let mut pull_request = None;
-    let mut token_seen: Option<bool> = None;
-    let mut write_seen: Option<bool> = None;
-    let mut event_name = None;
-    let mut head_repo = None;
-    let mut base_repo = None;
-    let mut token_available = false;
-    let mut write_permission = true;
-    let mut max_inline_comments =
-        output::pr_inline_comment_publish_plan::DEFAULT_MAX_INLINE_COMMENTS;
-    let mut out =
-        PathBuf::from(output::pr_inline_comment_publish_plan::DEFAULT_COMMENT_PUBLISH_PLAN_OUT);
-    let mut out_md =
-        PathBuf::from(output::pr_inline_comment_publish_plan::DEFAULT_COMMENT_PUBLISH_PLAN_MD_OUT);
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                let value = non_empty_string_arg(args, i, "--root", "pr-comments plan")?;
-                let reconciled = reconcile_root(
-                    std::path::Path::new(&root),
-                    root_explicit,
-                    &value,
-                    "pr-comments plan",
-                )?;
-                root = reconciled.display().to_string();
-                root_explicit = true;
-            }
-            "--pr-guidance" => {
-                i += 1;
-                pr_guidance = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--pr-guidance",
-                    "pr-comments plan",
-                )?);
-            }
-            "--existing-comments" => {
-                i += 1;
-                existing_comments = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--existing-comments",
-                    "pr-comments plan",
-                )?);
-            }
-            "--mode" => {
-                i += 1;
-                mode = output::pr_inline_comment_publish_plan::CommentMode::parse(expect_value(
-                    args, i, "--mode",
-                )?)?;
-            }
-            "--pull-request" => {
-                i += 1;
-                let value = non_empty_string_arg(args, i, "--pull-request", "pr-comments plan")?;
-                pull_request = Some(crate::cli::commands_numeric::parse_positive_u64(
-                    &value,
-                    "--pull-request",
-                )?);
-            }
-            "--event-name" => {
-                i += 1;
-                event_name = Some(non_empty_string_arg(
-                    args,
-                    i,
-                    "--event-name",
-                    "pr-comments plan",
-                )?);
-            }
-            "--head-repo" => {
-                i += 1;
-                head_repo = Some(non_empty_string_arg(
-                    args,
-                    i,
-                    "--head-repo",
-                    "pr-comments plan",
-                )?);
-            }
-            "--base-repo" => {
-                i += 1;
-                base_repo = Some(non_empty_string_arg(
-                    args,
-                    i,
-                    "--base-repo",
-                    "pr-comments plan",
-                )?);
-            }
-            "--token-available" | "--no-token" => {
-                let available = args[i] == "--token-available";
-                if token_seen.is_some_and(|prior| prior != available) {
-                    return Err(crate::cli::usage_refusal::conflicting_flags(
-                        &args[i],
-                        "pr-comments plan takes either --token-available or --no-token, not both; pass only one",
-                    ));
-                }
-                token_seen = Some(available);
-                token_available = available;
-            }
-            "--write-permission" | "--no-write-permission" => {
-                let granted = args[i] == "--write-permission";
-                if write_seen.is_some_and(|prior| prior != granted) {
-                    return Err(crate::cli::usage_refusal::conflicting_flags(
-                        &args[i],
-                        "pr-comments plan takes either --write-permission or --no-write-permission, not both; pass only one",
-                    ));
-                }
-                write_seen = Some(granted);
-                write_permission = granted;
-            }
-            "--max-inline-comments" => {
-                i += 1;
-                let value =
-                    non_empty_string_arg(args, i, "--max-inline-comments", "pr-comments plan")?;
-                max_inline_comments = crate::cli::commands_numeric::parse_non_negative_usize(
-                    &value,
-                    "--max-inline-comments",
-                )?;
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "pr-comments plan")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "pr-comments plan")?;
-            }
-            other => return Err(unknown_argument("pr-comments plan", other)),
-        }
-        i += 1;
-    }
-
-    if max_inline_comments == 0 {
-        return Err("pr-comments plan --max-inline-comments must be greater than zero; pass a whole number of 1 or more".to_string());
-    }
-
-    Ok(PrCommentsPlanOptions {
-        root,
-        root_explicit,
-        pr_guidance,
-        existing_comments,
-        mode,
-        pull_request,
-        event_name,
-        head_repo,
-        base_repo,
-        token_available,
-        write_permission,
-        max_inline_comments,
-        out,
-        out_md,
-    })
-}
-
-fn parse_pr_review_front_panel_options(
-    args: &[String],
-) -> Result<PrReviewFrontPanelOptions, String> {
-    let mut root = ".".to_string();
-    let mut root_explicit = false;
-    let mut pr_guidance = None;
-    let mut first_action = None;
-    let mut assistant_proof = None;
-    let mut assistant_health = None;
-    let mut ledger = None;
-    let mut baseline_delta = None;
-    let mut zero_status = None;
-    let mut gate_decision = None;
-    let mut recommendation_calibration = None;
-    let mut mutation_calibration = None;
-    let mut coverage_frontier = None;
-    let mut receipt = None;
-    let mut out = PathBuf::from(output::pr_review_front_panel::DEFAULT_PR_REVIEW_FRONT_PANEL_OUT);
-    let mut out_md =
-        PathBuf::from(output::pr_review_front_panel::DEFAULT_PR_REVIEW_FRONT_PANEL_MD_OUT);
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                let value = non_empty_string_arg(args, i, "--root", "pr-review front-panel")?;
-                let reconciled = reconcile_root(
-                    std::path::Path::new(&root),
-                    root_explicit,
-                    &value,
-                    "pr-review front-panel",
-                )?;
-                root = reconciled.display().to_string();
-                root_explicit = true;
-            }
-            "--pr-guidance" => {
-                i += 1;
-                pr_guidance = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--pr-guidance",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--first-action" => {
-                i += 1;
-                first_action = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--first-action",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--assistant-proof" => {
-                i += 1;
-                assistant_proof = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--assistant-proof",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--assistant-health" => {
-                i += 1;
-                assistant_health = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--assistant-health",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--ledger" => {
-                i += 1;
-                ledger = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--ledger",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--baseline-delta" => {
-                i += 1;
-                baseline_delta = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--baseline-delta",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--zero-status" => {
-                i += 1;
-                zero_status = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--zero-status",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--gate-decision" => {
-                i += 1;
-                gate_decision = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--gate-decision",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--recommendation-calibration" => {
-                i += 1;
-                recommendation_calibration = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--recommendation-calibration",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--mutation-calibration" => {
-                i += 1;
-                mutation_calibration = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--mutation-calibration",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--coverage-frontier" => {
-                i += 1;
-                coverage_frontier = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--coverage-frontier",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--receipt" => {
-                i += 1;
-                receipt = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--receipt",
-                    "pr-review front-panel",
-                )?);
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "pr-review front-panel")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "pr-review front-panel")?;
-            }
-            other => return Err(unknown_argument("pr-review front-panel", other)),
-        }
-        i += 1;
-    }
-
-    if pr_guidance.is_none()
-        && first_action.is_none()
-        && assistant_proof.is_none()
-        && assistant_health.is_none()
-        && ledger.is_none()
-        && baseline_delta.is_none()
-        && zero_status.is_none()
-        && gate_decision.is_none()
-        && recommendation_calibration.is_none()
-        && mutation_calibration.is_none()
-        && coverage_frontier.is_none()
-        && receipt.is_none()
-    {
-        return Err(PR_REVIEW_FRONT_PANEL_REQUIRES_INPUT.to_string());
-    }
-
-    refuse_output_naming_input(
-        "pr-review front-panel",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--pr-guidance", pr_guidance.as_deref()),
-            ("--first-action", first_action.as_deref()),
-            ("--assistant-proof", assistant_proof.as_deref()),
-            ("--assistant-health", assistant_health.as_deref()),
-            ("--ledger", ledger.as_deref()),
-            ("--baseline-delta", baseline_delta.as_deref()),
-            ("--zero-status", zero_status.as_deref()),
-            ("--gate-decision", gate_decision.as_deref()),
-            (
-                "--recommendation-calibration",
-                recommendation_calibration.as_deref(),
-            ),
-            ("--mutation-calibration", mutation_calibration.as_deref()),
-            ("--coverage-frontier", coverage_frontier.as_deref()),
-            ("--receipt", receipt.as_deref()),
-        ],
-    )?;
-    Ok(PrReviewFrontPanelOptions {
-        root,
-        pr_guidance,
-        first_action,
-        assistant_proof,
-        assistant_health,
-        ledger,
-        baseline_delta,
-        zero_status,
-        gate_decision,
-        recommendation_calibration,
-        mutation_calibration,
-        coverage_frontier,
-        receipt,
-        out,
-        out_md,
-    })
-}
-
 fn parse_coverage_grip_frontier_options(
     args: &[String],
 ) -> Result<CoverageGripFrontierOptions, String> {
@@ -1809,14 +1200,6 @@ fn baseline_created_at() -> Result<String, String> {
     generated_at_unix_ms()
 }
 
-fn pr_review_front_panel_generated_at() -> Result<String, String> {
-    generated_at_unix_ms()
-}
-
-fn comment_publish_plan_generated_at() -> Result<String, String> {
-    generated_at_unix_ms()
-}
-
 fn policy_readiness_generated_at() -> Result<String, String> {
     generated_at_unix_ms()
 }
@@ -1873,6 +1256,50 @@ impl SuppliedInputReads {
         read
     }
 
+    /// [`Self::read`] for a flag that must hold JSON, keeping that reader's
+    /// missing-file wording: readable-but-malformed text is recorded too, and
+    /// the text is still returned so the report builds as before (#15254).
+    pub(super) fn read_checked_json(
+        &mut self,
+        flag: &str,
+        label: &str,
+        path: &Path,
+    ) -> Result<String, String> {
+        let read = self.read(flag, label, path);
+        self.record_invalid_json(flag, label, path, &read);
+        read
+    }
+
+    /// [`Self::read_with_errno`] for a flag that must hold JSON:
+    /// readable-but-malformed text is recorded too (#15254).
+    pub(super) fn read_json_with_errno(
+        &mut self,
+        flag: &str,
+        label: &str,
+        path: &Path,
+    ) -> Result<String, String> {
+        let read = self.read_with_errno(flag, label, path);
+        self.record_invalid_json(flag, label, path, &read);
+        read
+    }
+
+    fn record_invalid_json(
+        &mut self,
+        flag: &str,
+        label: &str,
+        path: &Path,
+        read: &Result<String, String>,
+    ) {
+        if let Ok(text) = read
+            && let Err(err) = serde_json::from_str::<serde_json::Value>(text)
+        {
+            self.failures.push(format!(
+                "{flag}: {label} {} is not valid JSON: {err}",
+                output::baseline_delta::display_path(path)
+            ));
+        }
+    }
+
     /// [`Self::read`] for a flag that must hold JSON: readable-but-malformed
     /// text is recorded too. The text is still returned so the report builds
     /// and discloses the input the way it always did.
@@ -1894,14 +1321,8 @@ impl SuppliedInputReads {
         if let Err(err) = &read {
             self.failures.push(format!("{flag}: {err}"));
         }
-        let read = read?;
-        if let Err(err) = serde_json::from_str::<serde_json::Value>(&read) {
-            self.failures.push(format!(
-                "{flag}: {label} {} is not valid JSON: {err}",
-                output::baseline_delta::display_path(path)
-            ));
-        }
-        Ok(read)
+        self.record_invalid_json(flag, label, path, &read);
+        read
     }
 
     pub(super) fn finish(self, command: &str) -> Result<(), String> {
@@ -1926,28 +1347,6 @@ fn read_report_input_plain(label: &str, path: &Path) -> Result<String, String> {
             output::baseline_delta::display_path(path),
             crate::bounded_input::read_failure_detail(&err)
         )
-    })
-}
-
-/// [`read_report_input_plain`] with the not-found case kept separate, so the
-/// front panel can say "missing" only when the path is really absent (#14553).
-fn read_report_input_plain_typed(
-    label: &str,
-    path: &Path,
-) -> Result<String, output::pr_review_front_panel::PanelInputError> {
-    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
-        let detail = crate::bounded_input::read_failure_detail(&err);
-        let detail = match detail.find(" (os error ") {
-            Some(index) => detail[..index].to_string(),
-            None => detail,
-        };
-        output::pr_review_front_panel::PanelInputError {
-            not_found: err.kind() == std::io::ErrorKind::NotFound,
-            message: format!(
-                "read {label} {} failed: {detail}",
-                output::baseline_delta::display_path(path)
-            ),
-        }
     })
 }
 
@@ -2036,6 +1435,41 @@ fn non_empty_path_arg(
     Ok(PathBuf::from(value))
 }
 
+/// Reads the path value of a single-value flag into `slot`. A repeat with a
+/// different path is a usage error naming both, and an identical repeat is
+/// absorbed, the rule `ripr check` follows for its input flags (#17579). A
+/// silent last-win dropped a named input: a second `--exception-policy`
+/// turned a final ledger's enforcement off (#21621), and a second
+/// `--baseline` compared against a different baseline (#21654).
+fn set_single_path(
+    slot: &mut Option<PathBuf>,
+    args: &[String],
+    index: usize,
+    flag: &str,
+    command: &str,
+) -> Result<(), String> {
+    let value = non_empty_path_arg(args, index, flag, command)?;
+    set_single_path_value(slot, value, flag, command)
+}
+
+/// [`set_single_path`] for a value the caller already read.
+fn set_single_path_value(
+    slot: &mut Option<PathBuf>,
+    value: PathBuf,
+    flag: &str,
+    command: &str,
+) -> Result<(), String> {
+    let previous = slot.as_ref().map(|path| path.to_string_lossy());
+    crate::cli::parse::reconcile_value(
+        previous.as_deref(),
+        flag,
+        &value.to_string_lossy(),
+        command,
+    )?;
+    *slot = Some(value);
+    Ok(())
+}
+
 fn non_empty_string_arg(
     args: &[String],
     index: usize,
@@ -2093,7 +1527,8 @@ pub(super) use ripr_plus_command::ripr_plus;
 
 #[cfg(test)]
 pub(crate) use pr::{
-    PR_LEDGER_REQUIRES_PR_NUMBER, parse_pr_evidence_ledger_options,
+    PR_LEDGER_REQUIRES_PR_NUMBER, PR_REVIEW_FRONT_PANEL_REQUIRES_INPUT,
+    parse_pr_comments_plan_options, parse_pr_evidence_ledger_options,
     refuse_pr_ledger_output_naming_input,
 };
 

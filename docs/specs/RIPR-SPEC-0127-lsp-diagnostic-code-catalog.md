@@ -49,10 +49,15 @@ constructor that is the single source of truth for that family:
 - delivery-limitation codes: `ripr-diagnostic-budget-omitted` (#2596) names
   current diagnostics withheld by the passive push budget;
   `ripr-diagnostic-quarantine-withdrawn` (#7771) names a dirty-buffer
-  document whose saved-state diagnostics were withdrawn;
+  document whose saved-state diagnostics were withdrawn. It is a Hint when the
+  next save or analysis resolves it by itself, so ordinary typing adds no entry
+  to a Problems list, and Information when the user has to act
+  (`invalid_incremental_change`, `document_store_limit_reached`,
+  `no_analyzed_saved_content`, `outside_analyzed_root`);
   `ripr-diagnostic-analysis-pending` (#7774) names a workspace no analysis
   snapshot exists for yet, served on both pull paths in place of an empty
-  report that would claim a clean workspace;
+  report that would claim a clean workspace. It is a Hint while an attempt is
+  queued or running and Information otherwise;
   `ripr-diagnostic-analysis-failed` (#17006) is the same marker, with the
   same catalog metadata, once the latest attempt failed (and the withdrawal
   marker after a failure), so a client filtering by code can tell "has not
@@ -81,8 +86,9 @@ constructor that is the single source of truth for that family:
   diagnostic (`data.kind` `empty_scope`). With no base requested and a
   `no_scope` run that changed no file, its sentence names the default base the
   run used and says the saved diff against it changes no file ripr reads. It
-  is an Information advisory served
-  at serve time (never a Warning, never stored in a batch, so there is no
+  is a Hint served
+  at serve time, because it sits on every open file of a clean checkout (never
+  a Warning, never stored in a batch, so there is no
   anchor file to invent): no changed behavior was found in the analyzed
   scope, this is a static advisory, not an all-clear and not runtime
   evidence, with the set-a-base route. It carries no finding identity, repair
@@ -104,6 +110,13 @@ constructor that is the single source of truth for that family:
   producer-owned recovery text, at most three limitations named and the rest
   counted), a static advisory and not runtime evidence; it never stacks on
   the empty-scope marker or on a stored per-file marker;
+  `ripr-diagnostic-untracked-file` (#20388) is the Information marker on an
+  open document Git reports as untracked and not ignored, when an enabled
+  adapter would analyze it (`data.kind` `untracked_file`, `data.path`): its own
+  lines are not in the working-tree diff. It is served, never stored, never
+  shares a document with a finding or a scope marker, and does not mark the
+  document as analyzed. A document paused only because it has no analyzed saved
+  content shows it instead of the pause marker;
   `ripr-diagnostic-preview-withheld` (#11296) is the Hint on a file whose
   preview-language findings the actionable profile withheld, or (#11798) any
   other gap-class finding it withheld, outside the
@@ -163,6 +176,15 @@ reason that then loses authority to the store limit refreshes its marker to
 the new reason without repeating the once-per-episode disclosure. This is a
 static delivery limitation, not a finding, repair, or runtime outcome.
 
+An open document whose file a watched-file event reported deleted, and which
+was gone from disk when the event was handled (#20452), is disclosed with the
+reason `file_deleted_on_disk`: the text says the file no longer exists on disk
+and the recovery (`data.recovery` `restore_file`) is restoring it or closing
+the editor. The reason lifts when the file is seen on disk again or the client
+saves the buffer. A push client with no later publish for the URI receives an
+empty list, both when the refresh commits without the file and when the
+document closes.
+
 A never-saved document whose path lies outside the session's effective
 analyzed root (#15462) is disclosed with the reason `outside_analyzed_root`
 instead of `no_analyzed_saved_content`, because saving it can never give it
@@ -214,6 +236,7 @@ Named fixture families earn the following defaults:
 | wrong-root | same pending code | `inspect_only` | `select_workspace_root` is allowed, not invented |
 | unsupported | `ripr-diagnostic-language-not-analyzed` | `inspect_only` | typed `no_bounded_action` |
 | empty scope | `ripr-diagnostic-empty-scope` | `inspect_only` | `repair_configuration`, `refresh_analysis` |
+| open untracked file | `ripr-diagnostic-untracked-file` | `inspect_only` | `refresh_analysis` |
 | overflowed | `ripr-scope-diff-oversized`, `ripr-diagnostic-budget-omitted` | `inspect_only` | `retrieve_overflow` |
 
 The emitted diagnostic wire `code` strings stay byte-identical. This slice
@@ -272,6 +295,12 @@ carries it), and asks to fix that cause before saving or running
 the failure, so a different failure re-renders. Blocked states keep their own
 recovery routes. A pull client is
 asked to re-pull only when the served recovery route changes.
+
+When `ripr.toml` cannot be loaded, the marker names the error: the parse
+location, the source-free reason and a known "did you mean" hint, bounded and
+without the path or any line of the file (#21100). `failure.message` in
+`ripr/analysisStatus` carries the same text. Another load error is another
+marker payload, so a client that holds the earlier one is sent the new one.
 
 When a snapshot is committed and an attempt then fails because the requested
 base does not resolve (`failure_kind` `base_unresolvable`), the retained

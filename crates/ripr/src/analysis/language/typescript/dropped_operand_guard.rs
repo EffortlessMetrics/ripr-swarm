@@ -1,6 +1,9 @@
 //! #16969: a change that only drops (or adds) one operand of a `&&` / `||`
 //! chain needs a tested input on which that operand decides the result.
 //!
+//! #20455: the same shape on an early-return `if` must not be read as an
+//! added value fallback (`|| !deep` is not `|| ''`).
+//!
 //! `ArrayBuffer.isView(p) && !(p instanceof DataView)` becoming
 //! `ArrayBuffer.isView(p)` changes the result only for an input where the
 //! kept operands leave the outcome open and the dropped one closes it: a
@@ -176,14 +179,14 @@ fn collapsed_condition_one_way(
     with_condition: &str,
     with_literal: &str,
 ) -> Option<CollapsedCondition> {
-    let masked_literal_line = ts_mask_literals_and_comments(with_literal);
-    let masked_condition_line = ts_mask_literals_and_comments(with_condition);
+    let masked_literal_line = super::classifier::ts_mask_keeping_byte_offsets(with_literal);
+    let masked_condition_line = super::classifier::ts_mask_keeping_byte_offsets(with_condition);
     if masked_literal_line.len() != with_literal.len()
         || masked_condition_line.len() != with_condition.len()
     {
         return None;
     }
-    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let word = |c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$');
     for (literal_text, literal) in [("true", true), ("false", false)] {
         for (at, _) in masked_literal_line.match_indices(literal_text) {
             let end = at + literal_text.len();
@@ -240,41 +243,43 @@ fn collapsed_condition_one_way(
 /// template), no `new`, `await`, `yield` or `delete` (#18632 review).
 /// `return ++n ? n : 0` becoming `return true ? n : 0` returns 2 before and
 /// 1 after for `f(1)`, although the condition is truthy on both, so an exact
-/// assertion tells the versions apart. Assignments are refused earlier by
-/// `is_single_operand`. A getter with side effects is not detected.
+/// assertion tells the versions apart. Unlike `is_single_operand`, this
+/// check looks inside groups. A getter with side effects is not detected.
 fn side_effect_free(condition: &str) -> bool {
-    let masked: Vec<char> = ts_mask_literals_and_comments(condition).chars().collect();
-    if masked
-        .windows(2)
-        .any(|pair| pair == ['+', '+'] || pair == ['-', '-'])
-    {
+    let text = ts_mask_literals_and_comments(condition);
+    if text.contains("++") || text.contains("--") {
         return false;
     }
-    let text: String = masked.iter().collect();
+    // Every assignment ends in `=`. Exclude equality, comparisons and
+    // arrows, keeping shift assignments (`<<=`, `>>=`, `>>>=`) distinct
+    // from `<=` and `>=` even inside nested groups (#18679).
+    for (at, _) in text.match_indices('=') {
+        let before = &text[..at];
+        let after = &text[at + 1..];
+        if before.ends_with(['=', '!']) || after.starts_with(['=', '>']) {
+            continue;
+        }
+        if !before.ends_with(['<', '>']) || before.ends_with("<<") || before.ends_with(">>") {
+            return false;
+        }
+    }
     let keyword = text
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .any(|word| matches!(word, "new" | "await" | "yield" | "delete"));
     if keyword {
         return false;
     }
-    // A `(` or template opening right after an operand is a call.
-    !masked.iter().enumerate().any(|(index, &c)| {
-        matches!(c, '(' | '`')
-            && masked[..index]
-                .iter()
-                .rev()
-                .find(|c| !c.is_whitespace())
-                .is_some_and(|&previous| {
-                    previous.is_alphanumeric() || matches!(previous, '_' | '$' | ')' | ']' | '`')
-                })
-            && !text[..text
-                .char_indices()
-                .nth(index)
-                .map_or(text.len(), |(at, _)| at)]
-                .trim_end()
-                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+    // A call may use the optional-call operator before the parentheses.
+    !text.match_indices(['(', '`']).any(|(at, _)| {
+        let before = text[..at].trim_end();
+        before.ends_with("?.")
+            || (before.chars().next_back().is_some_and(|previous| {
+                crate::analysis::is_name_letter(previous)
+                    || matches!(previous, '_' | '$' | ')' | ']' | '`')
+            }) && !before
+                .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
                 .next_back()
-                .is_some_and(|word| matches!(word, "typeof" | "void" | "in" | "of" | "instanceof"))
+                .is_some_and(|word| matches!(word, "typeof" | "void" | "in" | "of" | "instanceof")))
     })
 }
 
@@ -303,10 +308,9 @@ fn condition_position(line: &str, start: usize, end: usize) -> bool {
         let keyword = keyword.trim_end();
         ["if", "while"].iter().any(|name| {
             keyword.strip_suffix(name).is_some_and(|lead| {
-                !lead
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+                !lead.chars().next_back().is_some_and(|c| {
+                    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')
+                })
             })
         })
     }) && rest.starts_with(')');
@@ -521,7 +525,7 @@ fn is_single_operand(operand: &str) -> bool {
 /// are literals.
 pub(crate) fn names_something(operand: &str) -> bool {
     ts_mask_literals_and_comments(operand)
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .any(|word| {
             word.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
                 && !matches!(word, "true" | "false" | "null" | "undefined")
@@ -550,7 +554,7 @@ fn ends_with_keyword(text: &str) -> bool {
             !head
                 .chars()
                 .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
         })
     })
 }
@@ -560,7 +564,8 @@ fn ends_operand(before: &str) -> bool {
     let trimmed = before.trim_end();
     !ends_with_keyword(trimmed)
         && trimmed.chars().next_back().is_some_and(|c| {
-            c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '"' | '\'' | '`')
+            crate::analysis::is_name_letter(c)
+                || matches!(c, '_' | '$' | ')' | ']' | '"' | '\'' | '`')
         })
 }
 
@@ -593,7 +598,7 @@ pub(crate) fn opens_operand(before: &str) -> bool {
         !head
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
     }) {
         return true;
     }
@@ -706,7 +711,7 @@ pub(crate) fn ts_erase_type_only_syntax(line: &str) -> String {
 }
 
 fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
+    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
 
 /// The identifier (or keyword) that ends at `end` in `masked`.
@@ -825,3 +830,7 @@ fn type_end(masked: &[char], from: usize) -> Option<usize> {
         };
     }
 }
+
+#[cfg(test)]
+#[path = "dropped_operand_guard/tests.rs"]
+mod tests;

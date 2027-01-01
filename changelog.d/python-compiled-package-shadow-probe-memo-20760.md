@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Performance: Python `compiled_package_shadow` no longer repeats exact filesystem probes for the same directory on every import-root and path-prefix walk, so deeply nested packages stay fast on one-line edits (#20760).

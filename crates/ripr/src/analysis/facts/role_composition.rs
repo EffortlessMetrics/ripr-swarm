@@ -30,13 +30,17 @@
 //!   prefers is not built here; the composed single-identity result stays
 //!   conservative in the meantime.
 
+mod module_reach;
+
 use super::FunctionSourceRole;
 use super::invisible_owners::InvisibleOwners;
 use super::model::{
-    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex, SourceRoleProvenance,
+    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex,
+    SourceRoleProvenance, TestFact,
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
+use crate::analysis::committed_source::{committed_bytes_at, is_file_at};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -110,6 +114,7 @@ impl Context {
 /// fully parsed, normalized index. Deterministic: all intermediate maps are
 /// ordered, so grants and provenance are byte-identical across runs.
 pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: &Path) {
+    index.workspace_root = Some(workspace_root.to_path_buf());
     let mut execution_parents = BTreeMap::new();
     let mut unresolved_declaration = false;
     let module_edges = resolved_module_edges(
@@ -131,6 +136,9 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
             read_fragment(workspace_root, &fragment).map(|source| (fragment, source))
         })
         .collect();
+    let (external_docs_read, external_docs) = readable_external_docs(index, workspace_root);
+    index.external_docs_read = external_docs_read;
+    index.unindexed_fragment_sources.extend(external_docs);
     // Phase 1 (immutable): resolve every file's context and provenance.
     // The resolver borrows `include_parents`, so all mutations wait for it
     // to go out of scope.
@@ -216,6 +224,61 @@ fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<
         .retain(|&id| !outside.contains(&test_facts[id].file));
 }
 
+/// Drops, from a built index, the tests a default `cargo test` does not run
+/// (#6979): those of the `unreached` files, except the trybuild pass files'
+/// registered `main` tests, which run when a runner selecting them does. A
+/// registered test whose every runner is unreached is dropped too. `keep`
+/// keeps all its tests when none of them would survive, so the caller can
+/// refuse the file by name; the result says whether that happened.
+pub(in crate::analysis) fn withhold_unrun_tests(
+    index: &mut RustIndex,
+    unreached: &BTreeSet<PathBuf>,
+    keep: Option<&Path>,
+) -> bool {
+    // Whether the file is a registered pass file and some runner of it runs.
+    let live_runner = |file: &Path| {
+        index
+            .trybuild_pass_runners
+            .get(file)
+            .map(|runners| runners.iter().any(|runner| !unreached.contains(runner)))
+    };
+    let is_unrun = |test: &TestFact| match live_runner(&test.file) {
+        Some(live) if test.name == super::trybuild_pass::SYNTHETIC_PASS_TEST_NAME => !live,
+        _ => unreached.contains(&test.file),
+    };
+    let keep = keep.map(crate::analysis::workspace::normalize_path);
+    let is_kept = |file: &Path| Some(crate::analysis::workspace::normalize_path(file)) == keep;
+    // A pass file can also be a compiled module with tests of its own, which
+    // survive a dead runner, so ask each of the file's tests.
+    let refused = index
+        .files
+        .iter()
+        .find(|(file, _)| is_kept(file))
+        .is_some_and(|(_, facts)| {
+            !facts.tests.is_empty()
+                && facts
+                    .tests
+                    .iter()
+                    .all(|&id| is_unrun(&index.test_facts[id]))
+        });
+    let dropped = index
+        .test_order
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let test = &index.test_facts[id];
+            !(refused && is_kept(&test.file)) && is_unrun(test)
+        })
+        .collect::<BTreeSet<_>>();
+    if !dropped.is_empty() {
+        for facts in index.files.values_mut() {
+            facts.tests.retain(|id| !dropped.contains(id));
+        }
+        index.test_order.retain(|id| !dropped.contains(id));
+    }
+    refused
+}
+
 /// The test-holding files whose every execution root is a crate root that
 /// `cargo test` does not build as a libtest binary (#14962): `[lib] test =
 /// false`, `[[bin]] test = false`, or a bin's unmet default-feature
@@ -238,16 +301,14 @@ fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<
 /// execution root's package manifest spells `test = false` on its `[lib]`
 /// or a `[[bin]]` table, a bin names `required-features`, an `[[example]]`
 /// table or a false `auto*` key exists, or the root sits under the
-/// package's `examples/` directory (#14972), and the pass
-/// stands down while a `Cargo.toml` is dirty in a committed-history check,
-/// because the probe reads the working tree rather than the `HEAD` bytes the
-/// files were loaded from (the #8016 rule).
+/// package's `examples/` directory (#14972). In a committed-history check
+/// the probe answers for `HEAD`, or is unavailable (#21936).
 ///
 /// The index is only part of the workspace: a draft or instant run indexes
 /// less, and a build-script `include!` never enters it. So a skip also needs
 /// [`WorkspaceMountScan`] over every workspace source on disk: no source
 /// outside the file's own skipped ancestry may spell its file name or
-/// declare a `mod` of its stem, no source may build a `mod`/`include!`
+/// declare a `mod` of its stem that could reach it, no source may build a `mod`/`include!`
 /// operand dynamically, and cargo metadata may list the file as no live or
 /// unmodeled target (#14962 review). The scan asks about every ancestry
 /// member except a lib or bin root metadata lists as skipped: an
@@ -272,13 +333,6 @@ fn files_in_skipped_unit_test_targets(
         .map(|(file, _)| file)
         .collect();
     if holders.is_empty() {
-        return skipped;
-    }
-    if crate::analysis::committed_source::current_overlay().is_some_and(|overlay| {
-        overlay
-            .dirty_paths()
-            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    }) {
         return skipped;
     }
     let mut crate_roots = CrateRoots::default();
@@ -550,7 +604,7 @@ fn macro_body_may_mount(tokens: &[MountToken], from: usize, first_group_only: bo
 /// One Rust token as the mount check needs it: comments and whitespace are
 /// dropped, and a string literal keeps its raw contents.
 #[derive(Debug, PartialEq)]
-enum MountToken {
+pub(super) enum MountToken {
     Ident(String),
     Str(String),
     Punct(char),
@@ -561,7 +615,7 @@ enum MountToken {
 /// with any `#` count), char and byte literals, lifetimes, numbers, nested
 /// block comments and line comments. An unterminated literal or comment runs
 /// to the end of the text.
-fn mount_tokens(source: &str) -> Vec<MountToken> {
+pub(super) fn mount_tokens(source: &str) -> Vec<MountToken> {
     let chars: Vec<char> = source.chars().collect();
     let len = chars.len();
     let at_is = |at: usize, mark: char| chars.get(at) == Some(&mark);
@@ -600,7 +654,7 @@ fn mount_tokens(source: &str) -> Vec<MountToken> {
             tokens.push(MountToken::Other);
         } else if ch.is_alphabetic() || ch == '_' {
             let start = i;
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < len && (crate::analysis::is_name_letter(chars[i]) || chars[i] == '_') {
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
@@ -620,7 +674,7 @@ fn mount_tokens(source: &str) -> Vec<MountToken> {
                 tokens.push(MountToken::Ident(word));
             }
         } else if ch.is_ascii_digit() {
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < len && (crate::analysis::is_name_letter(chars[i]) || chars[i] == '_') {
                 i += 1;
             }
             tokens.push(MountToken::Other);
@@ -730,21 +784,13 @@ fn linked_dir_may_hold_sources(link: &Path) -> bool {
 /// `examples/<name>/main.rs` root is skipped. No live or unmodeled target may
 /// own the file or its root, and the workspace mount scan must find no source
 /// outside the two that may mount either into a running target (#14972,
-/// #15262). Everything else is left to the caller's abstention: a dirty
-/// `Cargo.toml` in a committed-history check, unavailable metadata, a deeper
+/// #15262). Everything else is left to the caller's abstention: unavailable metadata, a deeper
 /// module whose parent the scan cannot place, or any mount doubt.
 pub(crate) fn unindexed_files_in_skipped_targets<'a>(
     workspace_root: &Path,
     files: impl IntoIterator<Item = &'a PathBuf>,
 ) -> BTreeSet<PathBuf> {
     let mut skipped = BTreeSet::new();
-    if crate::analysis::committed_source::current_overlay().is_some_and(|overlay| {
-        overlay
-            .dirty_paths()
-            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    }) {
-        return skipped;
-    }
     let mut crate_roots = CrateRoots::default();
     let mut inventory = crate::analysis::workspace::ManifestInventory::default();
     let mut mounts: Option<Option<WorkspaceMountScan>> = None;
@@ -805,14 +851,24 @@ const MOUNT_SCAN_FILE_LIMIT: usize = 20_000;
 /// Every Rust source and `Cargo.toml` of the workspace on disk (#14962
 /// review), read once per composition pass that has a skip candidate. The
 /// walk covers the workspace root and every metadata member directory,
-/// skipping `target` and hidden directories. In a committed-history check a
-/// dirty file contributes both its working-tree and its `HEAD` text, so a
-/// mention in either keeps the file.
+/// skipping `target` and hidden directories. A committed-history check reads
+/// what `HEAD` holds: an uncommitted file is not in the scan, an edited one
+/// contributes its committed text, and a deleted one still counts.
 struct WorkspaceMountScan {
-    /// Workspace-relative path (when the file sits under the root), its
-    /// lowercased text, and the module names it declares.
-    sources: Vec<(Option<PathBuf>, String, BTreeSet<String>)>,
+    sources: Vec<MountSource>,
     forwarding_sources: Vec<Option<PathBuf>>,
+    spelled: module_reach::SpelledFiles,
+}
+
+struct MountSource {
+    /// Workspace-relative path, when the file sits under the root.
+    path: Option<PathBuf>,
+    /// The text in ASCII lowercase.
+    text: String,
+    /// The module names the file declares, in ASCII lowercase.
+    declared: BTreeSet<String>,
+    /// A `path` attribute may move where its modules are looked up.
+    remaps_modules: bool,
 }
 
 impl WorkspaceMountScan {
@@ -857,7 +913,7 @@ impl WorkspaceMountScan {
             if !visited.insert(dir.clone()) {
                 continue;
             }
-            let entries = std::fs::read_dir(&dir).ok()?;
+            let entries = crate::analysis::committed_source::read_dir_at(&dir).ok()?;
             for entry in entries {
                 let entry = entry.ok()?;
                 let path = entry.path();
@@ -893,25 +949,16 @@ impl WorkspaceMountScan {
             // The walk keeps any non-directory named `*.rs` or `Cargo.toml`,
             // a FIFO or device included: read regular files only, bounded
             // (#17514).
-            let bytes = crate::bounded_input::read_repository_file_bytes(&path).ok()?;
+            let bytes = committed_bytes_at(&path)
+                .unwrap_or_else(|| crate::bounded_input::read_repository_file_bytes(&path))
+                .ok()?;
             let text = String::from_utf8(bytes).ok()?;
             let manifest = path.ends_with("Cargo.toml");
             sources.push((relative(&path), text, manifest));
         }
-        if let Some(overlay) = crate::analysis::committed_source::current_overlay() {
-            for dirty in overlay.dirty_paths() {
-                let dirty = PathBuf::from(dirty);
-                if let Ok(Some(bytes)) =
-                    crate::analysis::committed_source::read_source_bytes(workspace_root, &dirty)
-                {
-                    let manifest = dirty.ends_with("Cargo.toml");
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                    sources.push((Some(dirty), text, manifest));
-                }
-            }
-        }
         let mut lowered = Vec::with_capacity(sources.len());
         let mut forwarding_sources = Vec::new();
+        let mut spelled = module_reach::SpelledFiles::default();
         for (path, text, manifest) in sources {
             if stray_files::spells_a_path_with_escapes(&text) {
                 return None;
@@ -920,6 +967,7 @@ impl WorkspaceMountScan {
                 // A manifest names a file only as a target `path` or a
                 // `build` script, and cargo metadata already lists every
                 // target's `src_path`: `crate_root_may_run` asks it.
+                spelled.read_manifest(&text);
                 continue;
             }
             match mount_operand_doubt(&text) {
@@ -929,11 +977,20 @@ impl WorkspaceMountScan {
             }
             let mut declared = BTreeSet::new();
             stray_files::collect_declared_modules(&text, &mut declared);
-            lowered.push((path, text.to_ascii_lowercase(), declared));
+            let remaps_modules = module_reach::remaps_module_paths(&text);
+            let text = text.to_ascii_lowercase();
+            spelled.read_source(&text);
+            lowered.push(MountSource {
+                path,
+                text,
+                declared,
+                remaps_modules,
+            });
         }
         Some(Self {
             sources: lowered,
             forwarding_sources,
+            spelled,
         })
     }
 
@@ -949,7 +1006,9 @@ impl WorkspaceMountScan {
     /// True when a source outside `chain` (the file and its own skipped
     /// ancestry) may compile `file` into another target: it spells the file
     /// name anywhere (a `#[path]`, an `include!`, a manifest `path`, a build
-    /// script that writes a mount) or declares a `mod` of the file's stem. A
+    /// script that writes a mount) or declares a `mod` of the file's stem
+    /// where rustc would look for this file: a plain `mod tests;` reaches only
+    /// below its own module directory (#22076). A
     /// `.../<dir>/mod.rs` is keyed on its directory (#14962 review): its stem
     /// is `<dir>`, and any spelling of `mod.rs` outside the chain counts as
     /// naming it, since a relative operand (`#[path = "../mod.rs"]`,
@@ -969,9 +1028,13 @@ impl WorkspaceMountScan {
         };
         let name = name.to_ascii_lowercase();
         let stem = stem.to_ascii_lowercase();
-        self.sources.iter().any(|(path, text, declared)| {
-            !path.as_deref().is_some_and(|path| chain.contains(path))
-                && (text.contains(name.as_str()) || declared.contains(&stem))
+        self.sources.iter().any(|source| {
+            let path = source.path.as_deref();
+            !path.is_some_and(|path| chain.contains(path))
+                && (source.text.contains(name.as_str())
+                    || (source.declared.contains(&stem)
+                        && (source.remaps_modules
+                            || module_reach::plain_module_may_reach(path, file, &self.spelled))))
         })
     }
 }
@@ -1064,7 +1127,9 @@ fn manifest_skip_premise(workspace_root: &Path, package_dir: &Path) -> SkipPremi
 /// Fail closed. Nothing is reported while the workspace has an unresolved
 /// include, a lexical-fallback file (which emits no `mod` declarations) or a
 /// `#[path]` whose target is unknown, because any of those may compile an
-/// unlinked file. Only the direct `src/<name>.rs` shape qualifies: its sole
+/// unlinked file. A path a `cfg_attr` introduces is not unknown in that sense
+/// when it is a string literal (#20309): the files it can name are known, and
+/// only they stay unreported. Only the direct `src/<name>.rs` shape qualifies: its sole
 /// possible parent is a crate root's top-level `mod <name>;`, which the
 /// producer captures. Deeper files could be declared from an inline module,
 /// which the producer does not capture, so they are never reported.
@@ -1101,7 +1166,7 @@ fn files_outside_module_tree(
     // tolerates them in files that are themselves unlinked: a file no root
     // reaches never compiles its own declarations either, and a poisoning
     // file that is a root or is linked blocks every claim.
-    let unresolved_composition = index.files.values().any(&is_poisoning);
+    let conditional_targets = conditional_module_targets(index);
     let poison_only_in_unlinked = index
         .files
         .iter()
@@ -1132,7 +1197,9 @@ fn files_outside_module_tree(
                     && name.to_str().is_some_and(|name| name.ends_with(".rs"))
         );
         if direct_src_module {
-            if !unresolved_composition
+            if conditional_targets
+                .as_ref()
+                .is_some_and(|targets| !targets.contains(file))
                 && !module_may_be_declared_invisibly(index, workspace_root, &package_dir, file)
             {
                 outside.insert(file.clone());
@@ -1164,6 +1231,30 @@ fn files_outside_module_tree(
     outside
 }
 
+/// The files the module declarations with an unresolved `#[path]` may load, or
+/// `None` when a file read lexically or a path that is not a string literal
+/// leaves the set open (#20309).
+fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
+    let mut targets = BTreeSet::new();
+    for (file, facts) in &index.files {
+        if facts.used_lexical_fallback {
+            return None;
+        }
+        if facts
+            .module_declarations
+            .iter()
+            .all(|declaration| declaration.path_target != ModulePathTarget::Unknown)
+        {
+            continue;
+        }
+        let literals = crate::analysis::syntax::unresolved_module_path_literals(&facts.source)?;
+        for literal in literals {
+            targets.insert(resolve_relative(&directory_of(file), &literal)?);
+        }
+    }
+    Some(targets)
+}
+
 /// True when a `mod <stem>` declaration for `file` could exist where the
 /// producer does not capture it: anywhere in the package's sources or build
 /// script as text (inline or nested modules, macro token trees), or when the
@@ -1188,7 +1279,7 @@ fn module_may_be_declared_invisibly(
     sources.push(package_dir.join("build.rs"));
     sources.iter().any(|source| {
         let full = workspace_root.join(source);
-        match std::fs::read_to_string(&full) {
+        match crate::analysis::committed_source::read_text_at(&full) {
             Ok(text) => {
                 text.contains("macro_rules!")
                     || text.contains("cfg_if")
@@ -1196,7 +1287,9 @@ fn module_may_be_declared_invisibly(
                         !text[at + declaration.len()..]
                             .chars()
                             .next()
-                            .is_some_and(|next| next.is_alphanumeric() || next == '_')
+                            .is_some_and(|next| {
+                                crate::analysis::is_name_letter(next) || next == '_'
+                            })
                     })
             }
             Err(_) => source != &package_dir.join("build.rs"),
@@ -1523,28 +1616,7 @@ fn resolved_module_edges(
     // root's `tests/` directory, so one package's test run covers both. An
     // item-level loader in any other file (a module, an unloaded file, a
     // switched-off or foreign target) proves no run, and both owners stay.
-    let built_test_root_directory = |file: &Path| -> Option<PathBuf> {
-        if index.member_crates.is_plainly_built_test_root(file) {
-            // Cargo refuses a package holding both `tests/<name>.rs` and
-            // `tests/<name>/main.rs`, so neither runs.
-            let twin = file.with_extension("").join("main.rs");
-            return (!index.files.contains_key(&twin))
-                .then(|| file.parent().map(Path::to_path_buf))
-                .flatten();
-        }
-        // `tests/<name>/main.rs` is discovered under the same manifest rules
-        // as `tests/<name>.rs`, unless both exist or a target table of
-        // another name places its `path` on it.
-        if file.file_name().is_none_or(|name| name != "main.rs") {
-            return None;
-        }
-        let directory = file.parent()?;
-        let tests = directory.parent()?;
-        let flat = tests.join(format!("{}.rs", directory.file_name()?.to_str()?));
-        (!index.files.contains_key(&flat)
-            && index.member_crates.is_plainly_built_main_rs_test_root(file))
-        .then(|| tests.to_path_buf())
-    };
+    let built_test_root_directory = |file: &Path| discovered_test_root_directory(index, file);
     for (child, owners) in &mut candidates {
         if !owners.iter().any(|owner| owner.4) {
             continue;
@@ -1652,6 +1724,34 @@ fn resolved_module_edges(
     edges
 }
 
+/// The `tests/` directory of `file` when it is an integration-test root Cargo
+/// discovers and runs: `tests/<name>.rs` or `tests/<name>/main.rs`.
+pub(in crate::analysis) fn discovered_test_root_directory(
+    index: &RustIndex,
+    file: &Path,
+) -> Option<PathBuf> {
+    if index.member_crates.is_plainly_built_test_root(file) {
+        // Cargo refuses a package holding both `tests/<name>.rs` and
+        // `tests/<name>/main.rs`, so neither runs.
+        let twin = file.with_extension("").join("main.rs");
+        return (!index.files.contains_key(&twin))
+            .then(|| file.parent().map(Path::to_path_buf))
+            .flatten();
+    }
+    // `tests/<name>/main.rs` is discovered under the same manifest rules
+    // as `tests/<name>.rs`, unless both exist or a target table of
+    // another name places its `path` on it.
+    if file.file_name().is_none_or(|name| name != "main.rs") {
+        return None;
+    }
+    let directory = file.parent()?;
+    let tests = directory.parent()?;
+    let flat = tests.join(format!("{}.rs", directory.file_name()?.to_str()?));
+    (!index.files.contains_key(&flat)
+        && index.member_crates.is_plainly_built_main_rs_test_root(file))
+    .then(|| tests.to_path_buf())
+}
+
 /// Fragment bytes read for #20044, the include pass's own size bound.
 const MAX_UNINDEXED_FRAGMENT_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -1672,14 +1772,49 @@ fn unindexed_include_fragments(index: &RustIndex) -> Vec<(PathBuf, usize, PathBu
         .collect()
 }
 
+/// The files whose external docs ripr can read in full, with the text of each
+/// file they include (#21271). A file with one unreadable include stays out,
+/// so its docs may still call any function.
+fn readable_external_docs(
+    index: &RustIndex,
+    workspace_root: &Path,
+) -> (BTreeSet<PathBuf>, BTreeMap<PathBuf, String>) {
+    let mut read = BTreeSet::new();
+    let mut texts = BTreeMap::new();
+    for (path, file) in &index.files {
+        if file.external_docs != Some(true) {
+            continue;
+        }
+        let included = crate::analysis::syntax::external_docs::literal_doc_includes(&file.source)
+            .and_then(|targets| {
+                targets
+                    .iter()
+                    .map(|target| {
+                        let target = super::includes::repository_relative_target(path, target)?;
+                        let text = read_fragment(workspace_root, &target)?;
+                        Some((target, text))
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+        if let Some(included) = included {
+            read.insert(path.clone());
+            texts.extend(included);
+        }
+    }
+    (read, texts)
+}
+
 /// The text of an unindexed `include!` fragment, or `None` when it cannot be
 /// read, is too large or is not UTF-8. It reads the bytes the module files
 /// are read from (`HEAD` for a dirty path under `--committed`) and drops a
 /// leading byte-order mark, as rustc does.
 fn read_fragment(workspace_root: &Path, fragment: &Path) -> Option<String> {
-    let metadata = std::fs::metadata(workspace_root.join(fragment)).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
-        return None;
+    let full = workspace_root.join(fragment);
+    if committed_bytes_at(&full).is_none() {
+        let metadata = std::fs::metadata(&full).ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
+            return None;
+        }
     }
     let bytes =
         crate::analysis::committed_source::read_source_bytes(workspace_root, fragment).ok()??;
@@ -2101,7 +2236,7 @@ impl CrateRoots {
                 if let Some(found) = self.manifest_dirs.get(&cursor) {
                     break 'walk found.clone();
                 }
-                if workspace_root.join(&cursor).join("Cargo.toml").is_file() {
+                if is_file_at(&workspace_root.join(&cursor).join("Cargo.toml")) {
                     self.manifest_dirs
                         .insert(cursor.clone(), Some(cursor.clone()));
                     break 'walk Some(cursor);

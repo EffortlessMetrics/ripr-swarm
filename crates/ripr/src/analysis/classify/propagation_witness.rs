@@ -228,8 +228,8 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
     })?;
 
     let edge_kind = edge_kind_for_sink(&sink.kind)?;
-    let source_identity = normalize_semantic_text(&probe.expression);
-    let sink_identity = normalize_semantic_text(&sink.text);
+    let source_identity = changed_behavior_identity(probe);
+    let sink_identity = flow_sink_identity(&sink.text);
     let edge_status = if is_question_mark_sink(sink)
         || returns_itself_on_its_line(probe, sink)
         || accumulates_into_returned_local(probe, sink)
@@ -417,6 +417,22 @@ pub(in crate::analysis) fn constant_tail_witness(
     direct_tail_witness(probe, owner, sinks, tail_line, limitation)
 }
 
+/// #21971: the whole-body field read of an added owner (`self.size`, `self.0 *
+/// 2`) is the value the owner returns, though `self` and a tuple index hold no
+/// word [`current_path_witness`] could pair with the sink. Whether a test
+/// observes the value is the owner pin's question, not this edge's.
+pub(in crate::analysis) fn field_read_tail_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    sinks: &[FlowSinkFact],
+    tail: &super::FieldReadTail,
+) -> Option<PropagationWitnessV1> {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return None;
+    }
+    direct_tail_witness(probe, owner, sinks, tail.line, "field_read_owner_tail")
+}
+
 /// #14852: a changed whole-body constant tail the classifier read as
 /// replacing a different base-side constant tail
 /// ([`super::ConstantTailChange`]). Nothing sits between the tail and the
@@ -450,6 +466,35 @@ pub(in crate::analysis) fn early_return_literal_witness(
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
     let (payload, limitation) = early_return_exit(probe, owner, index)?;
+    exit_witness(probe, owner, sinks, payload, limitation)
+}
+
+/// The limitation of a witness that rests on running both versions of the
+/// owner. It says only that the changed line leaves the owner, so the pin that
+/// credits it must show the two versions differ for its own call.
+pub(in crate::analysis) const ENTERED_EXIT_LIMITATION: &str = "entered_exit_owner_exit";
+
+/// #21380: the witness of a changed exit no other reading completes, in an
+/// owner [`EnteredExit`](super::owner_pin::entered_exit::EnteredExit) runs on
+/// both versions.
+pub(in crate::analysis) fn entered_exit_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+    sinks: &[FlowSinkFact],
+) -> Option<PropagationWitnessV1> {
+    let payload = entered_exit(probe, owner, index)?;
+    exit_witness(probe, owner, sinks, payload, ENTERED_EXIT_LIMITATION)
+}
+
+/// The witness of a changed line that hands `payload` straight to the caller.
+fn exit_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    sinks: &[FlowSinkFact],
+    payload: String,
+    limitation: &str,
+) -> Option<PropagationWitnessV1> {
     let identity = normalize_semantic_text(&probe.expression);
     let sink = sinks.iter().find(|sink| {
         sink.owner.as_ref() == Some(&owner.id)
@@ -490,6 +535,22 @@ pub(in crate::analysis) fn early_return_literal_witness(
     };
     witness.semantic_digest = witness.compute_semantic_digest();
     Some(witness)
+}
+
+/// #20724: [`early_return_literal_witness`] for a `String` payload built from a
+/// literal (`return "a".to_string();`). It is asked before the token adapter
+/// ([`current_path_witness_with_operators`]): the payload's method name is a
+/// semantic token, so that adapter would settle for a partial witness.
+pub(in crate::analysis) fn owned_text_return_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+    sinks: &[FlowSinkFact],
+) -> Option<PropagationWitnessV1> {
+    let expression = normalize_semantic_text(&probe.expression);
+    let payload = expression.strip_prefix("return ")?;
+    (payload.ends_with(')') && super::owner_pin::closed_guard_literal_payload(payload))
+        .then(|| early_return_literal_witness(probe, owner, index, sinks))?
 }
 
 /// Evaluate only an unshadowed bare `concat!` whose whole owner body is a
@@ -651,6 +712,20 @@ fn spawn_join_owner_tail_line(
     whole_body_tail_line(owner, identity)
 }
 
+/// #20644: whether `probe` changes its owner's whole body, a tail with no
+/// statement before it (`self.0 >= 10`). Its returned value is read from the
+/// new owner alone, so when the diff also removes lines inside the owner (a
+/// deleted early return, a removed `let`), the old owner may have returned
+/// the same value at every tested input.
+pub(super) fn changes_whole_body_tail(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+) -> bool {
+    probe.family == ProbeFamily::ReturnValue
+        && probe.owner.as_ref() == Some(&owner.id)
+        && whole_body_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
+}
+
 /// The line of the owner's tail when the body is that tail alone and its
 /// normalized text is `identity`.
 fn whole_body_tail_line(
@@ -705,8 +780,8 @@ pub(in crate::analysis) fn changes_constant_owner_tail(
 /// [`early_return_literal_witness`], or a fixed-value whole-body tail such as
 /// `Ok(2)` or `u32::MAX` that [`current_path_witness_with_operators`] may
 /// complete). The classifier asks the shared `owner_may_be_swapped` decision
-/// for these probes the same way it does for a constant tail (#15104). A tail
-/// that computes its value is [`changes_computed_whole_body_tail`]'s.
+/// for these probes the same way it does for a constant tail (#15104). Any
+/// other probe asks it only beside a same-path twin (#20366).
 pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
@@ -728,22 +803,42 @@ pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
         return true;
     }
     early_return_exit(probe, owner, index).is_some()
-        || (whole_body_tail_line(owner, &identity).is_some() && fixed_value_tail(owner))
+        || match whole_body_tail_line(owner, &identity) {
+            Some(_) => fixed_value_tail(owner),
+            None => entered_exit(probe, owner, index).is_some(),
+        }
 }
 
-/// #15198: whether `probe` changes a whole-body tail that computes its value
-/// (`x + 7`, `x.map(double)`). A `cfg` gate alone says less about it than
-/// about a fixed value: other rules already read a gated owner of this shape,
-/// and with a stronger reason. The classifier withholds it only when the
-/// owner's file really holds a same-path twin a test may run instead.
-pub(in crate::analysis) fn changes_computed_whole_body_tail(
-    probe: &Probe,
-    owner: &crate::analysis::facts::FunctionSummary,
-) -> bool {
-    probe.family == ProbeFamily::ReturnValue
-        && probe.owner.as_ref() == Some(&owner.id)
-        && whole_body_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
-        && !fixed_value_tail(owner)
+/// #15198, #20366: whether `source` spells `fn <name>` at least twice, the
+/// cheap text test the classifier runs before it parses the owner's file for
+/// a same-path `cfg` twin a test may run instead
+/// ([`crate::analysis::diff::owner_has_same_path_twin`]). A raw `r#name`
+/// counts as `name`. It only saves the parse: a file that fails it holds no
+/// twin, and one that passes is still read by the parsed check.
+pub(in crate::analysis) fn names_function_twice(source: &str, name: &str) -> bool {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let mut seen = 0;
+    let mut rest = source;
+    while let Some(at) = rest.find("fn ") {
+        let before_is_word = rest[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        rest = &rest[at + 3..];
+        let spelled = rest.trim_start();
+        let spelled = spelled.strip_prefix("r#").unwrap_or(spelled);
+        if !before_is_word
+            && spelled
+                .strip_prefix(name)
+                .is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        {
+            seen += 1;
+            if seen == 2 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether the owner's tail reads no parameter or local and runs nothing:
@@ -796,7 +891,14 @@ fn early_return_exit(
     let changed_line = probe.location.line.checked_sub(owner.start_line)?;
     // `direct_return_identity` strips the syntactic `return ` wrapper: the
     // flow producer names this sink by the payload (`100` for `return 100;`).
-    let payload = direct_return_identity(&probe.expression)?;
+    // It refuses every payload with a call; the text forms the closed guard
+    // reading evaluates (`"a".to_string()`, #20724) are the exception.
+    let payload = direct_return_identity(&probe.expression).or_else(|| {
+        normalize_semantic_text(&probe.expression)
+            .strip_prefix("return ")
+            .filter(|payload| super::owner_pin::closed_guard_literal_payload(payload))
+            .map(str::to_string)
+    })?;
     let limitation = match super::owner_pin::scalar_early_return_exit(
         &owner.body,
         &probe.expression,
@@ -827,6 +929,23 @@ fn early_return_exit(
         None => return None,
     };
     Some((payload, limitation))
+}
+
+/// #21380: the changed exit of an owner that
+/// [`EnteredExit`](super::owner_pin::entered_exit::EnteredExit) runs on both
+/// versions. It leaves the owner directly; whether a test's call takes it is
+/// the pin's per-call question.
+fn entered_exit(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    super::owner_pin::entered_exit::EnteredExit::establish(owner, probe, index)?;
+    let line = normalize_semantic_text(&probe.expression);
+    Some(match line.strip_prefix("return ") {
+        Some(payload) => payload.trim().to_string(),
+        None => line,
+    })
 }
 
 /// The line of the owner's body when that body is exactly one constant
@@ -1227,7 +1346,7 @@ fn range_bound_reaches_returned_local(probe: &Probe, sink: &FlowSinkFact) -> boo
     !sink_text.is_empty()
         && sink_text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn accumulates_into_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {
@@ -1461,7 +1580,7 @@ fn call_free_tuple_variant(inner: &str) -> bool {
     !path.is_empty()
         && path
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
         && !arguments.trim().is_empty()
         && !arguments.contains(['(', ')', '{', '}', '[', ']', '!', '|', '?', ';', '"', '\''])
 }
@@ -1496,7 +1615,7 @@ fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
     if path.is_empty()
         || !path
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
     {
         return None;
     }
@@ -1559,8 +1678,8 @@ fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
 /// `0x` excluded), so a sign right after it is part of that literal.
 fn float_exponent_ends(left: &str) -> bool {
     let token_start = left
-        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
-        .map_or(0, |at| at + 1);
+        .trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
+        .len();
     let token = &left[token_start..];
     token.starts_with(|ch: char| ch.is_ascii_digit())
         && !token.starts_with("0x")
@@ -1601,8 +1720,8 @@ pub(in crate::analysis) fn complete_direct_witness(
         && witness.behavior.owner == *owner
         && witness.behavior.family == probe.family.as_str()
         && witness.behavior.delta == probe.delta.as_str()
-        && witness.behavior.expression == normalize_semantic_text(&probe.expression)
-        && witness.source.identity == normalize_semantic_text(&probe.expression)
+        && witness.behavior.expression == changed_behavior_identity(probe)
+        && witness.source.identity == changed_behavior_identity(probe)
         && witness.source.kind == "changed_behavior"
         && witness.completeness == PathCompleteness::Complete
         && witness.edges.len() == 1
@@ -1648,9 +1767,9 @@ pub(in crate::analysis) fn valid_owner_bound_partial_witness(
         && witness.behavior.owner == *owner
         && witness.behavior.family == probe.family.as_str()
         && witness.behavior.delta == probe.delta.as_str()
-        && witness.behavior.expression == normalize_semantic_text(&probe.expression)
+        && witness.behavior.expression == changed_behavior_identity(probe)
         && witness.source.kind == "changed_behavior"
-        && witness.source.identity == normalize_semantic_text(&probe.expression)
+        && witness.source.identity == changed_behavior_identity(probe)
         && witness.completeness == PathCompleteness::Partial
         && witness.edges.len() == 1
         && edge.status == EdgeStatus::Candidate
@@ -1702,11 +1821,11 @@ fn is_bare_ident(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
         && text
             .chars()
             .next()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
 }
 
 pub(in crate::analysis) fn is_direct_collection_state_write(
@@ -1831,7 +1950,7 @@ fn is_identifier_free_literal(text: &str) -> bool {
             let start = at;
             let mut end = at + ch.len_utf8();
             while let Some(&(next_at, next)) = chars.peek() {
-                if next.is_alphanumeric() || next == '_' {
+                if crate::analysis::is_name_letter(next) || next == '_' {
                     end = next_at + next.len_utf8();
                     chars.next();
                 } else {
@@ -1853,7 +1972,7 @@ fn is_identifier_free_literal(text: &str) -> bool {
                         .clone()
                         .nth(1)
                         .is_some_and(|(_, after)| after.is_ascii_digit());
-                if next.is_alphanumeric() || next == '_' || decimal_point {
+                if crate::analysis::is_name_letter(next) || next == '_' || decimal_point {
                     chars.next();
                 } else {
                     break;
@@ -1879,7 +1998,7 @@ fn is_identifier_free_literal(text: &str) -> bool {
 /// else is not proof.
 fn receiver_starts_empty_in_body(body: &str, receiver: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let bound_at = |at: usize| {
         masked[..at]
             .chars()
@@ -2296,7 +2415,7 @@ pub(in crate::analysis) fn reads_only_count(subject: &str) -> bool {
 /// strings.
 fn names_ident(text: &str, ident: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked.match_indices(ident).any(|(at, name)| {
         !masked[..at].chars().next_back().is_some_and(is_ident)
             && !masked[at + name.len()..]
@@ -2400,7 +2519,7 @@ pub(in crate::analysis) fn pushed_literal_site(
             let argument = &masked[paren + 1..];
             let literal_path = argument.trim_start();
             let path_len = literal_path
-                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
+                .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
                 .unwrap_or(literal_path.len());
             let brace = paren + 1 + (argument.len() - literal_path.len()) + path_len;
             let brace = brace + masked[brace..].len() - masked[brace..].trim_start().len();
@@ -2435,7 +2554,7 @@ pub(in crate::analysis) fn pushed_literal_site(
 pub(in crate::analysis) fn field_assignment_target(expression: &str) -> Option<&str> {
     let rest = expression.trim().strip_prefix("self.")?;
     let path_len = rest
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
         .unwrap_or(rest.len());
     let (path, after) = rest.split_at(path_len);
     let after = after.trim_start();
@@ -2531,7 +2650,7 @@ fn rhs_may_branch(expression: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(&expression[at + 1..]);
     let rhs = masked.as_str();
     let words = rhs
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| {
             matches!(
                 word,
@@ -2550,7 +2669,7 @@ fn rhs_may_branch(expression: &str) -> bool {
 /// call. A test can then exercise the early exit and still read the field.
 fn may_exit_early(before: &str) -> bool {
     let words = before
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| matches!(word, "return" | "else" | "break" | "continue"));
     // Any macro call may expand to an early exit (`guard!`, `bail!`,
     // `ensure!`).
@@ -2558,7 +2677,7 @@ fn may_exit_early(before: &str) -> bool {
         before[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
             && before[at + 1..].trim_start().starts_with(['(', '[', '{'])
     });
     words
@@ -2714,7 +2833,7 @@ fn seeded_collection_state(
     field_path: Option<&str>,
 ) -> Option<(String, usize)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     for (at, _) in masked.match_indices(binding) {
         let bound = masked[..at]
             .chars()
@@ -2805,7 +2924,7 @@ fn collection_written_between(body: &str, start: usize, end: usize, receiver: &s
         "swap_remove",
         "fill",
     ];
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     for (at, _) in masked.match_indices(receiver) {
         // The receiver must match as a whole path, not inside a longer
         // identifier (`other_items.clear()`, `pp.log.clear()`).
@@ -2824,7 +2943,7 @@ fn collection_written_between(body: &str, start: usize, end: usize, receiver: &s
         if let Some(call) = after.strip_prefix('.') {
             let method: String = call
                 .chars()
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();
             if WRITE_METHODS.contains(&method.as_str())
                 && call[method.len()..].trim_start().starts_with('(')
@@ -2949,7 +3068,7 @@ fn may_write_field(
     method_body: &dyn Fn(&str) -> Option<String>,
     visited: &mut Vec<String>,
 ) -> bool {
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let field = format!(".{path}");
     code.match_indices("self").any(|(at, word)| {
         let rest = &code[at + word.len()..];
@@ -3090,7 +3209,7 @@ pub(in crate::analysis) fn assertion_compares_hand_built_field(
 /// `binding.` use is a field path, optionally ending in `push`, `extend` or
 /// `insert` calls.
 fn binding_is_hand_built(masked_body: &str, binding: &str) -> bool {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut declared = false;
     for (at, _) in masked_body.match_indices(binding) {
         if masked_body[..at].chars().next_back().is_some_and(is_ident)
@@ -3251,7 +3370,7 @@ fn collection_read_method(rest: &str) -> Option<&str> {
     let rest = rest.strip_prefix('.')?;
     let end = rest
         .char_indices()
-        .find(|(_, character)| !character.is_ascii_alphanumeric() && *character != '_')
+        .find(|(_, character)| !crate::analysis::is_name_letter(character) && *character != '_')
         .map(|(index, _)| index)
         .unwrap_or(rest.len());
     rest.get(..end).filter(|name| !name.is_empty())
@@ -3435,7 +3554,7 @@ fn opaque_path_text(text: &str) -> bool {
 /// refused their error-variant witnesses (#6673).
 fn names_ffi_boundary(lower: &str) -> bool {
     lower
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|identifier| identifier.split('_').any(|word| word == "ffi"))
 }
 
@@ -3494,14 +3613,15 @@ fn follows_operand(masked: &str, original: &str, at: usize) -> bool {
             && hidden.ends_with(['"', '\'', '#']);
     }
     let last_word = code
-        .rsplit(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .rsplit(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .next()
         .unwrap_or_default();
     let labelled = code
         .get(..code.len() - last_word.len())
         .is_some_and(|head| !last_word.is_empty() && head.ends_with('\''));
     code.chars().next_back().is_some_and(|character| {
-        character.is_ascii_alphanumeric() || matches!(character, '_' | ')' | ']' | '}' | '?')
+        crate::analysis::is_name_letter(character)
+            || matches!(character, '_' | ')' | ']' | '}' | '?')
     }) && !labelled
         && !matches!(
             last_word,
@@ -3521,13 +3641,16 @@ fn follows_operand(masked: &str, original: &str, at: usize) -> bool {
 }
 
 fn source_sink_tokens_overlap(source: &str, sink: &str) -> bool {
-    let source_tokens = semantic_tokens(source);
-    let source_path = qualified_path_identity(&path_identity_text(source));
-    let sink_path = qualified_path_identity(&path_identity_text(sink));
+    // Trailing line comments are not part of the returned expression (#21935).
+    let source = super::flow::strip_trailing_line_comments(source);
+    let sink = super::flow::strip_trailing_line_comments(sink);
+    let source_tokens = semantic_tokens(&source);
+    let source_path = qualified_path_identity(&path_identity_text(&source));
+    let sink_path = qualified_path_identity(&path_identity_text(&sink));
     !source_tokens.is_empty()
-        && receiver_identity(source) == receiver_identity(sink)
-        && paths_are_compatible(source, sink, source_path.as_deref(), sink_path.as_deref())
-        && semantic_tokens(sink)
+        && receiver_identity(&source) == receiver_identity(&sink)
+        && paths_are_compatible(&source, &sink, source_path.as_deref(), sink_path.as_deref())
+        && semantic_tokens(&sink)
             .iter()
             .any(|token| source_tokens.iter().any(|source| source == token))
 }
@@ -3626,7 +3749,7 @@ fn is_variant_wrapper(text: &str, qualified_path: &str) -> bool {
 fn receiver_identity(text: &str) -> Option<String> {
     let dot = text.find('.')?;
     let receiver = text[..dot]
-        .rsplit(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .rsplit(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .next()?
         .trim();
     (!receiver.is_empty()).then(|| receiver.to_string())
@@ -3639,26 +3762,24 @@ fn semantic_tokens(text: &str) -> Vec<String> {
     while index < characters.len() {
         if characters[index] == 'r'
             && characters.get(index + 1) == Some(&'#')
-            && characters
-                .get(index + 2)
-                .is_some_and(|character| character.is_ascii_alphanumeric() || *character == '_')
+            && characters.get(index + 2).is_some_and(|character| {
+                crate::analysis::is_name_letter(character) || *character == '_'
+            })
         {
             let start = index;
             index += 2;
-            while characters
-                .get(index)
-                .is_some_and(|character| character.is_ascii_alphanumeric() || *character == '_')
-            {
+            while characters.get(index).is_some_and(|character| {
+                crate::analysis::is_name_letter(character) || *character == '_'
+            }) {
                 index += 1;
             }
             push_semantic_token(&mut tokens, &characters[start..index]);
-        } else if characters[index].is_ascii_alphanumeric() || characters[index] == '_' {
+        } else if crate::analysis::is_name_letter(characters[index]) || characters[index] == '_' {
             let start = index;
             index += 1;
-            while characters
-                .get(index)
-                .is_some_and(|character| character.is_ascii_alphanumeric() || *character == '_')
-            {
+            while characters.get(index).is_some_and(|character| {
+                crate::analysis::is_name_letter(character) || *character == '_'
+            }) {
                 index += 1;
             }
             push_semantic_token(&mut tokens, &characters[start..index]);
@@ -3672,9 +3793,9 @@ fn semantic_tokens(text: &str) -> Vec<String> {
 fn push_semantic_token(tokens: &mut Vec<String>, characters: &[char]) {
     let token = characters.iter().collect::<String>();
     if !is_keyword_or_noise(&token)
-        && token.chars().any(|character| {
-            character.is_ascii_alphabetic() || character == '_' || character == '#'
-        })
+        && token
+            .chars()
+            .any(|character| character.is_alphabetic() || character == '_' || character == '#')
     {
         tokens.push(token);
     }
@@ -3743,6 +3864,19 @@ pub(in crate::analysis) fn normalize_semantic_text(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Identity of the changed behavior for witness binding. Trailing line comments
+/// are not part of the returned expression (#21935); do not strip `return` or
+/// trailing semicolons here (specialized witnesses keep that spelling).
+pub(in crate::analysis) fn changed_behavior_identity(probe: &Probe) -> String {
+    normalize_semantic_text(&super::flow::strip_trailing_line_comments(
+        &probe.expression,
+    ))
+}
+
+pub(in crate::analysis) fn flow_sink_identity(text: &str) -> String {
+    normalize_semantic_text(&super::flow::strip_trailing_line_comments(text))
 }
 
 impl PropagationWitnessV1 {

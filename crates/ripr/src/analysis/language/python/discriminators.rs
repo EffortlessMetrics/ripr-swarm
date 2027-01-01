@@ -1,5 +1,6 @@
 use super::PythonOwner;
 use super::probe_shape::looks_like_call_expression;
+use super::raised_message::raised_message_discriminator;
 use super::related_tests::is_python_identifier_char;
 use super::sink_alignment::parse_dict_literal_fields;
 use super::static_limits::{
@@ -27,6 +28,23 @@ pub(super) fn python_missing_discriminators(
         python_missing_discriminator_reason(probe_family, line),
         flow_sink.cloned(),
     )]
+}
+
+/// The missing check of a changed raise whose message is not on the `raise`
+/// line (#20586). See [`super::raised_message`].
+pub(super) fn python_raised_message_discriminator(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    source: Option<&str>,
+    flow_sink: Option<&FlowSinkFact>,
+) -> Option<MissingDiscriminatorFact> {
+    let value = raised_message_discriminator(source?, line, line_text, old_line_text)?;
+    Some(MissingDiscriminatorFact::equality_spelled(
+        value,
+        python_missing_discriminator_reason(&ProbeFamily::ErrorPath, line),
+        flow_sink.cloned(),
+    ))
 }
 
 /// A changed entry of a multi-line `return {` literal (#15357): the entry is
@@ -548,7 +566,7 @@ pub(super) fn is_python_constructor_callee(callee: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first == '_' || first.is_ascii_uppercase())
-        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        && chars.all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 pub(super) fn first_python_keyword_argument(args: &str) -> Option<(&str, &str)> {
@@ -706,7 +724,7 @@ fn python_appended_value_discriminator(text: &str) -> Option<String> {
     let method = ".append(";
     let idx = text.find(method)?;
     let receiver = text[..idx]
-        .rsplit(|ch: char| !(ch == '_' || ch.is_ascii_alphanumeric()))
+        .rsplit(|ch: char| !(ch == '_' || crate::analysis::is_name_letter(ch)))
         .next()
         .filter(|receiver| is_simple_python_identifier(receiver))?;
     let argument = text[idx + method.len()..]
@@ -1007,11 +1025,11 @@ fn ends_computed_operand(prefix: &str) -> bool {
 /// (`-1 < n` reads `-1`, #17329). `None` when the operand is part of a larger
 /// expression (`b - 1 < n`, `2 * n < 10`, `f(x) < n`): naming only its last
 /// token would name an input the guard never compares.
-fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<String> {
+pub(super) fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<String> {
     let left = expression.get(..operator_start)?.trim_end();
     let start = left
-        .rfind(is_comparison_operand_delimiter)
-        .map_or(0, |idx| idx + 1);
+        .trim_end_matches(|ch| !is_comparison_operand_delimiter(ch))
+        .len();
     let operand = left.get(start..)?.trim();
     if operand.is_empty() || is_cut_string_literal(operand) {
         return None;
@@ -1069,10 +1087,11 @@ fn python_minus_is_unary(before: &str) -> bool {
     match before.chars().next_back() {
         None => true,
         Some(ch)
-            if ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}' | '.' | '"' | '\'') =>
+            if crate::analysis::is_name_letter(ch)
+                || matches!(ch, '_' | ')' | ']' | '}' | '.' | '"' | '\'') =>
         {
             let word = before
-                .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .next()
                 .unwrap_or("");
             matches!(
@@ -1106,6 +1125,6 @@ fn unsigned_operand(value: &str) -> &str {
 fn is_simple_python_discriminator_operand(value: &str) -> bool {
     !value.is_empty()
         && value.chars().all(|ch| {
-            ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '"' || ch == '\''
+            crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.' || ch == '"' || ch == '\''
         })
 }

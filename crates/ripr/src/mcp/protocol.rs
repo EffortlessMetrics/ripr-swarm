@@ -74,15 +74,15 @@ pub(super) fn failure_vocabulary() -> Vec<&'static str> {
 /// this server does not, and the CLI route that runs analysis outside this
 /// session. Naming a route is not invoking it: the server still edits
 /// nothing and executes nothing (ADR 0022).
-pub(super) const INSTRUCTIONS: &str = "Flow for a known workspace: `ripr_refresh` (analyzes the default-branch diff), `ripr_list_gaps`, then one read: `ripr_get_gap` (ripr://gap/{canonical_id}) or `ripr_get_repair_card` (ripr://repair-card/{canonical_id}) to repair, not both. `ripr_workspace_status` diagnoses and polls a refresh; not a prerequisite. Repair transactions: `ripr_prepare_repair`, `ripr_get_repair_attempt` (ripr://repair-attempt/{attempt_id}), `ripr_get_receipt_status` (ripr://receipt/{receipt_id}), `ripr_list_repair_attempts`. RIPR is a static analyzer: would current tests notice wrong behavior in this diff? Gap evidence reads the changed code: a new test asserts what the change is meant to do; if the code does otherwise, report it. This read-only session never edits source, executes nothing, runs no tests or mutation, and launches no processes; it only names CLI routes. No document this server returns is a repair authorization: the client's approval and sandbox policy remain authoritative. By default, like `ripr check`, input is saved staged and unstaged tracked edits when any exist, else committed (`requested_source` and `captured_source` say which ran); `source: \"committed\"` or `source: \"worktree\"` forces one; unsaved buffers and untracked files remain outside. Worktree cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. CLI: `ripr check --committed`, or `ripr check --worktree --format json` for staged and unstaged tracked edits only. Untracked files need staging/intent-to-add (`git add -N <paths>`) before `--worktree`, or explicit `--diff`.";
+pub(super) const INSTRUCTIONS: &str = "Flow for a known workspace: `ripr_refresh` (analyzes the default-branch diff), `ripr_list_gaps`, then one read per item: `ripr_get_repair_card` (ripr://repair-card/{canonical_id}) when the list says `repair_packet_ready: true`, else `ripr_get_gap` (ripr://gap/{canonical_id}); not both. With no ready item, write by hand: where no existing test would fail if the line were wrong, add one exact test, run it, see it fail with the line broken, and stop. `ripr_workspace_status` diagnoses and polls a refresh; not a prerequisite. Repair transactions: `ripr_prepare_repair`, `ripr_get_repair_attempt` (ripr://repair-attempt/{attempt_id}), `ripr_get_receipt_status` (ripr://receipt/{receipt_id}), `ripr_list_repair_attempts`. RIPR is a static analyzer: would current tests notice wrong behavior in this diff? Gap evidence reads the changed code: a new test asserts what the change is meant to do; if the code does otherwise, report it. This read-only session never edits source, executes nothing, runs no tests or mutation, and launches no processes; it only names CLI routes. No document this server returns is a repair authorization: the client's approval and sandbox policy remain authoritative. By default, like `ripr check`, input is saved staged and unstaged tracked edits when any exist, else committed (`requested_source` and `captured_source` say which ran); `source: \"committed\"` or `source: \"worktree\"` forces one; unsaved buffers and untracked files remain outside. Worktree cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. CLI: `ripr check --committed`, or `ripr check --worktree --format json` for staged and unstaged tracked edits only. Untracked files need staging/intent-to-add (`git add -N <paths>`) before `--worktree`, or explicit `--diff`.";
 
 const STATUS_TOOL_DESCRIPTION: &str = "Reports repository-root discovery (ready or unavailable, with why), authority facts (source edit, verification, mutation and model provider are all none) and session state: attempt (no_snapshot, in_flight, completed, failed), last completed snapshot, last-known-good, freshness and config profile. `workspace_state: ready` means only that a root was found, not that analysis ran or found nothing. No gap evidence: call ripr_refresh to analyze. It never edits source, runs tests or mutation, or executes verification commands.";
 
 const REFRESH_TOOL_DESCRIPTION: &str = "Analyze the diff against the default branch (or `base`) through shared check authority and store the completed snapshot. By default, like `ripr check`: saved tracked edits if any, else committed; `source: \"committed\"`/`source: \"worktree\"` forces one (see INSTRUCTIONS). Cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. Call before reading evidence and again after edits. Blocks until completed (snapshot identity), failed (isError with code and recovery; last-known-good kept), in_flight (poll status), workspace_unavailable (restart with `--root <repository>`) or unsupported_profile. Can take minutes; ripr_workspace_status still answers. After a timeout do not re-send: poll status. An unresolvable default branch fails with analysis_failed naming candidate branches: retry with `base`. A `base` starting with `-` or naming no commit fails closed; omitting `base` returns to the default branch. Cancel or stdin EOF aborts the attempt (failed, nothing committed, last-known-good kept); a superseded attempt is never committed. It never edits source, executes verification or mutation commands, or prepares a repair.";
 
-const LIST_GAPS_TOOL_DESCRIPTION: &str = "After ripr_refresh, return the deterministic bounded working set: counts, omitted identities with reasons, one summary per item. Same selection as the CLI and editor; never truncates silently, infers no business risk. Without class, already-gripped exposed items are omitted and counted in exposed_omitted. Filters narrow before paging; follow page.next_offset. Failures: no_snapshot, stale_snapshot, workspace_unavailable, invalid_argument, result_too_large. Detail: ripr_get_gap, or ripr_get_repair_card to repair.";
+const LIST_GAPS_TOOL_DESCRIPTION: &str = "After ripr_refresh, return the deterministic bounded working set: counts, omitted identities with reasons, one summary per item. Same selection as the CLI and editor; never truncates silently, infers no business risk. Without class, already-gripped exposed items are omitted and counted in exposed_omitted. Filters narrow before paging; follow page.next_offset. Failures: no_snapshot, stale_snapshot, workspace_unavailable, invalid_argument, result_too_large. Detail: ripr_get_gap, or ripr_get_repair_card if repair_packet_ready.";
 
-const GET_GAP_TOOL_DESCRIPTION: &str = "Return one item's complete bounded analysis evidence from the snapshot. Prefer ripr_get_repair_card when the intent is to repair; this evidence never authorizes an edit. result_too_large means the item exceeds the response bound: follow the failure's CLI recovery (a bounded summary, not snapshot replay), because retrying ripr_get_gap cannot shrink the item. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable. Same document: ripr://gap/{canonical_id}.";
+const GET_GAP_TOOL_DESCRIPTION: &str = "Return one item's complete bounded analysis evidence from the snapshot. Prefer ripr_get_repair_card when the intent is to repair a ready item; evidence never authorizes an edit. result_too_large means the item exceeds the response bound: follow the failure's CLI recovery (a bounded summary, not snapshot replay), because retrying ripr_get_gap cannot shrink the item. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable. Same document: ripr://gap/{canonical_id}.";
 
 const GET_TOP_LIMITATION_TOOL_DESCRIPTION: &str = "Return the earliest committed producer limitation blocking a safe repair route for one item: kind, stage, reason, recovery, retryable and the stronger claim that stays prohibited. An item with none returns kind no_limitation_established, never null. Reads stored facts, with no analysis rerun. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable. Same document: ripr://gap/{canonical_id}/limitation.";
 
@@ -106,7 +106,7 @@ const RECEIPT_TEMPLATE_DESCRIPTION: &str = "The receipt status document for one 
 
 const REPAIR_CARD_TEMPLATE_DESCRIPTION: &str = "One canonical item's bounded repair card, the same document ripr_get_repair_card returns: the repair_card.v1 document `ripr agent card` and the language server project assemble from a completed session snapshot by shared authority. The card names the seam, witness, fix instruction, edit cage, attempt state, and typed next action. The item must exist in the current snapshot with an owner-discriminated seam binding (else item_not_found, seam_not_found, or policy_omitted).";
 
-const GET_REPAIR_CARD_TOOL_DESCRIPTION: &str = "When the agent intends to repair, read one item's repair card (prefer it over ripr_get_gap, the lighter read when only analysis evidence is wanted): the same repair_card.v1 document as `ripr agent card` and the editor, naming seam, witness, fix instruction, edit cage, attempt state and next action. The attempt block is re-read from the durable store at read time; in-memory session transactions never ride a card. Never a repair authorization: the external client's approval and sandbox policy remains authoritative. Failures include seam_not_found, policy_omitted, item_not_found, stale_snapshot, no_snapshot, workspace_unavailable, and incomplete_inventory (refresh again once edits settle). Same document: ripr://repair-card/{canonical_id}.";
+const GET_REPAIR_CARD_TOOL_DESCRIPTION: &str = "When the agent intends to repair a repair_packet_ready item (others refused), read its repair card (prefer it over ripr_get_gap, the lighter read): the same repair_card.v1 document as `ripr agent card` and the editor, naming seam, witness, fix instruction, edit cage, attempt state and next action. The attempt block is re-read from the durable store at read time; in-memory session transactions never ride a card. Never a repair authorization: the external client's approval and sandbox policy remains authoritative. Failures include seam_not_found, policy_omitted, item_not_found, stale_snapshot, no_snapshot, workspace_unavailable, and incomplete_inventory (follow its recovery). Same document: ripr://repair-card/{canonical_id}.";
 
 /// Environment variable that selects [`ToolsListMode`] for one server process.
 pub(super) const TOOLS_LIST_ENV: &str = "RIPR_MCP_TOOLS_LIST";
@@ -280,9 +280,16 @@ pub(super) fn status_document(
     max_message_bytes: usize,
     max_response_bytes: usize,
 ) -> Value {
+    // #20436: after a refresh the document reports the configuration that
+    // refresh loaded, in both the workspace and the session block.
+    let refreshed = session.refreshed_profile().map(|profile| {
+        status
+            .clone()
+            .with_configuration(profile.workspace_configuration())
+    });
     serde_json::to_value(McpStatusDocument {
         schema_version: "ripr-mcp-workspace-status-v1",
-        workspace: status,
+        workspace: refreshed.as_ref().unwrap_or(status),
         session: session.session_document(profile),
         mcp: McpSurfaceStatus {
             transport: "stdio",
@@ -542,8 +549,12 @@ fn brief_text(document: &Value) -> String {
         } else {
             format!("false:{}", text(item, "repair_ineligibility"))
         };
+        // #20431: rows sharing a canonical id carry their own address.
+        let member = item.get("finding_id").map_or_else(String::new, |_| {
+            format!(" finding_id={}", text(item, "finding_id"))
+        });
         lines.push(format!(
-            "{} {}:{} {} repair_ready={}",
+            "{} {}:{} {} repair_ready={}{member}",
             text(item, "class"),
             text(item, "file"),
             line,
@@ -652,6 +663,28 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         identity(item.get("canonical_id")),
         identity(document.get("snapshot_id")),
     ));
+    // #20431: a text-only reader must see that the id named several items.
+    if let Some(members) = document
+        .pointer("/shared_id/members")
+        .and_then(Value::as_array)
+    {
+        let listed = members
+            .iter()
+            .map(|member| {
+                format!(
+                    "{} (line {})",
+                    identity(member.get("finding_id")),
+                    number(member.get("line"))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "shared canonical_id: {} items, this is {}; read one by finding id: {listed}",
+            number(document.pointer("/shared_id/canonical_gap_group_size")),
+            identity(document.pointer("/shared_id/served_finding_id")),
+        ));
+    }
     let changed = item.get("changed_behavior");
     // #15420: the brief pairs the old condition with the new one when the
     // producer read it; `before` (the whole old line) stays in the full JSON.
@@ -779,7 +812,11 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
     let old_line = item
         .get("base_line")
         .and_then(Value::as_u64)
-        .map(|line| format!(" (old line {line})"))
+        .map(|line| match item.get("base_file") {
+            // A path is escaped but never clipped, like the location above.
+            Some(file) => format!(" (old line {line} of {})", identity(Some(file))),
+            None => format!(" (old line {line})"),
+        })
         .unwrap_or_default();
     lines.push(format!(
         "readiness: repair_ready={ready} ({}); static_limitation: {static_limitation}; source: {}{old_line}",
@@ -833,13 +870,32 @@ fn outcome_digest(outcome: Option<&Value>) -> String {
         }
         None => "absent".to_string(),
     };
-    format!(
+    let mut digest = format!(
         "kind={}, analysis_status={}, clean={}, limitations={}",
         scalar("kind"),
         scalar("analysis_status"),
         scalar("clean"),
         limitations
-    )
+    );
+    // #20436: a text-only host needs the setting too, not only the token.
+    for row in outcome
+        .get("languages_not_analyzed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let field = |key: &str| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .map_or_else(|| "?".to_string(), escape_summary)
+        };
+        digest.push_str(&format!(
+            ", not analyzed: {} ({})",
+            field("language"),
+            field("why")
+        ));
+    }
+    digest
 }
 
 const SUMMARY_STRING_CHARS: usize = 200;
@@ -1032,8 +1088,14 @@ pub(super) fn unavailable_recovery(status: &WorkspaceStatus) -> Option<String> {
         Some(code) => (code.as_str(), code.cause(status.root.source)),
         None => ("unknown", "the root could not be validated".to_string()),
     };
+    // A root inside a repository, or a bare one, also needs to say which
+    // directory to restart at (#20434).
+    let shape = match (&status.root.unmarked, status.root.error_code) {
+        (Some(_), Some(code)) => format!(" Next: {}.", status.root.next_step(code)),
+        _ => String::new(),
+    };
     Some(format!(
-        "Workspace unavailable ({code}): {cause}. This server resolves its root once at startup; restart it with `ripr mcp --stdio --root <repository>` pointing at the repository to analyze."
+        "Workspace unavailable ({code}): {cause}. This server resolves its root once at startup; restart it with `ripr mcp --stdio --root <repository>` pointing at the repository to analyze.{shape}"
     ))
 }
 
@@ -1988,6 +2050,25 @@ fn refresh_output_schema() -> Value {
     })
 }
 
+/// Changed languages no adapter analyzed (#20436), a closed row each.
+fn languages_not_analyzed_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "language": { "type": "string" },
+                "file_count": { "type": "integer" },
+                "enabled": { "type": "boolean" },
+                "analyzed": { "const": false },
+                "why": { "type": "string" }
+            },
+            "required": ["language", "why"],
+            "additionalProperties": false
+        }
+    })
+}
+
 fn gap_list_output_schema() -> Value {
     success_with_stale_marker(json!({
         "type": "object",
@@ -2020,7 +2101,8 @@ fn gap_list_output_schema() -> Value {
                                 "items": { "type": "string" }
                             },
                             "analysis_status": { "type": "string", "enum": ["not_analyzed"] },
-                            "clean": { "type": "boolean", "enum": [false] }
+                            "clean": { "type": "boolean", "enum": [false] },
+                            "languages_not_analyzed": languages_not_analyzed_schema()
                         },
                         "required": ["kind", "label", "limitations"],
                         "additionalProperties": false
@@ -2176,6 +2258,7 @@ fn gap_output_schema() -> Value {
                         },
                         "required": ["related_tests_total"]
                     },
+                    "shared_id": {},
                     "claim_boundary": { "type": "string" },
                     "limitations": {
                         "type": "array",

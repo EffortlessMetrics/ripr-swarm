@@ -77,6 +77,7 @@ pub(crate) use ripr_contract::core_error;
 pub(crate) use ripr_contract::diff_scope_guard;
 // Bounded reads for user-named CLI file and stdin inputs (#4480).
 mod bounded_input;
+mod env_progress;
 // Public application error boundary (#1986).
 mod ripr_error;
 // Commit record parser shared with build.rs; the crate only unit-tests it.
@@ -107,6 +108,8 @@ mod repair_card_digest;
     )
 )]
 mod repair_guidance;
+
+mod path_text;
 // Test-only shared helpers (#3742); never part of the library surface.
 #[cfg(test)]
 pub(crate) mod testing;
@@ -140,6 +143,8 @@ mod command_spec_digest;
 pub mod config;
 #[cfg(kani)]
 mod kani_smoke;
+#[cfg(any(test, kani))]
+mod proof_domains;
 // Kept public for compatibility; prefer the crate-root domain type re-exports
 // for new integrations.
 #[doc(hidden)]

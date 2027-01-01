@@ -24,6 +24,10 @@ WORKFLOW_PATH = ".github/workflows/routed-rust.yml"
 APP_ID = 15368
 RESULT = "Ripr Rust Small Result"
 GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
+# #20606: PR evidence left the gates job for its own job in the same workflow.
+EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
+EVIDENCE_STEP = "PR evidence"
+PERL_STEP = "Perl adapter library tests (lang-perl)"
 TESTS = "Ripr Rust Small tests on GitHub Hosted"
 SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
 PACKED = f"{TESTS} / Rust tests packed workspace"
@@ -36,7 +40,6 @@ PACKED_STEPS = (
     "Required Rust tests (concurrent native partitions)",
     "Upload partition 1 results",
     "Upload partition 2 results",
-    "Perl adapter library tests (lang-perl)",
     "Strict Rust-only ripr library Clippy",
 )
 VERIFY = f"{TESTS} / Rust test shards verify"
@@ -291,11 +294,21 @@ def judge(run, jobs, result):
         require(not (SHARDS & jobs.keys()), "mixed_packed_and_parallel_layout")
         require_ordered_steps(jobs[PACKED], PACKED_STEPS)
         require_ordered_steps(jobs.get(VERIFY, {}), VERIFY_STEPS)
+        # #20418: the Perl library tests run in the evidence job, not beside the tests.
+        require_ordered_steps(jobs.get(EVIDENCE, {}), (PERL_STEP,))
         required = {GATES, VERIFY, PACKED}
         skipped = {DOCS}
     else:
         required = {GATES, VERIFY, *SHARDS}
         skipped = {DOCS}
+    if GATES in required:
+        # Both test layouts share the gates lane (#19021 packed, two shards).
+        # A run without the evidence job is the earlier generation only when its
+        # gates job carries the green evidence step; otherwise the job is due.
+        inline = [step for step in jobs.get(GATES, {}).get("steps") or [] if step.get("name") == EVIDENCE_STEP]
+        if EVIDENCE in jobs or not legacy and [step.get("conclusion") for step in inline] != ["success"]:
+            require(not legacy and not inline, "mixed_evidence_generation")
+            required.add(EVIDENCE)
     # The routed workflow added both failure stops together. Green runs from
     # that generation include both skipped rows; earlier runs have neither.
     if not FAILURE_STOPS.isdisjoint(jobs):

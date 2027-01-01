@@ -6,14 +6,16 @@
 //! clean `ra_ap_syntax` parse the rest of the analyzer trusts and returns
 //! `None` when the file is not parser-valid.
 
-use super::parse_clean_source_file;
 use super::ra::module_attributes_require_test;
+use super::run_memo::{self, Product};
+use super::{parse_clean_expression, parse_clean_source_file};
 use crate::analysis::facts::cfg_predicates::{attribute_test_build_availability, rust_ident_name};
 use crate::analysis::facts::rust_source_text;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, TextSize,
     ast::{self, HasArgList, HasAttrs, HasGenericParams, HasName},
 };
+use std::rc::Rc;
 
 /// How the owner takes `self`, when it is a method.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -166,7 +168,7 @@ pub(crate) fn local_type_equality(source: &str, name: &str) -> Option<LocalTypeE
             .trim()
             .trim_start_matches("#[")
             .trim_start()
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .next()
             .unwrap_or("")
             .to_string();
@@ -380,6 +382,12 @@ pub(crate) fn shadows_type_name(source: &str, name: &str) -> bool {
     TypeNameBindings::from_source(source).shadows(name)
 }
 
+// Whole-file binding readings `TypeNameBindings::collect` did on this thread.
+#[cfg(test)]
+thread_local! {
+    static TYPE_NAME_COLLECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Collect a file's binding evidence once when several parameter types need
 /// admission. Root rebinding still reaches a fixed point, but never rescans
 /// the AST for each root or queried type.
@@ -389,8 +397,10 @@ pub(crate) struct TypeNameBindings {
 }
 
 impl TypeNameBindings {
-    pub(crate) fn from_source(source: &str) -> Self {
-        Self::collect(source, None)
+    pub(crate) fn from_source(source: &str) -> Rc<Self> {
+        run_memo::memoize(Product::TypeNameBindings, 0, source, || {
+            Rc::new(Self::collect(source, None))
+        })
     }
 
     /// Generic spellings in the owner's enclosing declarations cannot prove
@@ -401,6 +411,8 @@ impl TypeNameBindings {
     }
 
     fn collect(source: &str, owner: Option<(&str, usize)>) -> Self {
+        #[cfg(test)]
+        TYPE_NAME_COLLECTIONS.with(|count| count.set(count.get() + 1));
         let Some(parse) = parse_clean_source_file(source) else {
             return Self {
                 names: Default::default(),
@@ -780,7 +792,7 @@ pub(crate) fn owner_call_shape_at_line(
     file: &std::path::Path,
     line: usize,
 ) -> Option<String> {
-    let bytes = std::fs::read(root.join(file)).ok()?;
+    let bytes = crate::bounded_input::read_file_inside(root, file).ok()?;
     let source = rust_source_text(&bytes);
     // rustc rejects a file that is not UTF-8; a lossy decode is not a shape
     // the user wrote, so it stays unnamed as before.
@@ -1171,7 +1183,11 @@ fn implemented_trait_items(item: &ast::Impl) -> Option<ast::AssocItemList> {
     // Only a bare identifier: no qualifier, leading `::` or generic arguments.
     let written = trait_ty.syntax().text().to_string();
     let name = rust_ident_name(written.trim()).to_string();
-    if name.is_empty() || !name.chars().all(|c| c == '_' || c.is_alphanumeric()) {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c == '_' || crate::analysis::is_name_letter(c))
+    {
         return None;
     }
     let mut declared = item
@@ -1354,6 +1370,42 @@ pub(crate) fn single_logical(expression: &str) -> Option<ComparisonFact> {
         op: binary.op_token()?.text().to_string(),
         rhs: rhs.syntax().text().to_string(),
     })
+}
+
+/// The outermost connective of a condition [`single_logical`] refuses as a
+/// chain: `||` for `a || b || c` and `a || b && c`, `&&` for `a && b && c`.
+/// `None` when a part of it is a `let` binding, which is no free boolean.
+pub(crate) fn logical_chain_op(expression: &str) -> Option<&'static str> {
+    if single_logical(expression).is_some() {
+        return None;
+    }
+    let trimmed = expression.trim();
+    let condition = trimmed.strip_prefix("if ").unwrap_or(trimmed).trim();
+    let mut root = parse_clean_expression(condition)?;
+    while let ast::Expr::ParenExpr(paren) = root {
+        root = paren.expr()?;
+    }
+    let connective = |expr: &ast::Expr| match expr {
+        ast::Expr::BinExpr(binary) => match binary.op_token()?.text() {
+            "&&" => Some("&&"),
+            "||" => Some("||"),
+            _ => None,
+        },
+        _ => None,
+    };
+    let op = connective(&root)?;
+    let mut parts = vec![root];
+    while let Some(part) = parts.pop() {
+        if matches!(part, ast::Expr::LetExpr(_)) {
+            return None;
+        }
+        if connective(&part).is_some()
+            && let ast::Expr::BinExpr(binary) = part
+        {
+            parts.extend([binary.lhs()?, binary.rhs()?]);
+        }
+    }
+    Some(op)
 }
 
 /// One argument of a call's argument list, as the parser split it.
