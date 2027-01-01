@@ -5916,11 +5916,7 @@ fn analyze_related_assertions(
                     },
                 ),
                 pins_another_value: return_admission.closure_built_error.is_some_and(|built| {
-                    built.pins_another_value(
-                        test,
-                        &assertion.text,
-                        return_admission.callee_bodies,
-                    )
+                    built.pins_another_value(test, &assertion.text, return_admission.callee_bodies)
                 }),
                 resolve_expected_operand: Some(&|operand| {
                     (return_admission.expected_operand_value)(test, operand)

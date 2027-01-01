@@ -429,11 +429,11 @@ pub(in crate::analysis) use uncalled_chain::UncalledChain;
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
 pub(in crate::analysis) use old_value_returned::OldValueReturned;
+pub(in crate::analysis) use reveal::closure_built_error::ClosureBuiltError;
 pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;
 pub(in crate::analysis) use reveal::wrapper_error_seam_expression;
-pub(in crate::analysis) use reveal::closure_built_error::ClosureBuiltError;
 pub(in crate::analysis) use reveal::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,

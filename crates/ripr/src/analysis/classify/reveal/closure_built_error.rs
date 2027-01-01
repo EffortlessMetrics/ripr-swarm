@@ -6,8 +6,8 @@
 //! the enum name with the change and confirmed it. This reader only withholds
 //! on positive proof: the owner returns `E`, the built value leaves the owner
 //! unchanged, the edit stays inside the constructor, and the assertion's
-//! compared value is another declared variant (or a success value) of a result
-//! that cannot pass through a conversion of the owner's error.
+//! compared value is another declared variant, of a result that cannot pass
+//! through a conversion of the owner's error.
 
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, ast, ast::HasArgList, ast::HasName};
 
@@ -22,6 +22,8 @@ const MAX_CALLEES: usize = 200;
 
 pub(in crate::analysis) struct ClosureBuiltError {
     owner: String,
+    owner_type: Option<String>,
+    owner_body: String,
     enum_name: String,
     variants: Vec<String>,
     /// The variants the changed constructor builds, before and after.
@@ -72,11 +74,7 @@ impl ClosureBuiltError {
         let old_built = old_line
             .strip_prefix(line_text[..built_at].trim_start())?
             .strip_suffix(line_text[built_end..].trim_end())?;
-        let enum_name = if qualifier == "Self" {
-            enclosing_impl_name(&call)?
-        } else {
-            qualifier.clone()
-        };
+        let enum_name = qualifier.clone();
         let mut built_variants = vec![variant];
         let old_paths = qualified_segments(&mask_comments_and_strings(old_built), &qualifier);
         if old_paths.is_empty() || group_unbalanced(old_built) {
@@ -93,6 +91,8 @@ impl ClosureBuiltError {
         }
         Some(Self {
             owner: owner.name.clone(),
+            owner_type: crate::analysis::classify::impl_self_type_name(&owner.id.0),
+            owner_body: owner.body.to_string(),
             enum_name,
             variants,
             built: built_variants,
@@ -126,14 +126,8 @@ impl ClosureBuiltError {
             return [(left, right), (right, left)]
                 .into_iter()
                 .any(|(value, result)| {
-                    if self.is_other_variant(value) {
-                        self.reads_owner_error(test, result, callee_bodies)
-                    } else {
-                        // `assert_eq!(owner(x), Ok::<_, E>(5))` names the type only.
-                        (value.starts_with("Ok(") || value.starts_with("Ok::<"))
-                            && contains_as_whole_word(value, &self.enum_name)
-                            && trailing_call(result).is_some_and(|(name, _)| name == self.owner)
-                    }
+                    self.is_other_variant(value)
+                        && self.reads_owner_error(test, result, callee_bodies)
                 });
         }
         let Some(rest) = statement.strip_prefix("assert!") else {
@@ -152,6 +146,36 @@ impl ClosureBuiltError {
             let alternative = alternative.trim();
             !alternative.is_empty() && self.is_other_variant(alternative)
         }) && self.reads_owner_error(test, scrutinee, callee_bodies)
+    }
+
+    /// A call spelled with the owner's name may run another type's function,
+    /// which can convert the owner's error before the assertion sees it.
+    fn same_named_call_keeps_error(
+        &self,
+        test_body: &str,
+        call: &str,
+        callee_bodies: &dyn Fn(&str) -> Vec<String>,
+    ) -> bool {
+        let converts =
+            |body: &String| *body != self.owner_body && converts_result_of(body, &self.owner);
+        if !callee_bodies(&self.owner).iter().any(converts) {
+            return true;
+        }
+        let Some(receiver) = receiver_type(test_body, call, &self.owner) else {
+            return false;
+        };
+        let head = receiver.split(['<', ':']).next().unwrap_or_default().trim();
+        if self.owner_type.as_deref() == Some(head) {
+            return true;
+        }
+        head.starts_with(|ch: char| ch.is_ascii_uppercase())
+            && (!callee_bodies(&format!("{head}::{}", self.owner))
+                .iter()
+                .any(converts)
+                || self
+                    .owner_type
+                    .as_deref()
+                    .is_some_and(|owner| !contains_as_whole_word(receiver, owner)))
     }
 
     /// `E::Other`, `E::Other(..)`, `E::Other { .. }`, alone or in `Err(..)`.
@@ -191,13 +215,13 @@ impl ClosureBuiltError {
             };
             result = bound;
         }
-        let Some((name, arguments)) = trailing_call(result) else {
+        let Some((call, name, arguments)) = trailing_call(result) else {
             return false;
         };
         if name == self.owner {
-            return true;
+            return self.same_named_call_keeps_error(&body, call, callee_bodies);
         }
-        let calls_owner = |text: &str| called_names(text).any(|called| called == self.owner);
+        let calls_owner = |text: &str| contains_as_whole_word(text, &self.owner);
         if calls_owner(result)
             || arguments
                 .split(|ch: char| !is_ident(ch))
@@ -221,12 +245,11 @@ impl ClosureBuiltError {
                 // Skip the signature, so a function is not its own callee.
                 let masked = mask_comments_and_strings(&body);
                 let inner = masked.find('{').map_or("", |open| &masked[open..]);
-                for called in called_names(inner) {
-                    if called == self.owner {
-                        return false;
-                    }
-                    queue.push(called.to_string());
+                // A mention, not only a call: `let f = owner;`, `owner::<T>(..)`.
+                if calls_owner(inner) {
+                    return false;
                 }
+                queue.extend(called_names(inner).map(str::to_string));
             }
         }
         known
@@ -267,12 +290,7 @@ fn closure_built_value(call: &ast::MethodCallExpr) -> Option<(SyntaxNode, String
         _ => return None,
     };
     let variant = path.segment()?.name_ref()?.text().to_string();
-    let qualifier = path
-        .qualifier()?
-        .segment()?
-        .syntax()
-        .text()
-        .to_string();
+    let qualifier = path.qualifier()?.segment()?.syntax().text().to_string();
     variant
         .starts_with(|ch: char| ch.is_ascii_uppercase())
         .then_some((body.syntax().clone(), variant, qualifier))
@@ -284,8 +302,9 @@ fn leaves_owner_unchanged(call: &ast::MethodCallExpr) -> bool {
     let node = call.syntax();
     if node.ancestors().any(|ancestor| {
         ast::ClosureExpr::can_cast(ancestor.kind())
-            || ast::BlockExpr::cast(ancestor)
-                .is_some_and(|block| block.async_token().is_some() || block.try_block_modifier().is_some())
+            || ast::BlockExpr::cast(ancestor).is_some_and(|block| {
+                block.async_token().is_some() || block.try_block_modifier().is_some()
+            })
     }) {
         return false;
     }
@@ -294,29 +313,17 @@ fn leaves_owner_unchanged(call: &ast::MethodCallExpr) -> bool {
     };
     match parent.kind() {
         SyntaxKind::TRY_EXPR | SyntaxKind::RETURN_EXPR => true,
-        SyntaxKind::STMT_LIST => parent
-            .parent()
-            .and_then(|block| block.parent())
-            .is_some_and(|owner| owner.kind() == SyntaxKind::FN)
-            && ast::StmtList::cast(parent)
-                .and_then(|list| list.tail_expr())
-                .is_some_and(|tail| tail.syntax() == node),
+        SyntaxKind::STMT_LIST => {
+            parent
+                .parent()
+                .and_then(|block| block.parent())
+                .is_some_and(|owner| owner.kind() == SyntaxKind::FN)
+                && ast::StmtList::cast(parent)
+                    .and_then(|list| list.tail_expr())
+                    .is_some_and(|tail| tail.syntax() == node)
+        }
         _ => false,
     }
-}
-
-/// The type name of the `impl` around `call`, read from the owner's body text
-/// or, for a method body alone, not at all.
-fn enclosing_impl_name(call: &ast::MethodCallExpr) -> Option<String> {
-    let ty = call
-        .syntax()
-        .ancestors()
-        .find_map(ast::Impl::cast)?
-        .self_ty()?;
-    let ast::Type::PathType(path) = ty else {
-        return None;
-    };
-    Some(path.path()?.segment()?.name_ref()?.text().to_string())
 }
 
 /// The variants of the one enum named `name` in the index.
@@ -328,7 +335,12 @@ fn declared_variants(index: &RustIndex, name: &str) -> Option<Vec<String>> {
             continue;
         }
         let parse = parse_clean_source_file(source)?;
-        for item in parse.tree().syntax().descendants().filter_map(ast::Enum::cast) {
+        for item in parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Enum::cast)
+        {
             if item.name().is_none_or(|n| n.text() != name) {
                 continue;
             }
@@ -426,7 +438,9 @@ fn quotes_debug(text: &str, variant: &str) -> bool {
     text.match_indices(variant).any(|(at, _)| {
         text[at + variant.len()..]
             .strip_prefix('(')
-            .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit() || "-\\')".contains(ch)))
+            .is_some_and(|rest| {
+                rest.starts_with(|ch: char| ch.is_ascii_digit() || "-\\')".contains(ch))
+            })
     })
 }
 
@@ -446,9 +460,62 @@ fn group_unbalanced(text: &str) -> bool {
     depth != 0
 }
 
+/// Whether some call of `name` in `body` is not handed on as it is, by `?` or
+/// as the body's tail.
+fn converts_result_of(body: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    let Some(open) = masked.find('{') else {
+        return false;
+    };
+    let inner = masked[open..].trim_end();
+    inner.match_indices(name).any(|(at, _)| {
+        if inner[..at].ends_with(is_ident) {
+            return false;
+        }
+        let mut rest = &inner[at + name.len()..];
+        if let Some(turbofish) = rest.strip_prefix("::<") {
+            rest = turbofish.find(">(").map_or("", |end| &turbofish[end + 1..]);
+        }
+        let Some(end) = rest.starts_with('(').then(|| group_end(rest, 0)).flatten() else {
+            return false;
+        };
+        let after = rest[end + 1..].trim_start();
+        !(after.starts_with('?') || after == "}")
+    })
+}
+
+/// The type text a call of `name` is made on: `<T as Tr>::name`, `T::name`,
+/// or the receiver of `.name` when it or its `let` spells the type.
+fn receiver_type<'a>(test_body: &'a str, call: &'a str, name: &str) -> Option<&'a str> {
+    let at = call.rfind(&format!("{name}("))?;
+    let head = call[..at].trim_end();
+    if let Some(path) = head.strip_suffix("::") {
+        let path = path.trim();
+        return match path.strip_prefix('<') {
+            Some(qualified) => {
+                let qualified = qualified.strip_suffix('>')?;
+                Some(qualified.split(" as ").next()?.trim())
+            }
+            None => Some(path),
+        };
+    }
+    let mut receiver = head.strip_suffix('.')?.trim();
+    if receiver.chars().all(is_ident) {
+        receiver = let_initializer(test_body, receiver)?;
+    }
+    if receiver.starts_with("vec!") {
+        return Some("Vec");
+    }
+    receiver
+        .starts_with(|ch: char| ch.is_ascii_uppercase())
+        .then_some(receiver)
+        .map(|text| text.split('{').next().unwrap_or(text).trim())
+        .map(|text| text.split("::").next().unwrap_or(text))
+}
+
 /// The function and arguments of the call `value` ends in, reading past
 /// `.unwrap_err()` and `.expect_err(..)`, which hand the error over as is.
-fn trailing_call(value: &str) -> Option<(&str, &str)> {
+fn trailing_call(value: &str) -> Option<(&str, &str, &str)> {
     let mut value = value.trim();
     loop {
         if !value.ends_with(')') {
@@ -476,7 +543,7 @@ fn trailing_call(value: &str) -> Option<(&str, &str)> {
                 .trim_end();
             continue;
         }
-        return (!name.is_empty()).then(|| (name, &value[open..]));
+        return (!name.is_empty()).then(|| (value, name, &value[open..]));
     }
 }
 
