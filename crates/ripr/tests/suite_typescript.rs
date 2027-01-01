@@ -50,6 +50,8 @@ mod typescript_block_comment_line_structure;
 mod typescript_bom_source;
 #[path = "typescript_boolean_projection.rs"]
 mod typescript_boolean_projection;
+#[path = "typescript_boundary_throw_repair.rs"]
+mod typescript_boundary_throw_repair;
 #[path = "typescript_callback_argument.rs"]
 mod typescript_callback_argument;
 #[path = "typescript_callers_with_tests.rs"]

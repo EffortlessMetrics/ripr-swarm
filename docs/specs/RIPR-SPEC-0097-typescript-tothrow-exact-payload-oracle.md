@@ -271,6 +271,62 @@ dynamic snapshot receives no such credit.
 `crates/ripr/tests/typescript_throw_snapshot_boundary.rs` checks the
 rendered finding and the uncredited controls.
 
+### A throw check where the edit starts to throw (#21886)
+
+The same rule reads the reverse replacement, `<` with `<=` or `>` with `>=`.
+The boundary input then throws only after the change, so the check fails
+before it and passes after it. In both directions:
+
+- `toThrow("text")` is credited when the guard throws a built-in error with a
+  literal message that contains the nonempty text;
+- the callback may be a block that holds only the call, with or without
+  `return`.
+
+On the version where the boundary input passes the guard, the code after it
+runs, and it may throw too (`return new Array(n - 101)`). In both directions and
+for both spellings of the guard, a bare `toThrow()`, a built-in class or a
+snapshot therefore counts only when that code is plain: no call with literal
+arguments can make it throw. Plain code is read from the syntax tree:
+
+- `return`, `if`, `for`, `while` and declarations of one name over literals,
+  parameters, names declared there, and operators other than `in` and
+  `instanceof`; assignments to such a name;
+- array and object literals without a spread, and functions, which nothing here
+  runs;
+- a `const` of the file that holds a literal, and a call of a function of the
+  file whose body is plain, at most two calls deep;
+- `Math`, `Number`, `String`, `Boolean`, `parseInt`, `console.log` and similar
+  globals, `new Date(..)`, and `new Map(..)` or `new Set(..)` over an array
+  literal, when neither the function nor its file binds the name;
+- `length`, an index and common methods of a number, a string or an array. The
+  compared parameter is a number. Another parameter has the kind its annotation
+  names only when the test passes a literal of that kind.
+
+`repeat`, `new Array(..)`, a `toFixed` of more than 100 digits, a read of
+another value's member and every unlisted shape are not plain. Without a call
+or a `new` such code cannot throw a `RangeError`, so that class counts there;
+`Error`, `TypeError` and `ReferenceError` do not. The message, an inline
+snapshot that holds the class and the message, and a class of the project count
+anyway. The exception is code that may throw and calls something of the owner's
+file: a text which that file holds twice then names no single error. One rare case stays credited: a helper after the
+guard from another file that throws the same message, or one that throws the
+same class of the project.
+
+A limit moved to another value stays uncredited: its new value threw before the
+edit as well.
+
+### A limit of a `length`, or one beside other conditions (#20342)
+
+For the same operator-only edit the compared value may be `name.length` of a
+parameter. The test's argument must then be a string written with literals
+alone (`'ab'`, `'a'.repeat(50)`, a template or a `+` of these) or an array of
+literals, and its length must equal the number. The changed comparison may also
+stand beside others joined with `||` or with `&&`: each of those must be known
+from the literal arguments and leave the decision to the changed one
+(RIPR-SPEC-0027). `typeof s !== 'string' || s.length > 50` is read at a string
+of 50 characters; `isValid(s) || s.length > 50` is not. Everything above about
+the message, the class and the code after the guard holds here too.
+
 ### A positive integer guard and an inline error snapshot (#18988)
 
 For `!Number.isInteger(n) || n <= 0` changed to
