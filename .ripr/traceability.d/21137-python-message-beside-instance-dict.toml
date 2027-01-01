@@ -1,0 +1,14 @@
+# A changed builtin error text beside an instance `__dict__` write (#21137), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::a_builtin_class_keeps_its_message_in_a_module_that_writes_an_instance_dict",
+]
+fixtures = [
+  "fixtures/python_message_edit_beside_instance_dict_write",
+  "fixtures/python_message_edit_beside_instance_dict_write_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_message_edit_beside_instance_dict_write"]

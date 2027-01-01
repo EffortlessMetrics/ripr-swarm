@@ -1,0 +1,12 @@
+diff --git a/src/caching.py b/src/caching.py
+--- a/src/caching.py
++++ b/src/caching.py
+@@ -8,7 +8,7 @@
+ 
+ def cached(cache):
+     if cache is None:
+-        raise TypeError("cache must not be None")
++        raise TypeError("cache must not be None here")
+     if not callable(cache):
+         raise TypeError("cache must be callable")
+     return cache
