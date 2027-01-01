@@ -50,22 +50,39 @@ pub(super) struct SnapshotItem {
     strength_truncated: bool,
 }
 
+/// #23777: a seam-file snapshot reads complete but holds one file's seams, so
+/// every gap outside that file would read as removed or added. Only a
+/// repository snapshot (`"scope": "repo"`, or no scope member) is a delta
+/// side. The check lives here, not in the ripr output layer, because the
+/// source-repository driver compiles this file too. The command writes its
+/// own snapshots, so the step is to rerun it, not to pass another file.
+fn require_repository_snapshot(value: &Value, label: &str) -> Result<(), String> {
+    // A null `scope_file` names no file and reads as absent.
+    let scope_file = value.get("scope_file").filter(|file| !file.is_null());
+    match (value.get("scope"), scope_file) {
+        (None, None) => Ok(()),
+        (Some(Value::String(scope)), None) if scope == "repo" => Ok(()),
+        (Some(Value::String(scope)), file) if scope == "seam_file" => Err(format!(
+            "{label} snapshot: repo exposure JSON covers only the seams of `{}` (`\"scope\": \"seam_file\"`, a snapshot of one file), not the repository, so gaps in every other file would read as removed or added; next step: rerun this command with the current ripr so it writes whole-repository snapshots",
+            file.and_then(Value::as_str).unwrap_or("an unnamed file")
+        )),
+        (scope, _) => Err(format!(
+            "{label} snapshot: repo exposure JSON declares scope {}{}, which is not the repository, so gaps in every other file would read as removed or added; next step: rerun this command with the current ripr so it writes whole-repository snapshots",
+            scope.map_or_else(|| "none".to_string(), Value::to_string),
+            if scope_file.is_some() {
+                " with a `scope_file`"
+            } else {
+                ""
+            }
+        )),
+    }
+}
+
 /// Decode one pilot repo-exposure report using the canonical identity rules.
 pub(super) fn parse_snapshot(text: &str, label: &str) -> Result<Snapshot, String> {
     let value: Value = serde_json::from_str(text)
         .map_err(|err| format!("parse {label} canonical snapshot: {err}"))?;
-    // #23777: a seam-file snapshot reads complete but holds one file's seams,
-    // so every gap outside that file would read as removed or added.
-    crate::output::repo_exposure::require_repo_scope(
-        &value,
-        "gaps in every other file would read as removed or added",
-    )
-    // This command writes its own snapshots, so there is no file to pass.
-    .map_err(|error| {
-        format!(
-            "{label} snapshot: {error} (this command writes its own snapshots: rerun it with the current ripr)"
-        )
-    })?;
+    require_repository_snapshot(&value, label)?;
     let status = value
         .get("run_status")
         .and_then(Value::as_str)
