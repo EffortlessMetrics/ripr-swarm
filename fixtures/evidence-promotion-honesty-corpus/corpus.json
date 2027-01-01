@@ -30412,6 +30412,33 @@
           "class": "exposed"
         }
       ]
+    },
+    {
+      "id": "typescript_effect_wrapper_other_file",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_effect_wrapper_other_file",
+      "vector": "an_unrelated_assertion_in_a_file_without_an_effect_import_does_not_restore_wrapped_effect_credit",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        }
+      ]
     }
   ]
 }

@@ -33,8 +33,8 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: return Effect.succeed(42);
   Missing check: The related assertions on `value` do not compare the value its Effect produces: it
-    passes through another `effect` function, or only a member of the result is read, and ripr does
-    not run Effect programs, so they may pass on both versions
+    passes through an `Effect` function that can change it, or only the tag of its outcome is read,
+    and ripr does not run Effect programs, so they may pass on both versions
   Related test: test/value.test.ts:5 value
   Next step — TypeScript preview advisory: compare the value `Effect.runSync` or `Effect.runPromise` returns for `value` itself. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak

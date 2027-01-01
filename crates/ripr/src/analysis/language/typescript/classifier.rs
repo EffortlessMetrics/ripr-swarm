@@ -16386,7 +16386,7 @@ fn classify_resolved_owner_once(
             owner.name
         ));
         verdict.missing = vec![format!(
-            "The related assertions on `{}` do not compare the value its Effect produces: it passes through another `effect` function, or only a member of the result is read, and ripr does not run Effect programs, so they may pass on both versions.",
+            "The related assertions on `{}` do not compare the value its Effect produces: it passes through an `Effect` function that can change it, or only the tag of its outcome is read, and ripr does not run Effect programs, so they may pass on both versions.",
             owner.name
         )];
     }
