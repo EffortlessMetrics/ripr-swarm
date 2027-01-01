@@ -4094,6 +4094,7 @@ fn open_gap_reading() -> AgentReceiptReading {
         verification_status: None,
         test_changed: None,
         reported_test_run: None,
+        snapshot_scope_file: None,
     }
 }
 

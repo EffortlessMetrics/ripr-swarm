@@ -54,6 +54,13 @@ pub(super) struct SnapshotItem {
 pub(super) fn parse_snapshot(text: &str, label: &str) -> Result<Snapshot, String> {
     let value: Value = serde_json::from_str(text)
         .map_err(|err| format!("parse {label} canonical snapshot: {err}"))?;
+    // #23777: a seam-file snapshot reads complete but holds one file's seams,
+    // so every gap outside that file would read as removed or added.
+    crate::output::repo_exposure::require_repo_scope(
+        &value,
+        "gaps in every other file would read as removed or added",
+    )
+    .map_err(|error| format!("{label} snapshot: {error}"))?;
     let status = value
         .get("run_status")
         .and_then(Value::as_str)

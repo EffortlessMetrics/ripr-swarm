@@ -2991,9 +2991,14 @@ fn attempt_outcome(attempt: &AgentStatusRepairAttempt) -> String {
     let mut parts = Vec::new();
     match &attempt.receipt {
         AgentStatusAttemptReceipt::Issued { reading, .. } => parts.push(format!(
-            "receipt `{}`, movement `{}`",
+            "receipt `{}`, movement `{}`{}",
             reading.status.as_deref().unwrap_or("unknown"),
-            reading.movement.as_deref().unwrap_or("unknown")
+            reading.movement.as_deref().unwrap_or("unknown"),
+            reading
+                .snapshot_scope_file
+                .as_deref()
+                .map(|file| format!(" (compared only the seams of `{file}`)"))
+                .unwrap_or_default()
         )),
         AgentStatusAttemptReceipt::NotIssued => {
             parts.push("no receipt issued for this attempt".to_string());
@@ -3278,7 +3283,7 @@ fn attempt_receipt_json(receipt: &AgentStatusAttemptReceipt) -> Value {
             (path.as_str(), Some(&**reading), None, false, None)
         }
     };
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "path": path,
         "issued_for_attempt": reading.is_some(),
         "unreadable": unreadable,
@@ -3292,7 +3297,19 @@ fn attempt_receipt_json(receipt: &AgentStatusAttemptReceipt) -> Value {
         "recommended_action": reading.and_then(|reading| reading.recommended_action.as_deref()),
         "verification_status": reading.and_then(|reading| reading.verification_status.as_deref()),
         "analysis_outcome_error": reading.and_then(|reading| reading.analysis_outcome_error.as_deref())
-    })
+    });
+    // #23777: present only for a receipt whose snapshots covered one file, so
+    // every other status document is unchanged.
+    if let (Some(file), Some(object)) = (
+        reading.and_then(|reading| reading.snapshot_scope_file.as_deref()),
+        value.as_object_mut(),
+    ) {
+        object.insert(
+            "snapshot_scope".to_string(),
+            crate::output::outcome::snapshot_scope_json(file),
+        );
+    }
+    value
 }
 
 /// One sentence for a repair receipt that records no test run: what the
@@ -4286,10 +4303,15 @@ fn unreadable_attempt_recheck_command(root_display: &str) -> String {
 fn receipt_summary(receipt: &AgentStatusAttemptReceipt) -> String {
     match receipt {
         AgentStatusAttemptReceipt::Issued { path, reading } => format!(
-            "issued (`{}`, status `{}`, movement `{}`)",
+            "issued (`{}`, status `{}`, movement `{}`){}",
             path,
             reading.status.as_deref().unwrap_or("unknown"),
-            reading.movement.as_deref().unwrap_or("unknown")
+            reading.movement.as_deref().unwrap_or("unknown"),
+            // #23777: a seam-file receipt says what its comparison covered.
+            reading
+                .snapshot_scope_statement()
+                .map(|statement| format!(". {}", statement.trim_end_matches('.')))
+                .unwrap_or_default()
         ),
         AgentStatusAttemptReceipt::NotApplicable => "not applicable".to_string(),
         AgentStatusAttemptReceipt::NotIssued => "not issued".to_string(),

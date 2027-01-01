@@ -43,6 +43,10 @@ pub(crate) fn render_targeted_test_outcome_json(
     {
         object.insert("owner_opt_outs".to_string(), disclosure);
     }
+    if let (Some(file), Some(object)) = (report.seam_file_scope(), value.as_object_mut()) {
+        // #23777: present only for a seam-file pair; see `snapshot_scope_json`.
+        object.insert("snapshot_scope".to_string(), snapshot_scope_json(file));
+    }
     super::super::json::render_pretty_with_newline(&value, "targeted-test outcome")
 }
 
@@ -122,6 +126,11 @@ pub(crate) fn render_agent_verify_json_with_bound_gap(
             );
         }
     }
+    if let (Some(file), Some(object)) = (report.seam_file_scope(), value.as_object_mut()) {
+        // #23777: additive, emitted only for a seam-file pair. The counts and
+        // lists above then cover that one file's seams, not the repository's.
+        object.insert("snapshot_scope".to_string(), snapshot_scope_json(file));
+    }
     if let (Some(disclosure), Some(object)) =
         (outcome_owner_opt_outs_json(report), value.as_object_mut())
     {
@@ -141,6 +150,16 @@ pub(crate) fn render_agent_verify_json_with_bound_gap(
         );
     }
     super::super::json::render_pretty_with_newline(&value, "agent verify")
+}
+
+/// The `snapshot_scope` member of a seam-file comparison (#23777), shared by
+/// the verify and outcome documents and copied into the receipt.
+pub(crate) fn snapshot_scope_json(file: &str) -> Value {
+    serde_json::json!({
+        "kind": "seam_file",
+        "file": file,
+        "statement": super::seam_file_scope_statement(file),
+    })
 }
 
 fn targeted_test_outcome_movement_json(movement: &TargetedTestOutcomeMovement) -> Value {

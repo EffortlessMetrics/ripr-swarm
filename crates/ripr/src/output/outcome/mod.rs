@@ -25,7 +25,7 @@ use path::normalize_report_path;
 #[cfg(test)]
 pub(crate) use render_json::render_agent_verify_json_with_currentness;
 pub(crate) use render_json::{
-    render_agent_verify_json_with_bound_gap, render_targeted_test_outcome_json,
+    render_agent_verify_json_with_bound_gap, render_targeted_test_outcome_json, snapshot_scope_json,
 };
 use review::review_attention_class;
 
@@ -186,6 +186,27 @@ pub(crate) struct TargetedTestOutcomeReport {
     owner_opt_out_seam_ids: Vec<String>,
     /// The withheld owners either snapshot names, sorted.
     owner_opt_out_owners: Vec<String>,
+    /// The one production file both snapshots are scoped to (#23777): the
+    /// comparison covers only that file's seams, and seams in other files
+    /// were not compared. `None` is a pair of whole snapshots, whose renders
+    /// carry no scope member and are byte-stable.
+    seam_file_scope: Option<String>,
+}
+
+impl TargetedTestOutcomeReport {
+    /// The file of a seam-file pair (#23777); `None` for whole snapshots.
+    pub(crate) fn seam_file_scope(&self) -> Option<&str> {
+        self.seam_file_scope.as_deref()
+    }
+}
+
+/// The one sentence every reader of a seam-file comparison prints (#23777).
+/// It states what was compared and what was not; it makes no statement about
+/// the seams of other files.
+pub(crate) fn seam_file_scope_statement(file: &str) -> String {
+    format!(
+        "This comparison covered only the seams of `{file}`; seams in other files were not compared."
+    )
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -473,6 +494,8 @@ struct StaticSnapshot {
     /// `seam_id` -> `owner` for repo-exposure seams that record an owner.
     seam_owners: BTreeMap<String, String>,
     owner_opt_outs: SnapshotOwnerOptOuts,
+    /// The file a `seam_file` repo-exposure snapshot covers (#23777).
+    seam_file_scope: Option<String>,
 }
 
 /// The ids and owners one snapshot withheld by an owner opt-out.
@@ -588,10 +611,35 @@ fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
             ));
         }
         let owner_opt_outs = repo_exposure_owner_opt_outs(value)?;
+        // #23777: a seam-file snapshot holds one file's seams. It must name
+        // that file, so a pair can be checked for one shared scope.
+        let seam_file_scope = match value.get("scope").and_then(Value::as_str) {
+            Some("seam_file") => Some(
+                value
+                    .get("scope_file")
+                    .and_then(Value::as_str)
+                    .filter(|file| !file.trim().is_empty())
+                    .map(normalize_report_path)
+                    .ok_or_else(|| {
+                        "static snapshot declares the `seam_file` scope but names no `scope_file`; regenerate it by starting the repair attempt again with `ripr agent repair --phase before`".to_string()
+                    })?,
+            ),
+            _ => None,
+        };
+        let seams_parsed = parse_repo_exposure_seams(seams)?;
+        // As `agent verify` does: a seam-file snapshot lists only its file.
+        if let Some(file) = &seam_file_scope
+            && seams_parsed.iter().any(|seam| seam.file != *file)
+        {
+            return Err(format!(
+                "static snapshot declares the seam-file scope `{file}` but lists a seam of another file; regenerate it by starting the repair attempt again with `ripr agent repair --phase before`"
+            ));
+        }
         return Ok(StaticSnapshot {
-            seams: parse_repo_exposure_seams(seams)?,
+            seams: seams_parsed,
             seam_owners: repo_exposure_seam_owners(seams),
             owner_opt_outs,
+            seam_file_scope,
         });
     }
     if let Some(findings) = value.get("findings").and_then(Value::as_array) {
@@ -823,6 +871,20 @@ fn build_targeted_test_outcome_report_from_snapshots(
     after_path: String,
     heads: OutcomeHeadIdentity,
 ) -> Result<TargetedTestOutcomeReport, String> {
+    // #23777: a seam missing from the narrower side of a mixed pair was never
+    // analyzed there, so it cannot read as removed, new or unchanged.
+    if before.seam_file_scope != after.seam_file_scope {
+        let covers = |scope: &Option<String>| match scope {
+            Some(file) => format!("only the seams of `{file}`"),
+            None => "its whole analysis".to_string(),
+        };
+        return Err(format!(
+            "the two snapshots cover different scopes (before covers {}, after covers {}), so a seam missing from one cannot be compared; regenerate both snapshots in one scope (for a repair attempt, start it again with `ripr agent repair --phase before`)",
+            covers(&before.seam_file_scope),
+            covers(&after.seam_file_scope)
+        ));
+    }
+    let seam_file_scope = before.seam_file_scope.clone();
     // #14139: a seam withheld on either side is excluded from both, so the
     // opted-out owner's seams are neither removed nor new nor counted. Match
     // by id and by owner: a seam id hashes its byte offset, so inserting the
@@ -921,6 +983,7 @@ fn build_targeted_test_outcome_report_from_snapshots(
         removed,
         owner_opt_out_seam_ids: withheld.into_iter().collect(),
         owner_opt_out_owners: withheld_owners.into_iter().collect(),
+        seam_file_scope,
     })
 }
 

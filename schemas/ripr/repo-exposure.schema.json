@@ -15,7 +15,15 @@
       "description": "Checkout-path independent identity of the in-tree analysis inputs (#10166). Absent when the tree cannot be described without machine-bound inputs.",
       "type": "string"
     },
-    "scope": {"const": "repo"},
+    "scope": {
+      "description": "`repo` is the repository's inventory. `seam_file` is the snapshot a repair attempt writes in a repository past the seam limit (#23777): `seams[]` holds only the seams of the production file `scope_file` names, so a seam of another file is absent, not resolved.",
+      "enum": ["repo", "seam_file"]
+    },
+    "scope_file": {
+      "description": "Present only with `scope: \"seam_file\"`: the root-relative production file, with forward slashes, whose seams the snapshot holds.",
+      "type": "string",
+      "minLength": 1
+    },
     "run_status": {
       "enum": [
         "complete",
@@ -47,6 +55,11 @@
     "seams": {"type": "array", "items": {"$ref": "#/$defs/seam"}}
   },
   "allOf": [
+    {
+      "if": {"properties": {"scope": {"const": "seam_file"}}, "required": ["scope"]},
+      "then": {"required": ["scope_file"]},
+      "else": {"properties": {"scope_file": false}}
+    },
     {
       "if": {"properties": {"run_status": {"const": "refused"}}},
       "then": {

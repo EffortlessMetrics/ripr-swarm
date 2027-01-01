@@ -6503,6 +6503,23 @@ its `grip_class` exactly as `metrics.headline_eligible` counts it, and
 shape only: a conforming document says nothing about whether a grip class or
 an evidence record is right.
 
+`scope` is `"repo"` for every document ripr writes today, and those bytes are
+unchanged. The format also defines `"scope": "seam_file"` with a sibling
+`"scope_file": "src/x.rs"` (root-relative, forward slashes) for a repair
+attempt's snapshots in a repository that holds more seams than the seam limit
+(#23777): `seams[]` and `metrics` then cover the seams of the one production
+file that declares the attempt's seam, and a seam of any other file is absent,
+not resolved. No ripr command writes that scope yet; this section states how
+the readers treat it. `ripr agent verify` accepts a pair only when both sides
+declare the same scope and, for `seam_file`, the same file; a mixed pair is
+refused. A reader that takes the document as the repository's inventory must
+check `scope` first. ripr's own such readers refuse a `seam_file` document
+with the step that produces a whole-repository file:
+`ripr calibrate cargo-mutants --repo-exposure-json`, `ripr reports gap-ledger
+--repo-exposure` (and so a badge count read from that ledger), and the PR
+evidence delta. `scope_file` is the display spelling of the path (a literal
+`%` is written `%25`).
+
 Every producer-generated `repo-exposure-json` snapshot also carries an
 additive top-level `artifact` envelope before it is suitable for
 `ripr agent verify`:
@@ -10889,6 +10906,19 @@ the two supplied static artifacts. Repo-exposure seams are matched by
 Python repair cards and TypeScript repair packets produce before/after receipts
 without language-specific receipt commands.
 
+Both snapshots must cover the same scope (#23777). Two whole-repository
+snapshots compare as before and the report is unchanged. Two seam-file
+snapshots of the same file (`"scope": "seam_file"` with the same `scope_file`,
+the snapshots a repair attempt writes in a repository past the seam limit)
+compare that file's seams only: the JSON report then carries the additive
+top-level `snapshot_scope` object (`kind: "seam_file"`, `file`, and a plain
+`statement` saying seams in other files were not compared), and the Markdown
+report carries the same statement as a `- scope:` line. The member and the line
+are absent for a whole pair. A whole snapshot paired with a seam-file snapshot,
+two seam-file snapshots of different files, a seam-file snapshot that names no
+`scope_file`, and one that lists a seam of another file are refused with the
+step that regenerates the pair.
+
 JSON shape:
 
 ```json
@@ -11316,6 +11346,14 @@ Field contract:
   dirty-worktree, and clean-produced historical artifacts — so existing
   documents and pair tokens are byte-stable. They are a read-time observation
   derived from the same historical classification as `artifact_currentness`.
+  When both snapshots are seam-file snapshots of the same file (#23777), the
+  document carries the additive top-level `snapshot_scope` object (`kind:
+  "seam_file"`, `file`, and a plain `statement`): `summary` and every seam
+  list then cover that file's seams only, and seams in other files were not
+  compared. The member is absent for a whole pair, so those documents are
+  byte-stable. `ripr agent receipt` copies it to the receipt, the after
+  phase of `ripr agent repair` and `ripr continue` print it as a `scope:`
+  line, and `ripr agent status` repeats it under `receipt.snapshot_scope`.
   `current_before_historical_after` is a reachable accepted outcome when the
   checked-out HEAD is the before artifact's revision and the after artifact
   is bound to a descendant revision. A fully current pair (both artifacts
@@ -11618,7 +11656,10 @@ The document is published as
 `provenance.movement`, `summary.receipt_state`, `summary.next_action.kind` and
 the one-sided class fields to `seam.change`. It also fixes the issued
 `repair_attempt` at `current: true` with a compliant, violation-free cage,
-and a `bound_gap` receipt at `improved`. Its `analysis_outcome`
+and a `bound_gap` receipt at `improved`. A receipt issued from a verify
+document that carries `snapshot_scope` (#23777) copies that member: its
+movement comes from a comparison of one production file's seams and says
+nothing about seams in other files. Its `analysis_outcome`
 definitions are a copy of the check schema's, and a test holds the two equal.
 `crates/ripr/tests/agent_receipt_json_schema.rs` validates real receipts
 against it.

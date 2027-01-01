@@ -60,6 +60,17 @@
       "const": true,
       "description": "Present only when the after snapshot was produced from a dirty worktree and is now historical."
     },
+    "snapshot_scope": {
+      "description": "Present only when both compared snapshots were repair-attempt snapshots scoped to one production file (`scope: \"seam_file\"`, #23777): every count and list in the document then covers that file's seams only, and seams in other files were not compared.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "file", "statement"],
+      "properties": {
+        "kind": {"const": "seam_file"},
+        "file": {"type": "string", "minLength": 1},
+        "statement": {"type": "string", "minLength": 1}
+      }
+    },
     "summary": {
       "type": "object",
       "additionalProperties": false,

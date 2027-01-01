@@ -1534,3 +1534,27 @@ fn agent_review_summary_status_surface_counts_only_required_artifacts() -> Resul
     );
     Ok(())
 }
+
+/// #23777: the receipt line of the review summary states the scope of a
+/// receipt whose snapshots covered one production file, through the receipt
+/// owner's statement. A whole-repository receipt keeps its line unchanged.
+#[test]
+fn receipt_line_states_the_seam_file_scope() {
+    let whole = serde_json::json!({
+        "seam": {"seam_id": "seam-a", "change": "improved"}
+    });
+    assert_eq!(
+        super::artifacts::surface_summary("agent_receipt", &whole),
+        "Receipt records improved movement for seam seam-a."
+    );
+    let mut scoped = whole.clone();
+    scoped["snapshot_scope"] = serde_json::json!({
+        "kind": "seam_file",
+        "file": "src/pricing.rs",
+        "statement": "ignored: the line is built from `file`"
+    });
+    assert_eq!(
+        super::artifacts::surface_summary("agent_receipt", &scoped),
+        "Receipt records improved movement for seam seam-a. This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared."
+    );
+}

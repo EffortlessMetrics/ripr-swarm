@@ -665,6 +665,14 @@ fn bind_producer_route(root: &Path, candidate: CandidateRoute) -> Result<Validat
         )));
     }
 
+    // #23777: a whole-repository snapshot and a seam-file one (or two files)
+    // are not a pair; refuse before constructing a route over them.
+    if before.artifact.scope != after.artifact.scope {
+        return Err(rejected(
+            "verify inputs are incomparable: the two snapshots cover different scopes; start the repair attempt again with `ripr agent repair --phase before`",
+        ));
+    }
+
     // The authority step: the route is constructed here, not accepted.
     // The recomputed display binds the selected root (#3999); the packet's
     // display may be the portable `--root .` shape or a root-bound one, so

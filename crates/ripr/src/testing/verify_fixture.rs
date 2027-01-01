@@ -41,6 +41,25 @@ pub(crate) fn snapshot_seam(
 /// current HEAD, with a committed content digest. Fails closed through the
 /// production validator: the returned bytes always validate.
 pub(crate) fn mint_repo_exposure_snapshot(root: &Path, seams: Value) -> Result<String, String> {
+    mint_scoped_repo_exposure_snapshot(root, None, seams)
+}
+
+/// [`mint_repo_exposure_snapshot`] for the seam-file scope (#23777): the
+/// snapshot a repair attempt writes for the one production file `seam_file`
+/// in a repository past the seam limit.
+pub(crate) fn mint_seam_file_snapshot(
+    root: &Path,
+    seam_file: &str,
+    seams: Value,
+) -> Result<String, String> {
+    mint_scoped_repo_exposure_snapshot(root, Some(seam_file), seams)
+}
+
+fn mint_scoped_repo_exposure_snapshot(
+    root: &Path,
+    seam_file: Option<&str>,
+    seams: Value,
+) -> Result<String, String> {
     let context = crate::agent::artifact::RepoExposureArtifactContext {
         corpus_key: None,
         portable_workspace_identity: None,
@@ -51,18 +70,23 @@ pub(crate) fn mint_repo_exposure_snapshot(root: &Path, seams: Value) -> Result<S
         input_identity: FIXTURE_INPUT_IDENTITY.to_string(),
         repair_start_config: None,
         refused_repair_starts: std::collections::BTreeSet::new(),
+        seam_file_scope: seam_file.map(str::to_string),
     };
     let identity = crate::agent::artifact::repo_exposure_artifact_metadata(
         &context,
         crate::agent::artifact::CONTENT_SHA256_PLACEHOLDER,
     )?;
-    let document = json!({
+    let mut document = json!({
         "schema_version": crate::output::repo_exposure::REPO_EXPOSURE_SCHEMA_VERSION,
         "scope": "repo",
         "run_status": "complete",
         "artifact": identity,
         "seams": seams,
     });
+    if let Some(file) = seam_file {
+        document["scope"] = json!("seam_file");
+        document["scope_file"] = json!(file);
+    }
     let raw = serde_json::to_string_pretty(&document)
         .map_err(|error| format!("render fixture snapshot: {error}"))?;
     commit_fixture_snapshot(&raw)
