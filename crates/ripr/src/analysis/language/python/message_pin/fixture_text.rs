@@ -109,33 +109,18 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
     })
 }
 
-/// What a line that checks text spells. A literal elsewhere in a test (a
-/// call argument, a docstring) says nothing about the message.
-const CHECK_WORDS: [&str; 17] = [
-    "assert",
-    "match",
-    "raises",
-    "Raises",
-    "warns",
-    "==",
-    "!=",
-    " in ",
-    "startswith",
-    "endswith",
-    "str(",
-    "repr(",
-    ".args",
-    ".message",
-    "caplog",
-    "capsys",
-    "capfd",
+/// What a line that reads caught or captured text spells. A literal
+/// elsewhere in a test (a call argument, a value assertion, a docstring)
+/// says nothing about the message.
+const CHECK_WORDS: [&str; 11] = [
+    "match", "str(", "repr(", ".args", ".message", ".value", "caplog", "capsys", "capfd", ".out",
+    ".err",
 ];
 
 /// The related tests as they read without the wider fixture reading: each
 /// fixture def the wider reading resolved is unresolved again. A test whose
-/// widened fixture was read into the test when the workspace was loaded (a
-/// route client, a test-support tool, literal `params=` rows) cannot be read
-/// back and is left out.
+/// widened fixture has literal `params=` rows was rewritten with them when
+/// the workspace was loaded; it cannot be read back and is left out.
 pub(in crate::analysis::language::python) fn tests_without_wider_reading(
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> Vec<super::super::PythonTest> {
@@ -150,12 +135,11 @@ pub(in crate::analysis::language::python) fn tests_without_wider_reading(
         let wider = |def: &super::super::PythonFixtureDef| {
             def.isolated_on_request || def.test_module_writes_late
         };
-        if test.fixture_defs.iter().any(|def| {
-            wider(def)
-                && (def.literal_params.is_some()
-                    || def.inert_tool.is_some()
-                    || super::super::route_client::simple_client_fixture(&def.body_text))
-        }) {
+        if test
+            .fixture_defs
+            .iter()
+            .any(|def| wider(def) && def.literal_params.is_some())
+        {
             continue;
         }
         let mut test = test.clone();
@@ -370,8 +354,9 @@ fn owner_body<'a>(
 }
 
 /// For each byte of `text`, whether it sits inside a string literal that
-/// reads no name: single- or triple-quoted, but not an f-string, whose
-/// replacement fields read names.
+/// reads no name: single- or triple-quoted text, and the text of an
+/// f-string outside its replacement fields (a doubled brace opens and
+/// closes at once).
 fn literal_mask(text: &str) -> Vec<bool> {
     let bytes = text.as_bytes();
     let mut mask = vec![false; bytes.len()];
@@ -410,9 +395,15 @@ fn literal_mask(text: &str) -> Vec<bool> {
                     end += 1;
                 }
                 let end = end.min(bytes.len());
-                if !formatted {
-                    for inside in &mut mask[at..end] {
-                        *inside = true;
+                // An f-string reads names only in its replacement fields.
+                let mut depth = 0usize;
+                for (inside, byte) in mask[at..end].iter_mut().zip(&bytes[at..end]) {
+                    if formatted && *byte == b'{' {
+                        depth += 1;
+                    }
+                    *inside = depth == 0;
+                    if formatted && *byte == b'}' {
+                        depth = depth.saturating_sub(1);
                     }
                 }
                 at = end + width;

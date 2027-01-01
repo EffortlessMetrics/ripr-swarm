@@ -1580,7 +1580,6 @@ fn dynamic_writers_run_late(file: &Path, source: &str, pytest_monkeypatch: bool)
             // A comprehension, a lambda, a nested def or a class body can
             // bind the name to another object without a statement the
             // scope walk counts.
-            && !body_text.contains("for monkeypatch")
             && !body_text.lines().any(|line| {
                 let binds_after = |word: &str| {
                     line.split(word)
@@ -1589,6 +1588,12 @@ fn dynamic_writers_run_late(file: &Path, source: &str, pytest_monkeypatch: bool)
                 };
                 binds_after("def ")
                     || binds_after("lambda")
+                    || line.split("for ").skip(1).any(|rest| {
+                        rest.split(" in ")
+                            .next()
+                            .unwrap_or(rest)
+                            .contains("monkeypatch")
+                    })
                     || line
                         .split("monkeypatch")
                         .skip(1)

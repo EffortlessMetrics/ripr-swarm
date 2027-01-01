@@ -1471,18 +1471,18 @@ This order is the existing behavior and is normative:
   owner but as the target of a plain assignment). The hold stands down when the
   finding reads `exposed` over its related tests with each fixture read as
   it was without the two narrowed readings, so credit a test earns another
-  way stays (a test whose narrowed fixture is a route client, a
-  test-support tool or literal `params=` rows is left out of that reading). It also stands down when a related test whose body
+  way stays (a test whose narrowed fixture has literal `params=` rows is left out of
+  that reading). It also stands down when a related test whose body
   spells `raises`, `except`, `caplog`, `capsys`, `capfd` or `warns` spells,
-  on a line that checks something (`assert`, `match`, `raises`, `warns`,
-  `==`, `!=`, ` in `, `startswith`, `endswith`, `str(`, `repr(`, `.args`,
-  `.message` or a capture fixture) and neither calls the owner by name nor
+  on a line that reads caught or captured text (`match`, `str(`, `repr(`,
+  `.args`, `.message`, `.value`, `.out`, `.err` or a capture fixture) and
+  neither calls the owner by name nor
   opens a `for` loop, a literal that one version of the text
   contains and the other does not or a literal that holds one version (of
   four characters or more) and not the other, or spells a `match=` pattern
   that reads the two versions differently, or a triple-quoted line that
-  holds the old text. A message name spelled inside a string literal that is
-  no f-string is no read of it, and `name += ...` continues the message. Tests rarely check message
+  holds the old text. A message name spelled in the text of a string literal
+  (outside an f-string's replacement fields) is no read of it, and `name += ...` continues the message. Tests rarely check message
   text (#23803), and the readings that decide whether one does are not yet
   sound for receivers that arrive through a fixture. A triple-quoted or
   backslash-continued literal on the changed line is not held.
