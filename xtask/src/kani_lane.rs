@@ -20,6 +20,7 @@ use crate::run;
 use serde::{Deserialize, Serialize};
 
 mod machine;
+mod ordinary_summary;
 
 const HARNESS_PACKAGES: [(&str, &str); 2] = [
     ("ripr", "crates/ripr/src"),
@@ -206,6 +207,18 @@ pub(crate) fn classify_output(output: &str) -> HarnessStatus {
             "CBMC exceeded the per-harness timeout; no verdict".to_string(),
         );
     }
+    // One harness block carries one verdict. Two verdict lines mean the block
+    // boundary or the output is not what this reader assumes.
+    let verdicts: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("VERIFICATION:-"))
+        .collect();
+    if verdicts.len() > 1 {
+        return HarnessStatus::NotEstablished(
+            "more than one verification verdict in one harness block".to_string(),
+        );
+    }
     if output.contains("VERIFICATION:- FAILED") {
         return HarnessStatus::Failed(
             "native verification failed; inspect the reported properties".to_string(),
@@ -217,6 +230,12 @@ pub(crate) fn classify_output(output: &str) -> HarnessStatus {
         );
     }
     if output.contains("VERIFICATION:- SUCCESSFUL") {
+        let expected_panic = verdicts
+            .first()
+            .is_some_and(|verdict| *verdict != "VERIFICATION:- SUCCESSFUL");
+        if let Err(reason) = ordinary_summary::validate_ordinary_summary(output, expected_panic) {
+            return HarnessStatus::NotEstablished(reason);
+        }
         return classify_cover_evidence(output);
     }
     HarnessStatus::NotEstablished(

@@ -24,6 +24,7 @@ Linked issues:
 - #12468: ambiguous harness-to-result joins.
 - #12579: bounded pre-run Kani availability discovery.
 - #14460: positive cover evidence before verification admission.
+- #23744: an ordinary summary that contradicts a success verdict.
 
 Linked PRs:
 
@@ -66,6 +67,12 @@ evidence could read as a pass.
   that their checked operation is reached. An unsatisfied required cover fails
   the lane's reachability policy; it does not establish that every assertion is
   vacuous or that the implementation has a functional counterexample.
+- A success verdict is read together with Kani's ordinary summary line
+  (`** N of M failed`) when the block has one. A summary that reports a failed
+  or undetermined property under a plain success verdict, no failed property
+  under the expected-panic verdict, more than one summary, a malformed summary
+  or more than one verdict line leaves the harness `NOT-ESTABLISHED`. A block
+  with no ordinary summary keeps its verdict.
 - Code Kani cannot model (heavy string or `HashMap` work, async, process or
   filesystem effects) is not forced through a harness. A smaller pure core is
   proved, or the limit is recorded; a pass is never fabricated.
