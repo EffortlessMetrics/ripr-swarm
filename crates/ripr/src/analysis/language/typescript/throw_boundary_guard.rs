@@ -27,7 +27,7 @@ use plain_code::{Kind, Module, Rest, argument_is, read_rest};
 const THROW_MATCHERS: [&str; 2] = ["toThrow", "toThrowError"];
 
 fn is_identifier_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
+    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
 
 /// `Some(class)` when `line_text` is one `if (<comparison>) throw ...` line:
@@ -41,7 +41,7 @@ pub(crate) fn line_is_guarded_throw(line_text: &str) -> bool {
 
 /// The raised expression after `throw` on a one-line `if (…) throw …` line.
 pub(crate) fn guarded_throw_operand(line_text: &str) -> Option<String> {
-    let masked = ts_mask_literals_and_comments(line_text);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(line_text);
     if masked.len() != line_text.len() {
         return None;
     }
@@ -105,7 +105,7 @@ fn guarded_throw_tail<'a>(line_text: &'a str, masked: &'a str) -> Option<Guarded
 }
 
 fn guarded_throw_class(line_text: &str) -> Option<Option<String>> {
-    let masked = ts_mask_literals_and_comments(line_text);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(line_text);
     if masked.len() != line_text.len() {
         return None;
     }

@@ -271,9 +271,11 @@ struct CurrentDecision {
     /// The id `ripr check` prints for the same gap. An entry written by
     /// `ripr baseline create --from-check` names the gap by it (#20363).
     check_gap_id: Option<String>,
+    moved_from_gap_id: Option<String>,
     /// The row records a seam the tests already catch, so it is not a gap an
     /// entry can still name (#20367).
     already_observed: bool,
+    open_ledger_gap: bool,
     path: Option<String>,
     line: Option<u64>,
     static_class: Option<String>,
@@ -581,6 +583,20 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     });
                 }
                 MatchResult::None => {
+                    // #21195: a failed gate run judged nothing, and that is
+                    // the reason whatever build made either side and whatever
+                    // recorded the entry.
+                    if current.current_gate_status.as_deref() == Some(GATE_STATUS_CONFIG_ERROR) {
+                        warnings.push(format!(
+                            "baseline entry {} is absent from current evidence but not evaluated: {FAILED_GATE_RUN_REASON}",
+                            baseline_record.identity.sort_key()
+                        ));
+                        items.push(not_evaluated_item(
+                            baseline_record,
+                            FAILED_GATE_RUN_REASON.to_string(),
+                        ));
+                        continue;
+                    }
                     // #21852: an entry recorded from a whole-repository check
                     // is judged by one, and by nothing else.
                     match check_absence(
@@ -1317,7 +1333,9 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
     Some(CurrentDecision {
         identity,
         check_gap_id: check_gap_id_from_value(value),
+        moved_from_gap_id: string_field(value.get("moved_from_gap_id")),
         already_observed: is_already_observed(value),
+        open_ledger_gap: is_open_ledger_gap(value),
         path,
         line,
         static_class,
@@ -1372,6 +1390,11 @@ fn build_current_indexes(decisions: &[CurrentDecision]) -> CurrentIndexes {
                 index,
             );
         }
+        push_index(
+            &mut indexes.canonical_gap_id,
+            decision.moved_from_gap_id.as_ref(),
+            index,
+        );
         push_index(
             &mut indexes.seam_id,
             decision.identity.seam_id.as_ref(),
@@ -1712,7 +1735,10 @@ fn matched_item(
 }
 
 fn current_matched_bucket(current: &CurrentDecision) -> Bucket {
-    if is_suppressed(current) {
+    // #21191: the ledger still lists the reviewed gap as open.
+    if current.open_ledger_gap {
+        Bucket::StillPresent
+    } else if is_suppressed(current) {
         Bucket::Suppressed
     } else if current.decision == "acknowledged" {
         Bucket::Acknowledged
@@ -1979,6 +2005,9 @@ fn comparable_path(path: &str) -> String {
     }
     rest.to_string()
 }
+
+/// Why no absent entry can be judged against a `config_error` decision (#21195).
+const FAILED_GATE_RUN_REASON: &str = "the current gate run did not complete (status `config_error`), so it evaluated no gaps; fix the configuration error that run reported, rerun `ripr gate evaluate` (or `ripr gate check`), then compare with the new decision";
 
 /// Whether a baseline entry absent from current evidence may be read as
 /// resolved (issue #9301 F2). Returns `Some(reason)` when it may not.
@@ -2834,6 +2863,28 @@ fn item_headline(item: &DeltaItem) -> String {
 pub(super) fn is_already_observed(value: &Value) -> bool {
     string_field(value.get("gap_state")).as_deref()
         == Some(crate::domain::EvidenceState::AlreadyObserved.as_str())
+}
+
+/// Whether a current gate decision is a gap ledger's record of a gap that is
+/// still open. The gate does not judge a whole-workspace ledger's records
+/// (`repo_scoped_not_pr_local`), so each reads `not_applicable`; that says
+/// nothing about the gap, which is neither suppressed nor closed (#21191).
+pub(super) fn is_open_ledger_gap(value: &Value) -> bool {
+    use crate::domain::EvidenceState;
+    let state = string_field(value.get("gap_state"));
+    let evidence = evidence_from_value(value);
+    string_field(value.get("decision")).as_deref() == Some("not_applicable")
+        && string_field(value.get("source")).as_deref() == Some("gap_decision_ledger")
+        && [
+            EvidenceState::Actionable,
+            EvidenceState::StaticLimitation,
+            EvidenceState::Unknown,
+        ]
+        .iter()
+        .any(|open| state.as_deref() == Some(open.as_str()))
+        && string_field(value.get("severity")).as_deref() != Some("off")
+        && !evidence.suppressed
+        && !evidence.configured_off
 }
 
 /// The current side's `check_gap_id` (#20363).

@@ -52,6 +52,8 @@ impl Fixture {
                 "CLAUDE.md",
                 "GEMINI.md",
                 "docs/ARCHITECTURE.md",
+                "docs/CHANGELOG_POLICY.md",
+                "changelog.d/README.md",
                 "docs/PR_AUTOMATION.md",
                 "docs/agent-context/review-conversations.md",
                 "policy",
@@ -818,6 +820,90 @@ fn executable_frontdoor_matches_predecessor_decisions_and_report_bytes() -> Resu
     let output = fixture.run("check-executable-files")?;
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("git ls-files --stage failed with"));
+    Ok(())
+}
+
+/// A missed admission lets one bad fragment restart the groups behind it (#22519).
+#[test]
+fn preflight_checks_the_whole_changelog_without_certifying_it_for_the_queue() -> Result<(), String>
+{
+    let fixture = Fixture::new()?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(fixture.0.join(path), text).map_err(|err| err.to_string())
+    };
+    let path = "changelog.d/rust-masked-return-unpaired-gate-22257.md";
+    write(
+        path,
+        "<!-- section: Fixed -->\n- A wrapped entry\n  with its reference (#22511).\n- One line (#22518).\n",
+    )?;
+    let pass = fixture.run("preflight")?;
+    assert!(
+        pass.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pass.stderr)
+    );
+    let receipt = fixture.0.join("target/ripr/reports/policy-preflight.json");
+    let body = std::fs::read(&receipt).map_err(|err| err.to_string())?;
+    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|err| err.to_string())?;
+    assert_eq!(
+        value["checks"],
+        serde_json::json!(["check-workflows", "check-agent-skills"])
+    );
+
+    // Only CHANGELOG.md changes. A changed-fragments-only check would miss both.
+    write(
+        "CHANGELOG.md",
+        "## Unreleased\n### Fixed\n- A wrapped entry with its reference (#22511).\n### Fixed\n",
+    )?;
+    let duplicate = fixture.run("preflight")?;
+    assert!(!duplicate.status.success());
+    let message = String::from_utf8_lossy(&duplicate.stderr);
+    assert!(
+        message.contains("duplicates an entry in CHANGELOG.md Unreleased"),
+        "{message}"
+    );
+    assert!(
+        message.contains("duplicate Unreleased section `### Fixed`"),
+        "{message}"
+    );
+    assert!(!receipt.exists());
+
+    // The original #22467 fragment from failed group bf01359001fc.
+    write("CHANGELOG.md", "## Unreleased\n")?;
+    write(
+        path,
+        concat!(
+            "<!-- section: analyzer -->\n\n",
+            "Generalize the masked-return `unpaired_return_gate` so a changed comparison\n",
+            "hidden by a third operand, grouping parentheses around the whole return,\n",
+            "`return`, or bitwise mixers withdraws false `exposed` credit while deciding\n",
+            "inputs stay credited. (#22257)"
+        ),
+    )?;
+    let bad = fixture.run("preflight")?;
+    assert!(!bad.status.success());
+    let message = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        message.contains("check-changelog-fragments failed"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("{path}: unknown section `analyzer`")),
+        "{message}"
+    );
+    assert_eq!(
+        message
+            .matches("entry must start with a `- ` bullet")
+            .count(),
+        4,
+        "{message}"
+    );
+    assert_eq!(
+        message.matches("names no issue or PR").count(),
+        3,
+        "{message}"
+    );
+    assert!(!receipt.exists());
     Ok(())
 }
 

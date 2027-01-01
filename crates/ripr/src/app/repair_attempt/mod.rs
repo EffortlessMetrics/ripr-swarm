@@ -5556,6 +5556,40 @@ fn validate_manifest(manifest: &RepairAttemptManifest) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the recorded follow-up is exactly what [`complete_repair_attempt`]
+/// writes for this root, store and attempt. Only the root's spelling and the
+/// two fixed suffixes may vary.
+fn next_command_is_canonical(
+    root: &Path,
+    store_flag: &str,
+    manifest: &RepairAttemptManifest,
+) -> bool {
+    let after = format!(
+        "{store_flag} --attempt {} --phase after",
+        shell_arg(manifest.repair_attempt_id.as_str())
+    );
+    let command = manifest.next_command.as_str();
+    let command = command
+        .strip_suffix(crate::app::focused_run::PROPOSAL_FOCUSED_RESULT_FLAG)
+        .unwrap_or(command);
+    let command = command
+        .strip_suffix(crate::agent::PYTHON_REPAIR_AUTHORIZATION_SUFFIX)
+        .unwrap_or(command);
+    let Some(root_argument) = command
+        .strip_prefix("ripr agent repair --root ")
+        .and_then(|rest| rest.strip_suffix(after.as_str()))
+    else {
+        return false;
+    };
+    // The recorded root itself needs no decoding; another spelling of it,
+    // such as a linked directory, must name the same place.
+    root_argument == shell_arg(&manifest.root)
+        || crate::agent::command_specs::rendered_shell_arg(root_argument).is_some_and(|spelled| {
+            let spelled = Path::new(&spelled);
+            spelled.is_absolute() && spelled.canonicalize().is_ok_and(|spelled| spelled == root)
+        })
+}
+
 fn validate_manifest_at(
     store: &RepairAttemptStoreRef,
     manifest_path: &Path,
@@ -5564,11 +5598,21 @@ fn validate_manifest_at(
     validate_manifest(manifest)?;
     store.matches_manifest(manifest.store.as_ref())?;
     let root = store.canonical_root();
-    let declared_root = PathBuf::from(&manifest.root)
+    let declared_root = PathBuf::from(&manifest.root);
+    // The before phase always records the absolute root.
+    if !declared_root.is_absolute() {
+        return Err("repair attempt manifest root is not an absolute path; start the repair again with `ripr repair`".to_string());
+    }
+    let declared_root = declared_root
         .canonicalize()
         .map_err(|error| format!("canonicalize declared manifest root failed: {error}"))?;
     if declared_root != root {
         return Err("repair attempt manifest root does not match selected repository; run from the repository the attempt was started in, or select that repository as the root".to_string());
+    }
+    if !next_command_is_canonical(root, &store.quoted_store_flag(), manifest) {
+        return Err(
+            "repair attempt next command differs from the one its before phase writes; start the repair again with `ripr repair`".to_string(),
+        );
     }
     let expected_manifest = store
         .attempt_directory(&manifest.repair_attempt_id)
@@ -5889,6 +5933,19 @@ pub(crate) fn seam_start_refused_files(
     Ok(files)
 }
 
+/// The files to commit before a start whose edit target is `target`, for
+/// `ripr agent stub`, which names the start without the classified seam
+/// (#20912): the dirty production premise and the target itself. A dirty test
+/// file elsewhere can still refuse the start ([`seam_start_refused_files`]).
+pub(crate) fn start_files_to_commit(root: &Path, target: &str) -> Result<Vec<String>, String> {
+    let tracked = seam_start_tracked_dirty_paths(root)?;
+    let mut files = seam_start_dirty_premise(root, None, &tracked)?;
+    if tracked.iter().any(|path| path == target) && !files.iter().any(|file| file == target) {
+        files.push(target.to_string());
+    }
+    Ok(files)
+}
+
 /// Tracked paths that differ from the current HEAD, read once for both
 /// checks of [`seam_start_refused_files`]: one HEAD read and one inventory
 /// instead of two of each, and both checks see the same snapshot.
@@ -6032,22 +6089,31 @@ pub(crate) fn seam_start_command(
 /// start can bypass Check/Pilot/editor guidance, so it must use the same
 /// path-commit hazard owner before suggesting a commit (#16518).
 pub(crate) fn dirty_premise_refusal(root: &Path, restart: &str, violations: &[String]) -> String {
+    // The refusal is one line per sentence, whatever a file is called (#17514).
+    let named = violations
+        .iter()
+        .map(|file| crate::output::path::prose_path_text(file))
+        .collect::<Vec<_>>()
+        .join(", ");
     let hazards = crate::edit_cage::path_commit_hazards(root, violations);
     if !hazards.is_empty() {
         let root_display = bound_root(&root.to_string_lossy());
         let unsafe_commit = crate::app::path_commit_unsafe(&root_display, &hazards);
         return format!(
             "ripr repair needs your source changes committed first, so it can tell your new test apart from them. Uncommitted: {}. No commit ripr can print records your files as they are: {}. Inspect them with `{}`, then {} before retrying this repair. Nothing was started.",
-            violations.join(", "),
-            unsafe_commit.reasons,
-            unsafe_commit.inspect,
-            unsafe_commit.remedy,
+            named, unsafe_commit.reasons, unsafe_commit.inspect, unsafe_commit.remedy,
         );
     }
     let first = violations.first().map(String::as_str).unwrap_or_default();
+    // Only a name that would split the line is quoted; others print as before.
+    let first = if breaks_line(first) {
+        shell_arg(first)
+    } else {
+        first.to_string()
+    };
     format!(
         "ripr repair needs your source changes committed first, so it can tell your new test apart from them. Uncommitted: {}. Commit them (for example `git commit -- {first}`) or restore them, then rerun `{restart}`. A test file you are still editing is fine. Nothing was started.",
-        violations.join(", "),
+        named,
     )
 }
 

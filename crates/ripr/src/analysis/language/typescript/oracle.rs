@@ -112,6 +112,54 @@ pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) ->
     }
 }
 
+/// The built-in cleanup function a changed line calls as a statement:
+/// `clearInterval(id)`, `window.removeEventListener("x", f)`.
+fn cleanup_call(line: &str) -> Option<&'static str> {
+    const CLEANUPS: [&str; 5] = [
+        "cancelAnimationFrame",
+        "clearInterval",
+        "clearTimeout",
+        "clearImmediate",
+        "removeEventListener",
+    ];
+    let callee = line.trim().split('(').next()?;
+    let is_path = callee
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.' | '?'));
+    let called = callee.rsplit('.').next()?;
+    CLEANUPS
+        .into_iter()
+        .find(|name| is_path && line.contains('(') && *name == called)
+}
+
+/// The missing-evidence line for a changed cleanup call whose strongest
+/// related check is a spy on something else (#20706). `None` for any other
+/// change or check, and when a test names the call, since it may spy on it.
+pub(crate) fn cleanup_missing_summary(
+    owner_name: &str,
+    oracle_kind: &OracleKind,
+    probe_family: &ProbeFamily,
+    mock_payload_oracle: Option<&str>,
+    changed_lines: [Option<&str>; 2],
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+) -> Option<String> {
+    if !matches!(oracle_kind, OracleKind::MockExpectation)
+        || !matches!(probe_family, ProbeFamily::SideEffect)
+    {
+        return None;
+    }
+    let oracle = mock_payload_oracle?;
+    let call = changed_lines.into_iter().flatten().find_map(cleanup_call)?;
+    let named = candidates
+        .iter()
+        .any(|candidate| candidate.test.body_text.contains(call));
+    (!named).then(|| {
+        format!(
+            "Related test reaches `{owner_name}`, but `{oracle}` does not name the changed `{call}(...)` call. Check that a test fails when `{call}` is not called, for example by running the cleanup and asserting that nothing fires afterwards."
+        )
+    })
+}
+
 pub(crate) fn weak_oracle_missing_summary(
     owner_name: &str,
     oracle_kind: &OracleKind,
@@ -995,6 +1043,32 @@ fn collect_nested_callback_assertions(
     };
     if !awaited && !returned {
         collect_done_callback_assertions(call, source, context, out);
+    }
+    if (awaited || returned)
+        && let Some(polled) = super::wait_for::polled_callback(call, &context.bindings.wait_for)
+    {
+        // `waitFor` awaits a promise its callback returns, so a returned
+        // assertion is not floating here.
+        let body = AssertionContext {
+            returns_to_runner: true,
+            expression_body: polled.expression,
+            ..context.nested()
+        };
+        let mut polled_assertions = Vec::new();
+        for statement in polled.settled_statements() {
+            collect_expect_assertions_in_statement(
+                statement,
+                source,
+                &body,
+                &mut polled_assertions,
+            );
+        }
+        out.extend(
+            polled_assertions
+                .into_iter()
+                .filter(|assertion| context.bindings.wait_for.settles(assertion)),
+        );
+        return;
     }
     let Some(member) = call.callee.as_member_expression() else {
         return;
@@ -1937,6 +2011,7 @@ pub(crate) fn expect_assertion_from_expression(
         mock_payload,
         error_payload,
         observed_start: expect_call.arguments.first().map(|arg| arg.span().start),
+        observed_file_len: None,
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -2146,6 +2221,7 @@ pub(crate) fn ava_assertion_from_expression(
         mock_payload: None,
         error_payload,
         observed_start: call.arguments.first().map(|arg| arg.span().start),
+        observed_file_len: None,
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -2263,6 +2339,9 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// `test.step(name, body)` runs `body` inside the test (RIPR-SPEC-0243
     /// rule 16).
     playwright_tests: Vec<String>,
+    /// Names that reach a `waitFor` that polls until its callback passes
+    /// (RIPR-SPEC-0243 rule 31).
+    wait_for: super::wait_for::WaitForBindings,
     /// Whether the test being read was registered through one of
     /// `node_test_locals`; set only by `for_registration`, so any other
     /// path reads no context assert.
@@ -2516,6 +2595,11 @@ impl TypeScriptAssertionBindings {
         bindings
             .node_test_locals
             .retain(|local| !reexported.iter().any(|name| name == local));
+        // `export { waitFor } from "@testing-library/react"` binds none either.
+        let reexported = super::wait_for::reexported_names(statements);
+        bindings.wait_for = bindings
+            .wait_for
+            .without_shadowed(|local| reexported.iter().any(|name| name == local));
         // `expect.extend({ equal() { ... } })` can replace a chai terminal
         // on the shared assertion object, so a file that extends its Vitest
         // `expect` keeps only the Jest-matcher reading.
@@ -2549,6 +2633,9 @@ impl TypeScriptAssertionBindings {
         }
         if module == "@playwright/test" && imported == Some("test") && !namespace {
             self.playwright_tests.push(local.clone());
+        }
+        if !namespace {
+            self.wait_for.bind(module, imported, &local);
         }
         if NODE_ASSERT_MODULES.contains(&module) {
             let flavor = if module.ends_with("/strict") {
@@ -2687,6 +2774,7 @@ impl TypeScriptAssertionBindings {
                 .filter(|local| !is_shadowed(local))
                 .cloned()
                 .collect(),
+            wait_for: self.wait_for.without_shadowed(&is_shadowed),
             node_test_runner: self.node_test_runner,
             tap_runner: self.tap_runner,
             ava_tests: self
@@ -3268,6 +3356,7 @@ fn assert_call_assertion(
         mock_payload: None,
         error_payload,
         observed_start: call.arguments.first().map(|arg| arg.span().start),
+        observed_file_len: None,
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -3696,6 +3785,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         mock_payload: None,
         error_payload,
         observed_start: expect_call.arguments.first().map(|arg| arg.span().start),
+        observed_file_len: None,
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,

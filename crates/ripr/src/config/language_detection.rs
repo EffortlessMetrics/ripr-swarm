@@ -144,6 +144,16 @@ pub(crate) fn nested_python_packages_unclaimed(root: &Path) -> Vec<std::path::Pa
     )
 }
 
+/// Whether Python packages below `root` turn the Python adapter on when no
+/// `enabled` list is set. At a root no other language claims, any package
+/// does (#20828). Below a Rust or web root, a package outside test, sample
+/// and documentation directories does (#22769).
+pub(crate) fn nested_python_turns_adapter_on(root: &Path) -> bool {
+    let mut budget = WalkBudget::new(DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES);
+    super::python::has_nested_python_product_package(root, &mut || budget.step())
+        || !nested_python_packages_unclaimed(root).is_empty()
+}
+
 fn nested_python_packages_if_unclaimed(
     root: &Path,
     rust_or_web: impl FnOnce(&mut WalkBudget) -> bool,
@@ -156,10 +166,15 @@ fn nested_python_packages_if_unclaimed(
     super::python::nested_python_package_roots_bounded(root, &mut || budget.step())
 }
 
-/// Doctor can report Python packages under a Rust or web root without changing
-/// that root's default configuration or requesting Python runtime probes.
+/// Doctor reports Python packages under a Rust or web root, also those that do
+/// not turn Python on ([`nested_python_turns_adapter_on`]), without requesting
+/// Python runtime probes.
 /// Spend only the entries remaining after root detection. Keep its original
 /// scope separate so that a listing cutoff cannot alter a core check.
+///
+/// The entries that remain are those of a fresh allowance (#21979): both walks
+/// read the same tree, so one count for the two would call a tree partly read
+/// at half its size.
 pub(crate) fn doctor_language_inventory(
     root: &Path,
     detection: &LanguageDetectionOutcome,
@@ -176,7 +191,6 @@ pub(crate) fn doctor_language_inventory(
         return detection.clone();
     }
     let mut budget = WalkBudget::new(detection.entry_budget);
-    budget.visited = detection.entries_visited;
     let nested_python =
         !super::python::nested_python_package_roots_bounded(root, &mut || budget.step()).is_empty();
     let languages = LanguageId::ALL
@@ -186,7 +200,8 @@ pub(crate) fn doctor_language_inventory(
     LanguageDetectionOutcome {
         languages,
         partial: budget.partial,
-        entries_visited: budget.visited,
+        // Both walks read the same tree.
+        entries_visited: budget.visited.max(detection.entries_visited),
         entry_budget: detection.entry_budget,
     }
 }

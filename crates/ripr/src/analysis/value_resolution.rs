@@ -751,7 +751,7 @@ fn item_defines_name(line: &str, name: &str) -> bool {
     for prefix in ["struct ", "enum ", "type ", "trait ", "mod ", "union "] {
         if let Some(rest) = line.strip_prefix(prefix) {
             let ident = rest
-                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                 .next()
                 .unwrap_or_default();
             if ident == name {
@@ -889,7 +889,7 @@ pub(crate) fn let_keyword_offsets(source: &str) -> impl Iterator<Item = usize> +
     source.match_indices("let").filter_map(|(at, keyword)| {
         let before = source[..at].chars().next_back();
         let rest = &source[at + keyword.len()..];
-        (!before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+        (!before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             && rest.starts_with(char::is_whitespace))
         .then_some(at)
     })
@@ -1015,6 +1015,9 @@ pub(crate) enum NamedConstant {
     Ambiguous,
     /// Not declared in the file.
     Undeclared,
+    /// Declared exactly once in the file, but not where the owner sees it
+    /// (#20577): in another module, another function's body or an `impl`.
+    OtherModule,
 }
 
 /// Look up `name` among the file's `const`/`static` declarations.
@@ -1075,6 +1078,9 @@ impl NamedConstant {
             NamedConstant::Opaque => "its initializer is not a plain integer literal",
             NamedConstant::Ambiguous => "the owner's file declares it more than once",
             NamedConstant::Undeclared => "it is not declared in the owner's file",
+            NamedConstant::OtherModule => {
+                "the owner's file declares it, but the analysis cannot show that the owner reads that declaration"
+            }
         }
     }
 }
@@ -1521,7 +1527,7 @@ fn mutable_borrow_positions(
         }
         let ident_len = body[cursor..]
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .map(char::len_utf8)
             .sum::<usize>();
         let Some(ident) = body.get(cursor..cursor + ident_len) else {
@@ -1693,9 +1699,9 @@ fn extract_struct_literal_fields(rhs: &str) -> BTreeMap<String, String> {
     }
     let type_part = rhs[..open].trim();
     if type_part.is_empty()
-        || !type_part
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':' || ch.is_whitespace())
+        || !type_part.chars().all(|ch| {
+            crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':' || ch.is_whitespace()
+        })
     {
         return out;
     }
@@ -1800,12 +1806,12 @@ fn match_arm_pattern(line: &str) -> Option<&str> {
 }
 
 fn is_word_byte(byte: &u8) -> bool {
-    byte.is_ascii_alphanumeric() || *byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
 }
 
 /// Every whole word in `text`: the names [`contains_identifier_token`] finds.
 fn word_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 
@@ -1821,12 +1827,12 @@ fn contains_identifier_token(text: &str, ident: &str) -> bool {
         let before_ok = abs == 0
             || bytes
                 .get(abs - 1)
-                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+                .is_some_and(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'));
         let after_idx = abs + ident_bytes.len();
         let after_ok = after_idx >= bytes.len()
             || bytes
                 .get(after_idx)
-                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+                .is_some_and(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'));
         if before_ok && after_ok {
             return true;
         }
@@ -2066,7 +2072,7 @@ fn test_case_row_inputs(args: &str) -> Option<Vec<String>> {
     let end = arrow.or(semicolon).unwrap_or(args.len());
     let suffix = &args[end..];
     if suffix
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .any(|word| word == "ignore" || word == "inconclusive")
     {
         return None;
@@ -2095,7 +2101,7 @@ fn is_plain_row_expectation(text: &str) -> bool {
     let number = digits.chars().next().is_some_and(|c| c.is_ascii_digit())
         && digits
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '.');
     let quoted = text.len() >= 2
         && text.starts_with('"')
         && text.ends_with('"')
@@ -2138,7 +2144,7 @@ fn rstest_case_attr_args(attr: &str) -> Option<&str> {
     let identifier = description.strip_prefix("r#").unwrap_or(description);
     let mut chars = identifier.chars();
     let starts = chars.next().is_some_and(|c| c == '_' || c.is_alphabetic());
-    if !starts || !chars.all(|c| c == '_' || c.is_alphanumeric()) {
+    if !starts || !chars.all(|c| c == '_' || crate::analysis::is_name_letter(c)) {
         return None;
     }
     let args = inner[open..].strip_prefix('(')?.strip_suffix(')')?.trim();
@@ -2406,7 +2412,8 @@ fn scan_builder_calls(body: &str) -> Vec<BuilderCallCapture> {
         let name_start = i + 1;
         let mut name_end = name_start;
         while name_end < bytes.len()
-            && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'_')
+            && ((bytes[name_end].is_ascii_alphanumeric() || !bytes[name_end].is_ascii())
+                || bytes[name_end] == b'_')
         {
             name_end += 1;
         }
@@ -2530,7 +2537,7 @@ fn looks_like_literal(expr: &str) -> bool {
     if trimmed.contains("::")
         && trimmed
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
     {
         return true;
     }
@@ -2556,8 +2563,10 @@ fn is_simple_identifier(text: &str) -> bool {
         && text
             .chars()
             .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && text
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 /// Split text on top-level commas (depth 0 of `()`/`[]`/`{}`).
@@ -2644,7 +2653,7 @@ fn find_all(haystack: &str, needle: &str) -> Vec<usize> {
             || haystack
                 .as_bytes()
                 .get(abs - 1)
-                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+                .is_some_and(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'));
         if ok {
             out.push(abs);
         }
@@ -2657,7 +2666,7 @@ fn identifier_tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for ch in text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
         } else {
             if !current.is_empty() && current.len() > 2 {
@@ -2731,6 +2740,9 @@ fn strip_comments_and_strings(source: &str) -> String {
     }
     out
 }
+
+mod owner_scope;
+pub(crate) use owner_scope::{ConstantSpelling, owner_scoped_constant};
 
 #[cfg(test)]
 mod tests;

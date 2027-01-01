@@ -32,11 +32,11 @@ use crate::process_owner::OwnedProcess;
 /// Every caller discards the output of a call that did not exit on its own,
 /// so this wait only lets a reader whose pipe closed at the kill finish
 /// before its thread is left behind. A descendant can keep an inherited pipe
-/// open for as long as it lives: an ordinary Unix run leaves children in the
-/// caller's process group, so a helper that Git started survives the kill.
-/// Waiting five seconds for it made each timed-out call cost its deadline
-/// plus five seconds, and one `check` makes several calls (#21208). The
-/// bound also keeps a Windows timeout from blocking the LSP worker.
+/// open for as long as it lives until the shared git spawn sweeps it on
+/// timeout (#20786). Waiting five seconds for it made each timed-out call
+/// cost its deadline plus five seconds, and one `check` makes several calls
+/// (#21208). The bound also keeps a Windows timeout from blocking the LSP
+/// worker.
 const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 /// Deadline for joining a stdout/stderr reader after the direct child wait
@@ -1279,7 +1279,8 @@ impl OutsideRootChanges {
             .paths
             .iter()
             .take(3)
-            .map(|path| format!("`{path}`"))
+            // Each name stays on the sentence's one line.
+            .map(|path| format!("`{}`", crate::terminal_text::prose_path_text(path)))
             .collect::<Vec<_>>()
             .join(", ");
         let more = self.paths.len().saturating_sub(3);
@@ -1530,6 +1531,28 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
 /// Answers for the repository containing `dir` itself, not an inherited
 /// `GIT_DIR`, so a hook or wrapper cannot point the probe elsewhere.
 pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
+    tracked_files_matching(dir, ".")
+}
+
+/// Whether Git tracks the file at `path`, in any letter case, since a
+/// case-insensitive disk opens another spelling too. The outcomes are those of
+/// [`tracked_files_under`]; a `path` that names no file in a directory is an
+/// `Err`.
+pub(crate) fn file_is_tracked(path: &Path) -> Result<bool, String> {
+    match (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) {
+        (Some(dir), Some(name)) => tracked_files_matching(dir, &format!(":(icase,literal){name}")),
+        _ => Err(format!(
+            "{} names no file in a directory; pass the path of a file",
+            path.display()
+        )),
+    }
+}
+
+/// [`tracked_files_under`] for the files of `dir` that `pathspec` selects.
+fn tracked_files_matching(dir: &Path, pathspec: &str) -> Result<bool, String> {
     if let Some(layout) = repository_layout_below_work_tree(dir) {
         return Err(format!(
             "{} has the layout of a Git repository (HEAD with objects and refs, or \
@@ -1549,7 +1572,7 @@ pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
         "ls-files",
         "-z",
         "--",
-        ".",
+        pathspec,
     ];
     // #15251: as in `probe_work_tree_root`, one deadline bounds the whole wait.
     let (mut command, remaining) = git_command_within(dir, &args, Some(ROOT_PROBE_DEADLINE));
@@ -1857,6 +1880,17 @@ pub(crate) fn test_process_spawns() -> usize {
     TEST_PROCESS_SPAWNS.with(std::cell::Cell::get)
 }
 
+/// Spawn a bounded git child under the shared owned-process authority.
+///
+/// Unix CLI calls stay in ripr's process group so terminal Ctrl-C reaches
+/// them directly; termination therefore sweeps a wrapper git's descendants
+/// the same way the Perl exporter probe does (#19412, #20786). MCP attempt
+/// scopes that opt into a fresh process group, and Windows Job Objects, still
+/// contain the full tree without the sweep.
+fn spawn_owned_git_child(command: Command) -> std::io::Result<OwnedProcess> {
+    OwnedProcess::spawn_without_console(command).map(OwnedProcess::sweep_descendants_on_terminate)
+}
+
 fn collect_output_with_optional_deadline_and_limit(
     mut command: Command,
     timeout: Option<Duration>,
@@ -1879,8 +1913,8 @@ fn collect_output_with_optional_deadline_and_limit(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let spawn_site = SpawnSite::of(&command);
-    let mut child = OwnedProcess::spawn_without_console(command)
-        .map_err(|err| spawn_site.failure_message(describe, &err))?;
+    let mut child =
+        spawn_owned_git_child(command).map_err(|err| spawn_site.failure_message(describe, &err))?;
     #[cfg(test)]
     TEST_PROCESS_SPAWNS.with(|count| count.set(count.get() + 1));
     let stdout_exceeded = Arc::new(AtomicBool::new(false));
@@ -2123,7 +2157,7 @@ impl CatFileBatch {
             return Err(cancelled.into());
         }
         let spawn_site = SpawnSite::of(&command);
-        let mut child = OwnedProcess::spawn_without_console(command)
+        let mut child = spawn_owned_git_child(command)
             .map_err(|err| spawn_site.failure_message(&describe, &err))?;
         let stdin = child
             .stdin_pipe()
@@ -2531,8 +2565,8 @@ fn collect_output_with_deadline(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let spawn_site = SpawnSite::of(&command);
-    let mut child = OwnedProcess::spawn_without_console(command)
-        .map_err(|err| spawn_site.failure_message(describe, &err))?;
+    let mut child =
+        spawn_owned_git_child(command).map_err(|err| spawn_site.failure_message(describe, &err))?;
     #[cfg(test)]
     TEST_PROCESS_SPAWNS.with(|count| count.set(count.get() + 1));
     let stdout_reader = child.stdout_pipe().take().map(spawn_pipe_reader);

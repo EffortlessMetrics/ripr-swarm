@@ -127,7 +127,7 @@ pub(super) fn rewrite_change(
 }
 
 pub(super) fn is_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 pub(super) fn follows_word(bytes: &[u8], at: usize) -> bool {

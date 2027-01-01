@@ -86,3 +86,48 @@ fn imported_noop_and_forwarding_decorators_have_different_activation() {
         None
     );
 }
+
+#[test]
+fn marked_files_are_parsed_once_each_and_off_the_calling_thread() -> Result<(), String> {
+    use super::super::super::module_parse::uncached_module_parses;
+    // Two providers: a single item never leaves the calling thread.
+    let consumer = |name: &str, provider: &str| {
+        format!(
+            "from {provider} import needs\n\n@needs\ndef test_{name}():\n    assert price(2) == 6\n\n@needs\ndef test_{name}_again():\n    assert price(3) == 9\n"
+        )
+    };
+    let mut sources = HashMap::from([
+        (PathBuf::from("flags.py"), SKIP.to_string()),
+        (PathBuf::from("marks.py"), format!("{SKIP}# marks\n")),
+    ]);
+    let mut tests = Vec::new();
+    for (name, provider) in [("one", "flags"), ("two", "flags"), ("three", "marks")] {
+        let path = PathBuf::from(format!("tests/test_{name}.py"));
+        tests.extend(extract_tests(&path, &consumer(name, provider)));
+        sources.insert(path, consumer(name, provider));
+    }
+    let before = uncached_module_parses();
+    let mut on_this_thread = tests.clone();
+    apply_imported_marks(&mut on_this_thread, &sources);
+    assert_eq!(uncached_module_parses(), before);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .map_err(|err| err.to_string())?;
+    let parses = pool.install(|| {
+        let before = uncached_module_parses();
+        apply_imported_marks(&mut tests, &sources);
+        uncached_module_parses() - before
+    });
+    // Three test files and the two modules they import from.
+    assert_eq!(parses, 5);
+    for test in tests.iter().chain(&on_this_thread) {
+        assert!(
+            activation_control(test)
+                .is_some_and(|name| name.starts_with("imported pytest.mark.skip from ")),
+            "{}",
+            test.name
+        );
+    }
+    Ok(())
+}

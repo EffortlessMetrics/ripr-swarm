@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0062"
+tests = [
+  "crates/ripr/src/analysis/language/rust/oracles/binding_only_library/tests.rs::a_native_library_without_rust_tests_is_checked_from_the_other_language",
+  "crates/ripr/src/analysis/language/rust/oracles/binding_only_library/tests.rs::a_library_rust_code_can_reach_or_test_keeps_the_ordinary_advice",
+]
+code = [
+  "crates/ripr/src/analysis/language/rust/oracles/binding_only_library.rs",
+]

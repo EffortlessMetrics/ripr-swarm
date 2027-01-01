@@ -53,6 +53,7 @@ use super::super::assertion_selection::PythonAssertionFocus;
 use super::super::classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 use super::super::probe_shape::{canonical_python_gap_for, classify_probe_shape};
 use super::super::reexports::apply_package_reexports_from;
+use super::super::related_tests::own_definitions::FileDefinitions;
 use super::super::related_tests::{
     ProjectNameIndex, PythonRelatedCandidate, RivalDefinitionIndex, SrcModuleIndex,
     TestLocalShadowIndex, apply_class_facts, apply_project_module_names_with, find_related_tests,
@@ -530,7 +531,12 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
             .chain(&input.ambiguous_files)
             .chain(&input.capped_source_paths),
     );
-    let rival_index = rival_definition_index(root, &input.production_files, &all_tests);
+    let rival_index = rival_definition_index(
+        root,
+        &input.production_files,
+        input.test_files.iter().chain(&input.helper_files),
+        &all_tests,
+    );
 
     let mut production = input.production_files.iter().map(|relative| {
         let prepared = load_facts_with_source(root, relative).and_then(|(mut facts, source)| {
@@ -773,15 +779,17 @@ pub(in crate::analysis::language::python) fn partial_disclosure(
     }
 }
 
-/// The free-function definitions of every production file a test imports a
-/// name from (`from M import name`), for [`RivalDefinitionIndex::apply`].
+/// The free-function definitions of every file a test imports a name from
+/// (`from M import name`), for [`RivalDefinitionIndex::apply`]. A file named
+/// like a test counts with the functions that do their own work (#20405).
 /// Only such an import can bind a name to a rival module, so other files are
 /// not needed. A file whose text never spells an imported name defines none
 /// of them and is not parsed. An unreadable or unparsable file contributes no
 /// rival, which can only withhold less credit, never add any.
-fn rival_definition_index(
+fn rival_definition_index<'a>(
     root: &Path,
     production_files: &[PathBuf],
+    test_files: impl Iterator<Item = &'a PathBuf>,
     tests: &[PythonTest],
 ) -> RivalDefinitionIndex {
     let mut names_by_module: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -812,7 +820,11 @@ fn rival_definition_index(
         }
     }
     let mut index = RivalDefinitionIndex::default();
-    for relative in production_files {
+    let files = production_files
+        .iter()
+        .map(|relative| (relative, false))
+        .chain(test_files.map(|relative| (relative, true)));
+    for (relative, named_like_test) in files {
         let paths = owner_module_paths(relative);
         let below_a_test_dir = paths.first().into_iter().flat_map(|full| {
             full.match_indices('.').filter_map(|(dot, _)| {
@@ -843,7 +855,13 @@ fn rival_definition_index(
         }
         let facts = extract_source_facts(relative, &source);
         if source_facts_parse_error(&facts).is_none() {
-            index.extend(facts.owners.iter());
+            if !named_like_test {
+                index.extend(facts.owners.iter());
+            } else if let Some(file) = FileDefinitions::read(relative, &source) {
+                index.extend(facts.owners.iter().filter(|owner| {
+                    names.contains(owner.name.as_str()) && file.stands_alone(&owner.name)
+                }));
+            }
         }
     }
     index
@@ -1072,6 +1090,7 @@ fn build_behavior_item(
         super::super::sink_alignment::AlignmentSite {
             literal_pair: None,
             result_selectors: result_selectors.as_deref(),
+            other_member: None,
             // Repo mode has no old line, so no `is None` pin can be shown to
             // discriminate an edit; fail closed (#18100 J2).
             none_pins: None,
@@ -1079,8 +1098,10 @@ fn build_behavior_item(
             feeds_return,
             unreturned_field_store: false,
             self_returned_fields: &[],
+            owner_source: Some(ctx.owner_source),
             fields_apart: None,
             unread_store: false,
+            unread_members: &[],
         },
     );
     // The same credited test the finding classifier sees, so a live reader

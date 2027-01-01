@@ -131,11 +131,15 @@ fn rule4_string_payload_credits_only_when_it_separates_the_messages() -> Result<
     assert_eq!(neither.class, ExposureClass::WeaklyExposed);
     assert_observed_kind(&neither, "broad_error");
 
-    // Without the removed side nothing is message-only, so the same test
-    // keeps RIPR-SPEC-0097's exact reading: the guard reads the old line.
+    // Without the removed side the line is a new throw of `"blank"`. A test
+    // that passes with it and needs `"x"` saw another error (#22811); one
+    // that needs `"blank"` keeps RIPR-SPEC-0097's exact reading.
     let unpaired = finding_for("rule4-neither-unpaired", "toThrow(\"x\")", false)?;
-    assert_eq!(unpaired.class, ExposureClass::Exposed);
-    assert_observed_kind(&unpaired, "exact_error_variant");
+    assert_eq!(unpaired.class, ExposureClass::WeaklyExposed);
+    assert_observed_kind(&unpaired, "broad_error");
+    let own = finding_for("rule4-own-unpaired", "toThrow(\"blank\")", false)?;
+    assert_eq!(own.class, ExposureClass::Exposed);
+    assert_observed_kind(&own, "exact_error_variant");
     Ok(())
 }
 

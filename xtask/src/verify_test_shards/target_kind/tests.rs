@@ -338,6 +338,20 @@ fn a_test_target_both_shards_forgot_refuses() -> Result<(), String> {
 }
 
 #[test]
+fn the_covered_by_check_needs_shards_by_target_kind() -> Result<(), String> {
+    let fixture = Fixture::new("covered-by")?;
+    let mut options = fixture.options(true)?;
+    assert!(!options.check_covered_by);
+    options.check_covered_by = true;
+    // The two-program fixture runs none of the ledger's tests.
+    let problems = verify(&options, Ok(blobs())).problems;
+    assert!(!problems.is_empty());
+    let refused = parse_options(&["--check-covered-by", "--shards", "2"].map(str::to_string));
+    assert!(refused.is_err_and(|why| why.contains("requires shards by target kind")));
+    Ok(())
+}
+
+#[test]
 fn hash_and_kind_receipts_do_not_stand_in_for_each_other() -> Result<(), String> {
     let fixture = Fixture::new("modes")?;
     let problems = verify(&fixture.options(false)?, Ok(blobs())).problems;

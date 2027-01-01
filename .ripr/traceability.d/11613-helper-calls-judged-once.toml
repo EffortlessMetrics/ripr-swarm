@@ -1,0 +1,10 @@
+# Each call of a test helper is judged once for owner delegation (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/related_tests/context/tests.rs::a_helper_with_many_calls_judges_each_call_once",
+  "crates/ripr/src/analysis/test_grip_evidence/related_tests/context/tests.rs::reading_the_helper_once_keeps_every_delegation_answer",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
+]

@@ -12,6 +12,14 @@
 mod gap_decision_ledger_json_schema;
 #[path = "gap_ledger_summary_buckets.rs"]
 mod gap_ledger_summary_buckets;
+#[path = "gate_guidance_coverage_warnings.rs"]
+mod gate_guidance_coverage_warnings;
+#[path = "gate_history_shapes.rs"]
+mod gate_history_shapes;
+#[path = "gate_names_config_withheld.rs"]
+mod gate_names_config_withheld;
+#[path = "gate_repeated_input_flags.rs"]
+mod gate_repeated_input_flags;
 #[path = "gate_visible_only_warning.rs"]
 mod gate_visible_only_warning;
 #[path = "gated_doctest_unread.rs"]
@@ -22,6 +30,8 @@ mod generator_header_skip;
 mod generic_trait_dispatch_reach;
 #[path = "glob_call_identity.rs"]
 mod glob_call_identity;
+#[path = "glob_inside_macro.rs"]
+mod glob_inside_macro;
 #[path = "guard_return_closed_pin.rs"]
 mod guard_return_closed_pin;
 #[path = "guard_side_flip.rs"]
@@ -58,6 +68,8 @@ mod helper_name_clash_test_target;
 mod helper_oracle_confirmation;
 #[path = "helper_wrapper_reach.rs"]
 mod helper_wrapper_reach;
+#[path = "hidden_explain_shared_line.rs"]
+mod hidden_explain_shared_line;
 #[path = "hostile_repos.rs"]
 mod hostile_repos;
 #[path = "human_output_no_route_names.rs"]
@@ -82,6 +94,10 @@ mod inherent_receiver_parsing_cost;
 mod inherited_config_reduced_build;
 #[path = "init_agents_block_smoke.rs"]
 mod init_agents_block_smoke;
+#[path = "init_preview_only_languages.rs"]
+mod init_preview_only_languages;
+#[path = "init_template_examples_parse.rs"]
+mod init_template_examples_parse;
 #[path = "inline_const_assertion_probe_family.rs"]
 mod inline_const_assertion_probe_family;
 #[path = "inline_receiver_bool_pin.rs"]
@@ -102,6 +118,8 @@ mod invisible_change_let_bound_argument;
 mod invisible_change_prose_mentions;
 #[path = "invisible_change_repeated_local_argument.rs"]
 mod invisible_change_repeated_local_argument;
+#[path = "issue_22209_same_variant_routes.rs"]
+mod issue_22209_same_variant_routes;
 #[path = "iterator_adaptor_propagation.rs"]
 mod iterator_adaptor_propagation;
 #[path = "iterator_call_credit.rs"]

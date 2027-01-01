@@ -105,6 +105,9 @@ The default contract is:
   (compared with the host path case rule). It lives only in the reviewable file
   `init` writes, so `doctor` does not ask the user to enable a language that
   `init` could have enabled. No-config detection is unchanged.
+- `doctor`'s tip keeps `rust` for a crate up to eight directories down
+  (`apps/desktop/src-tauri/Cargo.toml`, #21979). Past the second level,
+  `tests`, `fixtures` and `examples` directories do not count.
 - The same list has a fallback for a repository with no Rust (#20301): `init`
   adds the available preview languages whose source is present below the root,
   such as `mypkg/price.py` with no `pyproject.toml`, to the detected ones, in
@@ -116,24 +119,23 @@ The default contract is:
   `scripts/`. Perl is never added, and the walk stops after 50,000
   directory entries. A repository with Rust is unaffected, and `["rust"]`
   stays when nothing is detected or found. No-config detection is unchanged.
-- When the only Rust is in nested crates and the root has no Rust, TypeScript or
-  JavaScript project of its own, `init` also lists Python for nested packages,
-  such as `packages/billing/pyproject.toml` beside `crates/core/Cargo.toml`
-  (#21031). `doctor` detects both languages there. No-config detection is
-  unchanged.
+- When the repository has Rust, at the root or in nested crates, `init` also
+  lists Python for the nested packages that turn Python on without a config
+  file (RIPR-SPEC-0082), such as `packages/billing/pyproject.toml` beside
+  `Cargo.toml` or `crates/core/Cargo.toml` (#21031, #22769).
+- `init` never leaves out a language that a check with no config file reads: a
+  crate deeper than the project markers look, such as
+  `services/x/core/Cargo.toml`, keeps `rust` in the list (#22083).
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
-  assertion advice, an advisory label, and the same fail-closed DONE/STOP
-  rules. Every language variant, including mixed roots, uses one compact
-  post-edit `check --format agent` report for VERIFY and DONE; its final
-  producer-owned `verify=` record enforces complete outcome, equal full
-  findings/exposed counts and source/scope currentness. A missing, refused or
-  cut-off record cannot establish completion. JSON drilldown is not required.
-  The DETAIL step (`ripr explain`, then `ripr context`) is skipped only when a
-  gap row's `missing=` is one complete code value; it is followed when
-  `missing=` is `-`, prose, clipped (`…`) or carries the renderer's
-  `(+N more)` count of further distinct missing discriminator values.
+  assertion advice and an advisory label. Every language variant, including
+  mixed roots, has the same steps (#21275): run the existing tests, run
+  `check --format agent` once as a list of places to look, break the changed
+  lines in a throwaway copy, and write a test only for a break no test notices.
+  No variant asks for a second check, and none treats the `verify=` record as
+  completion: `refused` is no reason to stop, and `complete` does not establish
+  that the tests are enough.
   A language counts
   only when it is both detected and enabled in the effective
   `[languages].enabled` (the config this run writes, else the one it keeps,
@@ -732,12 +734,11 @@ then ripr exits with an actionable message and leaves the file unchanged.
 ```text
 Given a Python repository whose ripr.toml enables Python,
 when a user runs ripr init --agents all,
-then CLAUDE.md, AGENTS.md and the Cursor rule carry the Python preview loop
+then CLAUDE.md, AGENTS.md and the Cursor rule carry the Python preview steps
 (pytest advice, `**/*.py` globs) without cargo or Rust-only repair commands.
-VERIFY requests one compact post-edit check; DONE reuses that report and
-requires exit 0 and its final verify=complete record. Preview and mixed
-language loops do not request full JSON or fields absent from compact output.
-If ripr.toml enables only rust, the Python loop is not written and the block
+Every variant requests one compact check and no second one, and does not request
+full JSON or fields absent from compact output.
+If ripr.toml enables only rust, the Python steps are not written and the block
 says Python files are not analyzed.
 After Python is added to a Rust repository, ripr init --agents cursor --force
 rewrites ripr's own Cursor front matter to the new globs and keeps the user's

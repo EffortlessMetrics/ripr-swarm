@@ -1,0 +1,12 @@
+# Names a Python test file whose own code leads its tests to the changed function (#23080).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/other_uses/test_files/tests.rs::a_test_that_runs_the_function_through_its_file_is_found",
+  "crates/ripr/src/analysis/language/python/other_uses/test_files/tests.rs::a_helper_of_another_test_module_is_followed",
+  "crates/ripr/src/analysis/language/python/other_uses/test_files/tests.rs::a_test_that_cannot_run_the_function_this_way_is_not_named",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/other_uses/test_files.rs::test_file_reach",
+  "crates/ripr/src/analysis/language/python/static_limits.rs::reached_in_test_file_limit",
+]

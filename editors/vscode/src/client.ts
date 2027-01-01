@@ -294,6 +294,7 @@ const RIPR_CLIENT_COMMANDS: readonly string[] = [
   'ripr.copyAgentReceiptCommand',
   'ripr.copyAgentRepairCommand',
   'ripr.copyAgentVerifyCommand',
+  'ripr.copyBeforeSnapshotCommand',
   'ripr.copyContext',
   'ripr.copyCurrentRepairPacket',
   'ripr.copyFirstPrReceiptCommand',
@@ -3384,7 +3385,7 @@ export class RiprClientController {
     const config = this.runtime.getConfig();
     return {
       extensionVersion: extensionVersion(this.context),
-      expectedServerVersion: requestedServerVersion(this.context, config),
+      ...expectedServerVersion(this.context, config),
       workspaceTrusted: this.runtime.isWorkspaceTrusted(),
       workspaceRootState: this.reportedRootState(),
       workspaceRoot: this.reportedRootState().root,
@@ -3484,9 +3485,28 @@ interface RiprSetupArtifactDefinition {
   relativePath: string;
 }
 
+/**
+ * The expected server version for status text. Every status update needs it, so
+ * an unusable `ripr.server.version` must be reported here, never thrown:
+ * throwing stopped the extension from activating, with no command left to
+ * explain or repair the setting.
+ */
+function expectedServerVersion(
+  context: vscode.ExtensionContext,
+  config: RiprConfig
+): Pick<RiprStatusContext, 'expectedServerVersion' | 'expectedServerVersionProblem'> {
+  try {
+    return { expectedServerVersion: requestedServerVersion(context, config) };
+  } catch (error) {
+    return { expectedServerVersion: undefined, expectedServerVersionProblem: errorMessage(error) };
+  }
+}
+
 export interface RiprStatusContext {
   extensionVersion: string;
-  expectedServerVersion: string;
+  /** Undefined when it cannot be told; `expectedServerVersionProblem` says why. */
+  expectedServerVersion: string | undefined;
+  expectedServerVersionProblem?: string;
   workspaceTrusted: boolean;
   workspaceRootState: RiprWorkspaceRootState;
   workspaceRoot?: string;
@@ -3710,7 +3730,7 @@ function setupCompatibilityLines(context: RiprStatusContext): string[] {
   const serverState = riprServerVersionState(context);
   return [
     `Extension state: extension_version_ok (${context.extensionVersion})`,
-    `Expected ripr server version: ${context.expectedServerVersion}`,
+    `Expected ripr server version: ${context.expectedServerVersion ?? `unknown (${context.expectedServerVersionProblem ?? 'not reported'})`}`,
     `ripr server state: ${serverState.state}${serverState.detail ? ` (${serverState.detail})` : ''}`,
     `Workspace trust state: ${workspaceTrustState(context)}`,
     `Config state: ${configSetupState(context.setupStatus.config)}`,
@@ -3787,7 +3807,9 @@ function riprServerVersionState(context: RiprStatusContext): { state: RiprSetupS
   if (!version || version.trim() === '') {
     return { state: 'ripr_version_unknown', detail: 'server did not report --version output' };
   }
-  const order = compareReportedVersions(version, context.expectedServerVersion);
+  const order = context.expectedServerVersion === undefined
+    ? undefined
+    : compareReportedVersions(version, context.expectedServerVersion);
   if (order === undefined) {
     return { state: 'ripr_version_unknown', detail: `reported ${version}` };
   }
@@ -4414,6 +4436,14 @@ function analysisStatusDetail(status: RiprAnalysisStatusPayload): string {
 const REFRESH_DIAGNOSTICS_COMMAND_TITLE = 'ripr: Refresh Full Analysis';
 
 /**
+ * A server recovery route as a person can follow it (#21100). The wire text
+ * names the command id; the Command Palette only finds the title.
+ */
+function readableRecovery(recovery: string): string {
+  return recovery.replaceAll('ripr.refreshDiagnostics', REFRESH_DIAGNOSTICS_COMMAND_TITLE);
+}
+
+/**
  * Per-status disclosure for the limited run-status family (#4326). The server
  * derives these statuses in `crates/ripr/src/lsp/diagnostics.rs`
  * (`derive_run_status_with_outcome`); each one means the refresh completed but
@@ -4744,7 +4774,7 @@ function presentRunStatus(
     const recoveries = uniqueStrings(
       degraded.map((component) => component.recovery)
     );
-    const recoveryStep = recoveries.map(capitalizeFirst).join('; ');
+    const recoveryStep = recoveries.map(readableRecovery).map(capitalizeFirst).join('; ');
     const detail = [
       input.detail,
       limited.detail,

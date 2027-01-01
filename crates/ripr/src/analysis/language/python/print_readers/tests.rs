@@ -375,3 +375,66 @@ fn a_test_file_that_names_the_module_outside_its_tests_reads_output() -> Result<
     }
     Ok(())
 }
+
+/// The modules of one package import each other, so asking about each of them
+/// used to read the whole package again (#20592).
+#[test]
+fn each_file_is_read_once_for_its_imports() -> Result<(), String> {
+    const MODULES: usize = 12;
+    let modules = |loud: bool| {
+        let mut files: Vec<(PathBuf, String)> = (0..MODULES)
+            .map(|number| {
+                let others: String = (0..MODULES)
+                    .map(|other| format!("from pkg.m{other} import f{other}\n"))
+                    .collect();
+                let body = if loud && number == MODULES - 1 {
+                    "    sys.stdout = None\n"
+                } else {
+                    "    return 1\n"
+                };
+                (
+                    PathBuf::from(format!("pkg/m{number}.py")),
+                    format!("{others}\n\ndef f{number}():\n{body}"),
+                )
+            })
+            .collect();
+        let imports: String = (0..MODULES)
+            .map(|number| format!("from pkg.m{number} import f{number}\n"))
+            .collect();
+        for number in 0..3 {
+            files.push((
+                PathBuf::from(format!("tests/test_{number}.py")),
+                format!(
+                    "{imports}\n\ndef test_a():\n    with f0() as made:\n        assert made\n"
+                ),
+            ));
+        }
+        files.push((PathBuf::from("app/tool.py"), TOOL.to_string()));
+        files.into_iter().collect::<HashMap<_, _>>()
+    };
+    let read = |sources: &HashMap<PathBuf, String>| {
+        let mut tests: Vec<PythonTest> = (0..3)
+            .filter_map(|number| {
+                sources.get_key_value(Path::new(&format!("tests/test_{number}.py")))
+            })
+            .flat_map(|(file, source)| extract_tests(file, source))
+            .collect();
+        let before = IMPORT_READS.with(std::cell::Cell::get);
+        mark_output_reads(&mut tests, sources, |file| file == Path::new("app/tool.py"));
+        let reads = IMPORT_READS.with(std::cell::Cell::get) - before;
+        let quiet: Vec<usize> = tests
+            .iter()
+            .map(|test| test.constant_rebinding.quiet_imports.len())
+            .collect();
+        (reads, quiet)
+    };
+    let (reads, quiet) = read(&modules(false));
+    // Every module and every test file, each once.
+    assert_eq!(reads, MODULES + 3);
+    assert_eq!(quiet, [MODULES; 3]);
+    // Every module reaches the one that takes over the output.
+    let (reads, quiet) = read(&modules(true));
+    assert!(reads <= MODULES + 3, "{reads} reads");
+    assert_eq!(quiet, [0; 3]);
+    Ok(())
+}

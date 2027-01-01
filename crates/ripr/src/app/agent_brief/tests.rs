@@ -2132,7 +2132,7 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
     );
     same_file.evidence.propagate = stage(StageState::Unknown);
     // On a changed line but configured off (strongly gripped by default)
-    // or not a gap class: neither is a withheld gap.
+    // or acknowledged as intentional: neither is a withheld gap.
     let configured_off = classified(
         "src/pricing.rs",
         7,
@@ -2143,14 +2143,23 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
     let not_gap = classified(
         "src/pricing.rs",
         8,
-        "pricing::unknown",
+        "pricing::intended",
         "n >= 3",
+        SeamGripClass::Intentional,
+    );
+    // #20315: a `*_unknown` class names a static limitation, so it is
+    // itemized like the evidence-limited gap class above.
+    let unknown = classified(
+        "src/pricing.rs",
+        9,
+        "pricing::unknown",
+        "n >= 4",
         SeamGripClass::ActivationUnknown,
     );
-    let seams = vec![same_file, configured_off, not_gap, withheld];
+    let seams = vec![same_file, configured_off, not_gap, withheld, unknown];
     let working_set = AgentBriefResolvedWorkingSet::base(
         "main",
-        [3, 7, 8]
+        [3, 7, 8, 9]
             .into_iter()
             .map(|line| AgentBriefLine::new("src/pricing.rs", line))
             .collect(),
@@ -2158,8 +2167,12 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
     let expected_id = seams[3].seam.id().as_str().to_string();
 
     let direct = select(&seams, &working_set, 3);
-    assert_eq!(direct.omitted_by_policy, 4);
-    assert_eq!(direct.withheld_changed_gaps.len(), 1, "{direct:?}");
+    assert_eq!(direct.omitted_by_policy, 5);
+    assert_eq!(direct.withheld_changed_gaps.len(), 2, "{direct:?}");
+    let limited = &direct.withheld_changed_gaps[1];
+    assert_eq!(limited.seam_id, seams[4].seam.id().as_str());
+    assert_eq!(limited.class, "activation_unknown");
+    assert!(limited.on_changed_line);
     let gap = &direct.withheld_changed_gaps[0];
     assert_eq!(gap.seam_id, expected_id);
     assert_eq!(gap.file, PathBuf::from("src/pricing.rs"));
