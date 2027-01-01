@@ -142,12 +142,13 @@ fn write(root: &Path, (path, text): (String, String)) -> TestResult {
 
 /// Writes a file that is already a minute old.
 ///
-/// Git reads a tracked file again in every command while the file is as new
-/// as the index, to the second. Whether a commit lands in the second of the
-/// write is chance, and it moved one file's opens by five, once for each Git
-/// command of the check: 17 or 22 in either size of repository (#23739). A
-/// file a minute old is never that new. Only for files whose next content
-/// differs in length, because Git takes an equal length and time as unchanged.
+/// Git reads a tracked file again, in each command that compares the work
+/// tree with the index, while the file is not older than the index file.
+/// Whether a commit lands in the second of the write is chance, and it moved
+/// one file's opens by five, one for each such command of the check: 17 or
+/// 22 in either size of repository (#23739). A file a minute old is never
+/// that new. Only for files whose next content differs in length, because
+/// Git can take an equal length and time as unchanged.
 fn write_settled(root: &Path, file: (String, String)) -> TestResult {
     let path = root.join(&file.0);
     write(root, file)?;
