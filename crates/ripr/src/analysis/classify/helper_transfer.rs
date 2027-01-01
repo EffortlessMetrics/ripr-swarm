@@ -4058,10 +4058,12 @@ pub(in crate::analysis) fn token_match_shows_line(
     {
         return true;
     }
-    // Only an early `return` is judged, and only when the shared names also
+    // Only an equality assertion on an early `return` is judged (a `matches!`
+    // witness keeps the match), and only when the shared names also
     // occur elsewhere: a name only that line spells tells it apart from the
     // owner's other exits.
-    if !super::owner_line_is_in_return(owner, line)
+    if super::reveal::equality_operands(assertion_text).is_none()
+        || !super::owner_line_is_in_return(owner, line)
         || !shared_names_are_spelled_elsewhere(owner, line, assertion_text)
     {
         return true;

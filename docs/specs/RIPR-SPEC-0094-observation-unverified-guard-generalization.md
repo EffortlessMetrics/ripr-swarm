@@ -1330,25 +1330,24 @@ u64::MAX; };` above `x.saturating_add(u64::MAX)`, editing the early `return`
 left `assert_eq!(f(2), u64::MAX)` reading `exposed`, though it passes on both
 versions.
 
-Rule, for `ProbeFamily::ReturnValue` and `ProbeFamily::ErrorPath`: a token
-match confirms observation of a changed line only when one of these is shown.
+Rule, for `ProbeFamily::ReturnValue` and `ProbeFamily::ErrorPath`. A token
+match is judged only when all three hold:
 
-- Every call of the owner that returns has run the line: it sits in no `if`,
-  `else`, `match` arm, loop, closure, `async` block, nested `fn`, `let ...
-  else` block or right side of `&&` or `||`, under no attribute other than a
-  lint level, no `return`, `?`, `break`, `continue`, `let ... else` or macro
-  not known to fall through ends before it (no `?` on the line itself either),
-  and no listed macro name may be rebound (RIPR-SPEC-0159, line reach).
-- Otherwise the assertion's call of the owner, or of a wrapper on the helper
-  chain, is shown to run the line by the line-reach readings of RIPR-SPEC-0159
-  (#23587): literal arguments that decide every condition on the way, a pinned
-  literal no other exit returns, or a filled result past empty exits.
+- the assertion is an equality (`assert_eq!`, `assert_ne!`, `assert!(a == b)`);
+- the changed line is part of a `return` of the owner itself, not of a closure
+  or `async` block inside it;
+- every name the assertion shares with the line is also spelled on another line
+  of the owner's body, so the name does not tell the line apart.
 
-The rule does not judge a method of a trait impl, whose calls are not read
-(`"5".parse::<Size>()`, `Size::from_str("5")`, `a + b`), nor a test that
-names no call of the owner or of a wrapper on the helper chain (one that calls
-it only through a renaming import or its own helper). Those keep the token
-reading, even when the call leaves before the line.
+A judged match confirms observation only when one of these is shown.
+
+- Every call of the owner that returns has run the line: it sits under no
+  condition and after no exit, and no listed macro name may be rebound
+  (RIPR-SPEC-0159, line reach).
+- The assertion's call of the owner, or of a wrapper on the helper chain, is
+  shown to run the line by the line-reach readings of RIPR-SPEC-0159 (#23587):
+  literal arguments that decide every condition on the way, a pinned literal no
+  other exit returns, or a filled result past empty exits.
 
 A `super::`, `crate::` or `self::` spelling of a free owner is read like the
 bare call. A match that is not shown leaves the assertion's strength alone but
@@ -1356,14 +1355,19 @@ no longer clears `observation_unverified`, so the finding reads
 `weakly_exposed` or `static_unknown` unless another confirmation applies. The
 owner pin and the other confirmations are unchanged.
 
-A test that names the call and does run the line is not credited when its arguments or the guard
-are not read, for example `a.count_ones() > 1` with an input that takes the
-guard, or a computed argument such as `f(u64::MAX)` into a `let ... else`.
-Arguments of a method owner's guard are not read either.
+Known limits. A test that does run the line is not credited when its arguments
+or the guard are not read (`a.count_ones() > 1` with an input that takes the
+guard, a computed argument such as `f(u64::MAX)` into a `let ... else`, a
+method owner's arguments, a test that pins the replaced value where only an
+earlier-leaving call names the new one). The match still confirms, also for a
+call that leaves before the line, when the assertion is a `matches!`, when the
+changed line is a branch value or a tail rather than a `return`, or when a
+shared name is spelled only on the changed line (`return LIMIT;` beside a tail
+`a * 500`).
 
-Proof: `crates/ripr/tests/shared_name_exit_reach.rs` through `check_workspace`
-and the honesty-corpus fixture `fixtures/rust_shared_name_exit_reach` (must not
-read `exposed`).
+Proof: `crates/ripr/tests/shared_name_exit_reach.rs` through `check_workspace`,
+`crates/ripr/tests/guarded_error_return_unentered.rs`, and the honesty-corpus
+fixture `fixtures/rust_shared_name_exit_reach` (must not read `exposed`).
 
 ### A setter's parameter named like its field (#21911)
 
