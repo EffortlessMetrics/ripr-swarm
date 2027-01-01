@@ -1232,6 +1232,7 @@ fn render_finding_block(
         }
     }
 
+    let typescript_card = typescript_preview_card(finding);
     let partial_search = crate::output::next_step::partial_reach_search(finding);
     let stop_reasons = finding.effective_stop_reasons();
     if !stop_reasons.is_empty() {
@@ -1248,11 +1249,14 @@ fn render_finding_block(
             if *reason == crate::domain::StopReason::StaticProbeUnknown && partial_search {
                 continue;
             }
-            // A gap-evidence stop always rides a named static limitation, whose
-            // `Next:` line is specific; the generic stop-reason line would
-            // compete with it.
+            // Named limitations have their own guidance. The TypeScript card
+            // also carries limits projected from producer evidence without a
+            // StaticLimitKind; do not compete with that guidance either.
             if *reason == crate::domain::StopReason::GapEvidenceUnresolved
-                && finding.static_limit_kind.is_some()
+                && (finding.static_limit_kind.is_some()
+                    || typescript_card
+                        .as_ref()
+                        .is_some_and(|card| !card.static_limits.is_empty()))
             {
                 continue;
             }
@@ -1348,9 +1352,9 @@ fn render_finding_block(
         push_next_step(&mut out);
         next_step_pushed = true;
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
-    } else if let Some(card) = typescript_preview_card(finding) {
+    } else if let Some(card) = &typescript_card {
         let explain = wording == JsonPointerWording::ExplainNamesCheck;
-        push_typescript_preview_card(&mut out, &card, finding, root, explain);
+        push_typescript_preview_card(&mut out, card, finding, root, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.

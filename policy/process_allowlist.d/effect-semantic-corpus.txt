@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_effect_registration.rs|Command::new|1|typescript-preview|Effect registration integration tests invoke the worktree-built ripr executable with fixed check arguments against isolated temporary TypeScript packages; no shell, network, or user repository mutation.

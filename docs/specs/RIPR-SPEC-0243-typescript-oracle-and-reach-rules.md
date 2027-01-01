@@ -522,6 +522,7 @@ Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
 the files its `test.include` patterns match (by default
 `**/*.{test,spec}.?(c|m)[jt]s?(x)`) minus those its `test.exclude` patterns
 match, relative to the config's directory. A test file that imports `vitest`
+or `@effect/vitest`
 and that the one readable config above it leaves out is read under this rule
 with that selection as its guard: indexed for reach, no assertion kept, and
 the limitation says the file is outside what the config runs. The config is
@@ -785,7 +786,11 @@ as a nested call, and its recovery does not ask for another test shape
 is `export * from 'vitest'`, and `@effect/vitest` re-exports the same names and
 adds methods to `it`. A top-level import or re-export declaration from exactly
 one of these paths reads as one from `vitest`, so its tests, assertions and mocks follow every
-Vitest rule. `it.effect(..)` and the other added methods stay unread. A
+Vitest rule. `it.effect(..)` and the other added methods stay unread. Their
+tests are still named (RIPR-SPEC-0027): when one of them calls the changed
+owner, no other static limit applies and no ordinary assertion reads the change
+as `exposed`, the finding reads `static_unknown` and claims no gap, even where
+the ordinary tests alone would read `weakly_exposed`. A
 subpath (`vite-plus/test/browser`) and a mention that is not an import keep
 their own name, so an import line that a program returns as text stays that
 text. A package with `vite-plus` and no other runner in its

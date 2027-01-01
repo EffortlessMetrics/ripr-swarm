@@ -152,8 +152,12 @@ mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
 mod dropped_term_reach;
+mod effect_evidence;
 mod effect_owner_result;
+mod effect_profile;
+mod effect_resolution;
 mod effect_target;
+mod effect_vitest;
 mod enclosing_member;
 mod enum_member_guard;
 mod environment_gate;
@@ -1557,11 +1561,13 @@ impl TypeScriptAdapter {
                         .any(|import| import.source == "node:test")
                 });
                 // #17986: the same for a Vitest or Jest file the project's
-                // config leaves out.
+                // config leaves out. `@effect/vitest` runs under Vitest, so
+                // a file that imports only the adapter is selected the same
+                // way.
                 let loads_vitest = tests.iter().any(|test| {
                     test.imports_in_file
                         .iter()
-                        .any(|import| import.source == "vitest")
+                        .any(|import| matches!(import.source.as_str(), "vitest" | "@effect/vitest"))
                 });
                 let loads_jest = tests.iter().any(|test| {
                     test.imports_in_file

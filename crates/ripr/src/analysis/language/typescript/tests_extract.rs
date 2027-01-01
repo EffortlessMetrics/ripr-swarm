@@ -1804,6 +1804,57 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         {
             continue;
         }
+        if let Some(call) = statement_call(stmt) {
+            let resolved = registration_scope
+                .get_or_insert_with(|| RegistrationScope::of(scope, unshadowed_undefined));
+            if let Some(layer) =
+                super::effect_vitest::layer_body(call, resolved.context.effect_imports())
+                && resolved
+                    .context
+                    .effect_layer_is_known(layer.root, &resolved.names)
+            {
+                let body_code =
+                    super::effect_vitest::registration_use_code(layer.statements, source);
+                let body_text = layer
+                    .statements
+                    .first()
+                    .zip(layer.statements.last())
+                    .and_then(|(first, last)| {
+                        body_code
+                            .as_deref()?
+                            .get(first.span().start as usize..last.span().end as usize)
+                    });
+                let provider_known = resolved
+                    .context
+                    .effect_layer_provider_is_known(&layer, &resolved.names);
+                if let Some(admission) = body_text.and_then(|body| {
+                    scope
+                        .admission
+                        .with_effect_layer_tester(layer.local, body, provider_known)
+                }) {
+                    let title = layer
+                        .title
+                        .and_then(|title| title_argument(title, source, call.span.start as usize));
+                    if let Some(title) = &title {
+                        scope.describe_names.push(title.clone());
+                    }
+                    let outer = std::mem::replace(&mut scope.admission, admission);
+                    collect_tests_from_statements(
+                        layer.statements,
+                        file,
+                        source,
+                        imports,
+                        scope,
+                        tests,
+                    );
+                    scope.admission = outer;
+                    if title.is_some() {
+                        scope.describe_names.pop();
+                    }
+                }
+                continue;
+            }
+        }
         // Only a call can open a suite. A chain of nested `if`s reads no names,
         // which would cost the square of its depth (#20756).
         if let Some((describe_name, body, guard)) = statement_call(stmt).and_then(|_| {
@@ -1984,7 +2035,11 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             Some(resolved),
         ) {
             let mut alias_guard = None;
-            if let Some(call) = statement_call(stmt) {
+            if scope.admission.effect_layer_is_unresolved() {
+                test.effect_execution = TypeScriptEffectTestExecution::Unresolved;
+                test.assertions.clear();
+                test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
+            } else if let Some(call) = statement_call(stmt) {
                 if let Some(original) = source.original {
                     wrapped_callee::restore_registration(
                         &mut test,
@@ -2029,9 +2084,25 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                         })
                     });
             }
+            // Registration identity does not establish execution. Until an
+            // execution model admits this callback, retain it without lending
+            // any eager or deferred assertion to the ordinary classifier.
+            if test.effect_execution != TypeScriptEffectTestExecution::Ordinary {
+                test.assertions.clear();
+                test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
+            }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
             // shadow every enclosing binding of the same name.
-            let mut parameters: Vec<ScopeEntry> = statement_callback_parameter_names(stmt)
+            let parameter_names =
+                if test.effect_execution == TypeScriptEffectTestExecution::Unresolved {
+                    statement_call(stmt)
+                        .and_then(super::effect_vitest::unresolved_callback)
+                        .map(argument_parameter_names)
+                        .unwrap_or_default()
+                } else {
+                    statement_callback_parameter_names(stmt)
+                };
+            let mut parameters: Vec<ScopeEntry> = parameter_names
                 .into_iter()
                 .map(|name| (name, ScopeValue::Other, Phase::Declaration))
                 .collect();
@@ -2448,8 +2519,9 @@ fn member_use_in_text(text: &str, name: &str) -> bool {
 }
 
 /// Modules whose `beforeEach`/`beforeAll` run before every test in scope.
-const TEST_RUNNER_MODULES: [&str; 5] = [
+const TEST_RUNNER_MODULES: [&str; 6] = [
     "vitest",
+    "@effect/vitest",
     "@jest/globals",
     "bun:test",
     "node:test",
@@ -5019,7 +5091,11 @@ pub(crate) fn test_from_statement<'s, 'a>(
         bindings,
         registration,
     )?;
+    let effect_execution = registration
+        .and_then(|scope| scope.context.effect_test_execution_in(call, &scope.names))
+        .unwrap_or_default();
     let mut test = TypeScriptTest {
+        effect_execution,
         name: qualified_test_name(describe_stack, &name),
         local_name: name,
         describe_names: describe_stack.to_vec(),
@@ -5040,6 +5116,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
             referenced,
             source,
             source_type_for(file),
+            effect_execution,
             bindings,
             &mut assertions,
         ),
@@ -5172,6 +5249,7 @@ fn unused_function_reach_body(
     referenced: Option<&oxc_ast::ast::Function<'_>>,
     source: &SourceText<'_>,
     source_type: SourceType,
+    effect_execution: TypeScriptEffectTestExecution,
     bindings: &TypeScriptAssertionBindings,
     assertions: &mut Vec<TypeScriptAssertion>,
 ) -> Option<String> {
@@ -5198,7 +5276,11 @@ fn unused_function_reach_body(
             call.span.start as usize,
             call_text,
             function_body_statements_from_argument(
-                call.arguments.get(declaration_callback_index(call))?,
+                if effect_execution == TypeScriptEffectTestExecution::Unresolved {
+                    super::effect_vitest::unresolved_callback(call)?
+                } else {
+                    call.arguments.get(declaration_callback_index(call))?
+                },
             )?
             .as_slice(),
         )
@@ -5567,6 +5649,13 @@ fn test_name_and_assertions_from_registration(
         && !vitest_for
         && conditional_test_factory(call).is_none()
         && !renamed_registration_is_known(call, registration, TestDeclarationRoot::Test)
+        && !registration.is_some_and(|scope| {
+            scope
+                .context
+                .effect_test_execution_in(call, &scope.names)
+                .is_some()
+                && declaration_options_are_active_with_undefined(call, scope.unshadowed_undefined)
+        })
         && !ava_serial_registration_is_known(call, registration, bindings)
     {
         return None;
@@ -5581,6 +5670,19 @@ fn test_name_and_assertions_from_registration(
         return None;
     }
 
+    if registration.and_then(|scope| scope.context.effect_test_execution_in(call, &scope.names))
+        == Some(TypeScriptEffectTestExecution::Unresolved)
+    {
+        // The registration exists, but its generated arguments, inverted
+        // outcome or enclosing Layer setup are not established. Even eager
+        // assertions cannot establish an ordinary failure discriminator.
+        super::effect_vitest::unresolved_callback(call)?;
+        return Some((
+            title_argument(call.arguments.first()?, source, call.span.start as usize)?,
+            Vec::new(),
+        ));
+    }
+
     let ava_macro = bindings.registration_is_ava(callee_root_name(&call.callee));
     let (name, callback) = match &deno {
         Some(deno) => (deno.name.clone(), &deno.callback),
@@ -5588,6 +5690,14 @@ fn test_name_and_assertions_from_registration(
             title_argument(call.arguments.first()?, source, call.span.start as usize)?,
             call.arguments.get(callback_index(call, ava_macro))?,
         ),
+    };
+    let enhanced_effect = registration
+        .and_then(|scope| scope.context.effect_test_execution_in(call, &scope.names))
+        .is_some();
+    let callback_receiver = if enhanced_effect {
+        super::effect_vitest::context_parameter(call, callback)
+    } else {
+        test_callback_receiver_name(callback)
     };
     // `node:test` / AVA-style contexts end a running test as skipped or todo
     // when the body calls `t.skip()` / `t.todo()` (RIPR-SPEC-0243 rule 17):
@@ -5601,12 +5711,12 @@ fn test_name_and_assertions_from_registration(
         .arguments
         .iter()
         .any(|argument| super::runtime_skip::skip_calls(argument).context)
-        && let Some(context) = test_callback_receiver_name(callback)
+        && let Some(context) = callback_receiver.as_deref()
         && body_calls_context_skip(
             source
                 .get(call.span.start as usize..call.span.end as usize)
                 .unwrap_or_default(),
-            &context,
+            context,
         )
     {
         return None;
@@ -5616,8 +5726,7 @@ fn test_name_and_assertions_from_registration(
     // {...})`) is ambiguous: mocha passes `done` there, AVA / tape an
     // execution context. Neither the import nor the receiver is credited
     // (#4638 review, fail-closed).
-    let receiver =
-        test_callback_receiver_name(callback).filter(|receiver| !bindings.binds_local(receiver));
+    let receiver = callback_receiver.filter(|receiver| !bindings.binds_local(receiver));
     let tap_registration = registration.is_some_and(|scope| {
         scope.context.binds_tap_test(callee_root_name(&call.callee))
             || scope.context.tap_test_member(call).is_some()
@@ -5681,7 +5790,8 @@ fn test_name_and_assertions_from_registration(
     // whole-body shadow scan, so the sanctioned context destructuring never
     // reads as a body-local shadow of `expect`; a re-declaration inside the
     // body still blocks the exemption.
-    let bindings = if first_parameter_destructures_expect(callback)
+    let bindings = if !(enhanced_effect && super::effect_vitest::is_each(call))
+        && first_parameter_destructures_expect(callback)
         && !body_declarations
             .iter()
             .any(|declared| declared == "expect")
@@ -8187,6 +8297,23 @@ impl UnextractedTestFinder<'_> {
             return;
         }
         if statement_position && self.gap.is_none() && !self.callee_is_parameter(&call.callee) {
+            if !self.extracted_starts.contains(&(call.span.start as usize))
+                && super::effect_vitest::unextracted_registration(
+                    call,
+                    self.admission.effect_imports(),
+                )
+            {
+                self.gap = Some((
+                    self.source.line_for_offset(call.span.start as usize),
+                    "Effect test registration outside supported execution profile",
+                    snippet_for_span(
+                        self.source,
+                        call.span.start as usize,
+                        call.span.end as usize,
+                    ),
+                ));
+                return;
+            }
             if !evaluated_arguments && self.relative_callback_suite(call) {
                 self.gap = Some((
                     self.source.line_for_offset(call.span.start as usize),
