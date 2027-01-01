@@ -709,8 +709,9 @@ const NOT_ONCE_FLAGS: &[(&str, &[&str])] = &[
 /// Commands this table does not cover, so the catalog check below skips
 /// them: the `agent` family refuses every repeat, `check` (#17579), `gate`,
 /// `review-comments` and `baseline` (#21621, #21654) have their own tests,
-/// and the rest refuse repeats by a rule of their own or, for
-/// `doctor --profile`, keep the last value. A new value flag on one of these
+/// and the rest refuse repeats by a rule of their own, accumulate
+/// (`reports ci-packet --step`, `init --agents`) or, for `doctor --profile`,
+/// keep the last value. A new value flag on one of these
 /// is not caught here.
 const DECIDED_ELSEWHERE: &[&str] = &[
     "agent brief",
@@ -811,7 +812,7 @@ fn the_same_value_twice_is_not_a_repeat_refusal() -> Result<(), String> {
         ],
     ];
     for args in cases {
-        let output = ripr(&dir.0, &args)?;
+        let output = ripr(&dir.0, args)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.code() != Some(2) || !stderr.contains("requires --") {
             failures.push(format!(
