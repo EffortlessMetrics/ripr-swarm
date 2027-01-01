@@ -4124,6 +4124,14 @@ JSON fields:
   `discount(50, 100)`). Without the evidence, or when either argument is not
   an integer literal, a plain-identifier boundary fails closed with the
   boundary placeholder instead of reusing the observed input.
+  A result held in a local (#22152): `const r = area(2, 3); expect(r)` is
+  judged by the call `r` holds. Where that call misses the boundary, the
+  shape is the boundary call (`expect(area(10, 3)).toBe(expected)`) or the packet
+  fails closed; it also does where the call, or what its input does at the
+  boundary, is not known. It also
+  fails closed, except for a changed `throw`, when the related assertion is
+  returned or the test, or a `beforeEach` that may run for it, states a number of
+  assertions.
   Computed-local boundary (#20482): `typescript_boundary_local: <name>` says
   the compared value is a local the owner sets itself. A call argument equal
   to the boundary literal is then not shown to hit it, so the packet fails

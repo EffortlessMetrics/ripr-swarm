@@ -328,10 +328,8 @@ that ineligibility and remains the sole packet-readiness authority.
   one the shape would repeat, so `!ser("c")`, `ser("c") === false`, `ser("c")!`
   and `ser("c") as T` are judged by `ser("c")`. Not decided: `undefined`, which a
   default may replace, an argument that is left out, any other spelling of a
-  value (`NaN`, `1.0`, a template, `[1]`), an argument behind one that is no plain literal and holds
-  `/`, `<` or a backtick (its commas may hide the position), a call with type
-  arguments, a result
-  held in a local (`const r = ser("c"); expect(r)`), and an edit of the operator.
+  value (`NaN`, `1.0`, a template, `[1]`), a call with type
+  arguments, and an edit of the operator.
   An edit that only makes an equality strict or loose (#20481) carries
   `typescript_boundary_strictness` evidence. The packet then fails closed with a
   boundary placeholder: no observed call is repeated, because even one that
@@ -341,8 +339,33 @@ that ineligibility and remains the sole packet-readiness authority.
   observed integer-literal arguments at those positions decide hit or miss,
   and a missed equality boundary is derived by giving the receiver the
   boundary's argument (`discount(50, 100)` becomes `discount(100, 100)`).
+  The TypeScript parser says where each argument of the observed call starts and
+  ends (`area(/a,b/, 2)` has two). No call is derived from one with a spread or
+  an escape.
   Without that evidence, or without literal arguments at both positions, the
   packet fails closed with the boundary placeholder.
+  A result held in a local (`const r = area(2, 3); expect(r).toBe(1)`, #22152,
+  #22166) is judged by the call that the analysis side states in
+  `typescript_oracle_local_call`, by all the rules of this item. `expect(r)` stays the
+  shape only where that call is shown to meet the missing check. That takes a
+  boundary fact that names the argument the comparison reads, and a literal
+  there. Any other input (a text, a fraction, a member, a spread, a name, or a
+  literal that may belong to another parameter) may miss it, and `expect(r)` would then repeat the test's own
+  assertion, so the packet fails closed. A missing check on the result
+  (`return value == 7`) is about no input and keeps `expect(r)`,
+  unless the changed value has a comparison in it (`return value == (w <= 10)`; a shift
+  or a type argument counts as one), or the
+  test, or the one that holds `r`, has an exact check already. A boundary
+  call is derived from it (`expect(area(10, 3))`) only where
+  `typescript_repair_file_binding` says the packet's test file binds the name
+  to the owner once and, for another test of the file, the call holds only
+  literals and no `await`; `expect(r)` itself is never asked of another test.
+  Otherwise the packet fails closed with the boundary placeholder. So
+  it does where the local holds anything but one whole owner call, where the test
+  binds a name of that call twice, or writes to it or to a member of it between the
+  call and the assertion or in a function inside the test (a change through a
+  method, through another name or in a function outside the test is not seen), and where the
+  test waits through `.resolves` or `.rejects`.
   A dotted member-path boundary (`pricingConfig.discountThreshold`,
   `DiscountTier.Volume`, #9107) is a mutable property or enum member that this
   projection never resolves, so it fails closed with the same placeholder. A
@@ -371,7 +394,19 @@ that ineligibility and remains the sole packet-readiness authority.
   report that an effect-observing assertion is needed. This does not change
   weaker-oracle strengthening, other probe families, or classification.
 
-If G-A through G-H all hold, the finding has *exactly* the evidence the Rust
+- **G-I. Room for one more assertion (#22152).** Outside `ErrorPath`, in the
+  test the packet targets, an assertion that is itself returned (`return expect(area(2, 3)).toBe(1);`), or
+  a test that states its number of assertions (`expect.assertions(1)`, also in a
+  `beforeEach` around it or in a function of the file that either calls by plain name, or `t.plan(1)` where the assertion is one of `t`'s
+  own), fails the packet closed: a line added after the first never
+  runs, and in the second it turns the test red. The analysis side states this in
+  `typescript_oracle_second_check`. `expect.hasAssertions()`, a block inside
+  the returned value, and a test that is one expression (`() => expect(...)`,
+  which takes braces for a second line) leave room. A table row, or a check that a shared function
+  makes, is not placed in the file, so there any such `beforeEach` of the file
+  fails the packet closed.
+
+If G-A through G-I all hold, the finding has *exactly* the evidence the Rust
 packet requires except the four projection fields named in §3. PR 7 produces
 those four fields, builds the `GapRecord`, and calls the shared validator.
 
@@ -395,7 +430,7 @@ form too, which compares primitives by value. The loose `assert.deepEqual` becom
 
 ### 1.3 Result of the gate
 
-- Validator `Ok(())` **and** G-A–G-H hold ⇒ set
+- Validator `Ok(())` **and** G-A–G-I hold ⇒ set
   `repair_packet_ready: true`, set `actionability_category:
   "complete_repair_packet"`, set `gap_state: "actionable"`, clear
   `missing_actionability_fields` to `[]`. `authority_boundary` stays
