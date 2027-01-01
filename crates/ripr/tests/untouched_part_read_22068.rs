@@ -2,9 +2,11 @@
 //! the change does not feed (RIPR-SPEC-0094, #22068).
 //!
 //! A row that reads below `exposed` has a test that passes on the old and the
-//! new code. A row that keeps `exposed` has one that fails on the old code.
+//! new code. Positive controls fail on one side of the edit. The generic
+//! and statement-body controls pin where this reading must stop.
 
-use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
+use ripr::domain::{FlowSinkKind, RelationReason, StageState};
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -97,6 +99,281 @@ fn check(repo: &TempRepo) -> Result<Vec<Finding>, String> {
         ..CheckInput::default()
     })?;
     Ok(output.findings)
+}
+
+// #23718. The same test calls the same wrapper at the same input. The
+// changed line runs in every case. Only the returned position varies.
+fn wrapper_position(callee: &str, tail: &str, pin: u64) -> Result<Finding, String> {
+    wrapper_edit(callee, tail, 4, pin, ("x * 2", "x * 3"))
+}
+
+fn wrapper_edit(
+    callee: &str,
+    tail: &str,
+    input: u64,
+    pin: u64,
+    (before, after): (&str, &str),
+) -> Result<Finding, String> {
+    let lib = format!(
+        "{callee}
+pub fn double(x: u64) -> u64 {{ helper(x) }}
+fn helper(x: u64) -> u64 {{
+    if x == 0 {{
+        return 0;
+    }}
+    {tail}
+}}
+"
+    );
+    let test =
+        format!("use demo::double;\n#[test] fn pins() {{ assert_eq!(double({input}), {pin}); }}\n");
+    let found = findings(&lib, Some(("tests/api.rs", &test)), before, after)?;
+    let finding = return_finding(found)?;
+    assert!(finding.related_tests.iter().any(|test| {
+        test.name == "pins" && test.relation_reason == Some(RelationReason::HelperOwnerCall)
+    }));
+    Ok(finding)
+}
+
+// #23527 has an additional call-deletion finding. Neither may stand in for
+// the return-value finding whose propagation this test checks.
+fn return_finding(found: Vec<Finding>) -> Result<Finding, String> {
+    let mut found = found
+        .into_iter()
+        .filter(|row| row.probe.family == ProbeFamily::ReturnValue);
+    let finding = found.next().ok_or("expected a return-value finding")?;
+    if found.next().is_some() {
+        return Err("expected exactly one return-value finding".into());
+    }
+    assert_eq!(finding.ripr.reach.state, StageState::Yes);
+    assert_eq!(finding.ripr.infect.state, StageState::Yes);
+    Ok(finding)
+}
+
+fn direct_position(parameter: &str, returned: &str, pin: i32) -> Result<Finding, String> {
+    let lib = format!(
+        "fn g(a: i32, {parameter}: i32) -> i32 {{
+    {returned}
+}}
+pub fn f(x: i32) -> i32 {{
+    g(x, x + 2)
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    #[test]
+    fn t() {{
+        assert_eq!(f(5), {pin});
+    }}
+}}
+"
+    );
+    let found = findings(&lib, None, "x + 1", "x + 2")?;
+    assert!(
+        found
+            .iter()
+            .any(|row| row.probe.family == ProbeFamily::CallDeletion
+                && row.class == ExposureClass::WeaklyExposed)
+    );
+    let finding = return_finding(found)?;
+    assert!(finding.related_tests.iter().any(|test| {
+        test.name == "t" && test.relation_reason == Some(RelationReason::DirectOwnerCall)
+    }));
+    Ok(finding)
+}
+
+fn check_positions(
+    cases: &[(&str, Finding)],
+    expected_class: ExposureClass,
+    report: &str,
+) -> Result<(), String> {
+    let mut rows = Vec::new();
+    let exposed = expected_class == ExposureClass::Exposed;
+    for (id, finding) in cases {
+        let propagation = if exposed {
+            StageState::Yes
+        } else {
+            StageState::Weak
+        };
+        assert_eq!(finding.ripr.propagate.state, propagation, "{id}");
+        assert_eq!(finding.class, expected_class, "{id}");
+        assert_eq!(
+            finding.ripr.reveal.discriminate.state == StageState::Yes,
+            exposed,
+            "{id}"
+        );
+        assert_eq!(
+            finding
+                .flow_sinks
+                .iter()
+                .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
+            exposed,
+            "{id}"
+        );
+        rows.push(serde_json::json!({
+            "id": id,
+            "classification": finding.class.as_str(),
+            "probe": { "family": finding.probe.family.as_str() },
+            "reach": finding.ripr.reach.state.as_str(),
+            "propagate": finding.ripr.propagate.state.as_str(),
+        }));
+    }
+    let expected: serde_json::Value =
+        serde_json::from_str(report).map_err(|error| error.to_string())?;
+    assert_eq!(
+        serde_json::json!({
+            "kind": "returned_position_expected_test_projection",
+            "summary": { "findings": rows.len() },
+            "findings": rows,
+        }),
+        expected
+    );
+    Ok(())
+}
+
+const FIRST: &str = "fn first(a: u64, _b: u64) -> u64 { a }";
+const CALL: &str = "first(\n        x,\n        x * 3,\n    )";
+const JOINED: &str = "first(x, x * 3,)";
+
+#[test]
+fn wrapper_pin_misses_positions_the_tail_discards() -> Result<(), String> {
+    // Each test passes before and after. The unused position need not come
+    // last or have an underscore. Joining the tail lines must not undo this.
+    check_positions(
+        &[
+            ("second_argument", wrapper_position(FIRST, CALL, 4)?),
+            (
+                "first_argument",
+                wrapper_position(
+                    "fn take(y: u64, z: u64) -> u64 { z }",
+                    "take(\n        x * 3,\n        x,\n    )",
+                    4,
+                )?,
+            ),
+            (
+                "second_element",
+                wrapper_position("", "[\n        x,\n        x * 3,\n    ][0]", 4)?,
+            ),
+            ("joined_argument", wrapper_position(FIRST, JOINED, 4)?),
+            ("direct_argument", direct_position("_b", "a", 5)?),
+        ],
+        ExposureClass::WeaklyExposed,
+        include_str!(
+            "../../../fixtures/evidence-promotion-honesty-corpus/reports/23718-discarded-position.json"
+        ),
+    )
+}
+
+#[test]
+fn wrapper_pin_catches_positions_the_tail_consumes() -> Result<(), String> {
+    let sum = "fn first(a: u64, b: u64) -> u64 { a + b }";
+    check_positions(
+        &[
+            // 12 before, 16 after.
+            (
+                "sum",
+                wrapper_position(
+                    "fn add(a: u64, b: u64) -> u64 { a + b }",
+                    "add(\n        x,\n        x * 3,\n    )",
+                    16,
+                )?,
+            ),
+            // 8 before, 12 after, even with the same parameter names.
+            (
+                "underscore",
+                wrapper_position("fn first(a: u64, _b: u64) -> u64 { _b }", CALL, 12)?,
+            ),
+            (
+                "selected_element",
+                wrapper_position("", "[\n        x,\n        x * 3,\n    ][1]", 12)?,
+            ),
+            ("joined_sum", wrapper_position(sum, JOINED, 16)?),
+            // #23527 pins the old value. It fails after the edit (12 vs 11).
+            ("direct_sum", direct_position("b", "a + b", 11)?),
+        ],
+        ExposureClass::Exposed,
+        include_str!(
+            "../../../fixtures/evidence-promotion-honesty-corpus/reports/23718-consumed-position.json"
+        ),
+    )
+}
+
+// #23527 leaves generic callees and unexamined bodies alone even if these
+// particular tests pass on both sides. The parameter syntax can be generic
+// without a type parameter list.
+#[test]
+fn a_generic_callee_or_one_with_statements_keeps_its_reading() -> Result<(), String> {
+    for callee in [
+        "fn first<T>(a: T, _b: T) -> T { a }",
+        "fn first(a: u64, _b: impl Copy) -> u64 { a }",
+        "fn first(a: u64, b: u64) -> u64 { let _ = b; a }",
+    ] {
+        assert_eq!(
+            wrapper_position(callee, CALL, 4)?.class,
+            ExposureClass::Exposed,
+            "{callee}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edit_that_also_changes_the_selection_keeps_its_credit() -> Result<(), String> {
+    let both = "fn first(a: u64, _b: u64) -> u64 { a }
+fn add(a: u64, b: u64) -> u64 { a + b }";
+    for (callee, before, after) in [
+        (both, "add(x, x * 2)", "first(x, x * 3)"),
+        (FIRST, "first(1, x * 2)", "first(x, x * 3)"),
+        ("", "[x, x * 2][1]", "[x, x * 3][0]"),
+    ] {
+        // The pin sees 12, 1 or 8 before, and 4 after.
+        assert_eq!(
+            wrapper_edit(callee, after, 4, 4, (before, after))?.class,
+            ExposureClass::Exposed,
+            "{before}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn evaluating_an_unused_position_can_still_fail_or_call_another_function() -> Result<(), String> {
+    // The old product overflows in a debug build, the new one fits.
+    let large = 7_000_000_000_000_000_000;
+    let overflow = wrapper_edit(
+        FIRST,
+        "first(\n        x,\n        x * 2,\n    )",
+        large,
+        large,
+        ("x * 3", "x * 2"),
+    )?;
+    assert_eq!(overflow.class, ExposureClass::Exposed);
+    for (callee, tail, pin) in [
+        // A local shadows the selector and adds both arguments.
+        (
+            FIRST,
+            "let first = |a: u64, b: u64| a + b;\n    first(\n        x,\n        x * 3,\n    )",
+            16,
+        ),
+        (
+            "fn first(a: u64, _b: u64) -> u64 { a }\nfn observe(v: u64) -> u64 { assert!(v > 10); v }",
+            "first(\n        x,\n        observe(x * 3),\n    )",
+            4,
+        ),
+        (
+            "",
+            "[\n        x,\n        x * 3,\n    ][(x == 4) as usize]",
+            12,
+        ),
+    ] {
+        assert_eq!(
+            wrapper_position(callee, tail, pin)?.class,
+            ExposureClass::Exposed,
+            "{tail}"
+        );
+    }
+    Ok(())
 }
 
 const SHAPE: &str = "#[derive(Debug, Clone, PartialEq)]

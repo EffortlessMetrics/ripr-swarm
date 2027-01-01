@@ -932,6 +932,29 @@ Proof:
 `a_finding_on_a_comment_line_is_read_without_a_crash` and
 `a_changed_part_that_may_panic_or_write_keeps_the_credit`.
 
+Evaluating an argument or array element does not by itself carry its value
+to the return (#23718, #23527). For example, changing `x * 2` to `x * 3`
+inside `first(x, x * 3)` can change the second argument without changing
+the result. When a uniquely resolved function in the same module returns
+just its first parameter, or a literal index selects another element of
+an array literal, the changed position has no return sink. Keep the test's
+reach evidence, give weak propagation with the reason, and withhold credit
+for a check of the returned value, including a check through a wrapper.
+A sum of both parameters and a read of the changed element keep their
+credit.
+
+This reading requires a single paired edit in a free function's tail,
+one changed position, and a plain primitive integer expression on both
+sides. A sum or product must meet the small-input limits above, because a
+test can notice overflow during evaluation. A call in the edited argument,
+a shadowed or generic callee, a callee with statements or a computed index
+keeps the earlier reading.
+Proof: `wrapper_pin_misses_positions_the_tail_discards`,
+`wrapper_pin_catches_positions_the_tail_consumes`,
+`a_generic_callee_or_one_with_statements_keeps_its_reading`,
+`an_edit_that_also_changes_the_selection_keeps_its_credit` and
+`evaluating_an_unused_position_can_still_fail_or_call_another_function`.
+
 What a test passes the owner is not a read of what the owner returns
 (#21840). A called function, type, field name or string that the assertion
 spells only in the receiver, the arguments or the path of an owner call does

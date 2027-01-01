@@ -1,0 +1,22 @@
+# A returned argument or literal array index can leave the changed value out.
+[[extend]]
+id = "RIPR-SPEC-0094"
+code = [
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+  "crates/ripr/src/analysis/classify/untouched_part_read.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/helper_call.rs",
+]
+tests = [
+  "crates/ripr/tests/untouched_part_read_22068.rs::wrapper_pin_misses_positions_the_tail_discards",
+  "crates/ripr/tests/untouched_part_read_22068.rs::wrapper_pin_catches_positions_the_tail_consumes",
+  "crates/ripr/tests/untouched_part_read_22068.rs::a_generic_callee_or_one_with_statements_keeps_its_reading",
+  "crates/ripr/tests/untouched_part_read_22068.rs::an_edit_that_also_changes_the_selection_keeps_its_credit",
+  "crates/ripr/tests/untouched_part_read_22068.rs::evaluating_an_unused_position_can_still_fail_or_call_another_function",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/evidence-promotion-honesty-corpus/cases/23718-rust-discarded-position.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/23718-rust-consumed-position.json",
+]

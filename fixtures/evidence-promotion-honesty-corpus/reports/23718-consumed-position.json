@@ -1,0 +1,53 @@
+{
+  "kind": "returned_position_expected_test_projection",
+  "summary": {
+    "findings": 5
+  },
+  "findings": [
+    {
+      "id": "sum",
+      "classification": "exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "yes"
+    },
+    {
+      "id": "underscore",
+      "classification": "exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "yes"
+    },
+    {
+      "id": "selected_element",
+      "classification": "exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "yes"
+    },
+    {
+      "id": "joined_sum",
+      "classification": "exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "yes"
+    },
+    {
+      "id": "direct_sum",
+      "classification": "exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "yes"
+    }
+  ]
+}
