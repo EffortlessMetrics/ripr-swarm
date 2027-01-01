@@ -23303,6 +23303,7 @@ mod table_each_conditional_tests;
 mod table_loop_tests;
 mod tape_assertion_options_tests;
 mod test_file_helper_tests;
+mod throw_rest_throws_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
 mod type_check_files_tests;

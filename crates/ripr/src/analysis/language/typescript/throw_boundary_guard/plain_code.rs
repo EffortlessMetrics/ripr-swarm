@@ -1,4 +1,5 @@
-//! Whether the code after a changed throw guard can throw (#21886).
+//! Whether the code after a changed throw guard can throw (#21886), and what
+//! it can throw (#23390).
 //!
 //! The boundary test calls the owner with literal numbers, strings, booleans,
 //! `null` and arrays of them. Code is plain when no such call can make it
@@ -34,7 +35,27 @@ enum TopLevel<'x, 'a> {
     /// A `const` that holds a literal.
     Literal(Kind),
     Function(&'x FormalParameters<'a>, &'x [Statement<'a>]),
+    /// An enum, or a `const` object or array of literals: reading it throws
+    /// nothing of the file's own.
+    Data,
+    /// A name from another file; `true` for a relative specifier, so a file of
+    /// the project.
+    Import(bool),
     Other,
+}
+
+/// What a reading accepts besides code that cannot throw (#23390).
+#[derive(Clone, Copy, Default)]
+struct Accept {
+    /// Reads that can only throw a `TypeError` or a `ReferenceError`.
+    type_errors: bool,
+    /// Code whose errors come from another file of the project, or are
+    /// built-in errors with a literal message written in this file, which the
+    /// repeated-text rule reads.
+    named_errors: bool,
+    /// Whether a function of the file may throw at all: a function that the
+    /// code only makes, returns or stores counts as called.
+    any_function: bool,
 }
 
 /// The names the owner's file declares at its top level.
@@ -67,6 +88,19 @@ impl<'x, 'a> Module<'x, 'a> {
                 .any(|(name, _)| *name == owner)
                 && (line(span.start)?..=line(span.end)?).contains(&owner_line);
         }
+        // A statement of the file may put a function into a value it names.
+        for statement in program {
+            let Statement::ExpressionStatement(item) = statement else {
+                continue;
+            };
+            let code = source.get(item.span.start as usize..item.span.end as usize)?;
+            for (name, found) in &mut module.names {
+                if matches!(found, TopLevel::Data | TopLevel::Function(..)) && mentions(code, name)
+                {
+                    *found = TopLevel::Other;
+                }
+            }
+        }
         owner_found.then_some(module)
     }
 
@@ -75,10 +109,12 @@ impl<'x, 'a> Module<'x, 'a> {
             Statement::VariableDeclaration(item) => self.declare_variables(item)?,
             Statement::FunctionDeclaration(function) => self.declare_function(function),
             Statement::ClassDeclaration(class) => self.other(class.id.as_ref()?.name.as_str()),
-            Statement::TSEnumDeclaration(item) => self.other(item.id.name.as_str()),
+            Statement::TSEnumDeclaration(item) => self.data(item.id.name.as_str()),
             Statement::ImportDeclaration(import) => {
+                let relative = import.source.value.starts_with('.');
                 for specifier in import.specifiers.iter().flatten() {
-                    self.other(specifier.local().name.as_str());
+                    let name = specifier.local().name.as_str();
+                    self.names.push((name, TopLevel::Import(relative)));
                 }
             }
             Statement::ExportNamedDeclaration(export) => match &export.declaration {
@@ -87,7 +123,7 @@ impl<'x, 'a> Module<'x, 'a> {
                 Some(Declaration::ClassDeclaration(class)) => {
                     self.other(class.id.as_ref()?.name.as_str());
                 }
-                Some(Declaration::TSEnumDeclaration(item)) => self.other(item.id.name.as_str()),
+                Some(Declaration::TSEnumDeclaration(item)) => self.data(item.id.name.as_str()),
                 None
                 | Some(
                     Declaration::TSTypeAliasDeclaration(_) | Declaration::TSInterfaceDeclaration(_),
@@ -121,6 +157,10 @@ impl<'x, 'a> Module<'x, 'a> {
         self.names.push((name, TopLevel::Other));
     }
 
+    fn data(&mut self, name: &'x str) {
+        self.names.push((name, TopLevel::Data));
+    }
+
     fn declare_function(&mut self, function: &'x oxc_ast::ast::Function<'a>) {
         let Some(id) = &function.id else {
             return;
@@ -146,6 +186,7 @@ impl<'x, 'a> Module<'x, 'a> {
                         Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => {
                             TopLevel::Function(&arrow.params, &arrow.body.statements)
                         }
+                        value if is_data(value) => TopLevel::Data,
                         value => literal_kind(value).map_or(TopLevel::Other, TopLevel::Literal),
                     }
                 }
@@ -156,15 +197,25 @@ impl<'x, 'a> Module<'x, 'a> {
         Some(())
     }
 
-    /// Whether `code` calls a name of the file or reads a member of one.
-    pub(super) fn is_used_in(&self, code: &str) -> bool {
+    /// Whether `code` mentions a function, class or other value of the file
+    /// that may throw: it can be called, passed on, constructed or converted
+    /// without a `(` after its name (#23390). A mention in a string or a
+    /// comment counts as well.
+    pub(super) fn may_throw_from(&self, code: &str) -> bool {
         self.names.iter().any(|(name, _)| {
-            code.match_indices(name).any(|(at, _)| {
-                !code[..at].ends_with(super::is_identifier_char)
-                    && code[at + name.len()..]
-                        .trim_start()
-                        .starts_with(['(', '.', '?', '<'])
-            })
+            mentions(code, name)
+                && match self.get(name) {
+                    Some(TopLevel::Function(params, statements)) => {
+                        let accept = Accept {
+                            any_function: true,
+                            ..Accept::default()
+                        };
+                        let mut reader = Reader::new(Some(self), accept);
+                        reader.body(params, &[], statements).is_none()
+                    }
+                    Some(TopLevel::Other) => true,
+                    _ => false,
+                }
         })
     }
 
@@ -181,6 +232,14 @@ impl<'x, 'a> Module<'x, 'a> {
     }
 }
 
+/// Whether `name` stands in `code` as a whole word.
+fn mentions(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        !code[..at].ends_with(super::is_identifier_char)
+            && !code[at + name.len()..].starts_with(super::is_identifier_char)
+    })
+}
+
 /// A value without its parentheses and type assertions.
 fn unwrapped<'x, 'a>(mut value: &'x Expression<'a>) -> &'x Expression<'a> {
     loop {
@@ -191,6 +250,23 @@ fn unwrapped<'x, 'a>(mut value: &'x Expression<'a>) -> &'x Expression<'a> {
             Expression::TSNonNullExpression(inner) => &inner.expression,
             other => return other,
         }
+    }
+}
+
+fn is_data(value: &Expression<'_>) -> bool {
+    match value {
+        Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
+            matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                if !property.computed
+                    && property.kind == PropertyKind::Init
+                    && literal_kind(&property.value).is_some())
+        }),
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+            element
+                .as_expression()
+                .is_some_and(|element| literal_kind(element).is_some())
+        }),
+        _ => false,
     }
 }
 
@@ -248,13 +324,27 @@ pub(super) fn argument_is(argument: Option<&Argument<'_>>, kind: Kind) -> bool {
     }
 }
 
-/// How the code after the guard reads for a literal call.
-pub(super) enum Rest {
-    /// It cannot throw, whatever literals the test passes.
-    Plain,
-    /// It cannot throw when each argument has the kind its parameter names.
-    PlainFor(Vec<Kind>),
-    MayThrow,
+/// How the code after the guard reads for a literal call. Each reading holds
+/// the kinds that the arguments need, none for a call with any literals, and
+/// is `None` when the code does not read that way.
+pub(super) struct Rest {
+    /// It cannot throw.
+    pub(super) plain: Option<Vec<Kind>>,
+    /// It can throw a `TypeError` or a `ReferenceError` and nothing else.
+    pub(super) type_errors: Option<Vec<Kind>>,
+    /// Whatever it throws comes from another file of the project, or is a
+    /// literal message of this file.
+    pub(super) named_errors: Option<Vec<Kind>>,
+}
+
+impl Rest {
+    pub(super) fn unread() -> Self {
+        Self {
+            plain: Some(Vec::new()),
+            type_errors: Some(Vec::new()),
+            named_errors: Some(Vec::new()),
+        }
+    }
 }
 
 /// `compared` is the parameter the guard reads: the test passes a number there.
@@ -275,24 +365,28 @@ pub(super) fn read_rest<'x, 'a>(
             })
             .collect::<Vec<_>>()
     };
-    let plain = |kinds: &[Kind]| {
-        let mut reader = Reader {
-            module,
-            names: Vec::new(),
-            depth: 0,
-            steps: 5_000,
+    let (any, annotated) = (kinds(false), kinds(true));
+    let read = |accept: Accept| {
+        let reads = |kinds: &[Kind]| {
+            let mut reader = Reader::new(module, accept);
+            reader.body(params, kinds, statements).is_some()
         };
-        reader.body(params, kinds, statements).is_some()
+        if reads(&any) {
+            return Some(Vec::new());
+        }
+        (annotated != any && reads(&annotated)).then(|| annotated.clone())
     };
-    let any = kinds(false);
-    if plain(&any) {
-        return Rest::Plain;
+    Rest {
+        plain: read(Accept::default()),
+        type_errors: read(Accept {
+            type_errors: true,
+            ..Accept::default()
+        }),
+        named_errors: read(Accept {
+            named_errors: true,
+            ..Accept::default()
+        }),
     }
-    let annotated = kinds(true);
-    if annotated != any && plain(&annotated) {
-        return Rest::PlainFor(annotated);
-    }
-    Rest::MayThrow
 }
 
 /// Every method returns `None` for code that may throw or is not read.
@@ -303,9 +397,31 @@ struct Reader<'m, 'x, 'a> {
     depth: usize,
     /// Bounds the work on nested loops and calls.
     steps: usize,
+    accept: Accept,
 }
 
-impl<'x, 'a> Reader<'_, 'x, 'a> {
+impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
+    fn new(module: Option<&'m Module<'x, 'a>>, accept: Accept) -> Self {
+        Self {
+            module,
+            names: Vec::new(),
+            depth: 0,
+            steps: 5_000,
+            accept,
+        }
+    }
+
+    /// `name` is imported from another file of the project, and its errors are
+    /// accepted.
+    fn is_project_import(&self, name: &str) -> bool {
+        self.accept.named_errors
+            && self.bound(name).is_none()
+            && matches!(
+                self.module.and_then(|module| module.get(name)),
+                Some(TopLevel::Import(true))
+            )
+    }
+
     fn step(&mut self) -> Option<()> {
         self.steps = self.steps.checked_sub(1)?;
         Some(())
@@ -331,6 +447,18 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
             });
         }
         self.block(statements)
+    }
+
+    /// The body of a function that the code makes, read as if it were called.
+    fn function_body(
+        &mut self,
+        params: &'x FormalParameters<'a>,
+        statements: &'x [Statement<'a>],
+    ) -> Option<()> {
+        let outer = self.names.len();
+        self.body(params, &[], statements)?;
+        self.names.truncate(outer);
+        Some(())
     }
 
     fn block(&mut self, statements: &'x [Statement<'a>]) -> Option<()> {
@@ -397,6 +525,20 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
                 })?;
                 self.names.truncate(outer);
             }
+            // A helper of the file that throws a literal message.
+            Statement::ThrowStatement(throw) if self.accept.named_errors && self.depth > 0 => {
+                self.literal_error(&throw.argument)?;
+            }
+            // An imported function may be handed it, and so may a caller of
+            // a function of the file.
+            Statement::FunctionDeclaration(function)
+                if self.accept.any_function || self.accept.named_errors =>
+            {
+                if function.r#async || function.generator {
+                    return None;
+                }
+                self.function_body(&function.params, &function.body.as_ref()?.statements)?;
+            }
             Statement::FunctionDeclaration(_)
             | Statement::EmptyStatement(_)
             | Statement::BreakStatement(_)
@@ -428,13 +570,58 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
                 Some(value) => self.value(value)?,
                 None => Kind::Any,
             };
-            self.names.push(Name {
-                name: bound_name(&item.id)?,
-                kind,
-                constant,
-            });
+            if let Some(name) = bound_name(&item.id) {
+                self.names.push(Name {
+                    name,
+                    kind,
+                    constant,
+                });
+                continue;
+            }
+            // Taking a value apart can only throw a `TypeError`.
+            if !self.accept.type_errors {
+                return None;
+            }
+            let names = match &item.id {
+                BindingPattern::ObjectPattern(object) if object.rest.is_none() => object
+                    .properties
+                    .iter()
+                    .map(|property| bound_name(&property.value).filter(|_| !property.computed))
+                    .collect::<Option<Vec<_>>>()?,
+                BindingPattern::ArrayPattern(array) if array.rest.is_none() => array
+                    .elements
+                    .iter()
+                    .flatten()
+                    .map(bound_name)
+                    .collect::<Option<Vec<_>>>()?,
+                _ => return None,
+            };
+            for name in names {
+                self.names.push(Name {
+                    name,
+                    kind: Kind::Any,
+                    constant,
+                });
+            }
         }
         Some(())
+    }
+
+    /// `new RangeError("..")` with a built-in class and a literal message.
+    fn literal_error(&self, thrown: &Expression<'_>) -> Option<()> {
+        let Expression::NewExpression(new) = thrown else {
+            return None;
+        };
+        let Expression::Identifier(class) = &new.callee else {
+            return None;
+        };
+        let literal = match new.arguments.as_slice() {
+            [Argument::StringLiteral(_)] => true,
+            [Argument::TemplateLiteral(text)] => text.expressions.is_empty(),
+            _ => false,
+        };
+        let class = class.name.as_str();
+        (literal && super::is_builtin_error_name(class) && self.is_global(class)).then_some(())
     }
 
     /// A branch may not run, so a name keeps its kind only when every value
@@ -484,8 +671,11 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
                 }
                 match self.module.and_then(|module| module.get(name)) {
                     Some(TopLevel::Literal(kind)) => kind,
+                    Some(TopLevel::Import(_)) if self.is_project_import(name) => Kind::Any,
                     None if name == "undefined" => Kind::Any,
                     None if matches!(name, "Infinity" | "NaN") => Kind::Number,
+                    // A missing global is a `ReferenceError`.
+                    None if self.accept.type_errors && self.module.is_some() => Kind::Any,
                     _ => return None,
                 }
             }
@@ -509,7 +699,13 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
             Expression::BinaryExpression(binary) => {
                 let sides = (self.value(&binary.left)?, self.value(&binary.right)?);
                 match binary.operator {
-                    BinaryOperator::In | BinaryOperator::Instanceof => return None,
+                    // Either one throws a `TypeError` or nothing.
+                    BinaryOperator::In | BinaryOperator::Instanceof => {
+                        if !self.accept.type_errors {
+                            return None;
+                        }
+                        Kind::Any
+                    }
                     BinaryOperator::Addition => sum(sides),
                     operator if operator.is_arithmetic() || operator.is_bitwise() => Kind::Number,
                     _ => Kind::Any,
@@ -540,8 +736,25 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
                 }
                 Kind::Any
             }
-            // Nothing that is read here runs it.
-            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => Kind::Any,
+            // Nothing that is read here runs it. An imported function may.
+            Expression::ArrowFunctionExpression(arrow) if !self.accept.named_errors => {
+                if self.accept.any_function {
+                    if arrow.r#async {
+                        return None;
+                    }
+                    self.function_body(&arrow.params, &arrow.body.statements)?;
+                }
+                Kind::Any
+            }
+            Expression::FunctionExpression(function) if !self.accept.named_errors => {
+                if self.accept.any_function {
+                    if function.r#async || function.generator {
+                        return None;
+                    }
+                    self.function_body(&function.params, &function.body.as_ref()?.statements)?;
+                }
+                Kind::Any
+            }
             Expression::AssignmentExpression(item) => {
                 let AssignmentTarget::AssignmentTargetIdentifier(name) = &item.left else {
                     return None;
@@ -576,6 +789,8 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
                 }
                 match self.value(&member.object)? {
                     Kind::Text | Kind::List if property == "length" => Kind::Number,
+                    // Reading a plain value's member: a `TypeError` at most.
+                    _ if self.accept.type_errors => Kind::Any,
                     _ => return None,
                 }
             }
@@ -583,7 +798,7 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
             Expression::ComputedMemberExpression(member) if !member.optional => {
                 let object = self.value(&member.object)?;
                 self.value(&member.expression)?;
-                if !matches!(object, Kind::Text | Kind::List) {
+                if !matches!(object, Kind::Text | Kind::List) && !self.accept.type_errors {
                     return None;
                 }
                 Kind::Any
@@ -596,7 +811,9 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
                     return None;
                 };
                 let class = class.name.as_str();
-                if !self.is_global(class) || !is_plain_construction(class, &new.arguments) {
+                if !self.is_project_import(class)
+                    && (!self.is_global(class) || !is_plain_construction(class, &new.arguments))
+                {
                     return None;
                 }
                 self.arguments(&new.arguments)?;
@@ -633,6 +850,9 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
                     return None;
                 }
                 let arguments = self.arguments(given)?;
+                if self.is_project_import(name) {
+                    return Some(Kind::Any);
+                }
                 match self.module?.get(name) {
                     None => global_function(name),
                     Some(TopLevel::Function(params, statements)) if self.depth < 2 => {
@@ -653,6 +873,12 @@ impl<'x, 'a> Reader<'_, 'x, 'a> {
                 {
                     self.arguments(given)?;
                     return global_method(name.name.as_str(), method);
+                }
+                if let Expression::Identifier(name) = &member.object
+                    && self.is_project_import(name.name.as_str())
+                {
+                    self.arguments(given)?;
+                    return Some(Kind::Any);
                 }
                 let object = self.value(&member.object)?;
                 self.arguments(given)?;
