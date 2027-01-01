@@ -2160,6 +2160,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // The observed call is repeated in the targeted test, so a name that only
     // another test has would not resolve there.
     let borrowed_names = assertion_shape.is_some()
+        && target_shape.packet_ineligibility_reason().is_none()
         && finding
             .evidence
             .iter()
