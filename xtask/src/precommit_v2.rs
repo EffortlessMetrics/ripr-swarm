@@ -137,7 +137,22 @@ struct PrecommitReport {
     commands: Vec<CommandResult>,
     skipped: Vec<String>,
     limitations: Vec<String>,
+    /// Present only when the run ends `hosted_lint_pending`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hosted_lint: Option<HostedLint>,
+    /// Lint steps the opt-in has left out so far, by name. A run that ends
+    /// any other way lists them as not run (`disclaim_hosted_lint`).
+    #[serde(skip)]
+    hosted_lint_left: Vec<String>,
     report_digest: String,
+}
+
+/// What a `hosted_lint_pending` report still needs (RIPR-SPEC-0280 Rule 13).
+#[derive(Debug, Clone, Serialize)]
+struct HostedLint {
+    left_to_hosted_job: Vec<String>,
+    required_job: &'static str,
+    dispatch_command: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -201,8 +216,11 @@ fn run_composition(
     native_gate: Option<CoverageEnumeration>,
 ) -> Result<(), String> {
     let root = repository_root().map_err(|error| error.message)?;
-    // Hosted `ci-policy` runs no Clippy, so it never stages one.
-    let staged = if ci_policy {
+    let hosted_lint =
+        !ci_policy && hosted_lint_wanted(std::env::var_os(HOSTED_LINT_VARIABLE).as_deref());
+    // Hosted `ci-policy` runs no Clippy, so it never stages one. Neither does
+    // a run that leaves the `ripr` lint to the hosted job.
+    let staged = if ci_policy || hosted_lint {
         None
     } else {
         crate::staged_clippy::host_plan(&root)
@@ -212,6 +230,7 @@ fn run_composition(
         ci_policy,
         native_gate,
         staged.as_ref(),
+        hosted_lint,
         &mut |ci_policy, coverage| {
             if ci_policy {
                 crate::precommit_policy(true, coverage)
@@ -244,16 +263,18 @@ fn run_composition_in(
     policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
     status: &mut StatusRunner<'_>,
 ) -> Result<(), String> {
-    run_composition_with(root, ci_policy, native_gate, None, policy, status)
+    run_composition_with(root, ci_policy, native_gate, None, false, policy, status)
 }
 
 /// [`run_composition_in`] with the host's staged `ripr` Clippy plan, if any
-/// (`staged_clippy`, #14201).
+/// (`staged_clippy`, #14201), and the hosted-lint opt-in (Rule 13), which
+/// only the `local_precommit` composition honours.
 fn run_composition_with(
     root: PathBuf,
     ci_policy: bool,
     native_gate: Option<CoverageEnumeration>,
     staged: Option<&crate::staged_clippy::Plan>,
+    hosted_lint: bool,
     policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
     status: &mut StatusRunner<'_>,
 ) -> Result<(), String> {
@@ -278,8 +299,11 @@ fn run_composition_with(
         commands: Vec::new(),
         skipped: Vec::new(),
         limitations: Vec::new(),
+        hosted_lint: None,
+        hosted_lint_left: Vec::new(),
         report_digest: String::new(),
     };
+    let hosted_lint = hosted_lint && report.composition == "local_precommit";
 
     let head_sha = match git_text(&root, &["rev-parse", "HEAD"], "read HEAD") {
         Ok(value) if is_sha(value.trim()) => value.trim().to_string(),
@@ -503,6 +527,9 @@ fn run_composition_with(
         }
     }
 
+    if hosted_lint {
+        eprintln!("{HOSTED_LINT_START_NOTICE}");
+    }
     if ci_policy {
         report.skipped.push(
             "formatting is outside ci-policy; CI must run its explicit cargo fmt --check obligation".to_string(),
@@ -510,6 +537,10 @@ fn run_composition_with(
         report.skipped.push(
             "local selected Clippy is outside ci-policy; CI must run its explicit cargo clippy --workspace --all-targets -- -D warnings obligation".to_string(),
         );
+    } else if hosted_lint && report.impact_plan.workspace_clippy {
+        report
+            .hosted_lint_left
+            .push(WORKSPACE_CLIPPY_STEP.to_string());
     } else if report.impact_plan.workspace_clippy {
         let args = workspace_clippy_args(&root);
         run_clippy(&root, &mut report, status, args, &[])?;
@@ -523,6 +554,10 @@ fn run_composition_with(
     } else {
         let packages = report.impact_plan.impacted_packages.clone();
         for (index, package) in packages.iter().enumerate() {
+            if hosted_lint && package == "ripr" {
+                report.hosted_lint_left.push(package_clippy_step(package));
+                continue;
+            }
             match staged.filter(|_| package == "ripr") {
                 Some(plan) => run_staged_ripr_clippy(
                     &root,
@@ -541,7 +576,11 @@ fn run_composition_with(
             }
         }
     }
-    if !ci_policy && plan_lints_rust_only_ripr(&report.impact_plan) {
+    if hosted_lint && plan_lints_rust_only_ripr(&report.impact_plan) {
+        report
+            .hosted_lint_left
+            .push(RUST_ONLY_RIPR_CLIPPY_STEP.to_string());
+    } else if !ci_policy && plan_lints_rust_only_ripr(&report.impact_plan) {
         run_clippy(
             &root,
             &mut report,
@@ -557,6 +596,7 @@ fn run_composition_with(
     if let Some(error) = deferred_instrument {
         report.status = PrecommitFailureKind::Infrastructure.status().to_string();
         report.failure_kind = Some(PrecommitFailureKind::Infrastructure);
+        disclaim_hosted_lint(&mut report);
         return match write_report(&root, &report) {
             Ok(()) => Err(error),
             Err(report_error) => Err(format!(
@@ -564,12 +604,92 @@ fn run_composition_with(
             )),
         };
     }
+    let left = std::mem::take(&mut report.hosted_lint_left);
+    if !left.is_empty() {
+        // The steps were not run here, so the run is not a pass.
+        for step in &left {
+            report
+                .skipped
+                .push(format!("{step} {HOSTED_LINT_SKIPPED_REASON}"));
+        }
+        let branch = git_text(
+            &root,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            "read current branch",
+        )
+        .ok();
+        let pending = HostedLint {
+            left_to_hosted_job: left,
+            required_job: HOSTED_LINT_JOB,
+            dispatch_command: hosted_lint_dispatch_command(branch.as_deref()),
+        };
+        report.status = HOSTED_LINT_PENDING_STATUS.to_string();
+        let notice = hosted_lint_notice(&pending);
+        report.hosted_lint = Some(pending);
+        write_report(&root, &report)?;
+        eprintln!("precommit: {notice}");
+        return Ok(());
+    }
     report.status = if report.composition == "ci_policy_native_gate" {
         "full_proof_pending".to_string()
     } else {
         "pass".to_string()
     };
     write_report(&root, &report)
+}
+
+/// Opt-in switch of RIPR-SPEC-0280 Rule 13: exactly `1` leaves the lint the
+/// hosted `Focused checks` job repeats unit for unit to that job.
+const HOSTED_LINT_VARIABLE: &str = "RIPR_PRECOMMIT_HOSTED_LINT";
+const HOSTED_LINT_PENDING_STATUS: &str = "hosted_lint_pending";
+/// The job of `.github/workflows/focused-tests.yml` that runs the lint.
+const HOSTED_LINT_JOB: &str = "Focused checks (format, Clippy, goldens)";
+const HOSTED_LINT_SKIPPED_REASON: &str = "left to the hosted Focused checks job";
+const HOSTED_LINT_START_NOTICE: &str = "precommit: RIPR_PRECOMMIT_HOSTED_LINT=1: a workspace, ripr or Rust-only ripr library Clippy step in this run's plan is not run here; it is left to the hosted Focused checks job and this run will not report pass";
+const WORKSPACE_CLIPPY_STEP: &str = "workspace Clippy";
+const RUST_ONLY_RIPR_CLIPPY_STEP: &str =
+    "Rust-only ripr library Clippy (--no-default-features --features lang-rust)";
+
+fn package_clippy_step(package: &str) -> String {
+    format!("Clippy for {package}")
+}
+
+fn hosted_lint_wanted(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+/// A run that did not end `hosted_lint_pending` makes no claim about the
+/// hosted job: the steps the opt-in left out are listed as not run.
+fn disclaim_hosted_lint(report: &mut PrecommitReport) {
+    for step in std::mem::take(&mut report.hosted_lint_left) {
+        report.skipped.push(format!("{step} was not run"));
+    }
+}
+
+/// The dispatch that starts the hosted job. The branch is filled in only when
+/// it is a plain ref name; anything else keeps the placeholder.
+fn hosted_lint_dispatch_command(branch: Option<&str>) -> String {
+    let branch = branch.map(str::trim).filter(|name| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+    });
+    format!(
+        "gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches -f ref={}",
+        branch.unwrap_or("<branch>")
+    )
+}
+
+/// The closing text of a pending run, for stderr and the markdown report.
+fn hosted_lint_notice(pending: &HostedLint) -> String {
+    format!(
+        "{HOSTED_LINT_PENDING_STATUS}: not run here and not passed: {}. Push the branch first, then start the hosted job with `{}` and wait for `{}` to succeed on this head before applying `merge-ready`.",
+        pending.left_to_hosted_job.join("; "),
+        pending.dispatch_command,
+        pending.required_job
+    )
 }
 
 fn fail_with_report(
@@ -595,6 +715,7 @@ fn fail_with_diagnostic_report(
     report.status = kind.status().to_string();
     report.failure_kind = Some(kind);
     report.limitations.push(detail.clone());
+    disclaim_hosted_lint(report);
     // The ripr contract tests run after every Clippy step, so their own
     // failure leaves no Clippy unrun.
     let after_clippy = is_ripr_contract_tests(&command);
@@ -2040,6 +2161,12 @@ fn report_markdown(report: &PrecommitReport) -> String {
     ) {
         out.push_str("\nThe run stopped for an infrastructure reason; completed commands above passed, and no policy violation was established by the interrupted command. See Skipped for named work not run.\n");
     }
+    if let Some(pending) = &report.hosted_lint {
+        out.push_str(&format!(
+            "\n## Hosted lint pending\n\n{}\n",
+            hosted_lint_notice(pending)
+        ));
+    }
     out.push_str("\n## Skipped\n\n");
     if report.skipped.is_empty() {
         out.push_str("- none recorded\n");
@@ -2135,6 +2262,8 @@ mod tests {
             commands: Vec::new(),
             skipped: Vec::new(),
             limitations: Vec::new(),
+            hosted_lint: None,
+            hosted_lint_left: Vec::new(),
             report_digest: String::new(),
         }
     }
@@ -2227,6 +2356,7 @@ test = false
                 false,
                 None,
                 plan.as_ref(),
+                false,
                 &mut |_, _| Ok(()),
                 &mut |program, args| {
                     if program == "cargo" {
@@ -2303,6 +2433,7 @@ test = false
                 false,
                 None,
                 Some(&plan),
+                false,
                 &mut |_, _| Ok(()),
                 &mut |program, args| {
                     if program == "cargo" {
@@ -2466,6 +2597,7 @@ test = false
                 false,
                 None,
                 Some(&plan),
+                false,
                 &mut |_, _| Ok(()),
                 &mut |program, args| {
                     // The contract-test step (#19956) would run Cargo inside
@@ -3574,6 +3706,352 @@ test = false
 
     fn is_cargo(program: &str, args: &[String], subcommand: &str) -> bool {
         program == "cargo" && args.first().map(String::as_str) == Some(subcommand)
+    }
+
+    /// A workspace of `ripr` and `xtask` with a docs file, committed as the
+    /// base on `main`, then moved to the branch `topic/hosted-lint`.
+    fn hosted_lint_fixture() -> Result<TestRepo, String> {
+        let fixture = TestRepo::new()?;
+        fixture.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/ripr\", \"xtask\"]\nresolver = \"2\"\n",
+        )?;
+        for (name, dir) in [("ripr", "crates/ripr"), ("xtask", "xtask")] {
+            fixture.write(
+                &format!("{dir}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            )?;
+            fixture.write(&format!("{dir}/src/lib.rs"), "pub fn f() {}\n")?;
+        }
+        fixture.write("docs/guide.md", "base\n")?;
+        fixture.write("rustfmt.toml", "edition = \"2021\"\n")?;
+        fixture.git(&["add", "."])?;
+        fixture.git(&["commit", "-q", "-m", "base"])?;
+        fixture.git(&["checkout", "-q", "-b", "topic/hosted-lint"])?;
+        Ok(fixture)
+    }
+
+    /// One composition run and what it left behind.
+    struct HostedLintRun {
+        result: Result<(), String>,
+        clippy_calls: Vec<Vec<String>>,
+        report: serde_json::Value,
+        markdown: String,
+    }
+
+    impl HostedLintRun {
+        fn skipped(&self) -> Vec<&str> {
+            self.report["skipped"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect()
+        }
+
+        fn claims_hosted_job(&self) -> bool {
+            self.skipped()
+                .iter()
+                .any(|row| row.contains(HOSTED_LINT_SKIPPED_REASON))
+                || !self.report["hosted_lint"].is_null()
+                || self.markdown.contains("Hosted lint pending")
+                || self.markdown.contains("focused-tests.yml")
+        }
+    }
+
+    /// Drive the composition over `changed` with the opt-in given as the
+    /// parameter production reads from the environment. `fail` names the step
+    /// to fail: `policy`, or a Clippy package.
+    fn drive_hosted_lint(
+        changed: &[&str],
+        hosted_lint: bool,
+        ci_policy: bool,
+        fail: Option<&str>,
+    ) -> Result<HostedLintRun, String> {
+        let fixture = hosted_lint_fixture()?;
+        for path in changed {
+            fixture.write(path, "pub fn changed() {}\n")?;
+        }
+        let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+        let mut clippy_calls = Vec::new();
+        let result = run_composition_with(
+            root.clone(),
+            ci_policy,
+            None,
+            None,
+            hosted_lint,
+            &mut |_, _| match fail {
+                Some("policy") => Err("policy gate failed".to_string()),
+                _ => Ok(()),
+            },
+            &mut |program, args| {
+                if is_cargo(program, args, "clippy") {
+                    clippy_calls.push(args.to_vec());
+                    let failing = fail
+                        .is_some_and(|package| args.windows(2).any(|pair| pair == ["-p", package]));
+                    if failing {
+                        return run_status("git", &["no-such-subcommand".to_string()]);
+                    }
+                    return run_status("git", &["--version".to_string()]);
+                }
+                if is_cargo(program, args, "test") {
+                    return run_status("git", &["--version".to_string()]);
+                }
+                run_status(program, args)
+            },
+        );
+        let stem = if ci_policy {
+            "target/ripr/reports/ci-policy"
+        } else {
+            "target/ripr/reports/precommit-v2"
+        };
+        let report = serde_json::from_slice(
+            &fs::read(root.join(format!("{stem}.json"))).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let markdown = fs::read_to_string(root.join(format!("{stem}.md")))
+            .map_err(|error| error.to_string())?;
+        Ok(HostedLintRun {
+            result,
+            clippy_calls,
+            report,
+            markdown,
+        })
+    }
+
+    const HOSTED_LINT_RUST_CHANGE: &[&str] = &["crates/ripr/src/lib.rs", "xtask/src/lib.rs"];
+
+    /// RIPR-SPEC-0280 Rule 13: only the exact value `1` turns the opt-in on,
+    /// and without it the composition makes the calls it made before.
+    #[test]
+    fn hosted_lint_is_off_unless_the_variable_is_exactly_one() -> Result<(), String> {
+        use std::ffi::OsStr;
+        require(
+            hosted_lint_wanted(Some(OsStr::new("1"))),
+            "`1` did not turn the opt-in on",
+        )?;
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("true"),
+            Some("11"),
+            Some(" 1"),
+        ] {
+            require(
+                !hosted_lint_wanted(value.map(OsStr::new)),
+                format!("{value:?} turned the opt-in on"),
+            )?;
+        }
+        let run = drive_hosted_lint(HOSTED_LINT_RUST_CHANGE, false, false, None)?;
+        let root = PathBuf::from("$ROOT");
+        let manifest_free = |calls: &[Vec<String>]| {
+            calls
+                .iter()
+                .map(|call| {
+                    call.iter()
+                        .enumerate()
+                        .filter(|(index, _)| *index != 2)
+                        .map(|(_, arg)| arg.clone())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            manifest_free(&run.clippy_calls),
+            manifest_free(&[
+                package_clippy_args(&root, "ripr"),
+                package_clippy_args(&root, "xtask"),
+                rust_only_ripr_lib_clippy_args(&root),
+            ])
+        );
+        run.result.clone()?;
+        assert_eq!(run.report["status"], "pass");
+        require(
+            !run.claims_hosted_job(),
+            format!("a default run names the hosted job: {}", run.markdown),
+        )
+    }
+
+    /// RIPR-SPEC-0280 Rule 13: with the opt-in, the `ripr` package Clippy and
+    /// the Rust-only library Clippy are not called and not recorded as
+    /// commands, `xtask` is still linted here, and the report says
+    /// `hosted_lint_pending` with the dispatch command for the branch.
+    #[test]
+    fn hosted_lint_leaves_the_ripr_lint_out_and_reports_pending() -> Result<(), String> {
+        let run = drive_hosted_lint(HOSTED_LINT_RUST_CHANGE, true, false, None)?;
+        run.result.clone()?;
+        let names_ripr = |text: &str| text.contains("-p ripr ");
+        require(
+            !run.clippy_calls
+                .iter()
+                .any(|call| names_ripr(&call.join(" "))),
+            format!("a ripr Clippy call was made: {:?}", run.clippy_calls),
+        )?;
+        require(
+            run.clippy_calls.len() == 1
+                && run.clippy_calls[0]
+                    .windows(2)
+                    .any(|pair| pair == ["-p", "xtask"])
+                && run.clippy_calls[0].iter().any(|arg| arg == "--all-targets"),
+            format!("xtask was not linted locally: {:?}", run.clippy_calls),
+        )?;
+        let commands = run.report["commands"]
+            .as_array()
+            .ok_or("missing commands")?;
+        require(
+            !commands.iter().any(|entry| {
+                let command = entry["command"].as_str().unwrap_or_default();
+                command.contains("clippy") && names_ripr(command)
+            }),
+            format!("a command that was not run is listed: {commands:?}"),
+        )?;
+        assert_eq!(run.report["status"], HOSTED_LINT_PENDING_STATUS);
+        assert!(run.report["failure_kind"].is_null());
+        let left = [
+            format!("Clippy for ripr {HOSTED_LINT_SKIPPED_REASON}"),
+            format!("{RUST_ONLY_RIPR_CLIPPY_STEP} {HOSTED_LINT_SKIPPED_REASON}"),
+        ];
+        let skipped = run.skipped();
+        for row in &left {
+            require(
+                skipped.contains(&row.as_str()),
+                format!("missing skipped row `{row}`: {skipped:?}"),
+            )?;
+        }
+        require(
+            !skipped.iter().any(|row| row.contains("xtask")),
+            format!("xtask is listed as skipped: {skipped:?}"),
+        )?;
+        let command = "gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches -f ref=topic/hosted-lint";
+        assert_eq!(run.report["hosted_lint"]["dispatch_command"], command);
+        assert_eq!(
+            run.report["hosted_lint"]["left_to_hosted_job"],
+            serde_json::json!(["Clippy for ripr", RUST_ONLY_RIPR_CLIPPY_STEP])
+        );
+        for text in [
+            "- Status: `hosted_lint_pending`",
+            "## Hosted lint pending",
+            command,
+            "not run here and not passed: Clippy for ripr; Rust-only ripr library Clippy",
+            "Push the branch first",
+            "wait for `Focused checks (format, Clippy, goldens)` to succeed on this head before applying `merge-ready`",
+        ] {
+            require(
+                run.markdown.contains(text),
+                format!("markdown lacks `{text}`: {}", run.markdown),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// RIPR-SPEC-0280 Rule 13: a workspace plan makes no Clippy call with the
+    /// opt-in and is pending; a plan without Rust lint stays `pass` and names
+    /// no hosted job; `ci-policy` ignores the opt-in.
+    #[test]
+    fn hosted_lint_is_pending_only_for_a_lint_it_left_out() -> Result<(), String> {
+        let workspace = drive_hosted_lint(&["rustfmt.toml"], true, false, None)?;
+        workspace.result.clone()?;
+        require(
+            workspace.clippy_calls.is_empty(),
+            format!("workspace plan ran Clippy: {:?}", workspace.clippy_calls),
+        )?;
+        assert_eq!(workspace.report["impact_plan"]["workspace_clippy"], true);
+        assert_eq!(workspace.report["status"], HOSTED_LINT_PENDING_STATUS);
+        assert_eq!(
+            workspace.report["hosted_lint"]["left_to_hosted_job"],
+            serde_json::json!([WORKSPACE_CLIPPY_STEP, RUST_ONLY_RIPR_CLIPPY_STEP])
+        );
+        let skipped = workspace.skipped();
+        require(
+            skipped.contains(&format!("workspace Clippy {HOSTED_LINT_SKIPPED_REASON}").as_str()),
+            format!("workspace row missing: {skipped:?}"),
+        )?;
+
+        let docs = drive_hosted_lint(&["docs/guide.md"], true, false, None)?;
+        docs.result.clone()?;
+        assert_eq!(docs.report["status"], "pass");
+        require(
+            docs.clippy_calls.is_empty() && !docs.claims_hosted_job(),
+            format!("docs-only run names the hosted job: {}", docs.markdown),
+        )?;
+
+        // A plan that lints only `xtask` leaves nothing out either.
+        let xtask_only = drive_hosted_lint(&["xtask/src/lib.rs"], true, false, None)?;
+        xtask_only.result.clone()?;
+        assert_eq!(xtask_only.report["status"], "pass");
+        require(
+            xtask_only.clippy_calls.len() == 1 && !xtask_only.claims_hosted_job(),
+            format!("xtask-only run: {:?}", xtask_only.clippy_calls),
+        )?;
+
+        let policy = drive_hosted_lint(HOSTED_LINT_RUST_CHANGE, true, true, None)?;
+        policy.result.clone()?;
+        assert_eq!(policy.report["composition"], "ci_policy");
+        assert_eq!(policy.report["status"], "pass");
+        require(
+            policy.clippy_calls.is_empty() && !policy.claims_hosted_job(),
+            format!("ci-policy honoured the opt-in: {}", policy.markdown),
+        )
+    }
+
+    /// RIPR-SPEC-0280 Rule 13: a run that fails is not pending and makes no
+    /// claim about the hosted job, whether it failed before the lint stage or
+    /// after a step was left out; the left-out step is listed as not run.
+    #[test]
+    fn hosted_lint_failure_keeps_the_failure_status_and_names_no_hosted_job() -> Result<(), String>
+    {
+        for fail in ["policy", "xtask"] {
+            let run = drive_hosted_lint(HOSTED_LINT_RUST_CHANGE, true, false, Some(fail))?;
+            require(run.result.is_err(), format!("{fail}: the run passed"))?;
+            assert_eq!(run.report["status"], "source_or_policy_failure", "{fail}");
+            require(
+                !run.claims_hosted_job(),
+                format!(
+                    "{fail}: a failed run names the hosted job: {}",
+                    run.markdown
+                ),
+            )?;
+            let skipped = run.skipped();
+            for row in ["Clippy for ripr was not run", RUST_ONLY_RIPR_CLIPPY_SKIPPED] {
+                require(
+                    skipped.iter().filter(|skipped| **skipped == row).count() == 1,
+                    format!("{fail}: `{row}` is not listed once: {skipped:?}"),
+                )?;
+            }
+            require(
+                !run.clippy_calls
+                    .iter()
+                    .any(|call| call.join(" ").contains("-p ripr ")),
+                format!("{fail}: ripr was linted: {:?}", run.clippy_calls),
+            )?;
+        }
+        assert_eq!(
+            RUST_ONLY_RIPR_CLIPPY_SKIPPED,
+            format!("{RUST_ONLY_RIPR_CLIPPY_STEP} was not run")
+        );
+        Ok(())
+    }
+
+    /// The dispatch command names the branch only when it is a plain ref name.
+    #[test]
+    fn hosted_lint_dispatch_command_fills_in_only_a_plain_branch_name() {
+        let prefix = "gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches -f ref=";
+        for (branch, expected) in [
+            (Some("claude/fix-1.2_x\n"), "claude/fix-1.2_x"),
+            (None, "<branch>"),
+            (Some(""), "<branch>"),
+            (Some("-f"), "<branch>"),
+            (Some("a b"), "<branch>"),
+            (Some("a;rm"), "<branch>"),
+            (Some("a$(b)"), "<branch>"),
+        ] {
+            assert_eq!(
+                hosted_lint_dispatch_command(branch),
+                format!("{prefix}{expected}"),
+                "{branch:?}"
+            );
+        }
     }
 
     /// #19956: the selector follows what the two tests read. Other `ripr`
