@@ -367,6 +367,15 @@ struct Names {
     bound: HashMap<String, Vec<Binding>>,
     read: HashMap<String, Vec<u32>>,
     written: HashMap<String, Vec<u32>>,
+    /// Each `const name = callee(..)`, awaited or not.
+    made: HashMap<String, Vec<Made>>,
+}
+
+struct Made {
+    scope: Span,
+    declarator: Span,
+    /// The name the called chain starts from.
+    root: String,
 }
 
 /// One binding: the offsets it is visible at, and the specifier of the import
@@ -396,6 +405,25 @@ impl Names {
             };
         }
         specifiers.len() > 1
+    }
+
+    /// The `const` declarator that gives `name`, read at `at`, the result of
+    /// a call through one of `callees`: a suite's or the module's local. The
+    /// innermost binding of `name` there has to be that one.
+    fn made_outside(&self, name: &str, at: u32, callees: &[&str]) -> Option<Span> {
+        let scope = self
+            .bound
+            .get(name)?
+            .iter()
+            .filter(|binding| binding.covers(at))
+            .map(|binding| binding.scope)
+            .min_by_key(|scope| scope.end - scope.start)?;
+        let mut there = self.made.get(name)?.iter().filter(|made| made.scope == scope);
+        let made = there.next()?;
+        let calls_one = callees
+            .iter()
+            .any(|callee| callee.split('.').next() == Some(made.root.as_str()));
+        (there.next().is_none() && calls_one).then_some(made.declarator)
     }
 
     /// Whether some write to `name` reaches no local binding of its own, so
@@ -480,12 +508,19 @@ impl TestFile {
             return true;
         };
         // The statement that asserts, and the one that declares the observed
-        // local. A local declared anywhere else hides where the call is made.
+        // local, in the test body or as a `const` of an enclosing scope. A
+        // local bound anywhere else hides where the call is made.
         let mut sites = vec![statement.span];
         sites.extend(statement.declared.get(observed).copied());
         let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
         if sites.len() == 1 && !observed.is_empty() && observed.chars().all(identifier) {
-            return true;
+            let Some(declarator) = self
+                .names
+                .made_outside(observed, statement.span.start, names)
+            else {
+                return true;
+            };
+            sites.push(declarator);
         }
         names.iter().any(|name| {
             let name = name.split('.').next().unwrap_or(name);
@@ -597,14 +632,18 @@ impl Runner {
         self.refused |= matches!(name, "skip" | "extend" | "arguments");
     }
 
-    /// Bind `name` in the innermost scope, or for `var` in the function's.
-    fn bind(&mut self, name: &str, from: Option<&str>, hoisted: bool) {
-        let scope = self
-            .scopes
+    /// The innermost scope, or for `var` the function's.
+    fn scope(&self, hoisted: bool) -> Span {
+        self.scopes
             .iter()
             .rev()
             .find(|(_, function)| !hoisted || *function)
-            .map_or(Span::new(0, u32::MAX), |(span, _)| *span);
+            .map_or(Span::new(0, u32::MAX), |(span, _)| *span)
+    }
+
+    /// Bind `name` in the innermost scope, or for `var` in the function's.
+    fn bind(&mut self, name: &str, from: Option<&str>, hoisted: bool) {
+        let scope = self.scope(hoisted);
         self.names
             .bound
             .entry(name.to_string())
@@ -627,6 +666,22 @@ impl Runner {
         self.scopes.push((span, function));
         walk(self);
         self.scopes.pop();
+    }
+}
+
+/// The name `a(..)`, `a.b(..)` or `await a(..)` starts from.
+fn called_root<'e>(init: &'e Expression<'_>) -> Option<&'e str> {
+    let mut callee = match init.get_inner_expression() {
+        Expression::CallExpression(call) => &call.callee,
+        Expression::AwaitExpression(awaited) => return called_root(&awaited.argument),
+        _ => return None,
+    };
+    loop {
+        match callee.get_inner_expression() {
+            Expression::Identifier(id) => return Some(id.name.as_str()),
+            Expression::StaticMemberExpression(member) => callee = &member.object,
+            _ => return None,
+        }
     }
 }
 
@@ -743,6 +798,21 @@ impl<'a> Visit<'a> for Runner {
                     .collect(),
                 _ => Vec::new(),
             };
+            if declaration.kind == VariableDeclarationKind::Const
+                && let BindingPattern::BindingIdentifier(id) = &declarator.id
+                && let Some(root) = declarator.init.as_ref().and_then(called_root)
+            {
+                let made = Made {
+                    scope: self.scope(false),
+                    declarator: declarator.span,
+                    root: root.to_string(),
+                };
+                self.names
+                    .made
+                    .entry(id.name.to_string())
+                    .or_default()
+                    .push(made);
+            }
             for id in declarator.id.get_binding_identifiers() {
                 let from = specifier.filter(|_| !renamed.contains(&id.span.start));
                 self.bind(id.name.as_str(), from, hoisted);

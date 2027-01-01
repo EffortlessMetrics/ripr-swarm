@@ -23,9 +23,16 @@ enum Kind {
     Imported,
     /// What a call that takes no runner returned.
     Made,
+    /// A value, function or class that holds a runner, loads one or reads
+    /// the global object.
+    Holds,
     /// Anything else, which may be a runner.
     Open,
 }
+
+/// How often a file is read again for names that are used above their
+/// declaration, before the reading gives up and trusts none.
+const PASSES: usize = 6;
 
 /// The bindings of one test file.
 #[derive(Default)]
@@ -40,9 +47,22 @@ pub(super) struct FileNames {
 
 impl FileNames {
     pub(super) fn of_program(program: &oxc_ast::ast::Program<'_>) -> Self {
-        let mut scan = Scan::default();
-        scan.visit_program(program);
-        scan.names
+        // A helper may call one declared below it, so each pass reads the
+        // bindings of the pass before.
+        let mut earlier = Self::default();
+        for _ in 0..PASSES {
+            let mut scan = Scan {
+                earlier: std::mem::take(&mut earlier),
+                ..Scan::default()
+            };
+            scan.visit_program(program);
+            if scan.names.bound == scan.earlier.bound {
+                return scan.names;
+            }
+            earlier = scan.names;
+        }
+        earlier.passed_around = true;
+        earlier
     }
 
     /// The innermost binding of `name` around offset `at`.
@@ -150,6 +170,18 @@ fn runner_module_parameters(call: &oxc_ast::ast::CallExpression<'_>) -> Vec<Stri
     })
 }
 
+/// Whether `value` is a written name of a runner module.
+fn names_runner_module(value: &Expression<'_>) -> Option<bool> {
+    let source = match value.get_inner_expression() {
+        Expression::StringLiteral(source) => source.value.as_str(),
+        Expression::TemplateLiteral(source) if source.expressions.is_empty() => {
+            source.quasis.first()?.value.cooked.as_ref()?.as_str()
+        }
+        _ => return None,
+    };
+    Some(TEST_RUNNER_MODULES.contains(&source))
+}
+
 /// The specifier of `require("..")` or `await import("..")`.
 fn loaded<'e>(init: &'e Expression<'_>) -> Option<&'e str> {
     let source = match init.get_inner_expression() {
@@ -168,6 +200,24 @@ fn loaded<'e>(init: &'e Expression<'_>) -> Option<&'e str> {
     }
 }
 
+/// The name an assignment writes, or whose member it writes.
+fn written_root(target: &AssignmentTarget<'_>) -> Option<String> {
+    let mut object = match target {
+        AssignmentTarget::AssignmentTargetIdentifier(id) => return Some(id.name.to_string()),
+        AssignmentTarget::StaticMemberExpression(member) => &member.object,
+        AssignmentTarget::ComputedMemberExpression(member) => &member.object,
+        _ => return None,
+    };
+    loop {
+        match object.get_inner_expression() {
+            Expression::Identifier(root) => return Some(root.name.to_string()),
+            Expression::StaticMemberExpression(member) => object = &member.object,
+            Expression::ComputedMemberExpression(member) => object = &member.object,
+            _ => return None,
+        }
+    }
+}
+
 struct Written<'n>(&'n mut HashSet<String>);
 
 impl<'a> Visit<'a> for Written<'_> {
@@ -182,11 +232,16 @@ impl<'a> Visit<'a> for Written<'_> {
 #[derive(Default)]
 struct Scan {
     names: FileNames,
+    /// What the pass before bound.
+    earlier: FileNames,
+    /// The `require` and `import()` calls that are a declarator's whole value.
+    whole_loads: HashSet<u32>,
     /// Enclosing block scopes, innermost last, and which of them are functions.
     scopes: Vec<(Span, bool)>,
     /// Offsets of references that only call, read a member of, or alias.
     heads: HashSet<u32>,
-    /// References to runners seen so far.
+    /// References to runners, to what holds one, to the global object and
+    /// loads of a runner module seen so far.
     runner_references: usize,
     /// References to imports and to values of unknown origin, which may be or
     /// hand out a runner: `() => myTest`.
@@ -253,6 +308,30 @@ impl Scan {
         self.runner_references + self.foreign_references
     }
 
+    /// What a function or class binds, given the references before it.
+    fn enclosed(&self, outside: usize, runners: usize) -> Kind {
+        if self.runner_references > runners {
+            Kind::Holds
+        } else if self.outside_references() > outside {
+            Kind::Open
+        } else {
+            Kind::Own
+        }
+    }
+
+    /// A `require` or `import()`. One of a runner module hands the runner on;
+    /// one with a specifier built at run time may.
+    fn load(&mut self, at: u32, runner_module: Option<bool>) {
+        match runner_module {
+            Some(true) => {
+                self.runner_references += 1;
+                self.names.passed_around |= !self.whole_loads.contains(&at);
+            }
+            Some(false) => {}
+            None => self.foreign_references += 1,
+        }
+    }
+
     /// What a declarator binds, given how many runner or foreign references
     /// its value holds.
     fn declared(&self, init: &Expression<'_>, outside: usize, runners: usize) -> Kind {
@@ -265,7 +344,9 @@ impl Scan {
         }
         if outside == 0 && self.built_here(init) {
             Kind::Own
-        } else if runners == 0 && is_call_result(init) {
+        } else if runners > 0 {
+            Kind::Holds
+        } else if is_call_result(init) {
             Kind::Made
         } else {
             Kind::Open
@@ -287,16 +368,12 @@ impl<'a> Visit<'a> for Scan {
         flags: oxc_syntax::scope::ScopeFlags,
     ) {
         let declared = function.is_declaration();
-        let before = self.outside_references();
+        let (outside, runners) = (self.outside_references(), self.runner_references);
         self.scoped(function.span, true, |scan| {
             walk::walk_function(scan, function, flags);
         });
         if declared && let Some(id) = &function.id {
-            let kind = if self.outside_references() == before {
-                Kind::Own
-            } else {
-                Kind::Open
-            };
+            let kind = self.enclosed(outside, runners);
             self.bind(id.name.as_str(), kind, false);
         }
     }
@@ -317,14 +394,10 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
-        let before = self.outside_references();
+        let (outside, runners) = (self.outside_references(), self.runner_references);
         walk::walk_class(self, class);
         if let Some(id) = &class.id {
-            let kind = if self.outside_references() == before {
-                Kind::Own
-            } else {
-                Kind::Open
-            };
+            let kind = self.enclosed(outside, runners);
             self.bind(id.name.as_str(), kind, false);
         }
     }
@@ -372,6 +445,13 @@ impl<'a> Visit<'a> for Scan {
                 chain(init).is_some_and(|(root, at, _)| self.names.is_runner(root, at));
             let runner_module =
                 loaded(init).is_some_and(|source| TEST_RUNNER_MODULES.contains(&source));
+            if loaded(init).is_some() {
+                let load = match init.get_inner_expression() {
+                    Expression::AwaitExpression(awaited) => &awaited.argument,
+                    other => other,
+                };
+                self.whole_loads.insert(load.span().start);
+            }
             let before = self.outside_references();
             let runners = self.runner_references;
             walk::walk_variable_declarator(self, declarator);
@@ -448,7 +528,16 @@ impl<'a> Visit<'a> for Scan {
             let mut written = Written(&mut self.names.assigned);
             written.visit_assignment_target(&assignment.left);
         }
+        let before = self.outside_references();
         walk::walk_assignment_expression(self, assignment);
+        // `h.d = myTest` and `get = () => myTest` put an outside value in a
+        // name the file built.
+        if self.outside_references() > before
+            && !is_call_result(&assignment.right)
+            && let Some(name) = written_root(&assignment.left)
+        {
+            self.names.assigned.insert(name);
+        }
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
@@ -458,12 +547,27 @@ impl<'a> Visit<'a> for Scan {
             self.names.runners.insert(id.clone());
             self.names.assigned.insert(id);
         }
+        // `require("vitest")`, `jest.requireActual(..)`, but not `vi.mock(..)`.
+        let mocks = matches!(&call.callee, Expression::StaticMemberExpression(member)
+            if matches!(member.property.name.as_str(), "mock" | "doMock" | "unmock" | "doUnmock"));
+        if let Some(first) = call.arguments.first().and_then(|a| a.as_expression()) {
+            let runner_module = names_runner_module(first);
+            let require = matches!(&call.callee, Expression::Identifier(id) if id.name == "require");
+            if !mocks && (require || runner_module == Some(true)) {
+                self.load(call.span.start, runner_module);
+            }
+        }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_import_expression(&mut self, import: &oxc_ast::ast::ImportExpression<'a>) {
+        self.load(import.span.start, names_runner_module(&import.source));
+        walk::walk_import_expression(self, import);
     }
 
     // `[globalThis.test]` hands a runner on without naming it.
     fn visit_member_expression(&mut self, expression: &oxc_ast::ast::MemberExpression<'a>) {
-        if let Expression::Identifier(object) = expression.object()
+        if let Expression::Identifier(object) = expression.object().get_inner_expression()
             && GLOBAL_OBJECTS.contains(&object.name.as_str())
             && expression
                 .static_property_name()
@@ -478,10 +582,16 @@ impl<'a> Visit<'a> for Scan {
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         let at = identifier.span().start;
         let name = identifier.name.as_str();
+        let kind = self
+            .earlier
+            .kind(name, at)
+            .or_else(|| self.names.kind(name, at));
         self.foreign_references += usize::from(matches!(
-            self.names.kind(name, at),
+            kind,
             Some(Kind::Imported | Kind::Made | Kind::Open)
         ));
+        let global_object = kind.is_none() && GLOBAL_OBJECTS.contains(&name);
+        self.runner_references += usize::from(global_object || kind == Some(Kind::Holds));
         if self.names.is_runner(name, at) {
             self.runner_references += 1;
             self.names.passed_around |= !self.heads.contains(&at);
