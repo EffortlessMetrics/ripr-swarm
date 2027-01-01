@@ -7850,6 +7850,27 @@ fn small_change_past_the_seam_ceiling_is_repair_ready_over_stdio() -> Result<(),
             "the ready item must be the changed line's: {ready_id}"
         ));
     }
+    // #23777: the CLI before phase still reads the capped whole-repository
+    // inventory, and `src/lib.rs` sorts after the 20,400 seams of
+    // `src/bulk.rs`, so the packet is ready but names no CLI start it could
+    // not run.
+    let prepare = session.call_tool(
+        "prepare",
+        "ripr_prepare_repair",
+        json!({ "canonical_id": ready_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let prepare = structured_prepare_document(&prepare, "ripr_prepare_repair")?;
+    if prepare["repair_packet_ready"] != true {
+        return Err(format!("prepare must serve the ready packet: {prepare}"));
+    }
+    if !prepare["next"]["cli_repair_route"].is_null()
+        || !prepare.to_string().contains("capped at the seam limit")
+    {
+        return Err(format!(
+            "prepare must withhold the CLI start past the before phase's cap, with the reason: {prepare}"
+        ));
+    }
     drop(session);
 
     // Negative control: under a limit of one the change itself is past it.
