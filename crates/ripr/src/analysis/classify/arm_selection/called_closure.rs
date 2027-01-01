@@ -375,6 +375,10 @@ fn always_called_with(
 /// names. Such an impl runs on a dropped value, a failing assertion or a
 /// comparison: it may end the test with success, or make the assertion hold
 /// for any result. Derived impls are not written out and do not count.
+///
+/// The impl's trait is read by its last path segment. A `use` that renames one
+/// of these traits, in any indexed file, refuses too: an impl under the new
+/// name does not spell the trait.
 #[cfg(feature = "lang-rust")]
 fn may_run_hand_written_impl(
     arm: &ArmSelector,
@@ -390,11 +394,22 @@ fn may_run_hand_written_impl(
     ];
     for facts in index.files().values() {
         let source: &str = &facts.source;
-        if !source.contains("impl") || !TRAITS.iter().any(|name| source.contains(name)) {
+        if !TRAITS.iter().any(|name| source.contains(name))
+            || !(source.contains("impl") || !whole_word_offsets(source, "as").is_empty())
+        {
             continue;
         }
         // A file that cannot be read may hold any impl.
         let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+        if parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .any(|tree| renames_one_of(&tree, &TRAITS))
+        {
+            return Some(true);
+        }
         let runs = parse
             .tree()
             .syntax()
@@ -420,6 +435,28 @@ fn may_run_hand_written_impl(
         }
     }
     Some(false)
+}
+
+/// Whether `tree` imports one of `traits` under another name, as in
+/// `std::cmp::PartialEq as Equal` or `PartialEq::{self as Equal}`.
+#[cfg(feature = "lang-rust")]
+fn renames_one_of(tree: &ra_ap_syntax::ast::UseTree, traits: &[&str]) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    if tree.rename().and_then(|rename| rename.name()).is_none() {
+        return false;
+    }
+    let last = |tree: ast::UseTree| tree.path()?.segment()?.name_ref();
+    // `self` in a list names the path the list hangs from.
+    let imported = match last(tree.clone()) {
+        Some(name) if name.text() != "self" => Some(name),
+        _ => tree
+            .syntax()
+            .ancestors()
+            .skip(1)
+            .find_map(ast::UseTree::cast)
+            .and_then(last),
+    };
+    imported.is_some_and(|name| traits.iter().any(|of| name.text() == *of))
 }
 
 /// What the owner's file, the test's file and the test itself declare,

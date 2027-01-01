@@ -1682,6 +1682,42 @@ fn a_hand_written_impl_that_may_run_stays_uncredited() -> Result<(), String> {
     }
 }
 
+#[test]
+fn a_trait_renamed_on_import_for_a_hand_written_impl_stays_uncredited() -> Result<(), String> {
+    let tests = hand_written("", "", &format!("{CHECK_CLOSURE}\n{CALL}"));
+    // A derive writes no impl, and an unrelated rename is not one of the traits.
+    for items in [
+        "#[derive(Debug, PartialEq)]\npub struct Guard;\n",
+        "use std::fmt::Write as Sink;\n#[derive(Debug)]\npub struct Guard;\n",
+    ] {
+        match header_arm_beside(items, &tests)? {
+            ExposureClass::Exposed => {}
+            class => return Err(format!("premise: {items} is credited, got {class:?}")),
+        }
+    }
+    let always = "fn eq(&self, _: &Self) -> bool { true }";
+    for written in [
+        format!("use std::cmp::PartialEq as Equal;\nimpl Equal for Status {{ {always} }}\n"),
+        format!("use std::cmp::{{PartialEq as Equal}};\nimpl Equal for Status {{ {always} }}\n"),
+        format!(
+            "use std::cmp::PartialEq::{{self as Equal}};\nimpl Equal for Status {{ {always} }}\n"
+        ),
+        "use std::ops::Drop as Release;\n".to_string(),
+        "use core::fmt::Debug as Shown;\n".to_string(),
+        format!("impl std::cmp::PartialEq for Status {{ {always} }}\n"),
+        format!("impl ::core::cmp::PartialEq<Status> for Status {{ {always} }}\n"),
+    ] {
+        refused(&written, header_arm_beside(&written, &tests)?)?;
+    }
+    // The rename may sit in a file that holds no impl.
+    let renamed = header_arm_in(
+        "pub mod traits;\n",
+        &tests,
+        &[("src/traits.rs", "pub use std::cmp::PartialEq as Equal;\n")],
+    )?;
+    refused("a rename re-exported from another file", renamed)
+}
+
 /// A test module is set aside only when nothing in it reaches the owner's
 /// scope; each of these keeps its item macro call in view.
 #[test]

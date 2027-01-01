@@ -286,7 +286,10 @@ expands to this shape is read the same way. Every condition must hold:
   for a type that the owner's file, the test's file or the test names. Such an
   impl runs without a statement showing it (`let _ = Guard;` drops at once,
   a failing assertion formats its operands) and may exit with success, or make
-  the assertion hold for any result. Derived impls do not count. This is
+  the assertion hold for any result. The impl's trait is matched by its last
+  path segment, and a `use` that renames one of these traits (`PartialEq as
+  Equal`) in any indexed file refuses too, since an impl under the new name
+  does not spell it. Derived impls do not count. This is
   stricter than the direct `assert_eq!(owner(..), expected)` reading, which
   credits beside a hand-written `PartialEq` or `Debug`. Not seen: an impl a
   macro writes, one from outside the indexed files, and one for a type those
