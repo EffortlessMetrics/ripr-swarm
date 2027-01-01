@@ -1021,8 +1021,11 @@ carries no route. The route is omitted, and `command_route_limitation` says why,
 when the gap id does not resolve to the packet's one repair seam, `HEAD` or the
 base no longer names the analyzed commit, the root is below the Git top-level,
 the changed seam has no test path or no test file to confine the edit to, an
-uncommitted tracked file would make the before phase refuse the start, or
-Cargo's `target/` directory is missing or not Git-ignored. The CLI still
+uncommitted tracked file would make the before phase refuse the start,
+Cargo's `target/` directory is missing or not Git-ignored, the repository
+holds more seams than the seam limit (the CLI attempt still reads an inventory
+capped at that limit and cannot verify there, #23777; the packet itself stays
+usable), or the seam can no longer be located in the repository. The CLI still
 rechecks the live workspace when it starts and can refuse for reasons the
 server does not read, such as another repair phase holding its lock or an
 unwritable `target/ripr`. A

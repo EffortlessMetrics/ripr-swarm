@@ -118,7 +118,7 @@ impl InventoryCompleteness {
                 "the shared repair gate (`ripr repair`) refuses every item while the change's seam inventory is truncated ({analyzed} of {total} seams that could bind a changed item); {NARROW_THE_REFRESH}"
             )),
             Self::Unverified(error) => Some(format!(
-                "the shared repair gate (`ripr repair`) needs the complete seam inventory of the change and it could not be established: {error}"
+                "the shared repair gate (`ripr repair`) needs the complete seam inventory of the change and it could not be established: {error}; next step: if that names RIPR_REPO_EXPOSURE_SEAM_LIMIT, restart the MCP server with a valid value in its environment (no tool argument sets it), otherwise run ripr_refresh again"
             )),
         }
     }

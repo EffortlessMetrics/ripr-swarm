@@ -8,4 +8,6 @@
   start menu and a named item (a `gap:rust:` id, a `probe:` id or a seam id)
   the same way, but the CLI attempt that follows still reads an inventory
   capped at the seam limit (#23777), so in a repository past the limit the
-  MCP tools offer the repair packet and no CLI start (#23758).
+  MCP tools offer the repair packet and no CLI start, and `ripr repair`
+  refuses the start before writing an attempt and names the budget to widen
+  (#23758).

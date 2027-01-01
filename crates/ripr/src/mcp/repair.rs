@@ -1131,7 +1131,7 @@ fn refusal_next(
         ),
         "seam_inventory_truncated" => (
             "change_policy",
-            "the change holds more seams than the seam limit, so the shared gate refuses every item; retry ripr_refresh with a nearer `base` so the change is smaller, or restart the MCP server with a larger RIPR_REPO_EXPOSURE_SEAM_LIMIT (0 removes the cap)",
+            "the shared gate refuses every item because the seam inventory of the change is not complete; `ineligibility.detail` says why. When the change holds more seams than the seam limit, retry ripr_refresh with a nearer `base` so the change is smaller, or restart the MCP server with a larger RIPR_REPO_EXPOSURE_SEAM_LIMIT (0 removes the cap). When the limit value itself is invalid, restart the MCP server with a valid RIPR_REPO_EXPOSURE_SEAM_LIMIT. Otherwise run ripr_refresh again",
             Value::Null,
             Value::Null,
         ),

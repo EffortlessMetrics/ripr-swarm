@@ -1077,9 +1077,10 @@ fn scoped_cut_refusal(info: Option<&crate::analysis::SeamLimitInfo>) -> String {
     )
 }
 
-/// The refusal for an explicit item whose own files' seams the limit cut. A
-/// nearer base cannot shrink a file, so only the budget is named, unless the
-/// scope was the change a `probe:` id reads.
+/// The refusal for an explicit item whose own files' seams the limit cut.
+/// Only the budget is named: a nearer base cannot shrink a file, and a named
+/// item takes no `--base`, so the change a `probe:` id reads cannot be
+/// narrowed from this command either.
 fn item_scope_cut_refusal(
     info: Option<&crate::analysis::SeamLimitInfo>,
     scope_is_the_change: bool,
@@ -1087,13 +1088,35 @@ fn item_scope_cut_refusal(
     let (analyzed, total) = info.map_or((0, 0), |info| (info.analyzed, info.total));
     if scope_is_the_change {
         format!(
-            "repair item refused: the change's seam inventory is truncated ({analyzed} of {total} seams in the files it names); next step: {NARROW_OR_WIDEN_SEAM_BUDGET}"
+            "repair item refused: the change's seam inventory is truncated ({analyzed} of {total} seams in the files it names); next step: {WIDEN_SEAM_BUDGET}"
         )
     } else {
         format!(
             "repair item refused: the seam inventory is truncated in the item's own file ({analyzed} of {total} seams); next step: {WIDEN_SEAM_BUDGET}"
         )
     }
+}
+
+/// The refusal for a repair start in a repository the seam limit cuts
+/// (#23777). Selection judges the limit on the change or the item's file
+/// (#23758), but the attempt still builds its packet and both snapshots from
+/// the capped whole-repository inventory: a seam past the cap cannot start,
+/// and the after phase refuses a cut snapshot even for a seam inside it. So
+/// the start is refused here, before anything is written, instead of after
+/// the caller's edit. `Ok(None)` when no limit applies, the repository is
+/// within it, or the seam cannot be located (the before phase then names it).
+pub(crate) fn capped_attempt_refusal(root: &Path, seam_id: &str) -> Result<Option<String>, String> {
+    let Some((limit, _)) = crate::analysis::repo_exposure_seam_limit()? else {
+        return Ok(None);
+    };
+    let config = load_for_root(root)?;
+    let cut = crate::analysis::locate_seam_file_at_with_config(root, &config, seam_id)?
+        .is_some_and(|location| location.inventory_truncated);
+    Ok(cut.then(|| {
+        format!(
+            "repair start refused: a repair attempt reads the whole repository's seam inventory, which is truncated at the seam limit ({limit} seams), so the attempt for `{seam_id}` could not be verified; next step: {WIDEN_SEAM_BUDGET}"
+        )
+    }))
 }
 
 /// A scoped inventory for one explicit repair item, and the live diff it

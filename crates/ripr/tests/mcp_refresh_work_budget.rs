@@ -319,8 +319,9 @@ fn counts_from_stderr(stderr: &str) -> Result<Counts, String> {
 /// The subject's premise, from the producer (#23758): the seam limit was
 /// judged on the seams the edit can bind, not on the repository. The
 /// repository holds more seams than the default limit (`BULK_FUNCTIONS`), so a
-/// producer that counted it again would report a total over that limit, and
-/// one that lifted a cut would report it.
+/// limit fact judged on the repository again would report a total over that
+/// limit, and one that lifted a cut would report it. A walk that counts the
+/// repository without recording a limit fact is outside this check.
 fn subject_in_band(counts: &Counts) -> Result<(), String> {
     if counts.cuts_lifted != 0 || counts.seam_total == 0 || counts.seam_total > BOUNDS.1 {
         return Err(format!(

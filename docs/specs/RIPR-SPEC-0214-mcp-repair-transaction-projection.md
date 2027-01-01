@@ -212,8 +212,12 @@ read-only and without execution authority (ADR 0022):
   before-phase preconditions holds the start: the root is the Git top-level;
   check does not read the changed seam as having no test path; the seam's
   packet names a test file the edit can be confined to; no uncommitted tracked
-  file, including a staged change to the inline target, refuses it; and
-  Cargo's build directory exists and is Git-ignored. Otherwise the route is
+  file, including a staged change to the inline target, refuses it;
+  Cargo's build directory exists and is Git-ignored; and, when a seam limit
+  applies, the uncapped seam locator finds the seam in a repository that holds
+  no more seams than the limit (#23777: the CLI attempt still reads the
+  whole-repository inventory capped at the limit, so it could not start or
+  verify there, and `ripr repair` refuses that start itself). Otherwise the route is
   omitted and `command_route_limitation` names why and the next step (a long
   list of held files is named by its first five and a count). The
   projection cannot answer for the CLI's workflow locks, writability and

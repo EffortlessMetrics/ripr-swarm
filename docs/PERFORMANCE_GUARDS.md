@@ -277,8 +277,10 @@ missing, repeated or malformed. It also fails unless the same line shows, from
 the producer, that the seam limit was judged on the edit's own seams (#23758):
 `repo_seam_cuts_lifted` must be 0 and `repo_seam_total_max` must be at least 1
 and within the ceiling. The subject repository holds 10,406 seams, so a
-refresh that counted the repository again reports a total over the ceiling
-and fails.
+refresh whose seam-limit fact was judged on the repository again reports a
+total over the ceiling and fails. A separate walk that counted the
+repository's seams without recording a limit fact is not detected here; it
+adds no evidence work, and this guard does not measure time.
 
 | Subject | Count | Measured | Floor | Ceiling |
 | --- | --- | ---: | ---: | ---: |

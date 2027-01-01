@@ -7778,10 +7778,11 @@ fn truncated_seam_inventory_refuses_repair_readiness_over_stdio() -> Result<(), 
 
 /// #23758 production path: the seam limit is judged on the change, so a small
 /// change in a repository past the repair ceiling keeps its repair item. The
-/// B4 fixture gains `src/bulk.rs` on `main` (10,200 generated comparisons,
+/// B4 fixture gains `src/zbulk.rs` on `main` (10,200 generated comparisons,
 /// two seams each, the generator the seam-inventory unit tests measure past
 /// the ceiling), merged into `journey`, so the diff is still the one boundary
-/// line. Over stdio the item is repair-ready and no item is refused as
+/// line. The module sorts after `src/lib.rs`, so the changed seam is inside
+/// the capped whole-repository inventory of a repository the cap cuts. Over stdio the item is repair-ready and no item is refused as
 /// truncated; the CLI resolver's half of the same rule is pinned by
 /// `named_gap_item_resolves_in_a_repository_past_the_seam_ceiling`. The same
 /// server under
@@ -7803,10 +7804,10 @@ fn small_change_past_the_seam_ceiling_is_repair_ready_over_stdio() -> Result<(),
     for n in 0..BULK_FUNCTIONS {
         bulk.push_str(&format!("pub fn bulk_{n}(v: i32) -> bool {{ v > {n} }}\n"));
     }
-    std::fs::write(root.join("src/bulk.rs"), bulk).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/zbulk.rs"), bulk).map_err(|error| error.to_string())?;
     let mut lib =
         std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string())?;
-    lib.push_str("\n\n\n\npub mod bulk;\n");
+    lib.push_str("\n\n\n\npub mod zbulk;\n");
     std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
     commit_fixture(&root, "a large unrelated module")?;
     fixture_git_ok(&root, &["checkout", "-q", "journey"])?;
@@ -7850,10 +7851,11 @@ fn small_change_past_the_seam_ceiling_is_repair_ready_over_stdio() -> Result<(),
             "the ready item must be the changed line's: {ready_id}"
         ));
     }
-    // #23777: the CLI before phase still reads the capped whole-repository
-    // inventory, and `src/lib.rs` sorts after the 20,400 seams of
-    // `src/bulk.rs`, so the packet is ready but names no CLI start it could
-    // not run.
+    // #23777: the CLI attempt still reads the capped whole-repository
+    // inventory. The changed seam sorts before the 20,400 seams of
+    // `src/zbulk.rs`, so the before phase would find it, but the after phase
+    // refuses a snapshot the cap cut. The packet is ready and names no CLI
+    // start that could not finish.
     let prepare = session.call_tool(
         "prepare",
         "ripr_prepare_repair",
@@ -7868,10 +7870,34 @@ fn small_change_past_the_seam_ceiling_is_repair_ready_over_stdio() -> Result<(),
         || !prepare.to_string().contains("capped at the seam limit")
     {
         return Err(format!(
-            "prepare must withhold the CLI start past the before phase's cap, with the reason: {prepare}"
+            "prepare must withhold the CLI start in a repository the cap cuts, with the reason: {prepare}"
         ));
     }
     drop(session);
+
+    // The CLI start of the same item refuses before it writes an attempt, and
+    // names the budget a shell user can set.
+    let cli = worktree_ripr()
+        .args(["repair", ready_id.as_str(), "--root"])
+        .arg(&root)
+        .env_remove("RIPR_REPO_EXPOSURE_SEAM_LIMIT")
+        .output()
+        .map_err(|error| format!("spawn ripr repair: {error}"))?;
+    let cli_refusal = String::from_utf8_lossy(&cli.stderr);
+    if cli.status.success()
+        || !cli_refusal.contains("truncated at the seam limit")
+        || !cli_refusal.contains("RIPR_REPO_EXPOSURE_SEAM_LIMIT")
+    {
+        return Err(format!(
+            "`ripr repair` must refuse the start in a repository the cap cuts: {cli_refusal}"
+        ));
+    }
+    if root
+        .join("target/ripr/workflow/before.repo-exposure.json")
+        .exists()
+    {
+        return Err("the refused start must not write a before snapshot".to_string());
+    }
 
     // Negative control: under a limit of one the change itself is past it.
     let mut limited =
