@@ -112,6 +112,10 @@ fn given_a_class_written_in_a_function_then_the_test_is_related_without_credit()
             "def keep(made):\n    return made\n\n\ndef describe(n):\n    @keep\n    class Row:\n        size: int = n + int(\"NEW\" == \"NEW\")\n\n    return Row.size\n",
         ),
         (
+            "in a function inside the class that has no owner of its own",
+            "def describe(n):\n    class Row:\n        if n:\n            class Inner:\n                def get(self):\n                    return n + int(\"NEW\" == \"NEW\")\n\n    return 2\n",
+        ),
+        (
             "on the line that opens the class",
             "def base(n):\n    return object\n\n\ndef describe(n):\n    class Row(base(n + int(\"NEW\" == \"NEW\"))):\n        size = 2\n\n    return Row.size\n",
         ),

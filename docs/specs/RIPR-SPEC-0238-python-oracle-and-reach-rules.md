@@ -1747,7 +1747,8 @@ finding is `weakly_exposed`, and its missing-check text says that ripr does
 not follow what the function does with the class, not that the assertion is
 weak. Other limits keep their own class (a property owner stays
 `static_unknown`). The line that opens the class, with its bases, reads the
-same way, and a removed line is read in the old file. A class under a block
+same way, so does a line of a function inside the class that has no owner
+of its own, and a removed line is read in the old file. A class under a block
 of the function (`if`, `for`, `with`, `try`) was never an owner of its own and
 keeps the reading it had, and so does a changed decorator line. A method of
 the class keeps an owner of its own, and so does a class written inside that

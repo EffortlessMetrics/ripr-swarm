@@ -187,3 +187,29 @@ fn given_a_removed_line_then_it_is_read_in_the_old_file_under_any_function_name(
     assert_eq!(removed_class_holding(old, owner, 2), None);
     Ok(())
 }
+
+#[test]
+fn given_a_function_in_the_class_without_an_owner_then_its_lines_name_the_class()
+-> Result<(), String> {
+    // `get` belongs to a class under a block of `Row`, so it is no owner and
+    // its line is read with `describe`.
+    let source = "def describe(n):\n    class Row:\n        if n:\n            class Inner:\n                def get(self):\n                    return n + 1\n\n    return 2\n";
+    let (owner, class) = read(source, 6)?;
+    assert_eq!(owner, "describe");
+    assert_eq!(class.as_deref(), Some("Row"));
+    let describe = &extract_owners(Path::new("app/rows.py"), source)[0];
+    assert_eq!(
+        removed_class_holding(source, describe, 6).as_deref(),
+        Some("Row")
+    );
+    // Two functions of one name inside each other: the owner's own class.
+    let source = "def describe(n):\n    def describe():\n        class Row:\n            size = n + 1\n\n        return Row.size\n\n    class Other:\n        size = n + 2\n\n    return describe()\n";
+    let owners = extract_owners(Path::new("app/rows.py"), source);
+    let outer = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "describe")
+        .ok_or("fixture must parse `describe`")?;
+    assert_eq!(class_holding(source, outer, 9).as_deref(), Some("Other"));
+    assert_eq!(class_holding(source, outer, 4), None);
+    Ok(())
+}

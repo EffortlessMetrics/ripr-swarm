@@ -19,8 +19,9 @@
 //! [`class_holding`] names the class, and the classifier gives no credit for
 //! the line through any channel: the test is related, and the finding says
 //! ripr cannot tell whether its assertion sees the change. The line that
-//! opens the class, with its bases and decorators, reads the same way. A
-//! removed line is read in the old file.
+//! opens the class, with its bases and decorators, reads the same way, and
+//! so does a line of a function inside the class that is no owner of its
+//! own. A removed line is read in the old file, under the owner it has there.
 //!
 //! A class under a block of the function (`if`, `for`, `with`, `try`) was
 //! never an owner of its own and keeps the reading it had. A method of the
@@ -31,47 +32,78 @@ use super::module_parse::parse_module_shared;
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 
 /// The class written directly in the body of `owner` that holds the changed
-/// `line` (1-based).
+/// `line` (1-based), at any depth inside that class: a function inside the
+/// class that is no owner of its own leaves its lines with `owner`.
 pub(super) fn class_holding(source: &str, owner: &PythonOwner, line: usize) -> Option<String> {
-    class_in_function(source, owner, line, true)
-}
-
-/// The same for a removed line, read in the old file at its old `line`. The
-/// function may carry another name there (renamed in the same change), so
-/// the innermost function around the line is taken as it stands.
-pub(super) fn removed_class_holding(
-    old_source: &str,
-    owner: &PythonOwner,
-    line: usize,
-) -> Option<String> {
-    class_in_function(old_source, owner, line, false)
-}
-
-fn class_in_function(
-    source: &str,
-    owner: &PythonOwner,
-    line: usize,
-    named_as_owner: bool,
-) -> Option<String> {
     let at = code_offset(source, line)?;
     let parsed = parse_module_shared(&owner.file, source).ok()?;
     let Mod::Module(module) = parsed.as_ref() else {
         return None;
     };
-    let Function {
-        name,
-        body,
-        under_block,
-    } = innermost_function(&module.body, at, false, false)?;
-    // A function under a block of another function is not an owner, so its
-    // lines are read with the function around it, as they always were.
-    if under_block || (named_as_owner && name != owner.name) {
-        return None;
-    }
-    body.iter().find_map(|statement| match statement {
+    let mut around = Vec::new();
+    functions_around(&module.body, at, &mut around);
+    let named = || {
+        around
+            .iter()
+            .rev()
+            .filter(|function| function.name == owner.name)
+    };
+    // Functions of one name can stand inside each other: take the one that
+    // ends where the owner does, and failing that the innermost.
+    let function = named()
+        .find(|function| line_of(source, function.end) == owner.end_line)
+        .or_else(|| named().next())?;
+    function.body.iter().find_map(|statement| match statement {
         Stmt::ClassDef(class) if holds(class.range(), at) => Some(class.name.to_string()),
         _ => None,
     })
+}
+
+/// The same for a removed line, read in the old file at its old `line`. The
+/// function may carry another name there (renamed in the same change), so
+/// the owner is the one the old file gives the line.
+pub(super) fn removed_class_holding(
+    old_source: &str,
+    owner: &PythonOwner,
+    line: usize,
+) -> Option<String> {
+    // Collecting the old file's owners is the costly step: take it only for
+    // a line that stands in a class written in some function around it.
+    if !in_some_local_class(&owner.file, old_source, line) {
+        return None;
+    }
+    let owners = super::source_facts::extract_source_facts(&owner.file, old_source).owners;
+    let old_owner = owners
+        .iter()
+        .filter(|old| !old.is_module_owner() && old.start_line <= line && line <= old.end_line)
+        .min_by_key(|old| old.end_line - old.start_line)?;
+    class_holding(old_source, old_owner, line)
+}
+
+fn in_some_local_class(file: &std::path::Path, source: &str, line: usize) -> bool {
+    let Some(at) = code_offset(source, line) else {
+        return false;
+    };
+    let Ok(parsed) = parse_module_shared(file, source) else {
+        return false;
+    };
+    let Mod::Module(module) = parsed.as_ref() else {
+        return false;
+    };
+    let mut around = Vec::new();
+    functions_around(&module.body, at, &mut around);
+    around.iter().any(|function| {
+        function
+            .body
+            .iter()
+            .any(|statement| matches!(statement, Stmt::ClassDef(_)) && holds(statement.range(), at))
+    })
+}
+
+/// The 1-based line of the last character before byte offset `end`.
+fn line_of(source: &str, end: usize) -> usize {
+    let before = source.get(..end).unwrap_or(source).trim_end();
+    before.bytes().filter(|byte| *byte == b'\n').count() + 1
 }
 
 /// Byte offset of the first code character of the 1-based `line`.
@@ -94,39 +126,36 @@ fn holds(range: rustpython_parser::text_size::TextRange, at: usize) -> bool {
 struct Function<'a> {
     name: &'a str,
     body: &'a [Stmt],
-    /// Reached through a block (`if`, `for`, `with`, `try`) of a function
-    /// around it, at any depth: nothing below such a block is an owner.
-    under_block: bool,
+    /// Byte offset just past the function.
+    end: usize,
 }
 
-/// The innermost function whose body holds `at`, through any block and any
-/// class around it: a method of a class written inside a function is the
-/// innermost function of its own lines. `in_function` says the statements
-/// are inside a function's body, `in_block` that they are in a block of it.
-fn innermost_function(
-    statements: &[Stmt],
-    at: usize,
-    in_function: bool,
-    in_block: bool,
-) -> Option<Function<'_>> {
-    let statement = statements
+/// Every function around `at`, outermost first, through any block and any
+/// class.
+fn functions_around<'a>(statements: &'a [Stmt], at: usize, found: &mut Vec<Function<'a>>) {
+    let Some(statement) = statements
         .iter()
-        .find(|statement| holds(statement.range(), at))?;
+        .find(|statement| holds(statement.range(), at))
+    else {
+        return;
+    };
     let (name, body) = match statement {
         Stmt::FunctionDef(function) => (function.name.as_str(), function.body.as_slice()),
         Stmt::AsyncFunctionDef(function) => (function.name.as_str(), function.body.as_slice()),
-        Stmt::ClassDef(class) => return innermost_function(&class.body, at, false, in_block),
+        Stmt::ClassDef(class) => return functions_around(&class.body, at, found),
         _ => {
-            return blocks(statement).into_iter().find_map(|block| {
-                innermost_function(block, at, in_function, in_block || in_function)
-            });
+            for block in blocks(statement) {
+                functions_around(block, at, found);
+            }
+            return;
         }
     };
-    innermost_function(body, at, true, in_block).or(Some(Function {
+    found.push(Function {
         name,
         body,
-        under_block: in_block,
-    }))
+        end: statement.range().end().to_usize(),
+    });
+    functions_around(body, at, found);
 }
 
 /// The statement lists a compound statement holds, definitions aside.
