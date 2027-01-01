@@ -1645,7 +1645,7 @@ fn is_inert_type_expression(expr: &Expr) -> bool {
 /// bodies, which this suppression does not reach (it is module-scope only).
 type VariableAnnotationSkeleton = (String, Option<String>); // (target name, value source)
 
-fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton> {
+fn variable_annotation_skeleton(line: &str, local: bool) -> Option<VariableAnnotationSkeleton> {
     let trimmed = line.trim();
     // Cheap reject: must contain a `:` before any `=` (or no `=` at all) and
     // start with an identifier char. This avoids parsing plain assignments.
@@ -1672,7 +1672,12 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
     // A walrus, `yield`, `await` or call in the annotation is more than a
     // type: it can bind a name or change what the function is, even where
     // Python does not evaluate it.
-    if !is_inert_type_expression(&assign.annotation) {
+    let inert = if local {
+        is_unevaluated_type_expression(&assign.annotation)
+    } else {
+        is_inert_type_expression(&assign.annotation)
+    };
+    if !inert {
         return None;
     }
     // Simple-name target only; an attribute target (`obj.attr: int`) is not a
@@ -1701,14 +1706,49 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
 /// statement after a `;`, or when either annotation is more than names,
 /// dotted names, constants, subscripts, tuples, lists and `|`.
 pub(super) fn is_annotation_only_var_change(old_line: &str, new_line: &str) -> bool {
+    annotation_only_var_change(old_line, new_line, false)
+}
+
+/// [`is_annotation_only_var_change`] for a line the caller has shown to be a
+/// local of a function (#21137, the packaging `Pylock.select` instance).
+/// Python never evaluates that annotation, so an operator in it is never
+/// applied and `dict | None` to `dict & None` changes nothing; at module or
+/// class level the same edit can raise. A walrus, `yield`, `await`, call,
+/// `lambda` or comprehension still keeps its finding.
+pub(super) fn is_annotation_only_local_change(old_line: &str, new_line: &str) -> bool {
+    annotation_only_var_change(old_line, new_line, true)
+}
+
+fn annotation_only_var_change(old_line: &str, new_line: &str, local: bool) -> bool {
     if old_line.trim() == new_line.trim() {
         return false;
     }
     match (
-        variable_annotation_skeleton(old_line),
-        variable_annotation_skeleton(new_line),
+        variable_annotation_skeleton(old_line, local),
+        variable_annotation_skeleton(new_line, local),
     ) {
         (Some(old), Some(new)) => old == new,
+        _ => false,
+    }
+}
+
+/// [`is_inert_type_expression`] where nothing evaluates the annotation: any
+/// binary or unary operator between inert parts.
+fn is_unevaluated_type_expression(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(_) | Expr::Constant(_) => true,
+        Expr::Attribute(attribute) => is_unevaluated_type_expression(&attribute.value),
+        Expr::Subscript(subscript) => {
+            is_unevaluated_type_expression(&subscript.value)
+                && is_unevaluated_type_expression(&subscript.slice)
+        }
+        Expr::Tuple(tuple) => tuple.elts.iter().all(is_unevaluated_type_expression),
+        Expr::List(list) => list.elts.iter().all(is_unevaluated_type_expression),
+        Expr::BinOp(binop) => {
+            is_unevaluated_type_expression(&binop.left)
+                && is_unevaluated_type_expression(&binop.right)
+        }
+        Expr::UnaryOp(unary) => is_unevaluated_type_expression(&unary.operand),
         _ => false,
     }
 }
