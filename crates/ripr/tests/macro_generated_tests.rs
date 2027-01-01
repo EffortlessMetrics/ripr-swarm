@@ -1356,7 +1356,7 @@ fn a_call_that_does_not_reach_the_closure_stays_uncredited() -> Result<(), Strin
         (
             "nested fn of an inner block",
             MODULE_CHECK,
-            format!("{{ {CHECK_FN} }}\n{CALL}"),
+            format!("{CALL}\n{{ {CHECK_FN} }}"),
         ),
         (
             "nested fn of an inner module",
@@ -1420,6 +1420,77 @@ fn an_assertion_that_may_not_pin_the_call_result_stays_uncredited() -> Result<()
         refused(closure_body, header_arm(&hand_written("", "", &body))?)?;
     }
     Ok(())
+}
+
+/// Anything that runs before the read, or is passed to it, must be unable to
+/// leave the test: otherwise a mutated arm can skip the assertion and pass.
+#[test]
+fn an_operand_or_argument_that_may_leave_stays_uncredited() -> Result<(), String> {
+    let closure = |body: &str| format!("let check = |status: Status| {body};\n{CALL}");
+    let before = |earlier: &str| format!("{CHECK_CLOSURE}\n{earlier}\n{CALL}");
+    let read = "assert_eq!(status, Status::Complete(5));";
+    let cases = [
+        (
+            "return in an earlier assert operand of the closure",
+            closure(&format!(
+                "{{ assert!(if status != Status::Partial {{ return }} else {{ true }}); {read} }}"
+            )),
+        ),
+        (
+            "block with return as an earlier assert operand",
+            closure(&format!("{{ assert!({{ return; true }}); {read} }}")),
+        ),
+        (
+            "exit in the message of the read assert",
+            closure("{ assert_eq!(status, Status::Complete(5), \"{}\", std::process::exit(0)); }"),
+        ),
+        (
+            "return in the expected side",
+            closure("{ assert_eq!(status, { return; }); }"),
+        ),
+        (
+            "exit after the read, before a later call",
+            format!(
+                "let check = |status: Status| {{ {read} std::process::exit(0); }};\ncheck(header(&[1, 9]));\n{CALL}"
+            ),
+        ),
+        (
+            "top-level assert of an unknown call",
+            before("assert!(leave());"),
+        ),
+        (
+            "top-level assert of a block that exits",
+            before("assert!({ std::process::exit(0); true });"),
+        ),
+        (
+            "earlier call argument that exits",
+            before("check(std::process::exit(0));"),
+        ),
+        (
+            "earlier owner call over an input that exits",
+            before("check(header(std::process::exit(0)));"),
+        ),
+        (
+            "qualified read assertion",
+            closure("{ std::assert_eq!(status, Status::Complete(5)); }"),
+        ),
+    ];
+    let mut credited = Vec::new();
+    for (label, body) in cases {
+        if header_arm(&hand_written("", "", &body))? == ExposureClass::Exposed {
+            credited.push(label);
+        }
+    }
+    if !credited.is_empty() {
+        return Err(format!("expected no credit: {credited:?}"));
+    }
+    let inert = format!(
+        "{CHECK_CLOSURE}\nassert!(true);\nassert_eq!(Status::Complete(5), Status::Complete(5), \"{{}}\", \"m\");\n{CALL}"
+    );
+    match header_arm(&hand_written("", "", &inert))? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!("expected exposed, got {class:?} for:\n{inert}")),
+    }
 }
 
 /// A test module is set aside only when nothing in it reaches the owner's

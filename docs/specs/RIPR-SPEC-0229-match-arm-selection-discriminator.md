@@ -243,15 +243,26 @@ expands to this shape is read the same way. Every condition must hold:
 
 - the closure (`let name = |p| ..`) or nested `fn name(p: T)` is a statement
   of the test's own top-level block, with one plain, immutable parameter;
-- the assertion is the only one of its text in the test, is an unqualified
-  `assert_eq!` comparing the bare parameter with an expression that names
-  neither the owner nor the parameter, and only assertions run before it
-  inside the closure;
+- the assertion is the only one of its text in the test, and is an unqualified
+  `assert_eq!` (`std::assert_eq!` does not credit) comparing the bare parameter
+  with an expression that names neither the owner nor the parameter;
+- the closure or `fn` body is that assertion, or a block holding only
+  `assert!`, `assert_eq!` and `assert_ne!` statements, before and after it;
 - the name appears only in its definition and in top-level `name(argument);`
   calls, so it is never passed away, rebound or called under a condition or
   loop;
-- before each call stand only `let`s, items, assertions and other such calls,
-  none holding `return`, `?`, `break` or `continue`;
+- a closure counts only calls after its `let`; a nested `fn` is hoisted, so a
+  call before its item counts;
+- nothing that runs may leave the test or never return. Every assertion
+  operand (message arguments included), every call's argument and every
+  earlier `let` initializer must be a literal, a path, a tuple, array,
+  reference or struct literal of such parts, or an uppercase constructor over
+  them; a call's argument may also be a direct owner call over such inputs,
+  and a `let` may hold a closure literal. A function or method call, a macro,
+  an operator other than a negated literal, a block, branch or loop,
+  `return`, `?` or `break` refuses;
+- before each call stand only such `let`s, items other than macro calls, such
+  assertions and other such calls;
 - the body holds no attribute, `use` or `macro_rules!`, and the test is not
   `should_panic`.
 

@@ -16,12 +16,17 @@
 //! Everything else refuses. The closure or `fn` is a statement of the test's
 //! own top-level block, and its name appears only where it is defined and in
 //! top-level `name(argument);` calls. A closure is called only after its
-//! `let`; a nested `fn` is hoisted and may be called before its item. Before
-//! such a call stand only `let`s, items, assertions and other such calls,
-//! none able to leave the test early (a `let` that calls anything but the
-//! owner or a constructor, or uses a macro, may); inside the closure
-//! only other assertions run before the one read.
+//! `let`; a nested `fn` is hoisted and may be called before its item.
+//!
+//! Nothing that runs may leave the test or never return. Only an inert
+//! expression (see `is_inert`) is accepted in a `let` initializer before a
+//! call, in any assertion's operands, and as a call's argument, which may also
+//! be the owner call over inert inputs. Before a call stand only such `let`s,
+//! items, assertions and other such calls; the closure body holds only such
+//! assertions.
 
+#[cfg(feature = "lang-rust")]
+use super::split_top_level_arguments;
 use super::{ArmSelection, ArmSelector, owner_calls_in, whole_word_offsets};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::TestSummary;
@@ -57,7 +62,7 @@ impl ArmSelector {
         let Some(operands) = self.exact_operands(assertion_text) else {
             return false;
         };
-        let Some(call) = always_called_with(&test.body, assertion_text, &self.owner) else {
+        let Some(call) = always_called_with(self, &test.body, assertion_text) else {
             return false;
         };
         let [left, right] = operands.map(str::trim);
@@ -94,12 +99,12 @@ struct CalledWith {
 }
 
 #[cfg(not(feature = "lang-rust"))]
-fn always_called_with(_body: &str, _assertion: &str, _owner: &str) -> Option<CalledWith> {
+fn always_called_with(_arm: &ArmSelector, _body: &str, _assertion: &str) -> Option<CalledWith> {
     None
 }
 
 #[cfg(feature = "lang-rust")]
-fn always_called_with(body: &str, assertion: &str, owner: &str) -> Option<CalledWith> {
+fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<CalledWith> {
     use ra_ap_syntax::{
         AstNode, SyntaxKind, SyntaxNode,
         ast::{self, HasArgList, HasGenericParams, HasName},
@@ -200,8 +205,16 @@ fn always_called_with(body: &str, assertion: &str, owner: &str) -> Option<Called
         return None;
     }
 
-    // Inside the holder the assertion is a statement of its block, after
-    // assertions only, or the whole closure body.
+    // Inside the holder the assertion is a statement of its block, which holds
+    // only inert assertions, or the whole closure body.
+    let inert_assert = |node: &SyntaxNode| {
+        is_assert(node)
+            && node
+                .descendants()
+                .find_map(ast::MacroCall::cast)
+                .and_then(|call| call.token_tree())
+                .is_some_and(|tree| has_inert_operands(&tree.syntax().text().to_string()))
+    };
     let direct = |node: &SyntaxNode| squeeze(&node.text().to_string()) == wanted;
     match ast::BlockExpr::cast(holder_body.clone()) {
         Some(block) => {
@@ -214,21 +227,16 @@ fn always_called_with(body: &str, assertion: &str, owner: &str) -> Option<Called
                 return None;
             }
             let list = block.stmt_list()?;
-            let mut statements = list
+            let statements = list
                 .statements()
                 .map(|statement| statement.syntax().clone())
-                .chain(list.tail_expr().map(|tail| tail.syntax().clone()));
-            loop {
-                let statement = statements.next()?;
-                if direct(&statement) {
-                    break;
-                }
-                if !is_assert(&statement) {
-                    return None;
-                }
+                .chain(list.tail_expr().map(|tail| tail.syntax().clone()))
+                .collect::<Vec<_>>();
+            if !statements.iter().any(direct) || !statements.iter().all(inert_assert) {
+                return None;
             }
         }
-        None if direct(&holder_body) => {}
+        None if direct(&holder_body) && inert_assert(&holder_body) => {}
         None => return None,
     }
 
@@ -257,30 +265,28 @@ fn always_called_with(body: &str, assertion: &str, owner: &str) -> Option<Called
         {
             let mut passed = call.arg_list()?.args();
             let argument = passed.next()?;
+            let text = argument.syntax().text().to_string();
             // Before a closure's `let`, the name is some other function.
-            if passed.next().is_some() || (is_closure && !defined) || may_have_left {
+            if passed.next().is_some()
+                || (is_closure && !defined)
+                || may_have_left
+                || !(is_inert(&argument) || is_inert_owner_call(arm, &text))
+            {
                 return None;
             }
-            arguments.push(argument.syntax().text().to_string());
-        } else if ast::LetStmt::can_cast(statement.kind()) {
-            may_have_left |= may_not_return(statement, owner);
-        } else if !(ast::Item::can_cast(statement.kind()) || is_assert(statement)) {
-            // Any other statement may leave or never return (an `if` that
-            // exits the process, a loop that does not end).
-            may_have_left = true;
+            arguments.push(text);
+        } else if let Some(statement) = ast::LetStmt::cast(statement.clone()) {
+            // A closure literal runs nothing where it is written.
+            may_have_left |= statement.let_else().is_some()
+                || statement.initializer().is_some_and(|value| {
+                    !(ast::ClosureExpr::can_cast(value.syntax().kind()) || is_inert(&value))
+                });
+        } else if !inert_assert(statement) {
+            // An item runs nothing, unless it is a macro call. Any other
+            // statement may leave or never return.
+            may_have_left |= !ast::Item::can_cast(statement.kind())
+                || ast::MacroCall::can_cast(statement.kind());
         }
-        may_have_left |= statement
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .any(|token| {
-                matches!(
-                    token.kind(),
-                    SyntaxKind::RETURN_KW
-                        | SyntaxKind::QUESTION
-                        | SyntaxKind::BREAK_KW
-                        | SyntaxKind::CONTINUE_KW
-                )
-            });
     }
     let mentions = test_block
         .syntax()
@@ -299,34 +305,101 @@ fn always_called_with(body: &str, assertion: &str, owner: &str) -> Option<Called
     })
 }
 
-/// Whether running `node` might end the process, leave the test or never come
-/// back: it calls something other than the owner or an uppercase constructor
-/// (`std::process::exit`, a helper of unknown body), uses a macro (`todo!`),
-/// or loops. A closure literal runs nothing where it is written. `return`,
-/// `break` and `?` are read by the caller.
+/// Whether evaluating `expression` runs no code that could leave the test or
+/// never return: a literal, a path, a tuple, array, reference or struct
+/// literal of inert parts, or an uppercase constructor over inert arguments.
+/// Every other shape (a call, method call, macro, operator, block, branch,
+/// loop, `return`, `?`, `break`) may.
 #[cfg(feature = "lang-rust")]
-fn may_not_return(node: &ra_ap_syntax::SyntaxNode, owner: &str) -> bool {
-    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
-    if ast::ClosureExpr::can_cast(node.kind()) {
-        return false;
-    }
-    let leaves = match node.kind() {
-        SyntaxKind::CALL_EXPR => !ast::CallExpr::cast(node.clone())
-            .and_then(|call| call.expr())
-            .is_some_and(|callee| {
-                let callee = callee.syntax().text().to_string();
-                callee == owner
-                    || callee
-                        .rsplit("::")
-                        .next()
-                        .is_some_and(|last| last.starts_with(char::is_uppercase))
-            }),
-        SyntaxKind::METHOD_CALL_EXPR
-        | SyntaxKind::MACRO_CALL
-        | SyntaxKind::LOOP_EXPR
-        | SyntaxKind::WHILE_EXPR
-        | SyntaxKind::FOR_EXPR => true,
-        _ => false,
+fn is_inert(expression: &ra_ap_syntax::ast::Expr) -> bool {
+    use ra_ap_syntax::{
+        AstNode, SyntaxKind,
+        ast::{self, HasArgList},
     };
-    leaves || node.children().any(|child| may_not_return(&child, owner))
+    let parts_inert = || {
+        expression
+            .syntax()
+            .children()
+            .filter_map(ast::Expr::cast)
+            .all(|part| is_inert(&part))
+    };
+    match expression {
+        ast::Expr::Literal(_) | ast::Expr::PathExpr(_) => true,
+        ast::Expr::ParenExpr(_)
+        | ast::Expr::RefExpr(_)
+        | ast::Expr::TupleExpr(_)
+        | ast::Expr::ArrayExpr(_) => parts_inert(),
+        ast::Expr::PrefixExpr(prefix) => {
+            prefix
+                .syntax()
+                .first_token()
+                .is_some_and(|token| token.kind() == SyntaxKind::MINUS)
+                && matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+        }
+        ast::Expr::RecordExpr(record) => record.record_expr_field_list().is_some_and(|list| {
+            list.spread().is_none_or(|spread| is_inert(&spread))
+                && list
+                    .fields()
+                    .all(|field| field.expr().is_none_or(|value| is_inert(&value)))
+        }),
+        ast::Expr::CallExpr(call) => {
+            let constructor = matches!(call.expr(), Some(ast::Expr::PathExpr(callee))
+                if callee
+                    .path()
+                    .and_then(|path| path.segment())
+                    .and_then(|segment| segment.name_ref())
+                    .is_some_and(|name| name.text().starts_with(char::is_uppercase)));
+            constructor
+                && call
+                    .arg_list()
+                    .is_some_and(|list| list.args().all(|argument| is_inert(&argument)))
+        }
+        _ => false,
+    }
+}
+
+/// [`is_inert`] over one expression's text; text that is not exactly one
+/// expression is not inert.
+#[cfg(feature = "lang-rust")]
+fn is_inert_text(text: &str) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let text = text.trim();
+    crate::analysis::syntax::parse_clean_source_file(&format!("fn f() {{ let _x = {text}; }}"))
+        .and_then(|parse| {
+            parse
+                .tree()
+                .syntax()
+                .descendants()
+                .find_map(ast::LetStmt::cast)?
+                .initializer()
+        })
+        .is_some_and(|value| value.syntax().text() == text && is_inert(&value))
+}
+
+/// Whether every comma-separated operand of a macro's delimited token tree,
+/// message arguments included, is inert.
+#[cfg(feature = "lang-rust")]
+fn has_inert_operands(token_tree: &str) -> bool {
+    token_tree
+        .get(1..token_tree.len().saturating_sub(1))
+        .and_then(split_top_level_arguments)
+        .is_some_and(|operands| {
+            operands
+                .iter()
+                .all(|operand| operand.trim().is_empty() || is_inert_text(operand))
+        })
+}
+
+/// Whether `argument` is exactly a direct owner call whose receiver and inputs
+/// are inert.
+#[cfg(feature = "lang-rust")]
+fn is_inert_owner_call(arm: &ArmSelector, argument: &str) -> bool {
+    let argument = argument.trim();
+    owner_calls_in(argument, &arm.owner, arm.method, &arm.local_roots, None)
+        .iter()
+        .any(|call| {
+            call.span == (0, argument.len())
+                && call.receiver.is_none_or(is_inert_text)
+                && call.arguments.iter().all(|input| is_inert_text(input))
+        })
 }
