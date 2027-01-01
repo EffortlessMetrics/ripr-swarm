@@ -2040,6 +2040,7 @@ fn expected_version_line() -> String {
         "--no-optional-locks",
         "diff",
         "--name-only",
+        "--no-relative",
         "--no-ext-diff",
         "--no-textconv",
         &head,
@@ -2053,7 +2054,7 @@ fn expected_version_line() -> String {
     // Whether the working tree's inputs, and the toolchain pin, equal those
     // of `built`. With `to`, compares two commits instead.
     let same_inputs = |built: &str, to: Option<&str>| {
-        let mut diff = vec!["diff", "--quiet", built];
+        let mut diff = vec!["diff", "--quiet", "--no-relative", built];
         diff.extend(to);
         diff.extend(&inputs);
         diff.push(":(top)rust-toolchain.toml");

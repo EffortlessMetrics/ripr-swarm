@@ -250,6 +250,8 @@ fn checkout_identity(dir: &Path, is_release: bool) -> Option<(String, bool)> {
         "--no-optional-locks",
         "diff",
         "--name-only",
+        // Override diff.relative so the workspace and sibling contract count.
+        "--no-relative",
         "--no-ext-diff",
         "--no-textconv",
         &commit,

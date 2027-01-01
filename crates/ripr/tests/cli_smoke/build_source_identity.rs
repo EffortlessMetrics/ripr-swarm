@@ -21,6 +21,9 @@ fn contract_edit_invalidates_the_build_identity() -> Result<(), Box<dyn std::err
     let original = "pub const VALUE: u8 = 1;";
     fs::write(&input, original)?;
     run_git(root, &["init"])?;
+    // The producer runs from the facade. A user's display preference must
+    // not hide changes in the sibling contract from its identity check.
+    run_git(root, &["config", "diff.relative", "true"])?;
     run_git(root, &["add", "."])?;
     run_git(
         root,
