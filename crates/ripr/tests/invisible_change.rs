@@ -1409,10 +1409,10 @@ fn a_nonzero_receiver_field_keeps_the_credit() -> Result<(), String> {
 #[test]
 fn a_receiver_the_assertion_does_not_spell_keeps_the_credit() -> Result<(), String> {
     // Controls: the receiver's fields are read only from a record literal of
-    // the owner's self type. A binding, a constructor, a functional update
-    // and a field shorthand each hold a value the assertion does not show.
+    // the owner's self type. A changing binding, a constructor, a functional
+    // update and a field shorthand each hold a value the assertion does not show.
     for body in [
-        "    let acc = Acc { base: 0 };\n    assert_eq!(acc.double(), 0);",
+        "    let mut acc = Acc { base: 0 };\n    acc.base = 0;\n    assert_eq!(acc.double(), 0);",
         "    assert_eq!(zero().double(), 0);\n}\n\nfn zero() -> Acc {\n    Acc { base: 0 }",
         "    assert_eq!(Acc { ..Acc { base: 0 } }.double(), 0);",
         "    let base = 0;\n    assert_eq!(Acc { base }.double(), 0);",
@@ -1424,6 +1424,33 @@ fn a_receiver_the_assertion_does_not_spell_keeps_the_credit() -> Result<(), Stri
             let finding = return_value(&findings)?;
             assert!(!reads_same_value(finding), "{body}: {finding:?}");
         }
+    }
+    Ok(())
+}
+
+/// #22396: a plain `let` holds the value it was given, so `0 * 2` and `0 * 3`
+/// are the same through it too. At `1` they differ.
+#[test]
+fn a_receiver_held_in_a_plain_let_reads_as_the_literal() -> Result<(), String> {
+    for (base, same) in [(0, true), (1, false)] {
+        let body = format!(
+            "    let acc = Acc {{ base: {base} }};\n    assert_eq!(acc.double(), {});",
+            base * 3
+        );
+        let findings = findings_at(DOUBLE, DOUBLE_LINE, DOUBLE_OLD, &double_test(&body))?;
+        let finding = return_value(&findings)?;
+        assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
+    }
+    for (held, value, same) in [(2, 4, true), (5, 7, false)] {
+        let body = format!("    let u = Unicode({held});\n    assert_eq!(u.doubled(), {value});");
+        let findings = findings_at(
+            TUPLE_DOUBLE,
+            TUPLE_DOUBLE_LINE,
+            TUPLE_DOUBLE_OLD,
+            &tuple_double_test(&body),
+        )?;
+        let finding = return_value(&findings)?;
+        assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
     }
     Ok(())
 }
@@ -1567,10 +1594,10 @@ fn a_tuple_receiver_at_which_the_operators_differ_keeps_the_credit() -> Result<(
 
 #[test]
 fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(), String> {
-    // Controls: a binding, a constructor fn and a named field value each
-    // hold a receiver value the assertion does not show.
+    // Controls: a changing binding, a constructor fn and a named field value
+    // each hold a receiver value the assertion does not show.
     for body in [
-        "    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);",
+        "    let mut u = Unicode(3);\n    u.0 = 2;\n    assert_eq!(u.doubled(), 4);",
         "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)",
         "    let n = 2;\n    assert_eq!(Unicode(n).doubled(), 4);",
     ] {

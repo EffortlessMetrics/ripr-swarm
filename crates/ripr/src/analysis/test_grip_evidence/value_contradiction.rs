@@ -1309,7 +1309,10 @@ fn change_is_invisible_given(
                     relational_seen = true;
                     relational_mentions += relational.owner_calls;
                 }
-                None => equality_assertions.push(oracle),
+                None if oracle_participates_in_invisibility(&oracle.text) => {
+                    equality_assertions.push(oracle);
+                }
+                None => {}
             }
         }
         let resolved: Vec<Vec<ResolvedOperand>> = equality_assertions
@@ -1357,7 +1360,9 @@ fn change_is_invisible_given(
             let (Some(held), None) = (holding.next(), holding.next()) else {
                 return false;
             };
-            let actual = held.text.as_str();
+            let expanded_operand =
+                let_bound_method_operand(held.text.as_str(), test.body.as_str(), &oracle.text);
+            let actual = expanded_operand.as_str();
             let mentions = count_name_tokens(actual, &owner.name);
             if mentions > 1 && discriminants.is_none() && !current_fold.has_receiver() {
                 // #19069: a nested owner call (`owner(owner(0))`) folds the
@@ -1426,6 +1431,26 @@ fn change_is_invisible_given(
                 // would misstate that, so it takes the assertion-outcome one.
                 relational_seen |= collapsed;
                 return collapsed;
+            };
+            let receiver_baseline = match (
+                receiver.as_ref(),
+                self_type,
+                constructors.and_then(ReceiverConstructors::before_change),
+            ) {
+                (Some(_current), Some(self_type), Some(baseline_constructors)) => {
+                    let Some((baseline_receiver, _)) = receiver_call(
+                        actual,
+                        self_type,
+                        &owner.name,
+                        Some(baseline_constructors),
+                    ) else {
+                        return false;
+                    };
+                    Some(baseline_receiver)
+                }
+                (Some(current), _, None) => Some(current.clone()),
+                (Some(_), None, Some(_)) => return false,
+                (None, _, _) => None,
             };
             // #17956: `let n = 0; assert_eq!(owner(n), 0)` is the call
             // `owner(0)`.
@@ -1562,7 +1587,10 @@ fn change_is_invisible_given(
                 };
                 match (
                     current_fold.at(receiver.as_ref(), &current_values),
-                    baseline_fold.at(receiver.as_ref(), &baseline_values),
+                    baseline_fold.at(
+                        receiver_baseline.as_ref().or(receiver.as_ref()),
+                        &baseline_values,
+                    ),
                 ) {
                     // A bare boolean result stays unread here, as before; a
                     // peeled boolean payload is read only under its
@@ -2348,9 +2376,10 @@ fn change_visibility_where<'t>(
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
         _ => None,
     };
-    let read_call = |operand: &str| -> CallReading {
+    let read_call = |operand: &str, test_body: &str, oracle_text: &str| -> CallReading {
+        let operand = let_bound_method_operand(operand, test_body, oracle_text);
         let read = || {
-            if count_name_tokens(operand, &owner.name) != 1 {
+            if count_name_tokens(operand.as_str(), &owner.name) != 1 {
                 return None;
             }
             let (current_fold, baseline_fold) = folds.as_ref()?;
@@ -2376,10 +2405,24 @@ fn change_visibility_where<'t>(
                     }
                 },
             };
+            let receiver_baseline = match (
+                receiver.as_ref(),
+                self_type,
+                constructors.and_then(ReceiverConstructors::before_change),
+            ) {
+                (Some(_current), Some(self_type), Some(baseline_constructors)) => Some(
+                    receiver_call(called, self_type, &owner.name, Some(baseline_constructors))?.0,
+                ),
+                (Some(current), _, None) => Some(current.clone()),
+                (Some(_), None, Some(_)) => return None,
+                (None, _, _) => None,
+            };
             let changed =
                 current_fold.at(receiver.as_ref(), &current_fold.call_values(&arguments)?)?;
-            let unchanged =
-                baseline_fold.at(receiver.as_ref(), &baseline_fold.call_values(&arguments)?)?;
+            let unchanged = baseline_fold.at(
+                receiver_baseline.as_ref().or(receiver.as_ref()),
+                &baseline_fold.call_values(&arguments)?,
+            )?;
             let call = operand.trim().to_string();
             Some(if changed == unchanged {
                 CallReading::Agrees(call)
@@ -2444,7 +2487,7 @@ fn change_visibility_where<'t>(
             if let Some(relational) = relational_assertion(&oracle.text, &owner.name) {
                 for side in [&relational.left, &relational.right] {
                     if count_name_tokens(side, &owner.name) > 0 {
-                        note(read_call(side), false);
+                        note(read_call(side, test.body.as_str(), &oracle.text), false);
                     }
                 }
                 continue;
@@ -2486,7 +2529,7 @@ fn change_visibility_where<'t>(
                     if count_name_tokens(&operand.text, &owner.name) == 0 {
                         continue;
                     }
-                    let reading = read_call(&operand.text);
+                    let reading = read_call(&operand.text, test.body.as_str(), &oracle.text);
                     let reading = if asserts_inequality {
                         reading
                     } else {
@@ -2505,7 +2548,8 @@ fn change_visibility_where<'t>(
             if let Some((condition, negated)) = boolean_assertion_call(&oracle.text)
                 && count_name_tokens(&condition, &owner.name) > 0
                 && let Some(call) = note(
-                    read_call(&condition).pinned_to(Some(Value::Bool(!negated))),
+                    read_call(&condition, test.body.as_str(), &oracle.text)
+                        .pinned_to(Some(Value::Bool(!negated))),
                     true,
                 )
                 && settles(test, oracle)
@@ -2882,6 +2926,14 @@ fn resolve_operands(
 /// Ok(0))` passes on both versions when the owner folds to the same value
 /// there, so reading it can only withhold credit; the credit-granting callers
 /// of [`assertion_operands`] keep their equality-only reading.
+/// Smoke-only `unwrap()`/`expect()` fragments are indexed as oracles
+/// (RIPR-SPEC-0227) but are not assertions the invisibility fold reads.
+fn oracle_participates_in_invisibility(oracle_text: &str) -> bool {
+    equality_assertion_shape(oracle_text).is_some()
+        || boolean_assertion_call(oracle_text).is_some()
+        || crate::analysis::classify::literal_matches_assertion_operands(oracle_text).is_some()
+}
+
 fn invisibility_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand> {
     let operands = assertion_operands(oracle_text, test_body);
     if !operands.is_empty() {
@@ -3125,6 +3177,43 @@ struct ResolvedOperand {
 /// block does not (#14569). An initializer that reads `name` itself
 /// (`let got = got.unwrap();`) is not resolved. Without a single anchor, only
 /// a sole plain binding resolves, as before.
+/// When `operand` is `name.suffix` and `name` has one initializer, the fold
+/// reads `initializer.suffix` (#22396). A `mut` binding stays a name: a call
+/// between the two (`v.grow()`) may have changed what it holds.
+fn let_bound_method_operand(operand: &str, test_body: &str, oracle_text: &str) -> String {
+    let trimmed = operand.trim();
+    let initializer = trimmed.find('.').and_then(|dot| {
+        let name = trimmed[..dot].trim();
+        if !is_local_name(name) || binds_mutably(test_body, name) {
+            return None;
+        }
+        // Without one place for the assertion, a single `let` in the test
+        // still binds the name.
+        let anchor = single_occurrence(test_body, oracle_text.trim());
+        let_initializer_at(test_body, name, anchor)
+            .map(|initializer| (initializer, &trimmed[dot..]))
+    });
+    match initializer {
+        Some((initializer, suffix)) if owner_fold::takes_a_suffix(&initializer) => {
+            format!("{initializer}{suffix}")
+        }
+        // `let v = a + b;` beside `v.max(5)` is `(a + b).max(5)`.
+        Some((initializer, suffix)) => format!("({initializer}){suffix}"),
+        None => trimmed.to_string(),
+    }
+}
+
+/// Whether a `let mut name` stands anywhere in `body`.
+fn binds_mutably(body: &str, name: &str) -> bool {
+    crate::analysis::value_resolution::let_keyword_offsets(body)
+        .filter_map(|at| {
+            let binding = body[at + "let".len()..].trim_start().strip_prefix("mut")?;
+            let bound = binding.trim_start();
+            (bound.len() < binding.len()).then(|| bound.strip_prefix(name))?
+        })
+        .any(|rest| !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_'))
+}
+
 fn let_initializer(body: &str, name: &str, assertion: &str) -> Option<String> {
     // Most operands are calls or literals: finding the assertion reads the
     // whole body, so only a name asks for it.
