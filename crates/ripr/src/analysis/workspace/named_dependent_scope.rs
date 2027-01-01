@@ -20,9 +20,19 @@ pub(crate) fn unparsed_source_may_mount(bytes: &[u8]) -> Option<bool> {
     if source.not_utf8 {
         return Some(true);
     }
-    parse_clean_source_file(&source.text)
-        .is_none()
-        .then(|| unparsed_file_may_mount(&source.text))
+    // #13754: whether the decoded text parses cleanly is pure in that text,
+    // and a narrowed run asks it of every withheld file on every save; a
+    // long-lived server keeps the answer.
+    static KEPT: std::sync::LazyLock<
+        crate::analysis::process_text_memo::ProcessTextMemo<(), bool>,
+    > = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        &source.text,
+        |_| 1,
+        || parse_clean_source_file(&source.text).is_none(),
+    )
+    .then(|| unparsed_file_may_mount(&source.text))
 }
 
 /// Whether a file that did not parse may mount another one (#23182): it
