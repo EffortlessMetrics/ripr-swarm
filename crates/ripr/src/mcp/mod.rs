@@ -249,6 +249,11 @@ fn serve(args: &[String]) -> Result<(), String> {
     // The diff check and repo-wide inventory need different indexes. Reuse
     // Rust parse results for matching inputs across builds and later edits.
     crate::analysis::enable_process_fact_memo();
+    // A refresh after an edit rebuilds both indexes over a workspace in which
+    // one file changed. As in the editor server, the passes that read one
+    // file's text for an answer keep it for the next refresh (#21685).
+    crate::analysis::enable_process_assertion_readings();
+    crate::analysis::enable_process_text_memos();
     let _shared_parses = crate::analysis::share_parses();
     let result = runtime.block_on(transport::serve_stdio(explicit_root));
     // Tokio stdin uses a non-cancellable blocking read. Once the SDK service
