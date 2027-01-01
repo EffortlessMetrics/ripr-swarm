@@ -99,6 +99,7 @@ impl SourceRole {
 struct DirectoryLayout {
     path: PathBuf,
     evidence: Option<SourceRole>,
+    production_member: bool,
     in_test: bool,
 }
 
@@ -178,6 +179,7 @@ impl SourceRoleContext {
             let mut prefix = PathBuf::new();
             let mut changed = false;
             let mut evidence = None;
+            let mut production_member = false;
             let mut in_test = false;
             for part in file.components() {
                 prefix.push(part);
@@ -199,6 +201,7 @@ impl SourceRoleContext {
                 let members = super::module_graph::directory_modules(workspace_root, &prefix);
                 let member = members.get(&file);
                 if let Some(member) = member {
+                    production_member |= member.role == SourceRole::ProductionSubject;
                     in_test |= member.ordinary_test_route();
                     if !member.role.seeds_production_findings() {
                         evidence = Some(member.role);
@@ -218,11 +221,20 @@ impl SourceRoleContext {
                     entered.then_some(DirectoryLayout {
                         path: layout,
                         evidence,
+                        production_member,
                         in_test,
                     }),
                 );
             }
         }
+    }
+
+    /// Only a declared production member may override triage's layout rule.
+    /// Walking through an unmarked `target` alone proves no membership.
+    pub(crate) fn confirmed_directory_production(&self, path: &Path) -> bool {
+        matches!(self.directory_layouts.get(path), Some(Some(layout)) if layout.production_member)
+            && classify(path) != SourceRole::ProductionSubject
+            && classify_with(path, self) == SourceRole::ProductionSubject
     }
 
     /// A declared qa/examples/mod.rs does not imply a package named qa.

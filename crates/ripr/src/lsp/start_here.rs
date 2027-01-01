@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use crate::analysis_outcome::AnalysisOutcome;
 use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding};
 
@@ -21,9 +22,14 @@ pub(super) struct StartHere {
 impl StartHere {
     /// `None` when no finding is current on the candidate side, or when the
     /// first one already reads as noticed by a test.
-    pub(super) fn select(root: &Path, findings: &[Finding], config: &RiprConfig) -> Option<Self> {
+    pub(super) fn select(
+        root: &Path,
+        findings: &[Finding],
+        config: &RiprConfig,
+        outcome: Option<&AnalysisOutcome>,
+    ) -> Option<Self> {
         let candidates = findings.iter().collect::<Vec<_>>();
-        let lead = crate::output::human::lead_finding(&candidates, root, config)?;
+        let lead = crate::output::human::lead_finding(&candidates, root, config, outcome)?;
         (lead.class != ExposureClass::Exposed).then(|| Self {
             file: crate::analysis::finding_location_text_bare(root, &lead.probe.location.file),
             line: lead.probe.location.line,

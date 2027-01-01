@@ -667,7 +667,11 @@ selector is deterministic:
    (`analysis::workspace::source_role`), built at this surface from
    layout plus the configured `[analysis] production_like_targets`
    opt-in (triage holds no Cargo target metadata, so declared targets,
-   build scripts, and declared crate roots are not recorded here).
+   build scripts, and declared crate roots are not recorded here). For a changed Rust module whose
+   directory would otherwise make it evidence, the terminal and editor
+   use the production role established for that exact path by this run
+   (#23710). A directory name alone cannot grant this role. Ranking
+   never consults a later checkout.
    Three tiers: (a) files that seed production findings — production
    subjects and opted-in production-like targets, the opt-in winning
    over the `tests/` layout exactly as the producer ordered it;

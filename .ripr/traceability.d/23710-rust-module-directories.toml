@@ -56,3 +56,14 @@ tests = [
 code = [
   "crates/ripr/src/analysis/new_test_target.rs",
 ]
+
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/module_directory.rs::a_declared_production_gap_leads_over_an_exposed_sibling",
+  "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::partition_drops_anchors_no_module_tree_reaches",
+]
+code = [
+  "crates/ripr/src/output/human/triage.rs",
+  "crates/ripr/src/lsp/diagnostics.rs",
+]

@@ -118,6 +118,8 @@ pub(crate) struct LanguageDiffResult {
     /// Typed adapter-owned limitations that the pipeline publishes in the
     /// shared analysis outcome.
     pub(crate) limitations: Vec<AnalysisLimitation>,
+    /// Exact Rust production modules that would otherwise rank as evidence.
+    pub(crate) rust_production_modules: Vec<String>,
     /// Crate-private numeric diagnostic origins for Rust findings (#4464).
     /// Empty for preview adapters.
     pub(crate) rust_diagnostic_origins: crate::analysis::diagnostic_origin::RustDiagnosticOrigins,

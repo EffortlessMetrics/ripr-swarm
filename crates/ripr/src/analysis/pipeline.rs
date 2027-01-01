@@ -1861,6 +1861,7 @@ fn run_pipeline_for_diff_text_with_language_config(
 
     let mut findings: Vec<Finding> = Vec::new();
     let mut value_origins = crate::value_origins::ValueOrigins::default();
+    let mut rust_production_modules = Vec::new();
     let mut rust_diagnostic_origins =
         crate::analysis::diagnostic_origin::RustDiagnosticOrigins::default();
     let mut rust_consumed_sources =
@@ -1992,6 +1993,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         limitations.extend(result.limitations);
         partial_scope = result.partial_scope.clone();
         harness_projections.extend(result.harness_projections);
+        rust_production_modules = result.rust_production_modules;
         rust_diagnostic_origins = result.rust_diagnostic_origins;
         rust_consumed_sources = result.rust_consumed_sources;
         owner_opt_outs = result.owner_opt_outs;
@@ -2839,6 +2841,9 @@ fn run_pipeline_for_diff_text_with_language_config(
                     .map(|line| (line.new_side_line, line.text.clone())),
             );
         }
+    }
+    for path in rust_production_modules {
+        changed_line_index.record_rust_production_module(path);
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);
@@ -4032,6 +4037,7 @@ fn untouched_preview_result() -> LanguageDiffResult {
         partial_scope: None,
         skipped_files: 0,
         limitations: Vec::new(),
+        rust_production_modules: Vec::new(),
         rust_diagnostic_origins: Default::default(),
         rust_consumed_sources: Default::default(),
         preview_fact_cache: crate::analysis::language::PreviewFactCacheStats::zero_work(),

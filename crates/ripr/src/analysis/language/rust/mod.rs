@@ -5611,6 +5611,11 @@ impl RustAdapter {
                     }),
                 )?)
                 .collect(),
+            rust_production_modules: files_with_findings
+                .iter()
+                .filter(|path| source_role_context.confirmed_directory_production(path))
+                .map(|path| crate::analysis::stable_path_text(path))
+                .collect(),
             rust_diagnostic_origins,
             rust_consumed_sources,
             preview_fact_cache: Default::default(),

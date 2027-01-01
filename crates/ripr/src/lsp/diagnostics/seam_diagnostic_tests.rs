@@ -1847,7 +1847,9 @@ fn partition_drops_anchors_no_module_tree_reaches() -> Result<(), String> {
             "Cargo.toml",
             "[package]\nname='shop'\nversion='0.1.0'\nedition='2021'\n",
         ),
-        ("src/lib.rs", "pub mod used;\n"),
+        ("src/lib.rs", "pub mod used;\npub mod fixtures;\n"),
+        ("src/fixtures/mod.rs", ""),
+        ("src/fixtures/copy.rs", ""),
         ("src/used.rs", ""),
         ("src/unused.rs", ""),
     ] {
@@ -1857,7 +1859,13 @@ fn partition_drops_anchors_no_module_tree_reaches() -> Result<(), String> {
         }
         fs::write(&path, text).map_err(|err| err.to_string())?;
     }
-    let findings = ["src/used.rs", "src/unused.rs"]
+    let paths = [
+        "src/used.rs",
+        "src/unused.rs",
+        "src/fixtures/mod.rs",
+        "src/fixtures/copy.rs",
+    ];
+    let findings = paths
         .into_iter()
         .map(|file| {
             let mut finding = crate::lsp::tests::sample_finding();
@@ -1872,13 +1880,13 @@ fn partition_drops_anchors_no_module_tree_reaches() -> Result<(), String> {
         findings,
     );
 
-    assert_eq!(out_of_scope, 1);
+    assert_eq!(out_of_scope, 2);
     assert_eq!(
         scoped
             .iter()
             .map(|finding| finding.probe.location.file.clone())
             .collect::<Vec<_>>(),
-        vec![root.join("src/used.rs")]
+        vec![root.join("src/used.rs"), root.join("src/fixtures/mod.rs")]
     );
     fs::remove_dir_all(&root).map_err(|err| err.to_string())
 }

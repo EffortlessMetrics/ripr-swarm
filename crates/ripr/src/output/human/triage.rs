@@ -1,6 +1,7 @@
 use crate::agent::loop_commands::shell_arg;
 use crate::analysis::test_stub::{SAME_BOUNDARY_OUTPUT_GUIDANCE, TestStubRefusal};
 use crate::analysis::{SourceRoleContext, classify_with, seeds_diff_probes};
+use crate::analysis_outcome::{AnalysisOutcome, ChangedLineIndex};
 use crate::app::RepairRouteRefusal;
 use crate::app::test_stub::{StubChoice, StubPreview, StubRouteDecision};
 use crate::app::{
@@ -333,8 +334,9 @@ pub(crate) fn lead_finding<'a>(
     findings: &[&'a Finding],
     root: &std::path::Path,
     config: &RiprConfig,
+    outcome: Option<&AnalysisOutcome>,
 ) -> Option<&'a Finding> {
-    let role_context = triage_role_context(config);
+    let role_context = triage_role_context(config, outcome);
     // #9346 (same-owner): decisive production verdicts. An unknown
     // production probe is shadowed only by a decisive verdict that covers
     // the same changed behavior, or when the unknown carries no distinct
@@ -383,7 +385,7 @@ pub(crate) fn lead_finding<'a>(
 fn displaced_gap<'a>(
     lead: &Finding,
     considered: &[&'a Finding],
-    root: &std::path::Path,
+    output: &CheckOutput,
     config: &RiprConfig,
 ) -> Option<&'a Finding> {
     if !is_unexplained_no_path(lead) {
@@ -394,8 +396,10 @@ fn displaced_gap<'a>(
         .copied()
         .filter(|finding| !is_unexplained_no_path(finding))
         .collect();
-    let role_context = triage_role_context(config);
-    lead_finding(&others, root, config).filter(|finding| {
+    let root = &output.root;
+    let outcome = output.analysis_outcome.as_ref();
+    let role_context = triage_role_context(config, outcome);
+    lead_finding(&others, root, config, outcome).filter(|finding| {
         finding.class != ExposureClass::Exposed
             && !is_preview_limited(finding)
             && !is_static_limited(finding)
@@ -411,7 +415,7 @@ pub(crate) fn displaced_gap_in<'a>(
     config: &RiprConfig,
 ) -> Option<&'a Finding> {
     let triage = select_human_triage(output, config);
-    displaced_gap(triage.selected?, &triage.omitted, &output.root, config)
+    displaced_gap(triage.selected?, &triage.omitted, output, config)
 }
 
 /// #21212: the selected finding is an unexplained missing path in a function
@@ -459,7 +463,12 @@ pub(crate) fn select_human_triage<'a>(
         .iter()
         .filter(|finding| finding.is_candidate_actionable())
         .count();
-    let selected = lead_finding(&considered, &output.root, config);
+    let selected = lead_finding(
+        &considered,
+        &output.root,
+        config,
+        output.analysis_outcome.as_ref(),
+    );
     let state = selected.map_or_else(
         || {
             if output.no_scope_provided || explicit_range_is_empty(output) {
@@ -476,7 +485,7 @@ pub(crate) fn select_human_triage<'a>(
             } else if finding.class == ExposureClass::Exposed {
                 HumanTriageState::NoActionableGap
             } else if is_static_limited(finding)
-                && displaced_gap(finding, &considered, &output.root, config).is_none()
+                && displaced_gap(finding, &considered, output, config).is_none()
             {
                 HumanTriageState::StaticLimited
             } else {
@@ -3231,17 +3240,23 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
     )
 }
 
-/// The source-role context triage can honestly build at this surface:
-/// layout plus the repository's configured `[analysis]
-/// production_like_targets` opt-in (#9346 review). Triage holds no Cargo
-/// target metadata, so declared targets, build scripts and declared
-/// crate roots stay unrecorded here; the opt-in is the one configured
-/// authority the producer and this surface share, and it must win over
-/// the `tests/` layout exactly as `classify_with` orders it.
-fn triage_role_context(config: &RiprConfig) -> SourceRoleContext {
-    let mut context = SourceRoleContext::empty();
-    context.production_like_targets = config.analysis().production_like_targets().clone();
-    context
+/// Triage uses the configured opt-in and layout, plus this analysis's
+/// exact module evidence. Never read the current checkout to rank a diff.
+struct TriageRoles<'a> {
+    layout: SourceRoleContext,
+    changed: Option<&'a ChangedLineIndex>,
+}
+
+fn triage_role_context<'a>(
+    config: &RiprConfig,
+    outcome: Option<&'a AnalysisOutcome>,
+) -> TriageRoles<'a> {
+    let mut layout = SourceRoleContext::empty();
+    layout.production_like_targets = config.analysis().production_like_targets().clone();
+    TriageRoles {
+        layout,
+        changed: outcome.and_then(|run| run.changed_lines.as_ref()),
+    }
 }
 
 /// #9346: the changed file's role from the producer-owned source-role
@@ -3257,12 +3272,17 @@ fn triage_role_context(config: &RiprConfig) -> SourceRoleContext {
 /// 2. evidence-role files (integration tests, benches, examples,
 ///    fixtures), so an unknown probe seeded by a test-file edit cannot
 ///    lead Start here over the production change it accompanies.
-fn file_role_rank(finding: &Finding, root: &std::path::Path, context: &SourceRoleContext) -> u8 {
+fn file_role_rank(finding: &Finding, root: &std::path::Path, context: &TriageRoles<'_>) -> u8 {
     let file = &finding.probe.location.file;
     let relative = file.strip_prefix(root).unwrap_or(file);
-    if classify_with(relative, context).seeds_production_findings() {
+    if classify_with(relative, &context.layout).seeds_production_findings()
+        || (finding.language == Some(LanguageId::Rust)
+            && context.changed.is_some_and(|files| {
+                files.is_rust_production_module(&crate::analysis::stable_path_text(relative))
+            }))
+    {
         0
-    } else if seeds_diff_probes(relative, context) {
+    } else if seeds_diff_probes(relative, &context.layout) {
         1
     } else {
         2
@@ -3518,7 +3538,7 @@ impl TriageRank<'_> {
 fn triage_rank<'a>(
     finding: &'a Finding,
     root: &std::path::Path,
-    context: &SourceRoleContext,
+    context: &TriageRoles<'_>,
     decisive_findings: &[&Finding],
 ) -> TriageRank<'a> {
     let class_rank = match finding.class {

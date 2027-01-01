@@ -33,6 +33,7 @@ use crate::domain::{DiagnosticWitness, ExposureClass, Finding, LanguageId, Langu
 use crate::output::gap_decision_ledger::{
     DEFAULT_GAP_DECISION_LEDGER_OUT, GapRecord, projection_eligible,
 };
+use crate::output::human::lead_finding;
 use crate::output::next_step::reconcile_next_step;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
@@ -2378,7 +2379,12 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         .iter()
         .map(|batch| (batch.uri.clone(), batch.diagnostics.clone()))
         .collect();
-    let start_here = super::start_here::StartHere::select(&root, &findings, config.repo_config());
+    let start_here = super::start_here::StartHere::select(
+        &root,
+        &findings,
+        config.repo_config(),
+        analysis_outcome.as_ref(),
+    );
     let snapshot = AnalysisSnapshot {
         root,
         rust_consumed_sources: consumed_sources,
@@ -2579,7 +2585,7 @@ fn append_withheld_preview_diagnostics(
                 &b.id,
             ))
         });
-        let Some(lead) = crate::output::human::lead_finding(&members, root, config.repo_config())
+        let Some(lead) = lead_finding(&members, root, config.repo_config(), analysis_outcome)
             .or_else(|| members.first().copied())
         else {
             continue;
@@ -5846,12 +5852,13 @@ fn partition_out_of_scope_test_file_findings(
     // use — so an opted-in production-like target keeps its editor
     // projection and every role judgment (declared Cargo targets
     // included) agrees across surfaces.
-    let mut context = crate::analysis::context_for_files(
-        root,
-        findings
-            .iter()
-            .map(|finding| finding.probe.location.file.as_path()),
-    );
+    // Both directory membership and the module graph use workspace-relative
+    // paths. The finding itself may carry an absolute path (#23710).
+    let anchors = findings.iter().map(|finding| {
+        let file = &finding.probe.location.file;
+        file.strip_prefix(root).unwrap_or(file)
+    });
+    let mut context = crate::analysis::context_for_files(root, anchors.clone());
     context.production_like_targets = config.analysis().production_like_targets().clone();
     // Cargo-validated file-wide harness evidence (#3608): the same
     // validated grant the diff seeding and seam inventory consume, so a
@@ -5862,18 +5869,7 @@ fn partition_out_of_scope_test_file_findings(
     );
     // #4435: the same module-tree evidence the diff loop records for the
     // changed files, computed for the finding anchors.
-    let anchors = findings
-        .iter()
-        .map(|finding| {
-            let file = &finding.probe.location.file;
-            file.strip_prefix(root).unwrap_or(file).to_path_buf()
-        })
-        .collect::<Vec<_>>();
-    crate::analysis::apply_module_graph_evidence(
-        root,
-        &mut context,
-        anchors.iter().map(|path| path.as_path()),
-    );
+    crate::analysis::apply_module_graph_evidence(root, &mut context, anchors);
     let mut scoped = Vec::with_capacity(findings.len());
     let mut out_of_scope = 0usize;
     for finding in findings {

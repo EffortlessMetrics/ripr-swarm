@@ -1,4 +1,4 @@
-//! #23710. RIPR-SPEC-0309, RIPR-SPEC-0153 and RIPR-SPEC-0005.
+//! #23710. RIPR-SPEC-0309, RIPR-SPEC-0153, RIPR-SPEC-0005 and RIPR-SPEC-0122.
 //! Cargo resolves an ordinary module under a source root even when
 //! its directory name is also used by a build tool. Check the exact finding,
 //! its test and the inventory independently of the directory classifier.
@@ -27,6 +27,12 @@ const NAMES: &[&str] = &[
 fn test(call: &str) -> String {
     format!(
         "#[test]\nfn pins() {{\n    assert_eq!({call}(5), 0);\n    assert_eq!({call}(9), 1);\n}}\n"
+    )
+}
+
+fn patch(file: &str, line: usize) -> String {
+    format!(
+        "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -{line} +{line} @@\n-{BEFORE}\n+{AFTER}\n"
     )
 }
 
@@ -63,11 +69,14 @@ impl Fixture {
             .position(|s| s == AFTER)
             .ok_or("missing boundary")?
             + 1;
-        let diff = format!(
-            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -{line} +{line} @@\n-{BEFORE}\n+{AFTER}\n"
-        );
-        self.write("edit.diff", &diff)?;
-        let output = check_workspace_with_config(
+        let output = self.analyze(&patch(file, line), mode)?;
+        serde_json::from_str(&render_check(&output, &OutputFormat::Json)?)
+            .map_err(|e| e.to_string())
+    }
+
+    fn analyze(&self, diff: &str, mode: Mode) -> Result<ripr::CheckOutput, String> {
+        self.write("edit.diff", diff)?;
+        check_workspace_with_config(
             CheckInput {
                 root: self.dir.path().to_path_buf(),
                 diff_file: Some(self.dir.path().join("edit.diff")),
@@ -77,9 +86,7 @@ impl Fixture {
                 ..CheckInput::default()
             },
             &self.config,
-        )?;
-        serde_json::from_str(&render_check(&output, &OutputFormat::Json)?)
-            .map_err(|e| e.to_string())
+        )
     }
 
     fn exposed(&self, file: &str, evidence: &str) -> Result<(), String> {
@@ -155,6 +162,42 @@ impl Fixture {
     fn inventory(&self) -> Result<Value, String> {
         Ok(self.repo()?["source_subject"]["corpus"]["analyzed_production_files"].clone())
     }
+}
+
+#[test]
+fn a_declared_production_gap_leads_over_an_exposed_sibling() -> Result<(), String> {
+    for name in NAMES.iter().copied().chain(["target"]) {
+        let f = Fixture::new()?;
+        let file = format!("src/{name}/mod.rs");
+        let lib = format!("pub mod {name};\npub mod zzz;\n{}", test("zzz::second"));
+        f.write("src/lib.rs", &lib)?;
+        f.write(&file, AFTER)?;
+        f.write("src/zzz.rs", &AFTER.replace("rate", "second"))?;
+        let diff = patch(&file, 1) + &patch("src/zzz.rs", 1).replace("rate", "second");
+        let output = f.analyze(&diff, Mode::Ready)?;
+        // A later checkout cannot change this run's ranking.
+        f.write("src/lib.rs", "pub mod zzz;\n")?;
+        assert_eq!(output.findings.len(), 2, "{file}");
+        for (path, class) in [
+            (file.as_str(), ripr::ExposureClass::NoStaticPath),
+            ("src/zzz.rs", ripr::ExposureClass::Exposed),
+        ] {
+            assert!(
+                output
+                    .findings
+                    .iter()
+                    .any(|row| row.probe.location.file.ends_with(path) && row.class == class),
+                "{path}: {class:?}"
+            );
+        }
+        let human = render_check(&output, &OutputFormat::Human)?;
+        let lead = human
+            .lines()
+            .find(|line| line.trim_start().starts_with("File: "))
+            .ok_or("missing lead")?;
+        assert!(lead.ends_with(&format!("{file}:1")), "{file}: {lead}");
+    }
+    Ok(())
 }
 
 #[test]
