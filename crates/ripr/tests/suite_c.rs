@@ -170,6 +170,8 @@ mod const_reader_repair_start;
 mod constant_body_pin;
 #[path = "constant_side_check.rs"]
 mod constant_side_check;
+#[path = "closure_built_error_variant.rs"]
+mod closure_built_error_variant;
 #[path = "constant_tail_cfg_twin.rs"]
 mod constant_tail_cfg_twin;
 #[path = "constant_tail_propagation.rs"]
