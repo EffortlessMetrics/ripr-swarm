@@ -490,9 +490,11 @@ fn long_lived_session_serves_what_a_fresh_session_serves() -> Result<(), String>
 /// #13754. `ripr lsp` keeps two per-file readings of the test-style pass
 /// between saves: the name scopes around each test of a file that renames an
 /// import, and a file's `use .. as test` import. A session that saves such a
-/// file through several texts, returns to an earlier text, and refreshes over
+/// file through several texts, returns to earlier texts, and refreshes over
 /// unchanged test bytes in between serves what a fresh session serves at
-/// every step.
+/// every step. Both readings decide what is served here: repointing the
+/// renamed import changes the report, and so does repointing the `test`
+/// alias from the workspace's wrapper macro to a name that is not one.
 #[test]
 fn warm_saves_follow_a_renamed_import_and_a_test_alias() -> Result<(), String> {
     const EDGE: &str = "tests/edge.rs";
@@ -500,10 +502,15 @@ fn warm_saves_follow_a_renamed_import_and_a_test_alias() -> Result<(), String> {
     const CALLS_GATE: &str =
         "use read_gate::gate as dt;\n\n#[test]\nfn boundary() {\n    assert_eq!(dt(10), 1);\n}\n";
     let calls_other = CALLS_GATE.replace("read_gate::gate as dt", "read_gate::other as dt");
-    let aliases_test = format!("use std::prelude::v1::test as test;\n{CALLS_GATE}");
+    // `#[self::test]` is a test only while the file's `test` alias names the
+    // workspace's own test-wrapping attribute macro.
+    let wrapped = CALLS_GATE
+        .replace("#[test]", "#[self::test]")
+        .replace(";\n\n", ";\nuse read_gate::wrapped as test;\n\n");
+    let unwrapped = wrapped.replace("read_gate::wrapped as test", "read_gate::absent as test");
     let lib = |pulse: usize| {
         format!(
-            "pub fn gate(input: u32) -> u32 {{\n    if input >= 10 {{ 1 }} else {{ 0 }}\n}}\npub fn other(input: u32) -> u32 {{\n    input\n}}\n// pulse {pulse}\n"
+            "pub fn gate(input: u32) -> u32 {{\n    if input >= 10 {{ 1 }} else {{ 0 }}\n}}\npub fn other(input: u32) -> u32 {{\n    input\n}}\n#[proc_macro_attribute]\npub fn wrapped(_attr: TokenStream, item: TokenStream) -> TokenStream {{\n    item\n}}\n#[cfg(test)]\nmod unit {{\n    #[test]\n    fn runs() {{}}\n}}\n// pulse {pulse}\n"
         )
     };
     let mut ws = Workspace {
@@ -541,9 +548,11 @@ fn warm_saves_follow_a_renamed_import_and_a_test_alias() -> Result<(), String> {
         (calls_other.as_str(), 1),
         (calls_other.as_str(), 2),
         (CALLS_GATE, 2),
-        (aliases_test.as_str(), 2),
-        (aliases_test.as_str(), 3),
-        (CALLS_GATE, 3),
+        (wrapped.as_str(), 2),
+        (wrapped.as_str(), 3),
+        (unwrapped.as_str(), 3),
+        (unwrapped.as_str(), 4),
+        (wrapped.as_str(), 4),
     ];
     let mut prior = steps[0];
     let mut version = 1;
@@ -615,12 +624,17 @@ fn warm_saves_follow_a_renamed_import_and_a_test_alias() -> Result<(), String> {
             None => served_by_text.push((text, fresh_served)),
         }
     }
-    // Fixture: the renamed import is read. Pointing the alias at another
-    // function changes what is reported for the changed predicate.
-    assert_eq!(served_by_text.len(), 3);
+    // Fixture: both readings are read. Pointing the renamed import at
+    // another function, and the `test` alias at a name that is no wrapper
+    // macro, each change what is reported for the changed predicate.
+    assert_eq!(served_by_text.len(), 4);
     assert_ne!(
         served_by_text[0].1, served_by_text[1].1,
-        "fixture: the alias target must change the report"
+        "fixture: the renamed import's target must change the report"
+    );
+    assert_ne!(
+        served_by_text[2].1, served_by_text[3].1,
+        "fixture: the test alias's target must change the report"
     );
     shutdown_exit_and_wait(&mut live)
 }
