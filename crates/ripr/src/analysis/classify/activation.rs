@@ -3150,6 +3150,7 @@ pub(super) fn initializer_constants(
         })
         .filter_map(|name| {
             let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 &name,
                 owner.start_line,
@@ -13938,6 +13939,18 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     Some(view)
 }
 
+/// Whether a `return_value` seam's expression is one bare ordering comparison
+/// (`s.len() >= 8`, `return total > LIMIT;`). Its result is the same for every
+/// input on one side of the limit, so an exact check of it at any input says
+/// nothing about the limit itself (#23030). `==` and `!=`, a compound
+/// condition and a comparison nested in a call are not one.
+pub(in crate::analysis) fn returns_ordering_comparison(expression: &str) -> bool {
+    let (expression, _) = strip_explicit_return(expression);
+    is_top_level_comparison(&expression)
+        && single_comparison(&expression)
+            .is_some_and(|(operator, _, _)| !matches!(operator, "==" | "!="))
+}
+
 /// `return x > 1;` -> (`x > 1`, true); a text without a leading `return`
 /// keyword comes back unchanged and `false`. The keyword must be followed by
 /// whitespace (space, tab, newline), so `returnx > 1`, `return_x > 1` and
@@ -14586,6 +14599,7 @@ fn boundary_constant(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
         |facts| {
             crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 name,
                 owner.start_line,
@@ -14613,20 +14627,22 @@ pub(super) fn constant_boundary_literals(
     [left, right]
         .iter()
         .filter_map(|operand| {
-            let constant = boundary_constant(owner, operand, index);
-            let own = constant.as_ref().is_none_or(|constant| {
-                index.files().get(&owner.file).is_some_and(|file| {
-                    super::argument_fold::declared_beside(
-                        &file.data().source,
-                        owner,
-                        &constant.name,
-                    )
-                })
-            });
-            visible_operand(operand, constant.as_ref()).filter(|_| own)
+            constant_operand_literal(operand, owner, index).or_else(|| {
+                visible_operand(operand, None).map(|operand| operand.value.replace('_', ""))
+            })
         })
-        .map(|operand| operand.value.replace('_', ""))
         .collect()
+}
+
+/// The integer of the constant that one compared operand names, when the
+/// owner's own module or `impl` declares it.
+pub(super) fn constant_operand_literal(
+    operand: &str,
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let constant = boundary_constant(owner, operand, index)?;
+    visible_operand(operand, Some(&constant)).map(|operand| operand.value.replace('_', ""))
 }
 
 /// The statically visible value of the right-hand boundary operand: its

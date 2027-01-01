@@ -1748,11 +1748,18 @@ place and reads no more than other keys of it, or nothing after the call runs
 code or names it. A test naming a same-module caller of the owner, a same-file
 test helper that calls the owner, an object whose class intercepts the store or
 is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
-call. A parameter the owner first gives an empty default (`d = d or {}`,
+call. The store may also stand in an `if`, `try` or `with` block of the owner
+(#23208), but not in a loop or a nested function. A parameter the owner first gives an empty default (`d = d or {}`,
 `if d is None: d = {}`) still counts as the parameter, and a local that only
 `print(...)` statements read reaches no result, provided each name in two
 different values holds a number, because printing any other object runs its
-`__str__`. A changed `print(...)` under a
+`__str__`. The owner may read another attribute or string key of the
+parameter it stores into (`p.n = 2`, then `return p.x`) when it calls nothing
+but `len` and `print` and the object is plain (#23264): a dict,
+`SimpleNamespace` or `Mock` the test builds from literals, or a class of the
+owner's module in which that attribute is no method or property and whose
+methods never hand the object on (`Part(self)`), so that no value it holds
+leads back to it. A changed `print(...)` under a
 loop, a branch or a `with open(...)` block reaches none either when both
 versions evaluate the same values and differ only in literal text, the owner's
 module replaces no stream, and every call the owner makes, through the module's
@@ -1844,7 +1851,12 @@ of the same file from another argument or a constant. The function may only
 build the object, set its fields and return it, and the test may only bind the
 result and read its fields. The class has no base, hook, property of that name
 or computed use of the changed argument, and the argument is a name or a
-literal in both versions. Anything else keeps the credit.
+literal in both versions, or two expressions that call nothing and raise on the
+same inputs (#23283). Where `+`, `-` or `*` on one side only makes that depend on
+a number, every call of the test must pass one for that parameter. A
+`NamedTuple`, a `namedtuple` whose fields are written out and a
+`SimpleNamespace` keep each argument in the field of its name. Anything else
+keeps the credit.
 
 The changed-sink-token branch does not credit a changed method from the
 same-named method of another class (#23094). `message = FileError("q").format_message()` with
@@ -3673,6 +3685,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     so withdrawing credit for every edit would mark a discriminating test
     weak. Reading which indices or digits an edit touches is left open on
     #17968.
+    A line that returns (or `yield from`s) one expression in another order or
+    container hides from `sorted`, `set` and
+    `assertCountEqual` too (`order_edit.rs`, #23231):
+    `return sorted(xs)` to `return list(xs)`, `return xs`,
+    `return sorted(xs, reverse=True)` or `return list(xs)[::-1]`. Both versions
+    must hold the same expression under nothing but `list`, `tuple`, `sorted`
+    with at most a literal `reverse=`, `reversed` and `[::-1]`, the last two only
+    over a value the line itself makes a list or tuple, and the module must not
+    bind those names. When only one version sorts, `set` and `assertCountEqual`
+    do not hide it (`[1, "a"]` raises), except `set(f(x))` compared with a set
+    display of numbers or of strings. The rule applies to a module-level function
+    whose every call the related tests make themselves, each in an assertion that
+    reads both versions alike: a caller, a `join` or a `pytest.raises` that may
+    show the order or the error keeps the credit everywhere.
     A whole-object `==` is coarse when the changed line is a one-line
     `return C(...)` whose changed arguments bind only fields that the
     equality of `C` leaves out (#20314): `field(compare=False)` in a plain
@@ -4080,6 +4106,26 @@ mutant calibrates the rule; ripr reports only the static shape.
     and `crates/ripr/tests/python_rebound_operand_20310.rs`.
 
 ### Verdict ladder
+
+An annotation-only variable in a function body gives no finding either
+(#23256), like the module-scope one in the list below. The rule reads the
+parsed file:
+the changed line must open with an annotated plain name that is a statement
+of a `def` body, the nearest `def` or `class` around it being that `def`,
+with the same target and value on both sides. Python does not evaluate or
+store that annotation. A class body keeps its finding, also inside a
+function, and so do an attribute target (`self.x: int = n`), a line inside a
+bracket or string, a line continued with a backslash, a local under a
+`match` arm or `try`/`except*`, a line with a second statement after a `;`,
+and (at module scope too) an annotation that is more than names, dotted
+names, constants, subscripts, tuples, lists and `|`, such as one with a
+walrus, a `yield` or a call. A tool
+that checks local annotations while the tests run (typeguard, beartype's
+import hook) is not read. The tests are
+`local_annotation_only_change_in_a_function_emits_no_probe` in
+`crates/ripr/src/analysis/language/python/tests.rs` and the fixtures
+`python_noop_local_annotation` and
+`python_local_annotation_class_in_function`.
 
 No finding is produced for docstring, comment or blank changes, header-only
 lines of a multi-line `def`, annotation-only changes (of a one-line `def`

@@ -1,0 +1,2 @@
+crates/ripr/tests/broken_rust_file_first_step.rs|Command::new|2|23085-broken-rust-file-first-step|Fixture setup runs local git (init/commit) in a temp repository and the built ripr binary (check, repair) against it; no shell or network.
+crates/ripr/tests/broken_rust_file_first_step.rs|use std::process::Command|1|23085-broken-rust-file-first-step|Imports the process command used to run local git and the built ripr binary in the temp repository.

@@ -9,7 +9,13 @@
 //! `make().check_name is False` reads the object the changed line builds, but
 //! a later line sets that field, so the assertion holds with either argument.
 //! The same is true of a field the class fills from another argument or from a
-//! constant (`self.size = size`), when the class is in the same file.
+//! constant (`self.size = size`), when the class is in the same file. A
+//! `NamedTuple`, a `namedtuple` and a `SimpleNamespace` fill each field from the
+//! argument of that name.
+//!
+//! The argument may be computed (`Total(net=n + 1, tax=2)`) when both versions
+//! raise on the same inputs. Where that takes numbers, each test has to pass
+//! them ([`FieldsApart::holds_for`]).
 //!
 //! An assertion earns no credit when it reads only such fields of the result.
 //! It has to be a plain comparison of fields and literals, and the test may
@@ -30,11 +36,20 @@ use rustpython_parser::text_size::TextRange;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+// What a computed argument needs (#23283).
+use super::super::bool_oracle::count_bindings;
+use super::super::module_constants::body_bound_names;
+use super::super::result_unread_store::{expressions_raise_alike, passes_numbers};
+use crate::analysis::language::python::PythonTest;
+
 /// The fields of the owner's result that the changed argument leaves alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::analysis::language::python) struct FieldsApart {
     owner: String,
     fields: BTreeSet<String>,
+    /// Parameters of the owner that must hold a number, or one version raises
+    /// alone.
+    numeric: Vec<String>,
 }
 
 impl FieldsApart {
@@ -60,17 +75,43 @@ impl FieldsApart {
         if old_built.class()? != class || old_built.name != built.name {
             return None;
         }
-        let changed =
-            changed_arguments((built.call, source), (old_built.call, old_source.as_str()))?;
+        let mut numeric = Vec::new();
+        let changed = changed_arguments(
+            (built.call, source),
+            (old_built.call, old_source.as_str()),
+            &mut numeric,
+        )?;
+        if !numeric.is_empty() {
+            let bound = body_bound_names(&function.body)?;
+            let is_as_passed = |name: &String| {
+                owner
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.name == *name)
+                    && !bound.contains(name)
+            };
+            if !numeric.iter().all(is_as_passed) {
+                return None;
+            }
+        }
 
         let mut fields = match built.name {
             Some(name) => fields_set_later(function, source, &built, name)?,
             None => BTreeSet::new(),
         };
         match class_definition(&new, &class) {
+            Definition::Elsewhere if is_imported(&new, "types", "SimpleNamespace", &class) => {
+                fields.extend(built.call.keywords.iter().filter_map(|keyword| {
+                    let name = keyword.arg.as_ref()?.to_string();
+                    (!changed.contains(&Argument::Keyword(name.clone()))).then_some(name)
+                }));
+            }
             Definition::Elsewhere => {}
+            Definition::Tuple(names) => {
+                fields.extend(ClassFields::record(names).apart_from(&changed)?)
+            }
             Definition::Here(definition) => {
-                let class = ClassFields::of(definition, source)?;
+                let class = ClassFields::of(definition, &new, source)?;
                 let apart = class.apart_from(&changed);
                 if fields.iter().any(|field| class.computes(field)) {
                     return None;
@@ -82,7 +123,13 @@ impl FieldsApart {
         (!fields.is_empty()).then(|| Self {
             owner: owner.name.clone(),
             fields,
+            numeric,
         })
+    }
+
+    /// Whether both versions build the object for every call `test` makes.
+    pub(super) fn holds_for(&self, test: &PythonTest, owner: &PythonOwner) -> bool {
+        self.numeric.is_empty() || passes_numbers(test, owner, &self.numeric)
     }
 
     /// Whether `assertion` reads nothing of the result but fields the change
@@ -278,10 +325,12 @@ enum Argument {
 }
 
 /// The arguments whose text differs. `None` for a `*` or `**` argument, and
-/// for a changed argument that does more than name a value: it may raise.
+/// for a changed argument on which one version may raise alone. The names that
+/// must hold a number for that go to `numeric`.
 fn changed_arguments(
     new: (&ast::ExprCall, &str),
     old: (&ast::ExprCall, &str),
+    numeric: &mut Vec<String>,
 ) -> Option<BTreeSet<Argument>> {
     let read = |(call, source): (&ast::ExprCall, &str)| {
         let mut all = Vec::new();
@@ -307,14 +356,14 @@ fn changed_arguments(
     let mut changed = BTreeSet::new();
     for (one, other) in [(&new, &old), (&old, &new)] {
         for (argument, value, said) in one {
-            if other
-                .iter()
-                .any(|(name, _, text)| name == argument && text == said)
-            {
+            let before = other.iter().find(|(name, ..)| name == argument);
+            if before.is_some_and(|(_, _, text)| text == said) {
                 continue;
             }
-            if !names_a_value(value) {
-                return None;
+            match before {
+                _ if names_a_value(value) => {}
+                Some((_, before, _)) => numeric.extend(expressions_raise_alike(before, value)?),
+                None => return None,
             }
             changed.insert(match argument {
                 Argument::Place(at) => Argument::Place(*at),
@@ -394,6 +443,8 @@ fn fields_set_later(
 
 enum Definition<'a> {
     Here(&'a ast::StmtClassDef),
+    /// `Point = namedtuple("Point", "x y")`, by its fields.
+    Tuple(Vec<String>),
     Elsewhere,
     Unclear,
 }
@@ -415,7 +466,9 @@ fn class_definition<'a>(module: &'a [Stmt], name: &str) -> Definition<'a> {
                 Stmt::FunctionDef(function) => function.name.as_str() == name,
                 _ => false,
             });
-            if binds_here {
+            if let Some(names) = named_tuple_fields(module, name) {
+                Definition::Tuple(names)
+            } else if binds_here {
                 Definition::Unclear
             } else {
                 Definition::Elsewhere
@@ -423,6 +476,74 @@ fn class_definition<'a>(module: &'a [Stmt], name: &str) -> Definition<'a> {
         }
         (Some(_), Some(_)) => Definition::Unclear,
     }
+}
+
+/// The fields of `name = namedtuple("Name", "x y")`, when that is the one
+/// binding of the name.
+fn named_tuple_fields(module: &[Stmt], name: &str) -> Option<Vec<String>> {
+    if count_bindings(module, name) != 1 {
+        return None;
+    }
+    let call = module.iter().find_map(|stmt| match stmt {
+        Stmt::Assign(assign) => match (assign.targets.as_slice(), assign.value.as_ref()) {
+            ([Expr::Name(target)], Expr::Call(call)) if target.id.as_str() == name => Some(call),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    let callee = expr_full_name(&call.func)?;
+    if !is_imported(module, "collections", "namedtuple", &callee) || !call.keywords.is_empty() {
+        return None;
+    }
+    let text = |expr: &Expr| match expr {
+        Expr::Constant(constant) => constant.value.as_str().cloned(),
+        _ => None,
+    };
+    match call.args.as_slice() {
+        [_, Expr::List(names)] => names.elts.iter().map(text).collect(),
+        [_, Expr::Tuple(names)] => names.elts.iter().map(text).collect(),
+        [_, names] => Some(
+            text(names)?
+                .split([',', ' '])
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Whether the module spells `member` of the standard module `from` as
+/// `written`, by `from types import SimpleNamespace` or `import types`.
+fn is_imported(module: &[Stmt], from: &str, member: &str, written: &str) -> bool {
+    let bound = |name: &str| count_bindings(module, name) == 1;
+    module.iter().any(|stmt| match stmt {
+        Stmt::ImportFrom(import) => {
+            written == member
+                && import.level.is_none_or(|level| level.to_u32() == 0)
+                && import
+                    .module
+                    .as_ref()
+                    .is_some_and(|name| name.as_str() == from)
+                && import
+                    .names
+                    .iter()
+                    .any(|alias| alias.name.as_str() == member && alias.asname.is_none())
+                && bound(member)
+        }
+        Stmt::Import(import) => {
+            written
+                .strip_suffix(member)
+                .and_then(|rest| rest.strip_suffix('.'))
+                == Some(from)
+                && import
+                    .names
+                    .iter()
+                    .any(|alias| alias.name.as_str() == from && alias.asname.is_none())
+                && bound(from)
+        }
+        _ => false,
+    })
 }
 
 /// What a plain class keeps of its constructor's arguments.
@@ -436,17 +557,33 @@ struct ClassFields {
 }
 
 impl ClassFields {
-    fn of(class: &ast::StmtClassDef, source: &str) -> Option<Self> {
+    /// A record that keeps each argument in the field of its name.
+    fn record(names: Vec<String>) -> Self {
+        let fields = names
+            .iter()
+            .map(|name| (name.clone(), BTreeSet::from([name.clone()]), true))
+            .collect();
+        Self {
+            parameters: names,
+            fields,
+            defines: BTreeSet::new(),
+        }
+    }
+
+    fn of(class: &ast::StmtClassDef, module: &[Stmt], source: &str) -> Option<Self> {
+        let named_tuple = matches!(class.bases.as_slice(), [base]
+            if expr_full_name(base)
+                .is_some_and(|base| is_imported(module, "typing", "NamedTuple", &base)));
         let plain_bases = class
             .bases
             .iter()
             .all(|base| matches!(base, Expr::Name(name) if name.id.as_str() == "object"));
-        if !plain_bases || !class.keywords.is_empty() {
+        if !(plain_bases || named_tuple) || !class.keywords.is_empty() {
             return None;
         }
         let record = match class.decorator_list.as_slice() {
-            [] => false,
-            [decorator] => {
+            [] => named_tuple,
+            [decorator] if !named_tuple => {
                 let named = match decorator {
                     Expr::Call(call) => expr_full_name(&call.func),
                     named => expr_full_name(named),
@@ -516,14 +653,9 @@ impl ClassFields {
             if init.is_some() {
                 return None;
             }
-            let fields = entries
-                .iter()
-                .map(|name| (name.clone(), BTreeSet::from([name.clone()]), true))
-                .collect();
             return Some(Self {
-                parameters: entries,
-                fields,
                 defines,
+                ..Self::record(entries)
             });
         }
         let init = init?;

@@ -1,0 +1,10 @@
+# Three more `#[macro_use]` crates, and two locked majors (#23214), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_macro_use_audited_crate.rs::two_locked_majors_that_were_both_read_keep_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/facts/drop_in.rs",
+  "crates/ripr/src/analysis/workspace/assertion_dependency/registry.rs",
+]

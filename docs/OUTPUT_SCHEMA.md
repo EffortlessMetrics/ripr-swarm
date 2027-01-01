@@ -352,7 +352,8 @@ terse document rewrites repeated content. Exactly what differs:
 | `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field. `canonical_next_action.stop.repair_route` is likewise absent from terse |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
 | Activation aliases (#13673) | finding-level `observed_values` and `missing_discriminators` repeat `activation` | each is omitted only when it is non-empty and equal to the same-named array in that finding's `activation`; each dropped alias is listed once in `dropped_aliases` |
-| Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
+| Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`, `tests` disregarded) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
+| `evidence_stages[].tests` (#13453) | a stage row may name the related tests that established the stage | not emitted, to keep the profile inside its byte budget, and not listed in `dropped_aliases` because it is not an alias. Its absence from terse says nothing about the tests; read it from `json` or `json-compact` |
 
 Guarantees and limits, stated precisely:
 
@@ -1472,10 +1473,9 @@ verify=complete|outcome=O|findings=N|exposed=N
   follow and that names no `missing=` value is not counted: its row,
   class count and `limits=` entry stay, and `stop=` says to read the related
   tests before adding one (#20570). It is absent when a confirmed gap is listed (those
-  findings then appear only in `limits=`), for preview records when the
-  analysis is incomplete (no limited records are listed then; reach-limited
-  `open=` rows still print and still count), and for exposed or
-  static-limited preview findings. It never adds to
+  findings then appear only in `limits=`), and for exposed or static-limited
+  preview findings. An incomplete analysis lists and counts the same records
+  (#21275), under `stop=analysis incomplete; ...`. It never adds to
   `gaps=`: preview and reach-limited evidence stays advisory.
 - `CHANGED EXPRESSION` is the probe expression. For a match-arm probe that
   carries only the arm head (`Size::Medium =>`), it is followed by the arm's
@@ -4139,6 +4139,10 @@ JSON fields:
   versions did not show them to differ there, or the owner's module does not pin
   the input.
   The packet fails closed the same way.
+  Boundary that throws (#21886): `typescript_boundary_throws: toThrow(<argument>)`
+  says that the edit makes the call at the named boundary throw, and what a throw
+  check there takes: the message as a JSON string, a class, or nothing. The
+  packet's `assertion_shape` then checks the throw in place of a value.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command
@@ -5073,16 +5077,22 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
   `syntax_first_no_type_resolution`, `oracle_below_strong`,
   `boundary_input_not_matched`, `boundary_input_not_established`) claim no row. Rust findings carry no
   `confidence_basis`, so no row carries `basis`.
-- No row carries test or assertion references. No producer records which
-  assertion established a stage, and the general `related_tests` role is
-  the legacy decision set, not stage provenance (a row of that set can
-  carry a `no_call_path` miss while the stage reads `yes`), so projecting
-  it onto a row would be a wrong actionable signal. Producer-backed,
-  row-distinct attribution is #13453; consumers read `related_tests` and
-  `assertion_texts` for the test-side facts.
+- `tests` — present only when the classifier recorded producer-backed,
+  row-distinct attribution for that stage (#13453). Each entry names
+  `role` (`establishing` or `contextual`) and either `related_test_index`
+  into the finding's `related_tests` array or identity fields plus
+  `outside_window: true` when the row fell outside the bounded window.
+  On `discriminate` an entry is written only for an assertion that was
+  evaluated on both versions and passes on the new one alone. Otherwise
+  `tests` is left out: a strong assertion can pass on both versions, even when
+  it is the only one.
+  Omitted means unavailable, not a proven empty set; the general
+  `related_tests` decision set is not stage provenance on its own.
 
-`json-terse` codes nothing in this field. It omits the whole array when the
-rows are exactly the five basis-free rows the finding's `ripr` stages yield,
+`json-terse` codes nothing in this field. It leaves `tests` out of every row,
+so read the attribution from `json` or `json-compact`. It omits the whole array when the
+rows are exactly the five basis-free `{stage, state, confidence}` rows the
+finding's `ripr` stages yield (any `basis` entry keeps the array inline),
 and lists `evidence_stages` in `dropped_aliases`; a consumer restores the rows
 from `ripr` (see the json-terse alias table above), not from the legend. The
 `stages=` agent line (see the agent grammars above) is the compact projection
@@ -13727,6 +13737,10 @@ Field contract:
   fallback, disclosed as `legacy_path_line_class`, because no divergence can be
   shown (same as `ripr baseline diff`). Only two differing canonical ids refuse
   the join.
+- `decisions[].moved_from_gap_id` - optional and additive. The gap id of the
+  baseline entry that covers this gap when its function moved here from another
+  file. The entry keeps its id, and `ripr baseline diff` and `ripr baseline
+  update` join it through this field.
 - `decisions[].evidence` - static evidence and optional calibration confidence
   effects used for the candidate.
 - `decisions[].repair_route` - uniform failure-time route object, present on
