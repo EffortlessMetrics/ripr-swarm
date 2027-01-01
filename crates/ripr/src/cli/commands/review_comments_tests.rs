@@ -1333,8 +1333,16 @@ fn review_comments_scopes_diff_fast_path_to_changed_files_and_immediate_callers(
         scope["scoped_production_files"],
         serde_json::json!(["src/lib.rs", "src/wrapper.rs"])
     );
+    // The fixture files are untracked in whichever checkout holds the test
+    // directory, so the receipt and the warnings may name them as files that
+    // `--head` does not hold (#20354). That disclosure is not analysis scope.
+    let mut analysis = value.clone();
+    if let Some(document) = analysis.as_object_mut() {
+        document.remove("run_receipt");
+        document.remove("warnings");
+    }
     assert!(
-        !rendered_json.contains("src/unrelated.rs"),
+        !analysis.to_string().contains("src/unrelated.rs"),
         "unrelated production files must stay out of the scoped review report"
     );
 
