@@ -4751,6 +4751,13 @@ impl RustAdapter {
                     verification_lines,
                 ));
             }
+            // #21700: an edited attribute seeds no probe; name it rather
+            // than read the run as having nothing to check.
+            let attributes = attribute_edit_limitation(&index, changed)?;
+            if attributes.is_some() {
+                any_non_evidence_file = true;
+                limitations.extend(attributes);
+            }
             if single_file_patch
                 && classify::reversed_integer_guard(&options.root, changed, &index).is_some()
             {
@@ -5896,6 +5903,78 @@ fn verification_only_limitation(
             .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)
             .collect::<String>(),
         )?,
+    ))
+}
+
+/// One limitation per changed file with attribute edits ripr cannot judge
+/// (#21700): derive helpers, `derive`, `cfg` and any other attribute outside
+/// the inert set can change what the program does, and no probe covers them.
+/// Files whose facts came from the lexical fallback are already incomplete.
+fn attribute_edit_limitation(
+    index: &RustIndex,
+    changed: &ChangedFile,
+) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage,
+    };
+    let Some(facts) = rust_index::find_file_facts(index, &changed.path) else {
+        return Ok(None);
+    };
+    if facts.used_lexical_fallback
+        || analysis_probes::file_is_composed_test_evidence(index, &changed.path)
+    {
+        return Ok(None);
+    }
+    let added = changed.added_lines.iter().map(|line| line.line).collect();
+    let removed = changed.removed_lines.iter().map(|line| line.line).collect();
+    // Without a readable old side every attribute on an added line counts.
+    let old_source =
+        crate::analysis::diff::reconstruct_old_source(&facts.source, changed).unwrap_or_default();
+    let found =
+        analysis_probes::unjudged_attribute_edits(&facts.source, &old_source, &added, &removed);
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let display = changed.path.to_string_lossy().replace('\\', "/");
+    let listed = found
+        .iter()
+        .map(|attribute| {
+            let side = if attribute.removed {
+                " removed, old line"
+            } else {
+                " line"
+            };
+            format!("`{}`{side} {}", attribute.name, attribute.line)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let limitation = AnalysisLimitation::new(
+        AnalysisLimitationKind::LanguageScopeUnsupported,
+        AnalysisStage::ProbeGeneration,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::VerifySeparately,
+            "attribute_change_not_judged: ripr does not expand attributes, so whether a test \
+             notices this edit is unknown. Run the tests that observe what the attribute \
+             produces (for example an error message, a serialized name, a command-line flag \
+             or a feature-gated build).",
+        )?,
+    );
+    Ok(Some(
+        limitation
+            .clone()
+            .with_path(&display)
+            .unwrap_or(limitation)
+            .with_affected_items(found.len() as u64)?
+            .with_detail(
+                format!(
+                    "attribute_change_not_judged: changed attribute(s) in {display} can change \
+                     behavior and were not judged: {listed}"
+                )
+                .chars()
+                .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)
+                .collect::<String>(),
+            )?,
     ))
 }
 

@@ -4,8 +4,9 @@ root: fixtures/rust_base_cfg_reexport_twin/input
 
 Summary: 2 changed behaviors checked: 2 unclear (1 base-side evidence, not candidate edit targets)
 
-Analysis outcome: findings below (analysis complete)
-  Counts: 2 changed files, 9 changed lines
+Analysis outcome: limitations below (analysis incomplete)
+  The 2 finding(s) below cover only the analyzed scope; behavior outside it has no finding.
+  Limitation: some files were not fully analyzed during change point detection; file: src/lib.rs; affected items: 2; changed attribute(s) in src/lib.rs can change behavior and were not judged: `cfg` removed, old line 2, `cfg` removed, old line 6; recovery: check these changes another way — attribute_change_not_judged: ripr does not expand attributes, so whether a test notices this edit is unknown. Run the tests that observe what the attribute produces (for example an error message, a serialized name, a command-line flag or a feature-gated build).
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

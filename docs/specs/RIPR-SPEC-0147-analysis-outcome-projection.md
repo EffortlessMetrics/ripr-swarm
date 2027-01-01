@@ -282,6 +282,24 @@ file was deleted; otherwise it drops them, so a mixed-language diff with any
 unvouched change reads as before. Human output names "every changed source
 file in scope is test code" in place of the Rust-only wording.
 
+A changed Rust attribute that can change behavior seeds no probe and is not
+judged: the Rust adapter records one `language_scope_unsupported` limitation
+per file, with recovery `verify_separately` and detail
+`attribute_change_not_judged` naming each attribute and line, and the outcome
+is incomplete (#21700). No finding or credit is added. Only a closed set is
+read as no behavior: `doc`, the lint levels, `must_use`, `deprecated`,
+`inline`, `cold`, `non_exhaustive`, `automatically_derived`, the `rustfmt`,
+`clippy`, `rustdoc`, `diagnostic` and `rust_analyzer` tool namespaces, the
+crate-level `no_std`, `no_main`, `feature` and `recursion_limit`, and a
+`cfg_attr` that introduces only these. Attributes are compared per item, so a
+reordered `derive` list, a reformatted attribute or an item moved within its
+file records nothing. An item the diff adds or removes whole, code that is
+test code on both sides, `macro_rules!` bodies and verification-only lines
+keep their existing handling. Adding or removing the std `Clone` or `Copy`
+derive records nothing, unless the file imports either name from outside
+`std` and `core`; every other derive, `Debug`, `PartialEq`, `Eq`,
+`PartialOrd`, `Ord`, `Hash` and `Default` included, is recorded.
+
 ## PR boundary
 
 PR A of #2829 owns parser-to-pipeline, human, JSON, and status projection plus
@@ -455,6 +473,12 @@ A diff-scoped badge whose outcome is `no_scope`, `no_changed_lines`, or
   explicit repo-only non-applicability.
 
 ## Test Mapping
+
+`crates/ripr/tests/attribute_edits.rs` checks the unjudged attribute
+limitation (#21700) against the inert set, reordering, renaming, added items
+and test-only edits.
+`fixtures/rust_attribute_edit_not_judged` holds its rendered JSON and human
+output.
 
 `cli::commands::check::tests::zero_findings_hedge_names_config_excluded_rust_instead_of_diff_validity`
 runs a valid Rust diff through the check producer with Rust disabled, asserts
