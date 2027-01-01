@@ -4017,16 +4017,41 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
             _ => return true,
         }
     }
-    // Whether the workspace binds the crate name `root` to something of its own.
-    let rebound = |root: &str| {
-        let dependencies = index.member_crates.foreign_dependency_names(&owner.file);
+    // Whether the crate name `root` may mean something of the workspace's own
+    // where the owner writes it; `absolute` for a leading `::`.
+    let dependencies = index.member_crates.foreign_dependency_names(&owner.file);
+    let owner_source = index
+        .files()
+        .get(&owner.file)
+        .map(|file| file.source.to_string());
+    let any_file = |root: &str, binds: fn(&str, &str) -> bool| {
+        index
+            .files()
+            .values()
+            .any(|file| file.source.contains(root) && binds(&file.source, root))
+    };
+    let in_scope = |root: &str| {
+        let binding = owner_source
+            .as_deref()
+            .and_then(|source| super::owner_module_binding(source, owner, root));
+        // Edition 2015 reads a `use` path from the crate root, and an owner
+        // not found in its file has no scope to read.
+        match binding {
+            Some(binding) if dependencies.extern_prelude_paths => {
+                binding.direct
+                    || binding.item_macro
+                    || (binding.glob && any_file(root, super::file_rebinds_crate_name))
+            }
+            _ => any_file(root, super::file_rebinds_crate_name),
+        }
+    };
+    let rebound = |root: &str, absolute: bool| {
         index.workspace_member_crates().contains(root)
             || (dependencies.declared.contains(root) && !dependencies.foreign.contains(root))
-            || index.files().values().any(|file| {
-                file.source.contains(root) && super::file_rebinds_crate_name(&file.source, root)
-            })
+            || any_file(root, super::file_renames_extern_crate)
+            || ((!absolute || !dependencies.extern_prelude_paths) && in_scope(root))
     };
-    if roots.iter().any(|root| rebound(root)) {
+    if roots.iter().any(|root| rebound(root, false)) {
         return true;
     }
     if bare.is_empty() {
@@ -4041,20 +4066,52 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
     } else {
         BTreeSet::new()
     };
-    let imports = index
-        .files()
-        .get(&owner.file)
-        .map(|file| super::reveal::flattened_use_paths(&file.source))
-        .unwrap_or_default();
+    // `r#name` and `name` are one name.
+    let imports: Vec<(String, Option<String>)> = owner_source
+        .as_deref()
+        .map(super::reveal::flattened_use_paths)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|import| {
+            (
+                import.path.replace("r#", ""),
+                import.alias.map(|alias| alias.replace("r#", "")),
+            )
+        })
+        .collect();
+    // Whether the owner's module itself binds `root`; no glob or item macro.
+    let binds_locally = |root: &str| {
+        let binding = owner_source
+            .as_deref()
+            .and_then(|source| super::owner_module_binding(source, owner, root));
+        match binding {
+            Some(binding) if dependencies.extern_prelude_paths => binding.direct,
+            _ => any_file(root, super::file_rebinds_crate_name),
+        }
+    };
     bare.into_iter().any(|name| {
+        let binds_it = |(path, alias): &(String, Option<String>)| {
+            alias.as_deref().or(path.rsplit("::").next()) == Some(name)
+        };
+        let local_root = |path: &str| {
+            let absolute = path.starts_with("::");
+            let path = path.trim_start_matches("::");
+            let path = path.strip_prefix("self::").unwrap_or(path);
+            (absolute, path.split("::").next().unwrap_or("").to_string())
+        };
         defined.contains(name)
-            || imports.iter().any(|import| {
-                let path = import.path.strip_prefix("::").unwrap_or(&import.path);
-                let root = path.split("::").next().unwrap_or("");
-                let last = path.rsplit("::").next().unwrap_or("");
-                import.alias.as_deref().unwrap_or(last) == name
-                    && (!matches!(root, "std" | "core" | "log" | "tracing") || rebound(root))
+            || imports.iter().filter(|import| binds_it(import)).any(|(path, _)| {
+                let (absolute, root) = local_root(path);
+                !matches!(root.as_str(), "std" | "core" | "log" | "tracing")
+                    || rebound(&root, absolute)
             })
+            // A glob of something the owner's scope binds may bring the name
+            // when no `use` names it.
+            || (!imports.iter().any(binds_it)
+                && imports.iter().any(|(path, _)| {
+                    let (absolute, root) = local_root(path);
+                    path.ends_with('*') && !absolute && binds_locally(&root)
+                }))
     })
 }
 

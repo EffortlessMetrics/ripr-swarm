@@ -201,25 +201,37 @@ can only hint that a caller "may lead here" without changing anything.
   `break`, `continue`, `yield`, `.await`, `?` after a value, or invocation of
   another macro off the list. No reading applies where an attribute other than
   a lint level sits on or around the line; where the owner invokes a listed
-  bare name that the workspace defines with `macro_rules!` or the owner's file
-  imports from outside `std`, `core`, `log` and `tracing`, or through one of
-  those roots that the workspace binds to something of its own as below (`r#`
-  is not part of a macro's name); where a listed
-  name is written with any other path, or with `std::`, `core::`, `alloc::`,
-  `log::` or `tracing::` while an indexed file binds that first segment with
-  `mod`, `extern crate .. as` or `use`, or it names a workspace member or a
-  dependency that is not from a registry or git; or where a macro outside the
-  standard list has space before its `!`. Not read: a macro brought in by a
-  glob import or `#[macro_use]`, or defined outside the indexed files.
+  bare name that the workspace defines with `macro_rules!`, or that the
+  owner's file imports from outside `std`, `core`, `log` and `tracing` or
+  through one of those roots when it may be the workspace's own; where no
+  `use` names it and a glob import starts at a name the owner's module binds;
+  where a listed name is written with any other path, or with `std::`,
+  `core::`, `alloc::`, `log::` or `tracing::` while that first segment may be
+  the workspace's own; or where a macro outside the standard list has space
+  before its `!`. A crate name may be the workspace's own when it names a
+  workspace member or a dependency that is not from a registry or git, when
+  an indexed file renames an `extern crate` to it, or, without a leading
+  `::`, when the owner's module or body binds it with `mod` or `use`, or the
+  module has an item macro call, or a glob import while an indexed file binds
+  it. In edition 2015, or an edition not read, a binding in any indexed file
+  counts, also with a leading `::`. A leading `r#` is not part of a name
+  where this reading compares macro, crate, module or constant names. Not
+  read: a macro brought in by `#[macro_use]` or by a glob import of another
+  crate, through `crate`, `super` or a second glob, or defined outside the
+  indexed files.
 - In reading (4) a condition may name an immutable `let NAME = <integer>;` of
   the body whose name no other pattern or `const` generic parameter of the
-  owner binds (an integer literal of any radix, with no suffix); a `const` statement
+  owner binds (an integer literal of any radix, with no suffix; without a
+  written type, only where every comparison that names it is against a
+  parameter of an integer type that holds the value, or, with none, where an
+  `i8` holds it); a `const` statement
   of the body, the only `const` or `static` of that name there; or a `const`
   that is an item of the same module node as the owner `fn` and the only item
   of that module with the name, where the module has no glob import, no import
   of the name and no item macro call. A `const` may carry lint levels only.
   No `const` is read under a name that a pattern, a parameter or a `const`
-  generic parameter of the owner binds, and none for a method.
+  generic parameter of the owner binds (a nested `fn`'s generic parameters do
+  not count), and none for a method.
   No name is read when the body holds a `use` item or a statement macro call
   off the list.
 - The line running is not the line's value mattering: a changed argument or

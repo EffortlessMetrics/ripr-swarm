@@ -336,6 +336,20 @@ pub(in crate::analysis) fn owner_invoked_macros(
     earlier_exit::invoked_macros(text)
 }
 
+/// #23587: whether `source` renames an `extern crate` to `name`.
+pub(in crate::analysis) fn file_renames_extern_crate(source: &str, name: &str) -> bool {
+    earlier_exit::renames_extern_crate(source, name)
+}
+
+/// #23587: how the owner's module scope may bind the crate name `name`.
+pub(in crate::analysis) fn owner_module_binding(
+    source: &str,
+    owner: &FunctionSummary,
+    name: &str,
+) -> Option<earlier_exit::ScopeBinding> {
+    earlier_exit::owner_scope_binding(source, owner, name)
+}
+
 /// #23587: whether `source` binds `name` to something of its own.
 pub(in crate::analysis) fn file_rebinds_crate_name(source: &str, name: &str) -> bool {
     earlier_exit::rebinds_crate_name(source, name)

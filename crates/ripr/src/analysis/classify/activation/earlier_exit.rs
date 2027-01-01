@@ -1758,9 +1758,19 @@ fn literal_names(
         read.file
             .syntax()
             .descendants()
-            .filter(|node| matches!(node.kind(), SyntaxKind::IDENT_PAT | SyntaxKind::CONST_PARAM))
+            .filter(|node| match node.kind() {
+                SyntaxKind::IDENT_PAT => true,
+                // A nested `fn`'s generics bind nothing in the owner.
+                SyntaxKind::CONST_PARAM => {
+                    node.ancestors()
+                        .filter(|outer| outer.kind() == SyntaxKind::FN)
+                        .count()
+                        == 1
+                }
+                _ => false,
+            })
             .filter_map(|node| node.children().find_map(ast::Name::cast))
-            .filter(|it| it.text() == name)
+            .filter(|it| unraw(it.text()) == unraw(name))
             .count()
     };
     let inside = read.body.syntax();
@@ -1786,7 +1796,7 @@ fn literal_names(
             .descendants()
             .filter(|node| matches!(node.kind(), SyntaxKind::CONST | SyntaxKind::STATIC))
             .filter_map(|node| node.children().find_map(ast::Name::cast))
-            .filter(|it| it.text() == name)
+            .filter(|it| unraw(it.text()) == unraw(name))
             .count()
     };
     // The name, type and value of a `const` that only lint levels annotate.
@@ -1815,10 +1825,14 @@ fn literal_names(
                     continue;
                 };
                 let name = name.text().to_string();
-                let ty = binding
-                    .ty()
-                    .map_or_else(|| "i32".to_string(), |ty| ty.syntax().text().to_string());
-                if bound(&name) == 1 && declared_inside(&name) == 0 {
+                let ty = match binding.ty() {
+                    Some(ty) => Some(ty.syntax().text().to_string()),
+                    None => inferred_type(read, &name, &value),
+                };
+                if let Some(ty) = ty
+                    && bound(&name) == 1
+                    && declared_inside(&name) == 0
+                {
                     found.push((name, ty, value));
                 }
             }
@@ -1858,11 +1872,11 @@ fn literal_names(
         let declared = items
             .iter()
             .filter_map(|item| item.syntax().children().find_map(ast::Name::cast))
-            .filter(|it| it.text() == name)
+            .filter(|it| unraw(it.text()) == unraw(&name))
             .count();
         let imported = uses
             .iter()
-            .any(|tree| use_binds(tree).is_some_and(|it| it == name));
+            .any(|tree| use_binds(tree).is_some_and(|it| it == unraw(&name)));
         if declared == 1 && !imported && bound(&name) == 0 && declared_inside(&name) == 0 {
             found.push((name, ty, value));
         }
@@ -1880,11 +1894,47 @@ fn integer_literal(text: &str) -> Option<i128> {
     decimal(text)
 }
 
-/// The items of the module node that holds the `fn` of `owner` as one of its
-/// items: the file's, or an inline `mod`'s. `None` for a method, a nested
-/// `fn` or a file not read.
-fn module_items_beside(source: &str, owner: &FunctionSummary) -> Option<Vec<ast::Item>> {
-    let file = parse_clean_source_file_memoized(source)?.tree();
+/// A name without its raw-identifier marker: `r#debug` and `debug` are one.
+fn unraw(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// The type an untyped `let NAME = value;` takes, when every comparison of
+/// the body that names `NAME` sets it against a parameter of a plain integer
+/// type that holds `value`. Elsewhere the literal may wrap (`0xFF` as `i8`).
+fn inferred_type(read: &EarlierExit<'_>, name: &str, value: &str) -> Option<String> {
+    let names = |expr: &Option<ast::Expr>, wanted: &str| {
+        expr.as_ref().is_some_and(|it| it.syntax().text() == wanted)
+    };
+    let mut found = None;
+    for comparison in read
+        .body
+        .syntax()
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_))))
+    {
+        let (left, right) = (comparison.lhs(), comparison.rhs());
+        let other = match (names(&left, name), names(&right, name)) {
+            (true, _) => right,
+            (_, true) => left,
+            _ => continue,
+        };
+        let (_, ty) = read
+            .typed
+            .iter()
+            .find(|(parameter, _)| names(&other, parameter))?;
+        if integer_range(ty).is_none() || !cell_fits(ty, value) {
+            return None;
+        }
+        found = Some(ty.clone());
+    }
+    // Compared with nothing: `i8` holds it in any type the name may take.
+    found.or_else(|| cell_fits("i8", value).then(|| "i8".to_string()))
+}
+
+/// The `fn` of `owner` in its file's syntax tree. `None` when not found once.
+fn owner_function(source: &str, file: &SourceFile, owner: &FunctionSummary) -> Option<ast::Fn> {
     let line_of = |at: TextSize| {
         source
             .get(..usize::from(at))
@@ -1896,20 +1946,21 @@ fn module_items_beside(source: &str, owner: &FunctionSummary) -> Option<Vec<ast:
         .filter_map(ast::Fn::cast)
         .filter(|function| {
             function.name().is_some_and(|name| {
-                name.text() == owner.name.as_str()
+                unraw(name.text()) == unraw(&owner.name)
                     && line_of(name.syntax().text_range().start())
                         .is_some_and(|line| (owner.start_line..=owner.end_line).contains(&line))
             })
         });
     let function = functions.next()?;
-    if functions.next().is_some() {
-        return None;
-    }
-    let parent = function.syntax().parent()?;
-    if parent.kind() == SyntaxKind::SOURCE_FILE {
+    functions.next().is_none().then_some(function)
+}
+
+/// The items of `node` when it is a file or the body of an inline `mod`.
+fn module_items(node: &SyntaxNode) -> Option<Vec<ast::Item>> {
+    if let Some(file) = SourceFile::cast(node.clone()) {
         return Some(file.items().collect());
     }
-    ast::ItemList::cast(parent)
+    ast::ItemList::cast(node.clone())
         .filter(|list| {
             list.syntax()
                 .parent()
@@ -1918,17 +1969,69 @@ fn module_items_beside(source: &str, owner: &FunctionSummary) -> Option<Vec<ast:
         .map(|list| list.items().collect())
 }
 
+/// The items of the module node that holds the `fn` of `owner` as one of its
+/// items: the file's, or an inline `mod`'s. `None` for a method, a nested
+/// `fn` or a file not read.
+fn module_items_beside(source: &str, owner: &FunctionSummary) -> Option<Vec<ast::Item>> {
+    let file = parse_clean_source_file_memoized(source)?.tree();
+    module_items(&owner_function(source, &file, owner)?.syntax().parent()?)
+}
+
+/// How the module `owner` sits in, or its body, may bind a crate name.
+pub(in crate::analysis) struct ScopeBinding {
+    /// A `mod`, `extern crate .. as` or `use` there binds the name.
+    pub(in crate::analysis) direct: bool,
+    /// A glob import there may bring it.
+    pub(in crate::analysis) glob: bool,
+    /// An item macro call in the module may declare it.
+    pub(in crate::analysis) item_macro: bool,
+}
+
+/// [`ScopeBinding`] of `name` for `owner`. `None` when the file is not read.
+pub(super) fn owner_scope_binding(
+    source: &str,
+    owner: &FunctionSummary,
+    name: &str,
+) -> Option<ScopeBinding> {
+    let file = parse_clean_source_file_memoized(source)?.tree();
+    let function = owner_function(source, &file, owner)?;
+    let items = function
+        .syntax()
+        .ancestors()
+        .find_map(|node| module_items(&node))?;
+    let imports = items
+        .iter()
+        .filter(|item| matches!(item, ast::Item::Use(_)))
+        .flat_map(|item| item.syntax().descendants())
+        .chain(function.syntax().descendants());
+    let mut found = ScopeBinding {
+        direct: items
+            .iter()
+            .filter(|item| matches!(item, ast::Item::Module(_) | ast::Item::ExternCrate(_)))
+            .any(|item| binds_name(item.syntax(), name)),
+        glob: false,
+        item_macro: items
+            .iter()
+            .any(|item| matches!(item, ast::Item::MacroCall(_))),
+    };
+    for node in imports {
+        found.direct |= binds_name(&node, name);
+        found.glob |= ast::UseTree::cast(node).is_some_and(|tree| tree.star_token().is_some());
+    }
+    Some(found)
+}
+
 /// The name a leaf of a `use` tree binds.
 fn use_binds(tree: &ast::UseTree) -> Option<String> {
     if tree.use_tree_list().is_some() || tree.star_token().is_some() {
         return None;
     }
     if let Some(rename) = tree.rename() {
-        return rename.name().map(|name| name.text().to_string());
+        return rename.name().map(|name| unraw(name.text()).to_string());
     }
     let last = tree.path()?.segment()?.syntax().text().to_string();
     if last != "self" {
-        return Some(last);
+        return Some(unraw(&last).to_string());
     }
     // `a::b::{self}` binds `b`.
     let outer = tree
@@ -1936,7 +2039,8 @@ fn use_binds(tree: &ast::UseTree) -> Option<String> {
         .parent()?
         .parent()
         .and_then(ast::UseTree::cast)?;
-    Some(outer.path()?.segment()?.syntax().text().to_string())
+    let outer = outer.path()?.segment()?.syntax().text().to_string();
+    Some(unraw(&outer).to_string())
 }
 
 /// Whether `node` holds anything that can hand control out of the code
@@ -2107,43 +2211,62 @@ pub(super) fn invoked_macros(text: &str) -> Option<Vec<InvokedMacro>> {
     Some(found)
 }
 
-/// Whether the file `source` binds `name` to something of its own: a `mod`,
-/// an `extern crate .. as`, or a `use` that binds it to another path.
-pub(super) fn rebinds_crate_name(source: &str, name: &str) -> bool {
-    let Some(parsed) = parse_clean_source_file_memoized(source) else {
-        return true;
-    };
-    parsed.tree().syntax().descendants().any(|node| {
-        if let Some(module) = ast::Module::cast(node.clone()) {
-            module.name().is_some_and(|it| it.text() == name)
-        } else if let Some(external) = ast::ExternCrate::cast(node.clone()) {
-            external
-                .rename()
-                .and_then(|rename| rename.name())
-                .is_some_and(|it| it.text() == name)
-        } else if let Some(tree) = ast::UseTree::cast(node) {
-            // `use name;` and `use name::{self, ..};` bind the name itself.
-            let is_statement = |tree: &ast::UseTree| {
-                tree.syntax()
+/// Whether `node` is a `mod`, an `extern crate .. as`, or a `use` leaf that
+/// binds `name` to something other than the crate of that name.
+fn binds_name(node: &SyntaxNode, name: &str) -> bool {
+    if let Some(module) = ast::Module::cast(node.clone()) {
+        module.name().is_some_and(|it| unraw(it.text()) == name)
+    } else if let Some(external) = ast::ExternCrate::cast(node.clone()) {
+        external
+            .rename()
+            .and_then(|rename| rename.name())
+            .is_some_and(|it| unraw(it.text()) == name)
+    } else if let Some(tree) = ast::UseTree::cast(node.clone()) {
+        // `use name;` and `use name::{self, ..};` bind the name itself.
+        let is_statement = |tree: &ast::UseTree| {
+            tree.syntax()
+                .parent()
+                .is_some_and(|parent| parent.kind() == SyntaxKind::USE)
+        };
+        let path_is = |tree: &ast::UseTree, wanted: &str| {
+            tree.path()
+                .is_some_and(|path| unraw(&path.syntax().text().to_string()) == wanted)
+        };
+        let whole = (path_is(&tree, name) && is_statement(&tree))
+            || (path_is(&tree, "self")
+                && tree
+                    .syntax()
                     .parent()
-                    .is_some_and(|parent| parent.kind() == SyntaxKind::USE)
-            };
-            let is_name =
-                |tree: &ast::UseTree| tree.path().is_some_and(|path| path.syntax().text() == name);
-            let whole = (is_name(&tree) && is_statement(&tree))
-                || (tree
-                    .path()
-                    .is_some_and(|path| path.syntax().text() == "self")
-                    && tree
-                        .syntax()
-                        .parent()
-                        .and_then(|list| list.parent())
-                        .and_then(ast::UseTree::cast)
-                        .is_some_and(|outer| is_name(&outer) && is_statement(&outer)));
-            (tree.rename().is_some() || !whole) && use_binds(&tree).is_some_and(|it| it == name)
-        } else {
-            false
-        }
+                    .and_then(|list| list.parent())
+                    .and_then(ast::UseTree::cast)
+                    .is_some_and(|outer| path_is(&outer, name) && is_statement(&outer)));
+        (tree.rename().is_some() || !whole) && use_binds(&tree).is_some_and(|it| it == name)
+    } else {
+        false
+    }
+}
+
+/// Whether the file `source` binds `name` to something of its own anywhere.
+pub(super) fn rebinds_crate_name(source: &str, name: &str) -> bool {
+    parse_clean_source_file_memoized(source).is_none_or(|parsed| {
+        parsed
+            .tree()
+            .syntax()
+            .descendants()
+            .any(|node| binds_name(&node, name))
+    })
+}
+
+/// Whether `source` renames an `extern crate` to `name`, which changes what
+/// the name means in every module of the crate.
+pub(super) fn renames_extern_crate(source: &str, name: &str) -> bool {
+    parse_clean_source_file_memoized(source).is_none_or(|parsed| {
+        parsed
+            .tree()
+            .syntax()
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::EXTERN_CRATE)
+            .any(|node| binds_name(&node, name))
     })
 }
 

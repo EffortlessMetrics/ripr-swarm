@@ -57,7 +57,7 @@ fn class_after(lib: &str, (was, now): (&str, &str), body: &str) -> Result<String
         ("src/big.rs", BIG_FILE),
         (
             "src/log.rs",
-            if lib.contains("mod log;") {
+            if lib.contains("mod log;") || lib.contains("mod r#log;") {
                 LOG_FILE
             } else {
                 ""
@@ -776,4 +776,81 @@ fn an_import_or_a_macro_name_that_hides_a_local_macro_may_leave() -> Result<(), 
         "    println!(\"{x}\");\n    x * 2\n",
     );
     assert_class(&std, TAIL_EDIT, "assert_eq!(double(4), 8);", "exposed")
+}
+
+#[test]
+fn a_raw_name_a_glob_or_an_item_macro_may_hide_a_local_macro() -> Result<(), String> {
+    let pin = "assert_eq!(double(4), 4);";
+    let call = "    debug!(x);\n    x * 2\n";
+    let declaring = "macro_rules! decl {\n    () => {\n        mod log;\n    };\n}\ndecl!();\nuse log::debug;\n\n";
+    for items in [
+        "mod log;\nuse log::r#debug;\n\n",
+        "mod log;\nuse log::debug as r#debug;\n\n",
+        "mod log;\nuse log::{r#debug};\n\n",
+        "mod r#log;\nuse log::debug;\n\n",
+        "mod log;\nuse log::*;\n\n",
+        declaring,
+    ] {
+        assert_class(&typed("u64", items, call), TAIL_EDIT, pin, "weakly_exposed")?;
+    }
+    // The generic parameter is written raw and read bare.
+    let generic = "const LIMIT: u64 = 100;\n\npub fn double(x: u64) -> u64 {\n    helper::<1>(x)\n}\n\nfn helper<const r#LIMIT: u64>(x: u64) -> u64 {\n    if x > LIMIT {\n        return x;\n    }\n    x * 2\n}\n";
+    assert_class(generic, TAIL_EDIT, pin, "weakly_exposed")
+}
+
+#[test]
+fn a_binding_outside_the_owner_s_scope_changes_nothing() -> Result<(), String> {
+    let call = "    println!(\"{x}\");\n    x * 2\n";
+    let pin = "assert_eq!(double(4), 8);";
+    for items in [
+        "mod a {\n    pub mod std {}\n}\nuse std::println;\n\n",
+        "mod a {\n    pub mod std {}\n}\nuse ::std::println;\n\n",
+        "mod a {\n    pub fn std() {}\n    pub mod b {\n        pub use super::std;\n    }\n}\nuse std::println;\n\n",
+    ] {
+        assert_class(&typed("u64", items, call), TAIL_EDIT, pin, "exposed")?;
+    }
+    // A nested `fn`'s generic parameter leaves the module constant in scope.
+    let nested = "    fn inner<const LIMIT: u64>(v: u64) -> u64 {\n        v\n    }\n    if x > LIMIT {\n        return inner::<1>(x);\n    }\n    x * 2\n";
+    assert_class(
+        &typed("u64", "const LIMIT: u64 = 100;\n\n", nested),
+        TAIL_EDIT,
+        pin,
+        "exposed",
+    )
+}
+
+#[test]
+fn an_untyped_literal_is_read_only_in_a_type_that_holds_it() -> Result<(), String> {
+    // As an `i8`, 255 and 0xFF are -1, so the call returns at the guard.
+    for value in ["0xFF", "255"] {
+        let lib = format!(
+            "#![allow(overflowing_literals)]\n\npub fn double(x: i8) -> i8 {{\n    helper(x)\n}}\n\nfn helper(x: i8) -> i8 {{\n    let l = {value};\n    if x > l {{\n        return x;\n    }}\n    x * 2\n}}\n"
+        );
+        assert_class(
+            &lib,
+            TAIL_EDIT,
+            "assert_eq!(double(4), 4);",
+            "weakly_exposed",
+        )?;
+    }
+    let wide =
+        "    let limit = 1000;\n    if x > limit {\n        return limit;\n    }\n    x * 2\n";
+    assert_class(
+        &typed("u64", "", wide),
+        TAIL_EDIT,
+        "assert_eq!(double(4), 8);",
+        "exposed",
+    )
+}
+
+#[test]
+fn a_guard_the_call_takes_is_read_in_any_radix() -> Result<(), String> {
+    let guard = "    if x > MAX {\n        return x * 2;\n    }\n    x\n";
+    for value in ["0x64", "0o144", "0b110_0100"] {
+        let lib = typed("u64", &format!("const MAX: u64 = {value};\n\n"), guard);
+        let edit = ("        return x * 2;", "        return x * 3;");
+        assert_class(&lib, edit, "assert_eq!(double(200), 400);", "exposed")?;
+        assert_class(&lib, edit, "assert_eq!(double(4), 4);", "weakly_exposed")?;
+    }
+    Ok(())
 }
