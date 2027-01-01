@@ -879,7 +879,9 @@ fn require_same_kinds(
     }
 }
 
-fn parse_json<T: serde::de::DeserializeOwned + Serialize>(bytes: &[u8]) -> AuditResult<T> {
+/// Decode one document, refusing duplicate keys and any JSON kind the decoded
+/// type would not write. Shared with the `formal-claim-plan` input reader.
+pub fn parse_json<T: serde::de::DeserializeOwned + Serialize>(bytes: &[u8]) -> AuditResult<T> {
     let UniqueJson(value) = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let typed = T::deserialize(&value).map_err(|e| e.to_string())?;
     let canonical = serde_json::to_value(&typed).map_err(|e| e.to_string())?;
@@ -887,25 +889,32 @@ fn parse_json<T: serde::de::DeserializeOwned + Serialize>(bytes: &[u8]) -> Audit
     Ok(typed)
 }
 
-fn read_json<T: serde::de::DeserializeOwned + Serialize>(
-    path: &Path,
-    remaining: &mut u64,
-) -> AuditResult<T> {
+/// Read one regular file of at most `limit` bytes; `too_large` is the refusal
+/// for a longer one. Shared with the `formal-claim-plan` input reader.
+pub fn read_bounded(path: &Path, limit: u64, too_large: &str) -> AuditResult<Vec<u8>> {
     let metadata =
         std::fs::metadata(path).map_err(|e| format!("inspect {}: {e}", path.display()))?;
     require(metadata.is_file(), "input must be a regular file")?;
     let file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut bytes = Vec::new();
-    let limit = MAX_INPUT_BYTES.min(*remaining);
     file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("read {}: {e}", path.display()))?;
     let length = u64::try_from(bytes.len()).map_err(|e| e.to_string())?;
-    require(
-        length <= limit,
+    require(length <= limit, too_large)?;
+    Ok(bytes)
+}
+
+fn read_json<T: serde::de::DeserializeOwned + Serialize>(
+    path: &Path,
+    remaining: &mut u64,
+) -> AuditResult<T> {
+    let bytes = read_bounded(
+        path,
+        MAX_INPUT_BYTES.min(*remaining),
         "input exceeds 1 MiB per file or 16 MiB total budget",
     )?;
-    *remaining -= length;
+    *remaining -= u64::try_from(bytes.len()).map_err(|e| e.to_string())?;
     parse_json(&bytes).map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
