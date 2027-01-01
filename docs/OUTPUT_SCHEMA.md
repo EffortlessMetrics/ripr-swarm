@@ -3267,17 +3267,21 @@ The evidence-first fields are additive in schema `0.2`:
   #5344) why this test would not notice the changed behavior being wrong.
   `miss` is a controlled `related_test_miss` value; `why` is one short
   sentence for people. Both are omitted when the analyzer recorded no
-  reason, for example for an `exposed` finding's catching test. A populated
+  reason, for example for a test whose assertion catches an `exposed` change. A populated
   `observation_unconfirmed` is an unknown, not an established miss. The
   per-test values (`no_call_path` on a name-only row, `no_assertion`,
   `assertion_not_observing`, `assertion_not_credited`, `assertion_inert`,
   `assertion_admission_unproven`) can appear under any
-  class (RIPR-SPEC-0224); the class-level values (`weak_assertion`,
-  `missing_input`, `missing_exact_assertion`, `observation_unconfirmed`)
-  appear only under `weakly_exposed` and `reachable_unrevealed`, except that a
-  Rust `observation_unconfirmed` recorded while matching one row's own
-  assertion can appear under any class, `exposed` included, and
-  `no_call_path` is also the fallback for rows that no per-test value already marks under `no_static_path`. `no_call_path`: linked by name or file location only, no
+  class (RIPR-SPEC-0224). The class-level values (`weak_assertion`,
+  `missing_input`, `missing_exact_assertion`, `observation_unconfirmed`) are
+  assigned for `weakly_exposed` and `reachable_unrevealed`, and can remain on
+  a finding later withheld as `static_unknown`. The first three never appear
+  on `exposed`. `observation_unconfirmed` is also recorded for single rows: a
+  Rust row while matching its own assertion, or a reach-only row with no
+  matched assertion (any class, `exposed` included), and a Python
+  caller-reach row on a `static_unknown` finding. `no_call_path` is also the
+  fallback for rows that no per-test value already marks under
+  `no_static_path`. `no_call_path`: linked by name or file location only, no
   call to the changed code. `no_assertion`: the test has no assertion ripr
   recognizes. `assertion_not_observing`: the test asserts, but none of its
   assertions observe the changed value; `oracle` then carries the first

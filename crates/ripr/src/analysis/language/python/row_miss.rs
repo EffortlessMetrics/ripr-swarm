@@ -6,8 +6,11 @@
 //! `RelatedTest::miss`. It never changes the class, stages, confidence,
 //! ordering, repair placement or identity.
 //!
-//! Emitted (only on a `weakly_exposed` finding, and only from facts the row
-//! owns; a finding-wide fact never lends a row its reason):
+//! Emitted on a `weakly_exposed` finding without a static limit, only from
+//! facts the row owns (a finding-wide fact never lends a row its reason). The
+//! one other case is a `static_unknown` finding with a `helper_owner_call`
+//! test, whose caller-reach rows that show an ungraded assertion carry
+//! `observation_unconfirmed` (#21313):
 //!
 //! - `weak_assertion`: the family-selected assertion (#5572) is weak or smoke.
 //! - `missing_input`: a strong family-selected assertion on a predicate change
@@ -27,9 +30,10 @@
 //!   assertion-like, custom or dynamic is unresolved admission and keeps the
 //!   row at `miss: None`.
 //! - `observation_unconfirmed`: a strong family-selected assertion that this
-//!   row alone does not credit as observing the changed sink. Python's
-//!   alignment is a credit-only model, so no credit is an unresolved
-//!   observation edge, never an affirmative mismatch. A local stand-in row
+//!   row alone neither credits as observing the changed sink nor judges to be
+//!   affirmatively on another sink (that case carries no reason; see
+//!   `assertion_not_observing` below). No credit never becomes a claimed
+//!   mismatch. A local stand-in row
 //!   (`fee = Mock(...)` shadowing the imported owner) lands here too:
 //!   stand-in detection is textual and errs toward withholding credit.
 //!
@@ -41,9 +45,13 @@
 //!   fixtures or conftest declarations can still reach it (callbacks and
 //!   aliases, parametrize and fixture `params`, `usefixtures`, module
 //!   `pytestmark`, plugins), so the claim is withheld rather than guessed.
-//! - `assertion_not_observing`: withheld until row sink alignment can name an
-//!   affirmative sibling sink (`AffirmativelyOtherSink`, #5574); those rows
-//!   stay `miss: None` here until #5491 assigns the miss.
+//! - `assertion_not_observing`: not emitted. Known limit: a strong row that
+//!   row sink alignment judges `AffirmativelyOtherSink` (#5574) carries no
+//!   reason (`miss: None`) unless the `missing_input` proof applies first.
+//!   That judgement rests partly on the assertion text not naming the changed
+//!   owner, and an assertion can read the owner's output without naming it, so
+//!   the miss waits until it rests only on positive evidence that the
+//!   assertion reads a different owner, value or sink.
 //! - `assertion_not_credited`: no typed established refusal exists (#5446);
 //!   skip / xfail rows stay `activation_limited` with no oracle credit.
 //! - `missing_exact_assertion`: the row observes the changed sink with a strong
