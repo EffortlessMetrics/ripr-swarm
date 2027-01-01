@@ -595,6 +595,21 @@ fn invocation_directory_below_root_rewrites_only_the_dot_slash_form() {
     assert_eq!(rel("/elsewhere/a.rs", 1), "/elsewhere/a.rs");
 }
 
+/// #20823: a printed `cd` starts from the directory `ripr` ran in.
+#[test]
+fn run_dir_is_spelled_from_the_invocation_directory() {
+    use super::run_dir_from;
+    let from = |below: &str, dir: &str| run_dir_from(Path::new(below), dir);
+    assert_eq!(from("packages/b", "packages/b"), None);
+    assert_eq!(from("packages/b", "packages/a").as_deref(), Some("../a"));
+    assert_eq!(from("packages/b/src", "packages/b").as_deref(), Some(".."));
+    assert_eq!(from("packages", "packages/b/web").as_deref(), Some("b/web"));
+    // The root itself, for a root-level package.
+    assert_eq!(from("docs/img", "").as_deref(), Some("../.."));
+    // Whole names are compared, not text prefixes.
+    assert_eq!(from("pack", "packages/a").as_deref(), Some("../packages/a"));
+}
+
 /// `normalize_output_leaf` keeps a relative leading `..` chain (#19173).
 #[test]
 fn normalize_output_leaf_keeps_a_leading_parent_chain() {
@@ -602,4 +617,40 @@ fn normalize_output_leaf_keeps_a_leading_parent_chain() {
         super::normalize_output_leaf(Path::new("../..")),
         PathBuf::from("../..")
     );
+}
+
+#[test]
+fn line_break_names_respell_only_file_names_where_they_stand_as_names() {
+    let root = Path::new("/repo");
+    let mut names = super::LineBreakNames::default();
+    names.add_path(root, Path::new("/repo/src/a\nb.rs"));
+    names.add_path(root, Path::new("/repo/src/plain.rs"));
+    // A name with only whitespace before its break, and one with no extension.
+    names.add_path(root, Path::new("/repo/src/\n- x.rs"));
+    names.add_path(root, Path::new("/repo/rows\n- one"));
+    assert_eq!(
+        names.keep_on_one_line(
+            "File: ./src/a\nb.rs:3\nonly `a\nb.rs`\nrows\n- one\n- x.rs\nextra\nb.rsx data\nb.rs\n"
+                .to_string()
+        ),
+        "File: ./src/a\\nb.rs:3\nonly `a\\nb.rs`\nrows\n- one\n- x.rs\nextra\nb.rsx data\nb.rs\n"
+    );
+}
+
+#[test]
+fn name_sites_keep_overlapping_and_repeated_names_on_one_line() {
+    let text = "see d/a\nb.rs/c\nd.rs, then (c\nd.rs) and a\nb.rs\n";
+    let mut sites = super::NameSites::in_text(text);
+    assert!(sites.any());
+    sites.note_path("top/d/a\nb.rs/c\nd.rs");
+    assert_eq!(
+        sites.kept_on_one_line(),
+        "see d/a\\nb.rs/c\\nd.rs, then (c\\nd.rs) and a\\nb.rs\n"
+    );
+    // A percent sign is spelled `%25` in the stable form of a path.
+    let stable = "at src/50%25\nb.rs:1\n";
+    let mut sites = super::NameSites::in_text(stable);
+    sites.note_path("src/50%\nb.rs");
+    assert_eq!(sites.kept_on_one_line(), "at src/50%25\\nb.rs:1\n");
+    assert!(!super::NameSites::in_text("one row").any());
 }

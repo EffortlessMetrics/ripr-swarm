@@ -1652,6 +1652,34 @@ fn tail_if_sink_fails_closed_when_the_if_is_not_the_tail_or_branches_are_not_val
 }
 
 #[test]
+fn strip_trailing_line_comment_from_a_probe_expression() {
+    let text = "\"--depth=2\".to_string(), // shallow";
+    assert_eq!(
+        super::strip_trailing_line_comments(text).trim(),
+        "\"--depth=2\".to_string(),"
+    );
+}
+
+#[test]
+fn trailing_vec_comment_keeps_propagation_witness() -> Result<(), String> {
+    let body = "pub fn f(path: &str) -> Vec<String> {\n    vec![\n        \"--quiet\".to_string(),\n        \"--depth=2\".to_string(), // shallow\n        path.to_string(),\n    ]\n}\n";
+    let owner = tail_owner(body);
+    let mut probe = probe(
+        ProbeFamily::ReturnValue,
+        "\"--depth=2\".to_string(), // shallow",
+        3,
+    );
+    probe.owner = Some(owner.id.clone());
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    let Some(witness) = super::super::propagation_witness::current_path_witness(&probe, &sinks)
+    else {
+        return Err(format!("no witness for sinks: {sinks:?}"));
+    };
+    assert_eq!(witness.completeness, PathCompleteness::Complete);
+    Ok(())
+}
+
+#[test]
 fn predicate_tail_with_a_trailing_comment_still_flows_to_the_returned_value() {
     let owner = tail_owner(
         "pub fn ships_free(items: u32) -> bool {\n    items >= 10 // free-shipping line\n}",
@@ -2029,6 +2057,32 @@ fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
     for (expression, expected_kind) in cases {
         assert_eq!(
             FlowEffectKind::from_text(&expression.to_ascii_lowercase()),
+            expected_kind,
+            "{expression}"
+        );
+    }
+}
+
+/// #20534: a name needle counts only where it starts a name segment.
+#[test]
+fn flow_effect_kind_matches_name_needles_on_segment_starts() {
+    for (expression, expected_kind) in [
+        ("app_config.reload();", Some(FlowEffectKind::Config)),
+        ("self.appConfig.reload();", Some(FlowEffectKind::Config)),
+        ("Settings.apply(theme);", Some(FlowEffectKind::Config)),
+        ("reconfig.apply(theme);", None),
+        ("misconfig.count();", None),
+        ("catalog::lookup(id);", None),
+        ("dialog::open(id);", None),
+        ("bus.emit(value);", Some(FlowEffectKind::Event)),
+        // Still a persistence kind: the text cannot say whose `store` it is.
+        (
+            "atomic.store(1, Ordering::SeqCst);",
+            Some(FlowEffectKind::Persistence),
+        ),
+    ] {
+        assert_eq!(
+            FlowEffectKind::from_text(expression),
             expected_kind,
             "{expression}"
         );

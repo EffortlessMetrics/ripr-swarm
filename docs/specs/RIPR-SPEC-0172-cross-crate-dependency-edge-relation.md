@@ -70,6 +70,16 @@ credit):
   callable from the test's package through a captured callable edge (a
   competing candidate), and an unattributable same-named definition is
   never refutable;
+- one of the first two rivals does not defeat the admit when the owner is a
+  free function and the test's scopes settle the call on the dependency
+  (#22638): the call resolves to the owner's module, is written
+  `dependency::owner(..)` with no scope giving `dependency` another meaning,
+  or is a bare call whose nearest binding is an unconditional
+  `use dependency::..::owner;`. A nearer item, block item, local binding,
+  function-body glob, macro that may bind the name or module that does not
+  inherit the import keeps refusing. When every call of the name in the test
+  is settled so, the same-named definition in the test's package does not
+  withhold what its assertion observes either;
 - exactly one direct forward declaration from the test's manifest to the
   owner's manifest participates, in a callable section: normal or dev
   dependencies (dev dependencies are callable from the declaring
@@ -266,7 +276,21 @@ not the other alternative's, and is not related to a change there through a
 direct call; the changed file's own test keeps its credit. Any other
 `#[path]` in the package (a third remap, a `cfg_attr` path, an inline or
 nested declaration, a non-complementary pair, a `cfg(test)` pair, a parse
-error) keeps the rule off and the earlier behavior. Macro-generated items are
+error) keeps the rule off and the earlier behavior, unless every one of them
+settles (#21838). A plain `#[path = "file.rs"]` with no `..`, on a top-level
+out-of-line `mod name;` that its file declares once, moves the file it names
+from the module path its place spells to the declaring file's path plus
+`name`, and moves nothing else. It settles when the named file is an indexed
+`src/` file of the package that declares no out-of-line module or `#[path]` of
+its own, no other declaration names it, by `#[path]` or by its place, and no
+other file sits at the default place of `name`. The owner's identity is then
+read with the moved files at their declared paths, so `super::limit(10)` in
+`#[path = "x_tests.rs"] mod tests;` names the module that declares it. A bare
+`limit(10)` behind `use super::*` in such a file does so only while no other
+function of the package is named `limit`. The file name is read with its
+escapes. If one
+`#[path]` does not settle, the rule stays off for the package. The readings
+below that name a `#[path]` remap keep refusing every one. Macro-generated items are
 a residual that reads unsettled. A
 same-named `fn` in another crate of the package (an integration test's or a
 binary's root) or an `extern` declaration is no settled rival and keeps
@@ -624,6 +648,30 @@ absent manifest authority answers no.
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_file_no_test_target_declares_stays_uncredited`
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_member_package_declared_test_never_reads_as_the_root_package`
 
+## A package listed among its own dev-dependencies (#21463)
+
+A package may list itself among its dev-dependencies, usually to turn its own
+features on for its tests (`demo = { path = ".", features = ["builder"] }`).
+The entry binds the library's own name to the library itself, so a workspace
+member's integration test keeps every relation and credit it has without the
+entry. Before, any entry keyed by the library's name was read as another crate
+that shadows it, and the test then named nothing.
+
+The entry is the package itself when it is a `path` entry, or a
+`workspace = true` entry that inherits one, whose directory is the package's
+own directory and whose package name is the package's own. A `[patch]` does not
+matter, because it redirects registry and git entries only. When any table a
+test target sees, `[target.*]` forms included, binds the name to something
+else (another path, a version, `git`, `registry`, another `package`), the name
+still names nothing here. An entry that gives the package a second import name
+(`me = { package = "demo", path = "." }`) is not read.
+
+- `crates/ripr/src/analysis/facts/member_crates/tests.rs::a_package_listed_among_its_own_dev_dependencies_names_its_library`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_direct_call_keeps_its_credit`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_test_away_from_the_boundary_gains_nothing`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_private_function_reads_alike_with_and_without_the_entry`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::another_package_under_the_same_name_is_not_credited`
+
 ## A function its crate does not export relates no integration test (#15932)
 
 An integration test under `tests/` is another crate than the library it
@@ -664,6 +712,41 @@ not here.
 - `crates/ripr/tests/crate_private_owner.rs::the_crate_s_own_test_still_relates`
 - `crates/ripr/tests/crate_private_owner.rs::a_test_named_after_an_unexported_function_is_not_related`
 - `crates/ripr/tests/crate_private_owner.rs::an_unexported_inherent_method_relates_no_integration_test`
+
+## A file-root function shadows the owner in nested test modules (#10855)
+
+A test file may declare its own function with the owner's name at the file
+root and call it from a nested module:
+
+```rust
+fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 90 }
+mod tests {
+    use super::*;
+    #[test]
+    fn t() { assert_eq!(discounted_total(100, 100), 90); }
+}
+```
+
+The call names the file's own function, so the test relates to no owner in
+another file. A glob import reaches a private function of a module the test is
+nested in, so `use super::*;`, `use super::super::*;` and, in an integration
+test, `use crate::*;` all count, as do `use super::name;` and the paths
+`super::name(..)` and `crate::name(..)`. An explicit import of the library's
+function, or a call spelled through the library, keeps its relation. A private
+function of a module the test is not nested in is not reachable by a glob and
+withholds nothing.
+
+A test at the file root whose body holds a single glob import rooted at the
+owner's dependency (`use mylib::*;`) reaches the library function even when
+the file also declares a file-root function of the same name; the glob binds
+inside the test body and shadows the outer decoy (#22064). The reading stays
+unsettled when the glob cannot be read as that dependency (for example two
+body globs, a nested-block glob, or a glob of a module that does not export
+the name): the test is then neither credited nor set aside. An explicit import
+of the name in the body binds it, whatever a glob beside it brings in.
+A call beside a same-named function that a `cfg` disables stays
+unresolved too. A nested test module that reaches a file-root rival through
+`use super::*;` is unchanged (#20795, #10855).
 
 ## A call spelled through another crate is not a call of the workspace function (#16078)
 

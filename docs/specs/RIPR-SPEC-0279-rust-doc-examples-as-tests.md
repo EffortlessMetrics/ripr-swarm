@@ -75,10 +75,11 @@ A fenced block in a `///` comment (not `////`, not `//!`, not
 `#[doc = ".."]`) is registered as a test of the file that holds it when
 every condition holds; anything else registers nothing.
 
-- The file composes under its package's default `src/lib.rs` library root
+- The file composes under its package's `src/lib.rs` library root
   through resolved `mod` edges only (no `include!`, no unresolved or
-  test-only edge), and the manifest keeps that root (`autolib` on, no moved
-  `[lib] path`), leaves `[lib] doctest` on, and builds a Rust library a
+  test-only edge), and the manifest keeps that root (`autolib` on or a
+  `[lib]` table present, and no `[lib] path` that names another file; a `path`
+  on any other target changes nothing, #22103), leaves `[lib] doctest` on, and builds a Rust library a
   doctest can link (`lib`, `rlib`, or no `crate-type`, and not `proc-macro`).
   In a committed-history check, the analyzed commit supplies the manifest at
   the exact package directory. Its target settings and default features govern
@@ -170,6 +171,15 @@ package (`[lib] name`, else the package name with `-` read as `_`):
   could bind it, no item of that name in the example). This is reach only:
   the example's assertion is not an owner pin under rule 2, so it cannot by
   itself make the method `exposed`.
+
+Sharing the owner's file is not a relation for a doc example (#20306): rustdoc
+runs only the example of the item it documents. An example of another function
+relates to the owner only through a call, a helper or seam route, an equality
+dispatch, or its own file: it stays listed when the function it documents
+reaches the owner by name through functions of that file (the usual test of a
+private helper), or when its code names the owner. That listing supplies no
+call, input row or oracle. The owner's own example stays listed when its call
+is not established. A change with no resolved owner keeps the file relation.
 
 The same binding is required to credit a direct call in the related-test set
 (#14935). A matching function name in an unresolved path supplies no reach

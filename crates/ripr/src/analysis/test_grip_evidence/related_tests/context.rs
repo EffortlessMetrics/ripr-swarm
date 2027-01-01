@@ -170,6 +170,9 @@ thread_local! {
     /// `Some(false)` when it computed them in line.
     static LAST_CONTEXT_TESTS_FAN_OUT: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+    /// How many calls `DirectOwnerCalls::read` judged on this thread.
+    static DIRECT_OWNER_CALL_JUDGMENTS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Whether the context's per-test facts map over the rayon pool. A context
@@ -181,6 +184,46 @@ fn context_tests_fan_out() -> bool {
     #[cfg(test)]
     LAST_CONTEXT_TESTS_FAN_OUT.with(|last| last.set(Some(fan_out)));
     fan_out
+}
+
+/// Maps `read` over `items` in order, on the rayon pool when `fan_out`. For
+/// the context's index-wide tables: each read is a pure function of one file
+/// or function, so the collected order, and every table folded from it, is
+/// that of the in-line walk (#13738). `fan_out` is decided once by the
+/// context build, off the pool, because its tables are built inside
+/// `rayon::join`, whose branches already run on a worker.
+fn read_in_order<T: Sync, R: Send>(
+    items: &[T],
+    fan_out: bool,
+    read: impl Fn(&T) -> R + Sync + Send,
+) -> Vec<R> {
+    if fan_out {
+        items.par_iter().map(read).collect()
+    } else {
+        items.iter().map(read).collect()
+    }
+}
+
+/// The non-empty `read` of every indexed file, keyed by its path.
+fn read_files<R: Send>(
+    index: &RustIndex,
+    fan_out: bool,
+    read: impl Fn(&str) -> BTreeMap<String, R> + Sync + Send,
+) -> BTreeMap<PathBuf, BTreeMap<String, R>> {
+    let files: Vec<_> = index
+        .files()
+        .iter()
+        .map(|(file, facts)| (file, facts.data().source.as_ref()))
+        .collect();
+    let read = read_in_order(&files, fan_out, |(_, source): &(&PathBuf, &str)| {
+        read(source)
+    });
+    files
+        .into_iter()
+        .zip(read)
+        .filter(|(_, found)| !found.is_empty())
+        .map(|((file, _), found)| (file.clone(), found))
+        .collect()
 }
 
 /// One alias-spelled call of a directly imported owner (#14508).
@@ -507,6 +550,15 @@ impl<'a> CompactGripContext<'a> {
     /// directly imported owner (#14508 review). A declaration in an enclosing
     /// module than the import is shadowed by the import, and a sibling inline
     /// module's same-named function is a different name scope.
+    ///
+    /// Defence in depth today (#14570): no valid Rust shape is withheld by
+    /// this answer alone. A declaration in the import's own module is E0255,
+    /// and a declaration in a nested module is already withheld by the
+    /// import-scope filter, because the alias reader does not follow
+    /// `use super::*` into that module. Forcing this to `false` changes no
+    /// test outcome. It becomes the deciding check the day the alias reader
+    /// follows glob imports: a local `fn dt` beside `use super::*` then has
+    /// to stay withheld while the same module without it gains the credit.
     pub(in crate::analysis::test_grip_evidence) fn local_function_shadows_call(
         &self,
         test: &CompactTest<'_>,
@@ -706,13 +758,16 @@ impl<'a> CompactGripContext<'a> {
         let mut tests_by_file_stem: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut tests_by_crate_root_file: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut tests_by_import_token: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        let shared = context_build_phase("shared_index_tables", || SharedIndexTables::build(index));
+        let fan_out = context_tests_fan_out();
+        let shared = context_build_phase("shared_index_tables", || {
+            SharedIndexTables::build(index, fan_out)
+        });
         checkpoint()?;
         let (same_file_helper_owner_call_pairs, helper_owner_call_pairs) =
             context_build_phase("helper_owner_calls_by_file", || {
                 rayon::join(
-                    || helper_owner_calls_by_file_with_fanout(index, &shared, true),
-                    || helper_owner_calls_by_file_with_fanout(index, &shared, false),
+                    || helper_owner_calls_by_file_with_fanout(index, &shared, true, fan_out),
+                    || helper_owner_calls_by_file_with_fanout(index, &shared, false, fan_out),
                 )
             });
         let (same_file_helper_owner_calls_by_file, same_file_free_helper_owner_calls_by_file) = (
@@ -746,11 +801,15 @@ impl<'a> CompactGripContext<'a> {
         checkpoint()?;
         let direct_helper_import_aliases_by_file =
             context_build_phase("direct_helper_import_aliases_by_file", || {
-                direct_helper_import_aliases_by_file(index, &helper_owner_calls_by_module_path)
+                direct_helper_import_aliases_by_file(
+                    index,
+                    &helper_owner_calls_by_module_path,
+                    fan_out,
+                )
             });
         let direct_owner_import_aliases_by_file =
             context_build_phase("direct_owner_import_aliases_by_file", || {
-                direct_owner_import_aliases_by_file(index)
+                direct_owner_import_aliases_by_file(index, fan_out)
             });
         checkpoint()?;
         let production_helper_owner_calls_by_package =
@@ -772,7 +831,7 @@ impl<'a> CompactGripContext<'a> {
             free_by_package: free_target_affinity_production_owner_calls_by_package,
             free_by_module_path: free_target_affinity_production_owner_calls_by_module_path,
         } = context_build_phase("target_affinity_owner_calls", || {
-            TargetAffinityOwnerCalls::build(index, &shared)
+            TargetAffinityOwnerCalls::build(index, &shared, fan_out)
         });
         checkpoint()?;
         let SharedIndexTables {
@@ -934,7 +993,6 @@ impl<'a> CompactGripContext<'a> {
                 code_lines,
             }
         };
-        let fan_out = context_tests_fan_out();
         let indexed_tests: Vec<&'a TestSummary> = index.tests().iter().collect();
         let mut tests: Vec<CompactTest<'a>> = Vec::with_capacity(indexed_tests.len());
         let tests_started = Instant::now();
@@ -1721,13 +1779,13 @@ pub(in crate::analysis::test_grip_evidence) struct SharedIndexTables {
 }
 
 impl SharedIndexTables {
-    pub(in crate::analysis::test_grip_evidence) fn build(index: &RustIndex) -> Self {
+    pub(in crate::analysis::test_grip_evidence) fn build(index: &RustIndex, fan_out: bool) -> Self {
         let ((module_import_aliases_by_file, direct_function_import_aliases_by_file), rest) =
             rayon::join(
                 || {
                     rayon::join(
-                        || module_import_aliases_by_file(index),
-                        || direct_function_import_aliases_by_file(index),
+                        || module_import_aliases_by_file(index, fan_out),
+                        || direct_function_import_aliases_by_file(index, fan_out),
                     )
                 },
                 || {
@@ -1778,6 +1836,7 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
     index: &RustIndex,
     shared: &SharedIndexTables,
     allow_fanout_wrappers: bool,
+    fan_out: bool,
 ) -> HelperOwnerCallsByFilePair {
     let mut helpers: HelperOwnerCallsByFile = BTreeMap::new();
     let mut free_helpers: HelperOwnerCallsByFile = BTreeMap::new();
@@ -1790,13 +1849,18 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
         ..
     } = shared;
     let actual_tests = actual_test_keys(index);
-    for function in index.functions().iter().filter(|function| {
-        !actual_tests.contains(&ActualTestKey {
-            file: &function.file,
-            name: &function.name,
-            start_line: function.start_line,
+    let candidates: Vec<&FunctionSummary> = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            !actual_tests.contains(&ActualTestKey {
+                file: &function.file,
+                name: &function.name,
+                start_line: function.start_line,
+            })
         })
-    }) {
+        .collect();
+    let owner_calls_of = |function: &FunctionSummary| {
         let helper_name_lower = function.name.to_ascii_lowercase();
         let local_function_names = function_names_by_file.get(&function.file);
         let external_owner_names =
@@ -1807,6 +1871,7 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
             .filter(|call| call_text_may_call_free_function(&call.text, &call.name))
             .map(|call| call.name.clone())
             .collect();
+        let direct_owner_calls = std::cell::OnceCell::new();
         let mut owner_calls = function
             .calls
             .iter()
@@ -1822,6 +1887,7 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
                             local_function_names,
                             external_owner_names,
                             allow_fanout_wrappers,
+                            &direct_owner_calls,
                         ))
                     && call_text_contains_named_call(&call.text, &call.name)
                     // `fn route<helpers: Trait>() { helpers::read() }` calls the
@@ -1853,6 +1919,10 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
             // evidence the call text itself cannot show (#6713 review).
             free_owner_calls.extend(imported_owner_calls);
         }
+        (owner_calls, free_owner_calls)
+    };
+    let owner_calls = read_in_order(&candidates, fan_out, |function| owner_calls_of(function));
+    for (function, (owner_calls, free_owner_calls)) in candidates.into_iter().zip(owner_calls) {
         if owner_calls.is_empty() {
             continue;
         }
@@ -2178,6 +2248,7 @@ impl TargetAffinityOwnerCalls {
     pub(in crate::analysis::test_grip_evidence) fn build(
         index: &RustIndex,
         shared: &SharedIndexTables,
+        fan_out: bool,
     ) -> Self {
         let mut sets_by_package: BTreeMap<String, BTreeMap<String, Vec<BTreeSet<String>>>> =
             BTreeMap::new();
@@ -2185,16 +2256,17 @@ impl TargetAffinityOwnerCalls {
         let mut free_sets_by_package: BTreeMap<String, BTreeMap<String, Vec<BTreeSet<String>>>> =
             BTreeMap::new();
         let mut free_by_module_path: HelperOwnerCallsByModulePath = BTreeMap::new();
-        for function in index.functions().iter().filter(|function| {
-            !function.source_role.is_evidence_role() && !rust_index::is_test_file(&function.file)
-        }) {
-            let Some(package) = package_scope(&function.file) else {
-                continue;
-            };
-            let Some(local_function_names) = shared.function_names_by_file.get(&function.file)
-            else {
-                continue;
-            };
+        let candidates: Vec<&FunctionSummary> = index
+            .functions()
+            .iter()
+            .filter(|function| {
+                !function.source_role.is_evidence_role()
+                    && !rust_index::is_test_file(&function.file)
+            })
+            .collect();
+        let owner_calls_of = |function: &FunctionSummary| {
+            let package = package_scope(&function.file)?;
+            let local_function_names = shared.function_names_by_file.get(&function.file)?;
             let owner_calls = target_affinity_direct_owner_calls_for_function(
                 function,
                 local_function_names,
@@ -2209,7 +2281,7 @@ impl TargetAffinityOwnerCalls {
                 shared.owner_names_by_package_and_module_path.get(&package),
             );
             if owner_calls.is_empty() {
-                continue;
+                return None;
             }
             let free_spelled_names: BTreeSet<String> = function
                 .calls
@@ -2235,6 +2307,13 @@ impl TargetAffinityOwnerCalls {
                     &shared.owner_names_by_module_path,
                 ))
                 .collect();
+            Some((package, owner_calls, free_owner_calls))
+        };
+        let owner_calls = read_in_order(&candidates, fan_out, |function| owner_calls_of(function));
+        for (function, found) in candidates.into_iter().zip(owner_calls) {
+            let Some((package, owner_calls, free_owner_calls)) = found else {
+                continue;
+            };
             if let Some(module_path) = module_path_for_index(index, &function.file) {
                 let module_path = module_path.replace('/', "::");
                 by_module_path
@@ -2519,43 +2598,27 @@ pub(in crate::analysis::test_grip_evidence) fn production_owner_names_by_package
 
 pub(in crate::analysis::test_grip_evidence) fn module_import_aliases_by_file(
     index: &RustIndex,
+    fan_out: bool,
 ) -> ModuleImportAliasesByFile {
-    index
-        .files()
-        .iter()
-        .filter_map(|(file, facts)| {
-            let aliases = module_import_aliases(&facts.source);
-            (!aliases.is_empty()).then_some((file.clone(), aliases))
-        })
-        .collect()
+    read_files(index, fan_out, module_import_aliases)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn direct_function_import_aliases_by_file(
     index: &RustIndex,
+    fan_out: bool,
 ) -> ScopedDirectFunctionImportAliasesByFile {
-    index
-        .files()
-        .iter()
-        .filter_map(|(file, facts)| {
-            let aliases = direct_function_import_aliases(&facts.source);
-            (!aliases.is_empty()).then_some((file.clone(), aliases))
-        })
-        .collect()
+    read_files(index, fan_out, direct_function_import_aliases)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn direct_helper_import_aliases_by_file(
     index: &RustIndex,
     qualified_helpers: &HelperOwnerCallsByModulePath,
+    fan_out: bool,
 ) -> DirectFunctionImportAliasesByFile {
     let allowed_module_paths = qualified_helpers.keys().cloned().collect::<BTreeSet<_>>();
-    index
-        .files()
-        .iter()
-        .filter_map(|(file, facts)| {
-            let aliases = direct_helper_import_aliases(&facts.source, &allowed_module_paths);
-            (!aliases.is_empty()).then_some((file.clone(), aliases))
-        })
-        .collect()
+    read_files(index, fan_out, |source| {
+        direct_helper_import_aliases(source, &allowed_module_paths)
+    })
 }
 
 pub(in crate::analysis::test_grip_evidence) fn module_import_aliases(
@@ -2702,7 +2765,7 @@ fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
             text.split(';')
                 .filter_map(|statement| statement.rsplit_once("use "))
                 .any(|(_, tree)| {
-                    tree.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    tree.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|word| word == name)
                 })
         })
@@ -2717,7 +2780,9 @@ fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
 fn body_declares_value_item(body: &str, name: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let mut words = masked
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#' || ch == ':'))
+        .split(|ch: char| {
+            !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#' || ch == ':')
+        })
         .filter(|word| !word.is_empty())
         .peekable();
     while let Some(word) = words.next() {
@@ -3058,7 +3123,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_function_import_aliases(
 
 fn segment_declares_module(segment: &str) -> bool {
     segment
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|token| token == "mod")
 }
 
@@ -3445,15 +3510,9 @@ fn use_statement_alias_names(import: &str) -> Vec<String> {
 
 pub(in crate::analysis::test_grip_evidence) fn direct_owner_import_aliases_by_file(
     index: &RustIndex,
+    fan_out: bool,
 ) -> ScopedDirectFunctionImportAliasesByFile {
-    index
-        .files()
-        .iter()
-        .filter_map(|(file, facts)| {
-            let aliases = direct_owner_import_aliases(&facts.source);
-            (!aliases.is_empty()).then_some((file.clone(), aliases))
-        })
-        .collect()
+    read_files(index, fan_out, direct_owner_import_aliases)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn unambiguous_production_owner_names_by_package(
@@ -3599,12 +3658,60 @@ pub(in crate::analysis::test_grip_evidence) fn production_owner_names(
         .collect()
 }
 
-pub(in crate::analysis::test_grip_evidence) fn helper_directly_delegates_to_specific_owner(
-    function: &FunctionSummary,
+/// Which calls of one helper may be the owner call it delegates to, and their
+/// names. The answer is the helper's, the same for each of its calls.
+struct DirectOwnerCalls<'a> {
+    /// One answer per `function.calls` entry.
+    may_be_owner_call: Vec<bool>,
+    names: BTreeSet<&'a str>,
+}
+
+impl<'a> DirectOwnerCalls<'a> {
+    fn read(
+        function: &'a FunctionSummary,
+        local_function_names: &BTreeSet<String>,
+        external_owner_names: Option<&BTreeSet<String>>,
+    ) -> Self {
+        let may_be_owner_call: Vec<bool> = function
+            .calls
+            .iter()
+            .map(|candidate| {
+                #[cfg(test)]
+                DIRECT_OWNER_CALL_JUDGMENTS.with(|count| count.set(count.get() + 1));
+                candidate.name != function.name
+                    && supported_helper_owner_call_name(
+                        &candidate.name,
+                        local_function_names,
+                        external_owner_names,
+                    )
+                    && call_text_contains_named_call(&candidate.text, &candidate.name)
+                    && owner_token_is_specific_enough(&candidate.name.to_ascii_lowercase())
+            })
+            .collect();
+        let names = function
+            .calls
+            .iter()
+            .zip(&may_be_owner_call)
+            .filter(|(_, may)| **may)
+            .map(|(candidate, _)| candidate.name.as_str())
+            .collect();
+        Self {
+            may_be_owner_call,
+            names,
+        }
+    }
+}
+
+/// `direct_owner_calls` holds the reading of `function` once the first of its
+/// calls needs it: judging every call again for each call cost the square of
+/// a long helper (#11613).
+fn helper_directly_delegates_to_specific_owner<'a>(
+    function: &'a FunctionSummary,
     call: &CallFact,
     local_function_names: Option<&BTreeSet<String>>,
     external_owner_names: Option<&BTreeSet<String>>,
     allow_fanout_wrappers: bool,
+    direct_owner_calls: &std::cell::OnceCell<DirectOwnerCalls<'a>>,
 ) -> bool {
     if call.name == function.name {
         return false;
@@ -3620,37 +3727,24 @@ pub(in crate::analysis::test_grip_evidence) fn helper_directly_delegates_to_spec
         return false;
     }
 
-    let mut direct_local_owner_call_names = BTreeSet::new();
+    let direct = direct_owner_calls.get_or_init(|| {
+        DirectOwnerCalls::read(function, local_function_names, external_owner_names)
+    });
     let mut delegates_to_call = false;
     let mut has_disallowed_extra_call = false;
-    for candidate in &function.calls {
-        if candidate.name == function.name {
+    for (candidate, may_be_owner_call) in function.calls.iter().zip(&direct.may_be_owner_call) {
+        if candidate.line != call.line || candidate.name == function.name {
             continue;
         }
-        if supported_helper_owner_call_name(
-            &candidate.name,
-            local_function_names,
-            external_owner_names,
-        ) && call_text_contains_named_call(&candidate.text, &candidate.name)
-            && owner_token_is_specific_enough(&candidate.name.to_ascii_lowercase())
-        {
-            direct_local_owner_call_names.insert(candidate.name.clone());
-            delegates_to_call |= candidate.name == call.name
-                && candidate.line == call.line
-                && candidate.text == call.text;
-        } else if candidate.line == call.line
-            && !direct_delegate_extra_call_is_allowed(candidate, call)
-        {
+        if *may_be_owner_call {
+            delegates_to_call |= candidate.name == call.name && candidate.text == call.text;
+        } else if !direct_delegate_extra_call_is_allowed(candidate, call) {
             has_disallowed_extra_call = true;
         }
     }
 
-    let owner_call_is_unique_or_same_file_fanout = if allow_fanout_wrappers {
-        direct_local_owner_call_names.contains(&call.name)
-    } else {
-        direct_local_owner_call_names.len() == 1
-            && direct_local_owner_call_names.contains(&call.name)
-    };
+    let owner_call_is_unique_or_same_file_fanout = direct.names.contains(call.name.as_str())
+        && (allow_fanout_wrappers || direct.names.len() == 1);
 
     owner_call_is_unique_or_same_file_fanout && delegates_to_call && !has_disallowed_extra_call
 }
@@ -3879,11 +3973,11 @@ pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_prefix_is_
     !receiver.is_empty()
         && receiver
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && receiver
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
 }
 
 pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_condition_receiver(
@@ -3902,7 +3996,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_condition_
 pub(in crate::analysis::test_grip_evidence) fn trailing_rust_identifier(text: &str) -> String {
     text.chars()
         .rev()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect::<String>()
         .chars()
         .rev()
@@ -3926,7 +4020,7 @@ fn every_named_call_is_type_parameter_qualified(
 ) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let header = format!("fn {function_name}");
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // Match the declaration on identifier boundaries so `fn route_more<..>`
     // is not read as `fn route`.
     let Some(at) = masked.match_indices(&header).map(|(at, _)| at).find(|at| {
@@ -3979,7 +4073,7 @@ pub(in crate::analysis::test_grip_evidence) fn call_text_contains_named_call(
             return false;
         }
         let before = text[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let after = &text[start + name.len()..];
@@ -4073,7 +4167,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_delegate_post_owner_method
     let cleaned = strip_comments_and_strings(text);
     cleaned.match_indices(owner_name).any(|(start, _)| {
         let before = cleaned[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let after_name = &cleaned[start + owner_name.len()..];
@@ -4105,7 +4199,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_delegate_std_identity_call
             return false;
         }
         let before_owner = cleaned[..start].chars().next_back();
-        if before_owner.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before_owner.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         cleaned[start + owner_name.len()..]
@@ -4162,7 +4256,7 @@ pub(in crate::analysis::test_grip_evidence) fn owner_token_is_specific_enough(
 }
 
 pub(in crate::analysis::test_grip_evidence) fn is_helper_token_boundary(ch: Option<char>) -> bool {
-    ch.is_none_or(|ch| ch == '_' || !ch.is_alphanumeric())
+    ch.is_none_or(|ch| ch == '_' || !crate::analysis::is_name_letter(ch))
 }
 
 pub(in crate::analysis::test_grip_evidence) fn common_helper_owner_calls(
@@ -4394,7 +4488,7 @@ pub(in crate::analysis::test_grip_evidence) fn code_contains_qualified_helper_ca
 }
 
 pub(in crate::analysis::test_grip_evidence) fn is_rust_path_identifier_char(ch: char) -> bool {
-    ch == '_' || ch == ':' || ch.is_ascii_alphanumeric()
+    ch == '_' || ch == ':' || crate::analysis::is_name_letter(ch)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn helper_owner_call_names_from_unique_helpers(
@@ -4455,9 +4549,9 @@ pub(in crate::analysis::test_grip_evidence) fn ambiguous_owner_call_names_from_p
 fn call_text_contains_unqualified_named_call(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(start, _)| {
         let before = text[..start].chars().next_back();
-        if before
-            .is_some_and(|ch| ch == ':' || ch == '.' || ch.is_ascii_alphanumeric() || ch == '_')
-        {
+        if before.is_some_and(|ch| {
+            ch == ':' || ch == '.' || crate::analysis::is_name_letter(ch) || ch == '_'
+        }) {
             return false;
         }
         text[start + name.len()..].trim_start().starts_with('(')

@@ -386,6 +386,105 @@ fn a_vite_config_beside_a_vitest_config_is_not_read() {
 }
 
 #[test]
+fn jest_patterns_must_match_absolute_test_paths() {
+    let files = [
+        ("pkg/src/a/tests.ts", TEST_SOURCE),
+        ("pkg/lib/b/tests.ts", TEST_SOURCE),
+    ];
+    let jest = |patterns: &str| {
+        let source = format!("module.exports = {{ testMatch: [{patterns}] }};");
+        added(("pkg/jest.config.js", &source), &files)
+    };
+    for patterns in [
+        "'src/**/tests.ts'",
+        "'./src/**/tests.ts'",
+        "`src/**/tests.ts`",
+        "'**/tests.ts', '!**/src/**'",
+        "'**/tests.ts', other",
+        "'*/src/**/tests.ts'",
+        "'{./**,x}/tests.ts'",
+        "'**/./src/**/tests.ts'",
+        "'**//src/**/tests.ts'",
+        // Review of #19300: seven leading `*/` need seven directories above
+        // the file, which Jest 30.5.2 did not find in a checkout three deep.
+        "'*/*/*/*/*/*/*/**/src/**/tests.ts'",
+        "'*/*/*/**/src/**/tests.ts'",
+    ] {
+        assert!(jest(patterns).is_empty(), "{patterns}");
+    }
+    for patterns in [
+        "'<rootDir>/src/**/tests.ts'",
+        "`**/src/**/tests.ts`",
+        "'lib/**/tests.ts', '**/src/**/tests.ts'",
+        // Each of these runs the file under Jest 30.5.2 `--listTests`.
+        "'./**/src/**/tests.ts'",
+        "'*/**/src/**/tests.ts'",
+        "'*/*/**/src/**/tests.ts'",
+        "'{**/src,src}/**/tests.ts'",
+        "'?(**/)src/**/tests.ts'",
+        "'./{**,x}/src/**/tests.ts'",
+    ] {
+        assert_eq!(jest(patterns), ["pkg/src/a/tests.ts"], "{patterns}");
+    }
+    assert_eq!(jest("'**'"), ["pkg/lib/b/tests.ts", "pkg/src/a/tests.ts"]);
+    let vitest = (
+        "pkg/vitest.config.ts",
+        "export default { test: { include: ['src/**/tests.ts'] } };",
+    );
+    assert_eq!(added(vitest, &files), ["pkg/src/a/tests.ts"]);
+}
+
+#[test]
+fn jest_literal_segment_patterns_do_not_false_credit() {
+    let jest = |pattern: &str, files: &[(&str, &str)]| {
+        let source = format!("module.exports = {{ testMatch: ['{pattern}'] }};");
+        added(("jest.config.js", &source), files)
+    };
+    assert!(jest("*/src/**/tests.ts", &[("x/src/a/tests.ts", TEST_SOURCE)]).is_empty());
+    assert!(jest("{*/,a/}src/checks.ts", &[("x/src/checks.ts", TEST_SOURCE)]).is_empty());
+    assert!(jest("**//**/checks.ts", &[("src/tz/checks.ts", TEST_SOURCE)]).is_empty());
+}
+
+#[test]
+fn jest_rare_testmatch_false_credit_patterns_select_no_tests() {
+    let checks = ("src/tz/checks.ts", TEST_SOURCE);
+    let jest = |pattern: &str| {
+        let source = format!("module.exports = {{ testMatch: ['{pattern}'] }};");
+        added(("jest.config.js", &source), &[checks])
+    };
+    for pattern in [
+        "{*/,*/*/}**/src/*/checks.ts",
+        "*/@(**|x)/src/*/checks.ts",
+        "[*]/**/src/*/checks.ts",
+    ] {
+        assert!(jest(pattern).is_empty(), "{pattern}");
+    }
+}
+
+#[test]
+fn jest_rare_testmatch_patterns_jest_runs_still_select_tests() {
+    let jest = |pattern: &str, files: &[(&str, &str)]| {
+        let source = format!("module.exports = {{ testMatch: ['{pattern}'] }};");
+        added(("jest.config.js", &source), files)
+    };
+    assert_eq!(
+        jest("*/*/*/**/checks.ts", &[("a/b/c/checks.ts", TEST_SOURCE)]),
+        vec!["a/b/c/checks.ts".to_string()]
+    );
+    assert_eq!(
+        jest(
+            "**/{src/,}/**/checks.ts",
+            &[("src/tz/checks.ts", TEST_SOURCE)]
+        ),
+        vec!["src/tz/checks.ts".to_string()]
+    );
+    assert_eq!(
+        jest("*/?*/**/checks.ts", &[("a/b/c/checks.ts", TEST_SOURCE)]),
+        vec!["a/b/c/checks.ts".to_string()]
+    );
+}
+
+#[test]
 fn a_vitest_workspace_file_adds_nothing_and_its_project_configs_still_read() {
     // #17705: a workspace entry's `include` is relative to that project's
     // root, not the workspace file's directory, so the workspace file itself

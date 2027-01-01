@@ -24,8 +24,8 @@ use super::boundary::{
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::domain::OwnerKind;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// The swapped condition, and what the strong related calls make of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub(super) struct PythonConnectiveEvidence {
     pub(super) agreed: Vec<bool>,
 }
 
-type Token = (Tok, String);
+pub(super) type Token = (Tok, String);
 
 /// The two operands of a changed line whose only edit swaps its one
 /// top-level `and`/`or`, as spelled; None for anything else.
@@ -128,7 +128,7 @@ pub(super) fn python_connective_evidence(
 
 /// Each token of one trimmed line with its source spelling; None when the
 /// line does not lex on its own or holds a comment.
-fn spellings(line: &str) -> Option<Vec<Token>> {
+pub(super) fn spellings(line: &str) -> Option<Vec<Token>> {
     let text = line.trim();
     let mut tokens = Vec::new();
     let mut code_end = 0usize;
@@ -194,7 +194,7 @@ fn comparison(tok: &Tok) -> Option<&'static str> {
 }
 
 /// The truth value one operand takes in one call row.
-fn operand_truth(
+pub(super) fn operand_truth(
     operand: &str,
     row: &PythonOwnerCallValues,
     owner: &PythonOwner,
@@ -266,7 +266,7 @@ pub(super) fn truthy(value: &str) -> Option<bool> {
 /// The content of a quoted string literal with no prefix and no escapes;
 /// None for anything else, since an escape can spell one character several
 /// ways (`"\n"`, `"\x0a"`).
-fn plain_string(value: &str) -> Option<String> {
+pub(super) fn plain_string(value: &str) -> Option<String> {
     if !value.trim_start().starts_with(['"', '\'']) {
         return None;
     }
@@ -301,6 +301,18 @@ pub(super) fn compare(left: &str, operator: &str, right: &str) -> Option<bool> {
         || (quoted(right) && plain_string(right).is_none())
     {
         return None;
+    }
+    // Python orders strings by code point, as Rust does (#20411).
+    if let (Some(left), Some(right)) = (plain_string(left), plain_string(right)) {
+        return Some(match operator {
+            "==" => left == right,
+            "!=" => left != right,
+            "<" => left < right,
+            "<=" => left <= right,
+            ">" => left > right,
+            ">=" => left >= right,
+            _ => return None,
+        });
     }
     if let (Some(left), Some(right)) = (integer(left), integer(right)) {
         return Some(match operator {

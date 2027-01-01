@@ -21,6 +21,7 @@ use crate::lsp::diagnostic_budget::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -372,7 +373,7 @@ pub(crate) fn available_root<'a>(
             Some(code) => (
                 code.as_str(),
                 code.cause(status.root.source),
-                code.next_step(status.root.source),
+                status.root.next_step(code),
             ),
             None => (
                 "unknown",
@@ -385,10 +386,52 @@ pub(crate) fn available_root<'a>(
             format!(
                 "the workspace root is not usable, so no analysis can run: {cause} ({code}); {next}"
             ),
-            "restart the server with `ripr mcp --stdio --root <repository>`",
+            unavailable_root_restart(status),
         )
         .with_data(json!({ "root_error_code": code }))
     })
+}
+
+/// The restart route for a root refused at startup. Where Git already holds a
+/// repository, it names that directory or how to get a work tree (#20434).
+fn unavailable_root_restart(status: &crate::workspace_status::WorkspaceStatus) -> String {
+    use crate::workspace_status::UnmarkedRoot;
+    match &status.root.unmarked {
+        Some(UnmarkedRoot::InsideRepository(top)) => match quoted_root(top) {
+            Some(top) => format!(
+                "restart the server with `ripr mcp --stdio --root {top}`, the repository that contains the configured root"
+            ),
+            None => "restart the server with `ripr mcp --stdio --root <repository>`, where <repository> is the top-level directory of the repository that contains the configured root (its path is not valid UTF-8, so no command here can spell it)".to_string(),
+        },
+        Some(UnmarkedRoot::BareRepository(repository)) => format!(
+            "{}. Then restart the server with `ripr mcp --stdio --root <path>`",
+            crate::work_tree_route::bare_root_work_tree_route_or_plain(repository)
+        ),
+        None => "restart the server with `ripr mcp --stdio --root <repository>`".to_string(),
+    }
+}
+
+/// The root as one shell argument, spelled as every other printed command
+/// spells it. `None` when the path is not UTF-8: a lossy spelling would name
+/// no directory.
+fn quoted_root(root: &Path) -> Option<String> {
+    root.to_str().map(|text| {
+        crate::agent::loop_commands::shell_arg(
+            &crate::agent::loop_commands::root_path_text_for_host(text, cfg!(windows)),
+        )
+    })
+}
+
+/// The `git` prefix that binds a printed command to the root, and the words
+/// that follow the command when the path cannot be spelled.
+fn git_at(root: &Path) -> (String, &'static str) {
+    match quoted_root(root) {
+        Some(root) => (format!("git -C {root}"), ""),
+        None => (
+            "git".to_string(),
+            " (run from the repository root, whose path is not valid UTF-8)",
+        ),
+    }
 }
 
 fn bounded_detail(detail: impl Into<String>) -> String {
@@ -451,6 +494,73 @@ fn root_cause_text(error: &crate::core_error::CoreError) -> String {
 /// The repository root vanished after the server started: no tool call can
 /// succeed until the server is restarted against a valid root.
 pub(crate) const RESTART_ROOT_GONE_RECOVERY: &str = "the repository root no longer exists, so do not retry: no call can succeed until the server restarts; restart the server with `ripr mcp --stdio --root <repository>` pointing at an existing Git work tree";
+
+/// Whether the server root is gone, as opposed to unreadable right now. Only
+/// a root that is absent, or no longer a directory, needs a restart: a
+/// permission or other I/O failure can clear while this session runs, so it
+/// keeps the retry and the real cause.
+pub(super) fn root_is_gone(root: &Path) -> bool {
+    stat_says_gone(std::fs::metadata(root).map(|metadata| metadata.is_dir()))
+}
+
+fn stat_says_gone(is_dir: std::io::Result<bool>) -> bool {
+    use std::io::ErrorKind;
+    match is_dir {
+        Ok(is_dir) => !is_dir,
+        Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
+}
+
+/// The restart route for an attempt whose repository root vanished.
+fn root_gone_failure(root: &Path) -> AttemptFailure {
+    let state = if root_is_gone(root) {
+        "does not exist or is not a directory"
+    } else {
+        "lost its `.git` entry while the refresh ran (the directory was deleted or replaced)"
+    };
+    AttemptFailure::new(
+        CODE_ANALYSIS_FAILED,
+        format!(
+            "repository root {} {state}, so this refresh could not finish",
+            root.display()
+        ),
+        RESTART_ROOT_GONE_RECOVERY,
+    )
+}
+
+/// Whether `root` held a `.git` entry when the attempt started. A root that
+/// had one and lost it was deleted, even where a late write (the cache under
+/// `target/ripr`) has since recreated the directory itself.
+fn root_git_entry(root: &Path) -> bool {
+    matches!(root.join(".git").try_exists(), Ok(true))
+}
+
+/// The attempt's result, read once the root is known to be there still
+/// (#21582). An attempt can finish after the root was deleted, because its
+/// late steps read what earlier ones held; it then describes a repository no
+/// later call can read, so it fails with the restart route and commits no
+/// snapshot. A failure met after the root vanished takes the same route in
+/// place of that stage's retry (#20434); one that already carries it keeps
+/// its own detail. `had_git_entry` is [`root_git_entry`] from before the
+/// attempt. A cancelled attempt stays cancelled.
+fn settle_against_root<T>(
+    root: &Path,
+    had_git_entry: bool,
+    result: Result<T, AttemptFailure>,
+) -> Result<T, AttemptFailure> {
+    let live = || crate::analysis::cancellation::current_abort_kind().is_none();
+    let deleted = || {
+        root_is_gone(root) || (had_git_entry && matches!(root.join(".git").try_exists(), Ok(false)))
+    };
+    match result {
+        Ok(_done) if live() && deleted() => Err(root_gone_failure(root)),
+        Ok(done) => Ok(done),
+        Err(failure) if failure.recovery != RESTART_ROOT_GONE_RECOVERY && live() && deleted() => {
+            Err(root_gone_failure(root))
+        }
+        Err(failure) => Err(failure),
+    }
+}
 
 /// The command that fetches a shallow clone's missing history, with the root
 /// spelled as every other printed command spells it. The server root is
@@ -614,8 +724,20 @@ pub(crate) struct Snapshot {
     /// existed carry `None`; their card reads fail closed with
     /// `no_snapshot` instead of silently missing the card surface.
     pub(crate) card_producers: Option<super::repair_card::SnapshotCardProducers>,
+    /// The Python and TypeScript bytes the findings producer read (#20432),
+    /// compared by every evidence read. Held beside `card_producers`, which a
+    /// workspace with no Rust source never has.
+    pub(crate) preview_sources: crate::analysis::consumed_source::ConsumedRustSources,
+    /// Canonical item id to the first of its files that no evidence read
+    /// compares (#20432), filled once at commit by
+    /// `repair::record_uncompared_sources`.
+    pub(super) uncompared_sources: BTreeMap<String, PathBuf>,
     /// The committed check input for the separate, on-demand CLI gap route.
     pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
+    /// The revisions this snapshot's diff analyzed, so a projected CLI start
+    /// names the same base (#20435). Host facts for that route only: not part
+    /// of the snapshot identity.
+    pub(super) analyzed_revisions: Option<crate::analysis::AnalyzedRevisions>,
     pub(crate) budget: DiagnosticBudget,
     pub(crate) selection: DiagnosticBudgetResult,
     /// The producer's RIPR-SPEC-0112 working-tree facts bound at commit time
@@ -651,6 +773,97 @@ pub(crate) struct Snapshot {
     /// (#6475). Served as `session.language_completeness`; deliberately not
     /// part of the snapshot identity, so existing identities are unchanged.
     pub(crate) language_view: Option<crate::analysis::language_outcome::LanguageCompletenessView>,
+    /// The configuration this refresh resolved and analyzed under (#20436).
+    /// Status serves it in place of the startup profile. `None` only for
+    /// snapshots unit tests build without a configuration. Not part of the
+    /// snapshot identity: the outcome already binds the config identity.
+    profile: Option<SessionProfile>,
+    /// What the refresh and list answers say about changed preview-language
+    /// files and changed files no adapter read (#20436, #20438).
+    language_scope: LanguageScope,
+}
+
+/// The changed-file languages whose answer is not Rust-grade, from the
+/// producer's own records. Both lists are empty for an all-Rust diff that Rust
+/// analyzed, and the documents then omit them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LanguageScope {
+    /// Preview languages an adapter analyzed: the `preview_languages[]` rows
+    /// of `ripr check --format json`, so an empty result over them does not
+    /// read as Rust-grade clean.
+    preview: Vec<Value>,
+    /// Languages whose changed files were not analyzed, each with the cause
+    /// and the setting or build that changes it.
+    not_analyzed: Vec<Value>,
+}
+
+impl LanguageScope {
+    fn from_output(output: &crate::app::CheckOutput) -> Self {
+        let mut scope = Self::default();
+        for advisory in &output.preview_language_advisories {
+            let analyzed = advisory.analyzed(&output.language_runs);
+            let row = json!({
+                "language": advisory.language,
+                "file_count": advisory.file_count,
+                "enabled": advisory.enabled,
+                "analyzed": analyzed,
+                "why": advisory.report_why(&output.language_runs),
+            });
+            if analyzed {
+                scope.preview.push(row);
+            } else {
+                scope.not_analyzed.push(row);
+            }
+        }
+        // Rust is never a preview advisory; its exclusion by
+        // `[languages].enabled` is a typed limitation instead.
+        let excluded = output
+            .analysis_outcome
+            .iter()
+            .flat_map(|outcome| &outcome.limitations)
+            .filter(|limitation| {
+                limitation
+                    .bounded_detail
+                    .as_deref()
+                    .is_some_and(crate::analysis::is_rust_excluded_by_config_detail)
+            });
+        for limitation in excluded {
+            scope.not_analyzed.push(json!({
+                "language": crate::domain::LanguageId::Rust.as_str(),
+                "file_count": limitation.affected_items,
+                "enabled": false,
+                "analyzed": false,
+                "why": limitation.recovery.detail,
+            }));
+        }
+        scope
+    }
+
+    fn disclose_not_analyzed(&self, document: &mut Value) {
+        if !self.not_analyzed.is_empty() {
+            document["languages_not_analyzed"] = Value::Array(self.not_analyzed.clone());
+        }
+    }
+
+    fn disclose(&self, document: &mut Value) {
+        if !self.preview.is_empty() {
+            document["preview_languages"] = Value::Array(self.preview.clone());
+        }
+        self.disclose_not_analyzed(document);
+    }
+}
+
+/// `source_currentness` on an item whose source file is not compared with
+/// what the analysis consumed (#20432).
+const SOURCE_CURRENTNESS_NOT_CHECKED: &str = "not_checked";
+
+impl Snapshot {
+    /// The file of this item that no evidence read compares, if any.
+    pub(crate) fn uncompared_source(&self, item: &GapItem) -> Option<&Path> {
+        self.uncompared_sources
+            .get(&item.canonical_id)
+            .map(PathBuf::as_path)
+    }
 }
 
 /// The scope-relevant working-tree facts one snapshot was analyzed against.
@@ -681,6 +894,44 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
+    /// One sentence about untracked files whose tests count, or may count,
+    /// toward this snapshot (#20437), or `None`. Only a working-tree refresh
+    /// reads test files from disk, so only it can relate a test Git does not
+    /// hold; a committed refresh lists a gap such a test closes.
+    fn untracked_tests_read_note(&self) -> Option<String> {
+        if self.source != RefreshSource::Worktree {
+            return None;
+        }
+        let reading = crate::output::analyzed_revisions::untracked_reading(
+            &self.findings,
+            &self.scope.untracked,
+        );
+        let may_hold = crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+            .replace("these results", "this snapshot");
+        if !reading.read.is_empty() {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.read, str::to_string);
+            let verb = crate::output::analyzed_revisions::UNTRACKED_READ_VERB;
+            let others = if reading.rest_may_hold_tests {
+                let rest =
+                    crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+                format!(" Other untracked files are present ({rest}), and {may_hold}.")
+            } else {
+                String::new()
+            };
+            return Some(format!(
+                "tests in untracked files ({listing}) were read and {verb} this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will not see them.{others}"
+            ));
+        }
+        reading.rest_may_hold_tests.then(|| {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+            format!(
+                "untracked files are present ({listing}) and {may_hold}; run `git add <paths>` for the test files among them before you commit, or a committed refresh will not see them."
+            )
+        })
+    }
+
     /// The withheld-custody reason when this worktree snapshot's saved source
     /// or `HEAD` changed between its findings and seam inventory passes, so
     /// reads route the agent to refresh again instead of to a producer fact.
@@ -740,17 +991,20 @@ impl Snapshot {
             .clone();
         match outcome.kind {
             AnalysisOutcomeKind::UnsupportedInput => {
+                let recovery = conflict_recovery(&outcome, output, source).unwrap_or_else(|| {
+                    format!(
+                        "narrow the diff by retrying ripr_refresh with {}; for a diagnostic of the current input, run `{}` outside MCP",
+                        refresh_retry_arguments(Some("<revision>"), source),
+                        recovery_check_command(&output.root, output.base.as_deref(), source)
+                    )
+                });
                 return Err(AttemptFailure::new(
                     CODE_UNSUPPORTED_PROFILE,
                     format!(
                         "the workspace input is unsupported: {}",
                         limitation_summary(&outcome)
                     ),
-                    format!(
-                        "narrow the diff by retrying ripr_refresh with {}; for a diagnostic of the current input, run `{}` outside MCP",
-                        refresh_retry_arguments(Some("<revision>"), source),
-                        recovery_check_command(&output.root, output.base.as_deref(), source)
-                    ),
+                    recovery,
                 ));
             }
             AnalysisOutcomeKind::AnalysisFailed => {
@@ -791,7 +1045,14 @@ impl Snapshot {
             .findings
             .iter()
             .filter(|finding| !withheld_ids.contains(finding.id.as_str()))
-            .map(|finding| GapItem::from_finding_admitted(finding, &output.root, admission))
+            .map(|finding| {
+                GapItem::from_finding_admitted(
+                    finding,
+                    &output.root,
+                    admission,
+                    outcome.changed_lines.as_ref(),
+                )
+            })
             .collect::<Result<Vec<_>, String>>()
             .map_err(|error| {
                 AttemptFailure::new(
@@ -801,6 +1062,9 @@ impl Snapshot {
                 )
             })?;
         items.sort_by(|left, right| left.canonical_id.cmp(&right.canonical_id));
+        gaps::mark_shared_ids(&mut items).map_err(|error| {
+            AttemptFailure::new(CODE_ANALYSIS_FAILED, error, "retry with ripr_refresh")
+        })?;
 
         let scope = ScopeFacts::from_output(output);
         let snapshot_id = snapshot_identity(
@@ -849,7 +1113,10 @@ impl Snapshot {
             withheld,
             findings: output.findings.clone(),
             card_producers: None,
+            preview_sources: Default::default(),
+            uncompared_sources: Default::default(),
             gap_repair_output: None,
+            analyzed_revisions: output.analyzed_revisions.clone(),
             budget,
             selection,
             scope,
@@ -858,6 +1125,8 @@ impl Snapshot {
             custody,
             gap_item_recovery: gap_item_recovery(output, source),
             language_view: None,
+            profile: None,
+            language_scope: LanguageScope::from_output(output),
         })
     }
 
@@ -881,6 +1150,24 @@ impl Snapshot {
         self.items
             .iter()
             .find(|item| item.canonical_id == id || item.finding_id == id)
+    }
+
+    /// [`Self::require_item`] for the reads and the repair start that answer
+    /// for one item and cannot list its siblings (#20431): a canonical id
+    /// several items share is refused, naming each member's finding id, so
+    /// none of them is picked silently. `ripr_get_gap` alone serves the first
+    /// member and discloses the group.
+    pub(crate) fn require_single_item(&self, id: &str) -> Result<&GapItem, AttemptFailure> {
+        let item = self.require_item(id)?;
+        if !item.is_id_shared() || id != item.canonical_id {
+            return Ok(item);
+        }
+        Err(gaps::shared_id_refusal(
+            item,
+            self.items
+                .iter()
+                .filter(|member| member.canonical_id == item.canonical_id),
+        ))
     }
 
     /// The served item for `id`, or the typed refusal: `owner_opt_out` when
@@ -930,6 +1217,96 @@ fn limitation_summary(outcome: &AnalysisOutcome) -> String {
         .map(|limitation| limitation.kind.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The recovery for conflict markers, which no other `base` can narrow away
+/// (#20434). The instruction is the limitation's own `resolve_conflicts` text;
+/// this adds only the session's calls, chosen by what the repository holds:
+/// the mid-operation route needs unmerged index entries, and the committed
+/// read is offered only when its own diff holds no conflict region.
+fn conflict_recovery(
+    outcome: &AnalysisOutcome,
+    output: &crate::app::CheckOutput,
+    source: RefreshSource,
+) -> Option<String> {
+    let resolve = outcome.limitations.iter().find(|limitation| {
+        limitation.recovery.kind == crate::analysis_outcome::AnalysisRecoveryKind::ResolveConflicts
+    })?;
+    let detail = &resolve.recovery.detail;
+    let root = output.root.as_path();
+    let base = output.base.as_deref();
+    let (git, place) = git_at(root);
+    let retry = refresh_retry_arguments(base, source);
+    if source == RefreshSource::Worktree && has_unmerged_entries(root) {
+        let meanwhile = if committed_read_is_marker_free(root, base) {
+            format!(
+                ". To read committed history meanwhile, without the unresolved or uncommitted edits, call ripr_refresh with {}",
+                refresh_retry_arguments(base, RefreshSource::Committed)
+            )
+        } else {
+            String::new()
+        };
+        return Some(format!(
+            "{detail} `{git} status`{place} lists the conflicted files: resolve each and `git add` it, then retry ripr_refresh with {retry}; markers committed earlier in other files fail that retry too, and its answer says how to find them{meanwhile}"
+        ));
+    }
+    // The committed read sees `HEAD`; the saved-worktree read sees the files.
+    let tree = match source {
+        RefreshSource::Committed => " HEAD",
+        RefreshSource::Worktree => "",
+    };
+    let pattern = crate::agent::loop_commands::shell_arg("^(<<<<<<<|>>>>>>>)");
+    let find = format!("{git} grep -nE {pattern}{tree}");
+    let commit = match source {
+        RefreshSource::Committed => ", commit",
+        RefreshSource::Worktree => "",
+    };
+    Some(format!(
+        "{detail} Find the marker lines with `{find}`{place}, remove those in files this comparison changes{commit}, then retry ripr_refresh with {retry}. If none is left in those files, the markers read are in lines the diff removes: commit the removal, then call ripr_refresh with {}; when the removal is already committed, retry with `base` set to that commit or a later one instead",
+        refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree)
+    ))
+}
+
+/// Whether Git records an unresolved operation: unmerged index entries. A
+/// probe that fails claims none.
+fn has_unmerged_entries(root: &Path) -> bool {
+    crate::git::run_git_output_with_deadline(
+        root,
+        // `--relative`: the analysis reads this root's own subtree.
+        &[
+            "diff",
+            "--name-only",
+            "--no-ext-diff",
+            "--relative",
+            "--diff-filter=U",
+        ],
+        mcp_git_timeout().ok().flatten(),
+    )
+    .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+}
+
+/// Whether a committed read of the same `base` would meet no conflict region,
+/// asked of the diff loader and parser that read uses. Unknown is `false`.
+fn committed_read_is_marker_free(root: &Path, base: Option<&str>) -> bool {
+    let Some(base) = base else {
+        return false;
+    };
+    crate::analysis::load_diff_range_with_deadline_and_git_stdout_limit_core(
+        root,
+        base,
+        "HEAD",
+        mcp_git_timeout().ok().flatten(),
+        None,
+    )
+    .is_ok_and(|diff| {
+        !crate::analysis::parse_unified_diff_with_metadata(&diff)
+            .limitations
+            .iter()
+            .any(|limitation| {
+                limitation.kind
+                    == crate::analysis_outcome::AnalysisLimitationKind::UnresolvedConflictMarkers
+            })
+    })
 }
 
 fn snapshot_identity(
@@ -1111,8 +1488,9 @@ pub(crate) struct WorkspaceSession {
 }
 
 /// The per-item facts a re-check compares (#18063): class, related-test count
-/// and the producer static limitation, keyed by canonical id. Kept instead of
-/// the whole previous snapshot so the session holds one snapshot's evidence.
+/// and the producer static limitation, grouped by canonical id (#20431: one id
+/// can name several items). Kept instead of the whole previous snapshot so the
+/// session holds one snapshot's evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SnapshotDigest {
     pub(crate) snapshot_id: String,
@@ -1120,7 +1498,7 @@ pub(crate) struct SnapshotDigest {
     /// subject, not a re-check) and the capture source, reported beside it.
     pub(crate) base: Option<String>,
     pub(crate) source: RefreshSource,
-    pub(crate) items: std::collections::BTreeMap<String, ItemDigest>,
+    pub(crate) items: std::collections::BTreeMap<String, Vec<ItemDigest>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -1128,25 +1506,77 @@ pub(crate) struct ItemDigest {
     pub(crate) class: String,
     pub(crate) related_tests_total: Option<u64>,
     pub(crate) static_limitation: Option<String>,
+    /// Pairs and addresses the members of a shared id; neither is a compared
+    /// fact, since an edit elsewhere moves lines and finding id ordinals.
+    pub(crate) line: u64,
+    pub(crate) finding_id: String,
+}
+
+impl ItemDigest {
+    fn same_facts(&self, other: &Self) -> bool {
+        self.class == other.class
+            && self.related_tests_total == other.related_tests_total
+            && self.static_limitation == other.static_limitation
+    }
+}
+
+/// Pair the previous and current members of one canonical id, both in source
+/// order, returning each current member's previous one; unpaired members were
+/// added or removed. Nothing but source order tells members apart, so pairing
+/// must never hide a class change: an unchanged count pairs in order; a changed
+/// count pairs (same line first) only when every member of the larger side
+/// holds the same facts, so no choice of partner changes what is reported.
+/// Otherwise nothing is paired: every earlier member is removed and every
+/// current one added.
+fn pair_members<'a>(before: &'a [ItemDigest], now: &[ItemDigest]) -> Vec<Option<&'a ItemDigest>> {
+    if before.len() == now.len() {
+        return before.iter().map(Some).collect();
+    }
+    let larger = if before.len() > now.len() {
+        before
+    } else {
+        now
+    };
+    let mut paired = vec![None; now.len()];
+    if !larger.windows(2).all(|pair| pair[0].same_facts(&pair[1])) {
+        return paired;
+    }
+    let passes: [fn(&ItemDigest, &ItemDigest) -> bool; 2] =
+        [|before, now| before.line == now.line, |_, _| true];
+    let mut free = before.iter().map(Some).collect::<Vec<_>>();
+    for matches in passes {
+        for (item, slot) in now.iter().zip(paired.iter_mut()) {
+            if slot.is_none() {
+                *slot = free
+                    .iter_mut()
+                    .find(|candidate| candidate.is_some_and(|before| matches(before, item)))
+                    .and_then(Option::take);
+            }
+        }
+    }
+    paired
 }
 
 impl SnapshotDigest {
     pub(crate) fn of(snapshot: &Snapshot) -> Self {
-        let items = snapshot
-            .items
-            .iter()
-            .map(|item| {
-                let core = &item.evidence_core;
-                (
-                    item.canonical_id.clone(),
-                    ItemDigest {
-                        class: item.class.clone(),
-                        related_tests_total: core["related_tests_total"].as_u64(),
-                        static_limitation: core["static_limitation"].as_str().map(str::to_string),
-                    },
-                )
-            })
-            .collect();
+        let mut items = std::collections::BTreeMap::<String, Vec<ItemDigest>>::new();
+        for item in &snapshot.items {
+            let core = &item.evidence_core;
+            items
+                .entry(item.canonical_id.clone())
+                .or_default()
+                .push(ItemDigest {
+                    class: item.class.clone(),
+                    related_tests_total: core["related_tests_total"].as_u64(),
+                    static_limitation: core["static_limitation"].as_str().map(str::to_string),
+                    line: item.line(),
+                    finding_id: item.finding_id.clone(),
+                });
+        }
+        // Source order, which [`pair_members`] relies on.
+        for members in items.values_mut() {
+            members.sort_by_key(|member| member.line);
+        }
         Self {
             snapshot_id: snapshot.snapshot_id.clone(),
             base: snapshot.base.clone(),
@@ -1178,38 +1608,65 @@ fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Va
     let mut related_changed = Vec::new();
     let mut unchanged = 0_usize;
     let mut unchanged_limited = Vec::new();
-    for (id, item) in &now.items {
-        match previous.items.get(id) {
-            None => added.push(json!(id)),
-            Some(before) => {
-                if before.class != item.class {
-                    class_changed.push(json!({
+    let mut removed_from_group = false;
+    for (id, members) in &now.items {
+        let before_members = previous.items.get(id).map_or(&[][..], Vec::as_slice);
+        // A shared id cannot say which member moved, so an entry also names
+        // the finding id that reads it now (#20431).
+        let shared = members.len() > 1;
+        let entry = |item: &ItemDigest, mut entry: Value| {
+            if shared {
+                entry["finding_id"] = json!(item.finding_id);
+            }
+            entry
+        };
+        let paired = pair_members(before_members, members);
+        for (item, before) in members.iter().zip(&paired) {
+            let Some(before) = before else {
+                added.push(json!(if shared { &item.finding_id } else { id }));
+                continue;
+            };
+            if before.class != item.class {
+                class_changed.push(entry(
+                    item,
+                    json!({
                         "canonical_id": id,
                         "before": before.class,
                         "after": item.class,
-                    }));
-                } else {
-                    unchanged += 1;
-                    if let Some(limit) = &item.static_limitation {
-                        unchanged_limited.push(json!({
+                    }),
+                ));
+            } else {
+                unchanged += 1;
+                if let Some(limit) = &item.static_limitation {
+                    unchanged_limited.push(entry(
+                        item,
+                        json!({
                             "canonical_id": id,
                             "static_limitation": limit,
-                        }));
-                    }
+                        }),
+                    ));
                 }
-                if before.related_tests_total != item.related_tests_total {
-                    related_changed.push(json!({
+            }
+            if before.related_tests_total != item.related_tests_total {
+                related_changed.push(entry(
+                    item,
+                    json!({
                         "canonical_id": id,
                         "before": before.related_tests_total,
                         "after": item.related_tests_total,
-                    }));
-                }
+                    }),
+                ));
             }
         }
-    }
-    for id in previous.items.keys() {
-        if !now.items.contains_key(id) {
+        let kept = paired.iter().flatten().count();
+        for _ in kept..before_members.len() {
             removed.push(json!(id));
+            removed_from_group = true;
+        }
+    }
+    for (id, members) in &previous.items {
+        if !now.items.contains_key(id) {
+            removed.extend(members.iter().map(|_| json!(id)));
         }
     }
     let capped = |mut list: Vec<Value>| {
@@ -1241,6 +1698,11 @@ fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Va
     let (class_changed, class_changed_total) = capped(class_changed);
     let (related_changed, related_changed_total) = capped(related_changed);
     let (unchanged_limited, unchanged_limited_total) = capped(unchanged_limited);
+    let mut note = note.to_string();
+    // #20431: a removed id can still list items when several shared it.
+    if removed_from_group {
+        note.push_str(". A removed id that is still listed names several items: each entry is one earlier item not carried over. When their count changed and they could not be told apart, every earlier one is listed removed and every current one added");
+    }
     json!({
         "previous_snapshot_id": previous.snapshot_id,
         "previous_base": previous.base,
@@ -1694,8 +2156,15 @@ impl WorkspaceSession {
                 })
                 .all(|item| GapListFilter::default().excludes_exposed_by_default(item))
         {
-            outcome["label"] =
-                json!("no test gap found: every finding is already gripped by existing tests");
+            outcome["label"] = match snapshot.untracked_tests_read_note() {
+                // #20437: not "existing" tests when Git does not hold them.
+                Some(_) => json!(
+                    "no test gap listed: every finding is gripped by a test, and a test in an untracked file Git does not hold may count (see limitations)"
+                ),
+                None => {
+                    json!("no test gap found: every finding is already gripped by existing tests")
+                }
+            };
         }
         // #13280: a zero-item no-scope snapshot examined no behavior, from
         // either capture source (#13096); say so beside the typed kind so
@@ -1704,6 +2173,9 @@ impl WorkspaceSession {
             outcome["analysis_status"] = json!("not_analyzed");
             outcome["clean"] = json!(false);
         }
+        // #20436: the kind token alone does not say which setting excluded
+        // the changed files.
+        snapshot.language_scope.disclose_not_analyzed(&mut outcome);
         // #14138: a snapshot whose every finding an owner opted out serves no
         // item; it is withheld, not clean.
         let owner_opt_outs = snapshot.owner_opt_out_disclosure();
@@ -1759,11 +2231,24 @@ impl WorkspaceSession {
                 "the list is deterministic for its snapshot identity; a refresh replaces the snapshot and its identities",
             ],
         });
+        if let Some(note) = snapshot.untracked_tests_read_note()
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(json!(note));
+        }
         // Additive (#12921): the filtered items reached only by a proof harness
         // ripr does not evaluate. A subset of the `no_static_path` items and
         // never test coverage; absent when zero.
         if scope.proof_harness_only > 0 {
             document["proof_harness_only"] = json!(scope.proof_harness_only);
+        }
+        // #20431: say how to address rows that share a canonical_id.
+        if snapshot.items.iter().any(GapItem::is_id_shared)
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(json!(
+                "rows with canonical_gap_group_size share a canonical_id: pass a row's finding_id to ripr_get_gap to read that row"
+            ));
         }
         // Additive (#14138): findings `ripr check` withholds for an owner
         // opt-out are not items; disclose their count and reason. Absent when
@@ -1795,11 +2280,29 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
+        // #20432: never claim currentness over a file that no read compares
+        // with what the analysis consumed.
+        if snapshot.uncompared_source(item).is_some()
+            && let Some(currentness) = document.pointer_mut("/item/source_currentness")
+            && currentness.as_str() == Some("candidate_current")
+        {
+            *currentness = Value::from(SOURCE_CURRENTNESS_NOT_CHECKED);
+        }
         mark_stale_after_failure(&mut document, self);
+        // #20431: a read by a shared canonical id serves the first member and
+        // names the group, so the others are not silently dropped.
+        if item.is_id_shared() && canonical_id == item.canonical_id {
+            document["shared_id"] = gaps::shared_id_disclosure(
+                item,
+                snapshot
+                    .items
+                    .iter()
+                    .filter(|member| member.canonical_id == item.canonical_id),
+            );
+        }
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
-        if let Some(attempt_id) =
-            self.live_repair_attempt(&snapshot.snapshot_id, &item.canonical_id)
+        if let Some(attempt_id) = self.live_repair_attempt(&snapshot.snapshot_id, item.address())
             && let Some(links) = document
                 .pointer_mut("/item/links")
                 .and_then(Value::as_object_mut)
@@ -1863,8 +2366,16 @@ impl WorkspaceSession {
         requested: Option<&str>,
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         let mut document = item.limitation_document(&snapshot.snapshot_id);
+        // Said where `ripr_get_gap` reads `not_checked`. The limitation
+        // schema is closed, so the disclosure is a `limitations` line.
+        if let Some(path) = snapshot.uncompared_source(item)
+            && item.evidence_core["source_currentness"] == "candidate_current"
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(Value::from(super::repair::uncompared_source_note(path)));
+        }
         mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
     }
@@ -1929,9 +2440,23 @@ impl WorkspaceSession {
         bounded_document(document, RECOVERY_SNAPSHOT_TOO_LARGE)
     }
 
+    /// The configuration the retained snapshot was analyzed under, once a
+    /// refresh has completed.
+    pub(super) fn refreshed_profile(&self) -> Option<&SessionProfile> {
+        self.last_good
+            .as_ref()
+            .and_then(|snapshot| snapshot.profile.as_ref())
+    }
+
     /// Session block for `ripr_workspace_status`. Facts only: no evidence
     /// detail, per progressive disclosure.
-    pub(crate) fn session_document(&self, profile: &SessionProfile) -> Value {
+    ///
+    /// `startup` is the profile resolved when the server started. It is served
+    /// only until a refresh completes; from then on the profile is the one
+    /// that refresh analyzed under (#20436).
+    pub(crate) fn session_document(&self, startup: &SessionProfile) -> Value {
+        let refreshed = self.refreshed_profile();
+        let profile = refreshed.unwrap_or(startup);
         let last_completed = self.last_good.as_ref().map(|snapshot| {
             let mut summary = json!({
                 "snapshot_id": snapshot.snapshot_id,
@@ -2012,7 +2537,7 @@ impl WorkspaceSession {
             "analysis_outcome": analysis_outcome,
             "profile": profile.document(),
             "limitations": profile
-                .session_limitation()
+                .session_limitation(refreshed.is_some())
                 .into_iter()
                 .chain([
                     "the session is in-memory: restarting the server drops the snapshot unless a new ripr_refresh commits one",
@@ -2196,12 +2721,21 @@ fn worktree_scope_disclosure(snapshot: &Snapshot) -> Value {
         } else {
             named.join(", ")
         };
+        // #20437: an untracked test file is read from disk, so its tests can
+        // close a gap here that a committed read reopens. Never call such a
+        // file invisible.
+        let remedy = match snapshot.untracked_tests_read_note() {
+            Some(read) => format!(
+                "{read} Changes in untracked files are not analyzed as changed code; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`"
+            ),
+            None => "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`".to_string(),
+        };
         disclosure["untracked_edits"] = json!({
             "files": named,
             "total": scope.untracked.len(),
             "more": more,
             "listing_example": listing,
-            "remedy": "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`",
+            "remedy": remedy,
         });
     }
     if !scope.ignored.is_empty() {
@@ -2501,6 +3035,7 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
             summary["clean"] = json!(false);
         }
         disclose_owner_opt_outs(&mut summary, snapshot);
+        snapshot.language_scope.disclose(&mut summary);
         tag_source(summary, snapshot)
     });
     let snapshot = snapshot.map(|mut summary| {
@@ -2590,24 +3125,19 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     {
         document["since_previous"] = since_previous(previous, current);
     }
-    // #7357: requested and captured source are distinct facts. Both appear
-    // only once a worktree source is involved, so source-less callers keep
-    // the unchanged v1 shape.
-    let captured_worktree = session
+    // #7357: requested and captured source are distinct facts. Every refresh
+    // names both (#20515): the server instructions send the client here to
+    // learn which input ran, and a default request on a clean tree is where
+    // an agent most needs to see that its edits were not read.
+    document["requested_source"] = if session.desired_source_defaulted {
+        json!(RefreshSource::DEFAULT_REQUEST_NAME)
+    } else {
+        json!(session.desired_source.as_str())
+    };
+    document["captured_source"] = session
         .last_good
         .as_ref()
-        .is_some_and(|snapshot| snapshot.source == RefreshSource::Worktree);
-    if session.desired_source == RefreshSource::Worktree || captured_worktree {
-        document["requested_source"] = if session.desired_source_defaulted {
-            json!(RefreshSource::DEFAULT_REQUEST_NAME)
-        } else {
-            json!(session.desired_source.as_str())
-        };
-        document["captured_source"] = session
-            .last_good
-            .as_ref()
-            .map_or(Value::Null, |snapshot| json!(snapshot.source.as_str()));
-    }
+        .map_or(Value::Null, |snapshot| json!(snapshot.source.as_str()));
     document
 }
 
@@ -2646,29 +3176,7 @@ impl SessionProfile {
             return Self::built_in();
         };
         match crate::config::load_for_root(root) {
-            Ok(config) => {
-                let languages = config
-                    .languages()
-                    .enabled()
-                    .iter()
-                    .map(|language| language.as_str().to_string())
-                    .collect();
-                let posture = match crate::config::loaded_config_identity(&config) {
-                    Some(identity) => SessionConfigPosture::Loaded { identity },
-                    None => SessionConfigPosture::BuiltInDefaults,
-                };
-                // The effective mode the refresh runs, through the same
-                // `[analysis] mode` the check input applies (#14347).
-                let mode = config
-                    .analysis()
-                    .mode()
-                    .map_or(crate::app::Mode::Draft.as_str(), |mode| mode.as_str());
-                Self {
-                    mode,
-                    languages,
-                    posture,
-                }
-            }
+            Ok(config) => Self::from_config(&config),
             // A load failure with no config entry anywhere (for example the
             // marker-based language auto-enable refusing an unavailable
             // language on a feature-restricted build) is a defaults
@@ -2679,6 +3187,54 @@ impl SessionProfile {
                 ..Self::built_in()
             },
             Err(_) => Self::built_in(),
+        }
+    }
+
+    /// The profile of one loaded configuration: the startup resolution and
+    /// each refresh build it from the config they loaded.
+    fn from_config(config: &crate::config::RiprConfig) -> Self {
+        let languages = config
+            .languages()
+            .enabled()
+            .iter()
+            .map(|language| language.as_str().to_string())
+            .collect();
+        let posture = match crate::config::loaded_config_identity(config) {
+            Some(identity) => SessionConfigPosture::Loaded { identity },
+            None => SessionConfigPosture::BuiltInDefaults,
+        };
+        // The effective mode the refresh runs, through the same
+        // `[analysis] mode` the check input applies (#14347).
+        let mode = config
+            .analysis()
+            .mode()
+            .map_or(crate::app::Mode::Draft.as_str(), |mode| mode.as_str());
+        Self {
+            mode,
+            languages,
+            posture,
+        }
+    }
+
+    /// The config state and identity as the status document's
+    /// `workspace.configuration` spells them, so the two blocks of one
+    /// document agree after a refresh (#20436).
+    pub(super) fn workspace_configuration(&self) -> crate::workspace_status::ConfigurationStatus {
+        use crate::workspace_status::{ConfigurationStatus, ProjectConfigState};
+        let (project_config_state, project_config_identity) = match &self.posture {
+            SessionConfigPosture::Loaded { identity } => {
+                (ProjectConfigState::Loaded, Some(identity.clone()))
+            }
+            SessionConfigPosture::DetectedNotLoaded => {
+                (ProjectConfigState::DetectedNotLoaded, None)
+            }
+            SessionConfigPosture::BuiltInDefaults => {
+                (ProjectConfigState::BuiltInDefaultsOnly, None)
+            }
+        };
+        ConfigurationStatus {
+            project_config_state,
+            project_config_identity,
         }
     }
 
@@ -2718,16 +3274,24 @@ impl SessionProfile {
 
     /// The session-block limitation naming the configuration posture, so a
     /// zero finding count is never mistaken for a language gate (#6825).
-    fn session_limitation(&self) -> Option<&'static str> {
-        match self.posture {
-            SessionConfigPosture::Loaded { .. } => Some(
-                "this profile resolved ripr.toml at server startup; each ripr_refresh re-resolves it and binds the config identity it used in the snapshot outcome, so a post-startup ripr.toml edit is visible to the next refresh before it is visible here",
+    /// `refreshed` says whether a completed refresh, rather than server
+    /// startup, resolved this profile.
+    fn session_limitation(&self, refreshed: bool) -> Option<&'static str> {
+        match (&self.posture, refreshed) {
+            (SessionConfigPosture::Loaded { .. }, true) => Some(
+                "this profile is the ripr.toml the last completed ripr_refresh loaded; each ripr_refresh re-resolves it, so a later ripr.toml edit applies to the next refresh and is visible here once that refresh completes",
             ),
-            SessionConfigPosture::DetectedNotLoaded => Some(
+            (SessionConfigPosture::Loaded { .. }, false) => Some(
+                "this profile resolved ripr.toml at server startup; each ripr_refresh re-resolves it, and this profile becomes the one that refresh used once it completes",
+            ),
+            (SessionConfigPosture::DetectedNotLoaded, _) => Some(
                 "project-local ripr.toml is detected but could not be loaded; refresh fails closed with config_invalid until it parses",
             ),
-            SessionConfigPosture::BuiltInDefaults => Some(
-                "no workspace ripr.toml was loaded at server startup; each ripr_refresh re-resolves it, so a ripr.toml added after startup applies to the next refresh before it is visible here",
+            (SessionConfigPosture::BuiltInDefaults, true) => Some(
+                "no workspace ripr.toml was loaded by the last completed ripr_refresh; each ripr_refresh re-resolves it, so a ripr.toml added later applies to the next refresh and is visible here once that refresh completes",
+            ),
+            (SessionConfigPosture::BuiltInDefaults, false) => Some(
+                "no workspace ripr.toml was loaded at server startup; each ripr_refresh re-resolves it, so a ripr.toml added after startup applies to the next refresh and is visible here once that refresh completes",
             ),
         }
     }
@@ -2828,9 +3392,11 @@ pub(crate) fn run_check_cancellable(
             crate::config::CheckInputExplicit::default(),
         );
         if source == RefreshSource::Worktree {
-            return run_worktree_check(input, &config, root_identity, base);
+            let mut snapshot = run_worktree_check(input, &config, root_identity, base)?;
+            snapshot.profile = Some(SessionProfile::from_config(&config));
+            return Ok(snapshot);
         }
-        let (output, language_view, findings_sources) =
+        let (output, language_view, mut findings_sources) =
             crate::app::check_workspace_with_config_typed(input, &config)
                 .map_err(|error| check_failure(&error, root, base, RefreshSource::Committed))?;
         // The seam inventory is gathered once inside this bounded attempt and
@@ -2838,6 +3404,14 @@ pub(crate) fn run_check_cancellable(
         // item's repair readiness (#8717) and the repair-card seam bindings
         // (RIPR-SPEC-0215). Readiness is projected before the snapshot identity
         // is computed, so the identity binds the admission decision.
+        // A committed refresh reads `HEAD` content for a dirty tracked file.
+        // Those bytes are not the file on disk, so a later read has nothing to
+        // compare the file with: drop it, and the item reads `not_checked`
+        // instead of a refusal that no refresh of the same source would clear.
+        let mut preview_sources = findings_sources.take_preview_sources();
+        preview_sources.retain_matching(|relative| {
+            crate::bounded_input::read_repository_file_bytes(Path::new(root).join(relative)).ok()
+        });
         #[cfg(test)]
         after_worktree_findings_hook::run();
         let inventory = super::repair_card::gather_seam_inventory(root, &config, &output.findings)?;
@@ -2846,7 +3420,7 @@ pub(crate) fn run_check_cancellable(
         // say they agree.
         if let Some(reason) =
             committed_over_uncommitted_refusal(&output, &findings_sources, &inventory, || {
-                dirty_rust_routed_paths(Path::new(root), git_timeout)
+                dirty_rust_routed_paths(Path::new(root), &inventory, git_timeout)
             })
         {
             let admission = super::repair_admission::SeamAdmission::withheld(
@@ -2863,6 +3437,8 @@ pub(crate) fn run_check_cancellable(
             )?;
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
+            snapshot.preview_sources = preview_sources;
+            snapshot.profile = Some(SessionProfile::from_config(&config));
             return Ok(snapshot);
         }
         let admission = super::repair_admission::SeamAdmission::evaluate(
@@ -2880,6 +3456,7 @@ pub(crate) fn run_check_cancellable(
         )?;
         snapshot.base = base.map(str::to_string);
         snapshot.language_view = language_view;
+        snapshot.profile = Some(SessionProfile::from_config(&config));
         // Bind the repair-card producers inside the same bounded attempt, after
         // the shared check authority completed: the snapshot commits complete —
         // items, findings, head, and card seams — or not at all (RIPR-SPEC-0215).
@@ -2887,13 +3464,28 @@ pub(crate) fn run_check_cancellable(
         // as the findings (#6825 review), so one committed snapshot cannot
         // disagree with itself across the two producers.
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
+        snapshot.preview_sources = preview_sources;
         if output.findings.iter().any(|finding| {
-            finding.language == Some(crate::domain::LanguageId::Python)
-                && finding.canonical_gap.is_some()
+            (finding.language == Some(crate::domain::LanguageId::Python)
+                && finding.canonical_gap.is_some())
+                || (matches!(
+                    finding.language,
+                    Some(
+                        crate::domain::LanguageId::TypeScript
+                            | crate::domain::LanguageId::JavaScript
+                    )
+                ) && crate::app::gap_bound_repair::startable_typescript_gap_record(finding)
+                    .is_some())
         }) {
             snapshot.gap_repair_output = Some(output);
         }
         Ok(snapshot)
+    };
+    let attempt = || {
+        attempt().map(|mut snapshot| {
+            super::repair::record_uncompared_sources(Path::new(root), &mut snapshot);
+            snapshot
+        })
     };
     use crate::analysis::cancellation::{
         self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
@@ -2909,10 +3501,14 @@ pub(crate) fn run_check_cancellable(
     };
     #[cfg(not(unix))]
     let own_token: Option<AnalysisCancellationToken> = None;
+    // Whichever stage first meets a vanished root (#20434), the answer is the
+    // restart route, not that stage's retry; an attempt that finished without
+    // meeting it is refused the same way (#21582).
+    let had_git_entry = root_git_entry(root);
+    let attempt = || settle_against_root(root, had_git_entry, attempt());
     let Some(token) = explicit_token.or(own_token.as_ref()) else {
         return attempt();
     };
-    let result = cancellation::with_token(token, attempt);
     let cancelled = || {
         check_failure(
             &AnalysisCancellation {
@@ -2923,6 +3519,14 @@ pub(crate) fn run_check_cancellable(
             base,
             source,
         )
+    };
+    // A cancel during the default-source probe (#20782) comes before the
+    // attempt starts. Run under a spent token, its first Git call fails and
+    // the failure names a missing base instead of the cancel.
+    let result = if token.abort_kind() == Some(AnalysisAbortKind::Cancelled) {
+        Err(cancelled())
+    } else {
+        cancellation::with_token(token, attempt)
     };
     // This exchange is the terminal boundary. A signal observed even after
     // the final child/checkpoint refuses success; a later signal remains
@@ -2961,30 +3565,35 @@ fn run_worktree_check(
     base: Option<&str>,
 ) -> Result<Snapshot, AttemptFailure> {
     let root = input.root.clone();
-    let (output, language_view, findings_sources) =
+    let (output, language_view, mut findings_sources) =
         crate::app::check_workspace_worktree_with_config_typed(input, config)
             .map_err(|error| check_failure(&error, &root, base, RefreshSource::Worktree))?;
+    // A worktree refresh reads the files on disk, so a file that moved while
+    // it ran keeps its consumed digest and the next read refuses it.
+    let preview_sources = findings_sources.take_preview_sources();
     #[cfg(test)]
     after_worktree_findings_hook::run();
     // An inventory failure must not drop findings the producer already
     // computed: it degrades to a withheld custody carrying the cause.
     let custody = super::repair_card::gather_seam_inventory(&root, config, &output.findings)
         .map_err(|failure| {
-            if crate::analysis::cancellation::current_abort_kind().is_some() {
+            // A vanished root fails the attempt: nothing can be read after it.
+            if crate::analysis::cancellation::current_abort_kind().is_some() || root_is_gone(&root)
+            {
                 Err(failure)
             } else {
-                Ok(format!(
-                    "the seam inventory could not be gathered ({}): {}",
-                    failure.code, failure.detail
-                ))
+                Ok(failure)
             }
         });
     // A cancelled attempt still fails; any other inventory failure degrades.
     let custody = match custody {
         Err(Err(failure)) => return Err(failure),
-        Err(Ok(reason)) => Err(CustodyMiss {
-            reason,
-            source_moved: false,
+        Err(Ok(failure)) => Err(CustodyMiss {
+            reason: format!(
+                "the seam inventory could not be gathered ({}): {}",
+                failure.code, failure.detail
+            ),
+            source_moved: super::repair_card::inventory_gather_failure_source_moved(&failure),
         }),
         Ok(inventory) => worktree_custody(&output, &findings_sources, &inventory)
             .map(|commitment| (commitment, inventory)),
@@ -3008,6 +3617,7 @@ fn run_worktree_check(
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
             super::repair_card::bind_snapshot_card_producers(&root, inventory, &mut snapshot)?;
+            snapshot.preview_sources = preview_sources;
             return Ok(snapshot);
         }
         Err(CustodyMiss {
@@ -3033,6 +3643,7 @@ fn run_worktree_check(
     };
     snapshot.base = base.map(str::to_string);
     snapshot.language_view = language_view;
+    snapshot.preview_sources = preview_sources;
     Ok(snapshot)
 }
 
@@ -3101,8 +3712,7 @@ fn worktree_custody(
 /// (`dirty_rust` lists them; it is evaluated only when needed and an
 /// unestablishable list fails closed). Dirty non-Rust files never withhold.
 /// Gitignored Rust files do withhold: discovery does not apply `.gitignore`, so
-/// the inventory reads them while the findings carrier has no captured
-/// observation of them (`establish_agreement` refuses, naming the path). A
+/// the inventory reads them, and the committed findings do not (#21936). A
 /// head the findings producer observed that differs from the inventory's also
 /// withholds; an unobserved head is not compared on the committed path.
 ///
@@ -3154,26 +3764,31 @@ fn committed_over_uncommitted_refusal(
 }
 
 /// The dirty tracked and untracked Rust-routed paths of the checkout, from the
-/// same committed-source probe the committed findings producer uses. Gitignored
-/// files are excluded (see the comment below).
+/// same committed-source probe the committed findings producer uses, and every
+/// other path the live-file `inventory` read that `HEAD` does not hold.
 ///
 /// `git_timeout` is the deadline `run_check` already resolved for the findings
 /// producer, so the probe and the check run under one value (#14386).
 fn dirty_rust_routed_paths(
     root: &Path,
+    inventory: &super::repair_card::SeamInventory,
     git_timeout: Option<std::time::Duration>,
 ) -> Result<Vec<String>, String> {
+    use crate::analysis::committed_source::{absent_at_head, with_overlay};
     let overlay = crate::analysis::committed_source::probe(root, git_timeout)
         .map_err(|error| error.to_string())?;
     let Some(overlay) = overlay else {
         return Ok(Vec::new());
     };
-    // Gitignored Rust files are deliberately not listed: the inventory can
-    // read them, but their enumeration is capped and descends into skipped
-    // directories, so including them would over-withhold clean checkouts. They
-    // are a stated residual (RIPR-SPEC-0211), as in worktree mode.
     let mut paths = overlay.dirty_source_paths();
     paths.extend(overlay.untracked_source_paths());
+    // An ignored file or one in a nested repository counts only when the
+    // inventory read it, so an ignored tree discovery skips withholds nothing.
+    let read = inventory.consumed_sources.observed_paths();
+    with_overlay(Some(Arc::new(overlay)), || {
+        let uncommitted = read.filter(|path| absent_at_head(&root.join(path)));
+        paths.extend(uncommitted.map(|path| path.to_string_lossy().replace('\\', "/")));
+    });
     paths.retain(|path| {
         crate::analysis::language::route(Path::new(path)) == Some(crate::domain::LanguageId::Rust)
     });
@@ -3226,6 +3841,13 @@ pub(crate) fn worktree_card_withheld_detail(reason: &str) -> String {
     )
 }
 
+fn head_is_unborn(root: &Path) -> bool {
+    matches!(
+        crate::analysis::probe_head_ref_state(root, mcp_git_timeout().ok().flatten()),
+        crate::analysis::HeadRefState::Unborn
+    )
+}
+
 /// Leads a shared-check detail that names the CLI's `--base` flag (#15105),
 /// so an agent reading the detail alone maps it to this server.
 const CLI_BASE_FLAG_NOTE: &str = "CLI wording: `--base <ref>` is ripr_refresh's `base` argument, `--worktree` is `source: \"worktree\"`, commands run outside MCP";
@@ -3263,7 +3885,11 @@ fn check_failure(
         // own recovery): no retry or other
         // `base` can succeed until the server restarts against a valid root,
         // so this filesystem fact outranks each typed route.
-        _ if !root.is_dir() => RESTART_ROOT_GONE_RECOVERY.to_string(),
+        _ if root_is_gone(root) => RESTART_ROOT_GONE_RECOVERY.to_string(),
+        // With no commit there is no branch, tag or commit to name as `base`
+        // (#20434). The shared HEAD probe decides; `HEAD` with the worktree
+        // source is the first-commit route the detail prints for the CLI.
+        ("base_unresolvable", _) if head_is_unborn(root) => unborn_head_recovery(root),
         ("base_unresolvable", None) => format!(
             "retry ripr_refresh with the `base` argument set to a branch, tag or commit this repository has (the detail names candidates), for example {}",
             retry(Some("<ref>"))
@@ -3306,9 +3932,34 @@ fn check_failure(
                 retry(base)
             )
         }
+        // The default base can resolve while `HEAD` does not (an orphan
+        // branch beside `main`): that failure is untyped, and the same call
+        // reproduces it, so the shared HEAD probe routes it too.
+        // A cancelled attempt was not failing for this reason, and the staged
+        // call itself already is the route: both keep the plain retry.
+        (crate::core_error::ANALYSIS_FAILED_IDENTITY, _)
+            if !error.is_analysis_cancelled()
+                && !(base == Some("HEAD") && source == RefreshSource::Worktree)
+                && head_is_unborn(root) =>
+        {
+            unborn_head_recovery(root)
+        }
         _ => check_retry_recovery(root, base, source),
     };
     AttemptFailure::new(CODE_ANALYSIS_FAILED, detail, recovery)
+}
+
+/// The route for a branch with no commit (#20434): the staged files against
+/// `HEAD` is the first-commit read the detail prints for the CLI. It is the
+/// one step that completes whatever else the repository holds: a first
+/// commit, or a checkout of another branch, still needs a default base that
+/// resolves, which this failure does not establish.
+fn unborn_head_recovery(root: &Path) -> String {
+    let (git, place) = git_at(root);
+    format!(
+        "the current branch has no commit yet, so it has no committed history to compare: stage the files to analyze with `{git} add <path>`{place}, then call ripr_refresh with {}",
+        refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
+    )
 }
 
 fn overflow_reason_as_str(reason: DiagnosticOverflowReason) -> &'static str {

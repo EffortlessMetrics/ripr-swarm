@@ -1452,16 +1452,15 @@ pub(super) fn sort_related_tests_for_seam<'a>(
     related: &mut [(&'a CompactTest<'a>, RelationReason)],
 ) -> Vec<BestOracle> {
     let owner = seam_owner_activation(seam, context);
-    let boolean_pin = BooleanBoundaryPin::establish(seam, owner_fn, context.index);
-    let whole_value_field_pin =
-        super::whole_value_field_pin::WholeValueFieldPin::establish(seam, owner_fn, context.index);
+    let pins = SeamOraclePins::establish(seam, owner_fn, context.index);
     // The gate reads the complete relation set of this seam (#12434); asking
     // per test would see a lone proximity relation and disagree with the
     // stage views.
     let refuse = super::refuses_other_function_oracle(
         seam,
         related.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = super::claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -1526,15 +1525,11 @@ pub(super) fn sort_related_tests_for_seam<'a>(
                 .map_or(indexed.test, AsRef::as_ref);
             let oracle = best_oracle(
                 credited_test,
-                seam,
-                owner_fn,
-                context.index,
+                &pins,
                 // #8282: the run's shared instance, like every other walk
                 // stage; a per-key fresh instance re-paid the whole-index
                 // lazily computed facts once per (seam, related test) rank.
                 context.pin_syntax(),
-                boolean_pin.as_ref(),
-                whole_value_field_pin.as_ref(),
             );
             let near = owner_near
                 .as_ref()

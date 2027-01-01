@@ -2,6 +2,7 @@ use super::super::rust_index::{FunctionSummary, TestSummary};
 use super::boundary_pairing::SAME_TEST_PAIRING_MISSING;
 use super::mask_pin::MASK_BITS_UNEXERCISED;
 use super::operand_pin::FIELD_PINNED_EQUAL_TO_OPERAND;
+use super::panic_text_change::PANIC_TEXT_UNREAD;
 use super::reveal::wrapper_error_seam_expression;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
@@ -151,11 +152,18 @@ pub(in crate::analysis) fn missing_evidence(
     {
         missing.push("No detected boundary input for the changed predicate".to_string());
     }
-    if observe.state != StageState::Yes && !refused_context {
+    // #5334: a helper-value-only route names its own gap below; its oracle
+    // was found, so "no oracle was detected" would be false.
+    if observe.state != StageState::Yes
+        && !refused_context
+        && observe.summary != super::reveal::HELPER_VALUE_REACH_ONLY_OBSERVE
+    {
         missing.push("No relevant oracle was detected".to_string());
     }
     if discriminate.state != StageState::Yes {
-        if matches!(
+        if discriminate.summary == super::reveal::HELPER_VALUE_REACH_ONLY {
+            missing.push(super::reveal::HELPER_VALUE_REACH_ONLY_MISSING.to_string());
+        } else if matches!(
             probe.family,
             ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
         ) && wrapper_error_seam_expression(&[probe.expression.as_str()])
@@ -174,6 +182,7 @@ pub(in crate::analysis) fn missing_evidence(
         } else if discriminate.summary.contains(SAME_TEST_PAIRING_MISSING)
             || discriminate.summary.contains(FIELD_PINNED_EQUAL_TO_OPERAND)
             || discriminate.summary.contains(MASK_BITS_UNEXERCISED)
+            || discriminate.summary.contains(PANIC_TEXT_UNREAD)
         {
             missing.push(discriminate.summary.clone());
         } else {
@@ -214,7 +223,7 @@ pub(super) fn is_compile_time_assertion(expression: &str) -> bool {
     }
     let name = text.strip_prefix("static_assertions::").unwrap_or(text);
     let ident_end = name
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(name.len());
     matches!(
         &name[..ident_end],
@@ -269,10 +278,45 @@ impl AssertKind {
         (Self::AwaitKeyword, "await"),
     ];
 
+    /// The test-body signals match whole name segments (#20534), as the
+    /// expression signals below do: `load_fixture`, `fixtures`,
+    /// `Request::builder()` and `arb_u32` count; `prefixture`, `rebuilder`
+    /// and `carb_count` do not. Spelling stays case-sensitive, as it was.
+    ///
+    /// The body is not masked. A related-test body can be Rust, Python or
+    /// TypeScript, and the Rust masker does not know the other languages'
+    /// quoting, so masking could hide a real fixture call. A mention in a
+    /// string or comment therefore still counts; the reason it adds is a
+    /// note that never changes a finding's class.
     fn matches_in_test_body(body: &str) -> bool {
-        Self::TEST_BODY_SIGNALS
+        // The substring test is the cheap filter: no needle, no match.
+        if !Self::TEST_BODY_SIGNALS
             .iter()
             .any(|(_, needle)| body.contains(needle))
+        {
+            return false;
+        }
+        body.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .filter(|token| !token.is_empty())
+            .any(Self::token_is_test_body_signal)
+    }
+
+    fn token_is_test_body_signal(token: &str) -> bool {
+        Self::TEST_BODY_SIGNALS.iter().any(|(kind, needle)| {
+            if !token.contains(needle) {
+                return false;
+            }
+            match kind {
+                // `arb_` names a generator by prefix: the `arb` segment
+                // must be followed by more of the name.
+                Self::ArbGeneratorMention => token.starts_with("arb_") || token.contains("_arb_"),
+                _ => name_segments(token).into_iter().any(|segment| {
+                    segment
+                        .strip_prefix(needle)
+                        .is_some_and(|rest| rest.is_empty() || rest == "s")
+                }),
+            }
+        })
     }
 
     /// The expression signals match whole name segments (#14875): an
@@ -284,7 +328,7 @@ impl AssertKind {
     fn matches_in_expression(expression: &str) -> bool {
         let masked = crate::analysis::extract::mask_comments_and_strings(expression);
         masked
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .flat_map(name_segments)
             .any(|segment| {
                 segment.eq_ignore_ascii_case("asyncio")
@@ -298,7 +342,7 @@ impl AssertKind {
 /// The `_`- and case-separated segments of one identifier:
 /// `spawn_blocking` is `spawn`, `blocking`; `readFileAsync` is `read`,
 /// `File`, `Async`.
-fn name_segments(token: &str) -> Vec<&str> {
+pub(super) fn name_segments(token: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     for part in token.split('_').filter(|part| !part.is_empty()) {
         let chars: Vec<(usize, char)> = part.char_indices().collect();
@@ -393,7 +437,7 @@ fn contains_macro_invocation(expression: &str) -> bool {
         if before_bang
             .chars()
             .last()
-            .is_some_and(|ch| ch == '_' || ch == ')' || ch.is_ascii_alphanumeric())
+            .is_some_and(|ch| ch == '_' || ch == ')' || crate::analysis::is_name_letter(ch))
         {
             return true;
         }
@@ -404,7 +448,7 @@ fn contains_macro_invocation(expression: &str) -> bool {
 /// #3700: the typed next step for a wrapper error seam. It names what static
 /// analysis cannot establish instead of prescribing an assertion the suite may
 /// already contain.
-pub(in crate::analysis) const WRAPPER_ERROR_BINDING_NEXT_STEP: &str = "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling.";
+pub(in crate::analysis) const WRAPPER_ERROR_BINDING_NEXT_STEP: &str = "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish which error variant this error conversion carries, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling.";
 
 pub(in crate::analysis) fn recommended_next_step(
     probe: &Probe,
@@ -451,8 +495,10 @@ pub(in crate::analysis) fn recommended_next_step_with_boundary(
     match class {
         ExposureClass::Exposed => None,
         ExposureClass::WeaklyExposed => Some(
-            if matches!(probe.family, ProbeFamily::ErrorPath | ProbeFamily::ReturnValue)
-                && wrapper_error_seam_expression(&[probe.expression.as_str()])
+            if matches!(
+                probe.family,
+                ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+            ) && wrapper_error_seam_expression(&[probe.expression.as_str()])
             {
                 // #3700 (final consolidation): do not prescribe an assertion
                 // the suite may already contain. The typed limitation names
@@ -468,7 +514,7 @@ pub(in crate::analysis) fn recommended_next_step_with_boundary(
                 // variant. The missing discriminator is an input that reaches
                 // the changed error path plus an assertion pinning this exact
                 // variant (RIPR-SPEC-0106).
-                "Add a test input that reaches the changed error path and assert the exact error variant it returns."
+                ERROR_RETURN_NEXT_STEP
             } else if matches!(probe.family, ProbeFamily::SideEffect)
                 && collection_contents_check_side_effect
             {
@@ -479,8 +525,10 @@ pub(in crate::analysis) fn recommended_next_step_with_boundary(
             .to_string(),
         ),
         ExposureClass::ReachableUnrevealed => {
-            if matches!(probe.family, ProbeFamily::ErrorPath | ProbeFamily::ReturnValue)
-                && super::exact_error_variant(&probe.expression).is_some()
+            if matches!(
+                probe.family,
+                ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+            ) && super::exact_error_variant(&probe.expression).is_some()
             {
                 // A changed `Err(...)` construction with no observing
                 // assertion: the actionable missing discriminator is the
@@ -492,7 +540,14 @@ pub(in crate::analysis) fn recommended_next_step_with_boundary(
             }
         }
         ExposureClass::NoStaticPath => Some(crate::domain::NO_STATIC_PATH_NEXT_STEP.to_string()),
-        ExposureClass::InfectionUnknown | ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown => Some(uncertainty_next_step(class, stop_reasons, false, &probe.family)),
+        ExposureClass::InfectionUnknown
+        | ExposureClass::PropagationUnknown
+        | ExposureClass::StaticUnknown => Some(uncertainty_next_step(
+            class,
+            stop_reasons,
+            false,
+            &probe.family,
+        )),
     }
 }
 
@@ -602,6 +657,160 @@ pub(in crate::analysis) fn exact_oracle_gap_next_step(
         "The related test `{}` {oracle_context}. {family_gap}.{missing_value}",
         strongest.name,
     ))
+}
+
+/// #15274: guidance for a `weakly_exposed` changed `Err(Type::Variant ..)`
+/// when a related test already asserts exactly that value on a direct call of
+/// the owner. The error-path template then asks for the assertion the test
+/// already makes. What ripr did not establish is that the changed exit, not
+/// another exit of the owner, returned the value at the test's input, and the
+/// test itself settles that when it runs without this one line's change: the
+/// rest of the diff may hold another guard that returns the same error, or the
+/// variant itself. Wording only: the class and the row's strength are
+/// unchanged.
+///
+/// The value must match as written, and it must mean the same in both places:
+/// an expected value that only shares the variant, or a payload that reads a
+/// binding, a constant or a call, keeps the template.
+pub(in crate::analysis) fn asserted_error_next_step(
+    probe: &Probe,
+    class: &ExposureClass,
+    related: &[RelatedTest],
+    owner: &FunctionSummary,
+    asserted_call_is_owner: &dyn Fn(&RelatedTest, &[String]) -> bool,
+) -> Option<String> {
+    if *class != ExposureClass::WeaklyExposed
+        || !matches!(
+            probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        )
+    {
+        return None;
+    }
+    super::exact_error_variant(&probe.expression)?;
+    let changed = probe.expression.trim().trim_end_matches(';').trim_end();
+    let changed = changed.strip_prefix("return ").unwrap_or(changed).trim();
+    if !reads_the_same_everywhere(changed) {
+        return None;
+    }
+    let value = written_value(changed)?;
+    let test = related.iter().find(|test| {
+        test.is_contributing()
+            && test.oracle_strength == OracleStrength::Strong
+            && test
+                .relation_reason
+                .is_some_and(|reason| reason.establishes_reach(true))
+            && test
+                .oracle
+                .as_deref()
+                .and_then(|oracle| asserted_owner_call(oracle, &owner.name, &value))
+                .is_some_and(|qualifier| asserted_call_is_owner(test, &qualifier))
+    })?;
+    Some(format!(
+        "The related test `{}` already asserts an exact value, `{}`, which this line returns, but ripr could not confirm that this line, not another path through `{}`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose result changes when you undo it, and assert that result.",
+        test.name, value, owner.name,
+    ))
+}
+
+/// `text` as it is compared and shown: on one line, up to spacing. Spacing
+/// inside a string or char literal is part of the value, so text holding one
+/// is kept as written, and is not read when it spans lines.
+fn written_value(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.contains(['"', '\'']) {
+        return (!text.contains('\n')).then(|| text.to_string());
+    }
+    Some(super::one_line_call_text(text))
+}
+
+const PRIMITIVE_INTEGER_TYPES: [&str; 12] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+];
+
+/// Whether the constructed `value` means the same in the owner and in a test:
+/// it holds only literals, type and variant paths, struct field names, and the
+/// conversions that turn a literal into an owned one. A binding (`n`), a bare
+/// constant (`LIMIT`, `N`, `lim::MAX`) or any other call may differ under one spelling.
+fn reads_the_same_everywhere(value: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(value);
+    let mut rest = masked.as_str();
+    let mut before = "";
+    while let Some(start) = rest.find(|ch: char| ch == '_' || ch.is_alphanumeric()) {
+        let gap = rest[..start].trim();
+        rest = &rest[start..];
+        let end = rest
+            .find(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
+            .unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        let settled = after.trim_start().starts_with(':')
+            || word.starts_with(|ch: char| ch.is_ascii_digit())
+            || matches!(word, "Err" | "Ok" | "Some" | "None" | "true" | "false")
+            // `lim::MAX` may name another module in the test; a name after a
+            // type (`E::Invalid`, `u32::MAX`) is that type's own.
+            || (gap == "::"
+                && word.starts_with(|ch: char| ch.is_ascii_uppercase())
+                && (before.starts_with(|ch: char| ch.is_ascii_uppercase())
+                    || PRIMITIVE_INTEGER_TYPES.contains(&before)))
+            || (gap == "::" && before == "String" && word == "from")
+            || (gap.ends_with('.') && matches!(word, "to_string" | "to_owned" | "into"));
+        if !settled {
+            return false;
+        }
+        before = word;
+        rest = after;
+    }
+    true
+}
+
+/// The path qualifier of the owner call when `text` is
+/// `assert_eq!(owner(..), expected)`, in either order and with an optional
+/// message, and `expected` reads as `value` (see [`written_value`]). A
+/// method call is not read, since its receiver may be another type.
+fn asserted_owner_call(text: &str, owner: &str, value: &str) -> Option<Vec<String>> {
+    let text = text.trim().trim_end_matches(';').trim_end();
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let start = "assert_eq!(".len();
+    let arguments = masked.strip_prefix("assert_eq!(")?.strip_suffix(')')?;
+    let first = top_level_comma(arguments)?;
+    let rest = &arguments[first + 1..];
+    let second = first + 1 + top_level_comma(rest).unwrap_or(rest.len());
+    let left = start..start + first;
+    let right = start + first + 1..start + second;
+    // Literals are compared as written, so the raw text is read here.
+    let expects = |span: &std::ops::Range<usize>| {
+        text.get(span.clone())
+            .and_then(written_value)
+            .is_some_and(|operand| operand == value)
+    };
+    let call = |span: &std::ops::Range<usize>| whole_path_call(&masked[span.clone()], owner);
+    match (expects(&left), expects(&right)) {
+        (false, true) => call(&left),
+        (true, false) => call(&right),
+        _ => None,
+    }
+}
+
+/// The path segments before `owner` when the masked `operand` is exactly one
+/// call of `owner` through an optional plain path.
+fn whole_path_call(operand: &str, owner: &str) -> Option<Vec<String>> {
+    let operand = operand.trim();
+    let open = operand.find('(')?;
+    let mut segments: Vec<String> = operand[..open]
+        .trim_end()
+        .split("::")
+        .map(|segment| segment.trim().to_string())
+        .collect();
+    let readable = segments.pop().as_deref() == Some(owner)
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
+        })
+        // The call's own parenthesis closes the operand, so
+        // `owner(a) && other` or `owner(a).not()` is not this shape.
+        && matching_close(operand, open) == Some(operand.len() - 1);
+    readable.then_some(segments)
 }
 
 /// #13037 review: guidance for a `weakly_exposed` finding whose strongest
@@ -884,23 +1093,7 @@ fn asserted_bool_owner_call(text: &str, owner: &str) -> Option<Vec<String>> {
     let condition = condition
         .strip_prefix('!')
         .map_or(condition, str::trim_start);
-    let call_open = condition.find('(')?;
-    let mut segments: Vec<String> = condition[..call_open]
-        .trim_end()
-        .split("::")
-        .map(|segment| segment.trim().to_string())
-        .collect();
-    let readable = segments.pop().as_deref() == Some(owner)
-        && segments.iter().all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .chars()
-                    .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-        })
-        // The call's own parenthesis closes the condition, so
-        // `owner(a) && other` or `owner(a).not()` is not this shape.
-        && matching_close(condition, call_open) == Some(condition.len() - 1);
-    readable.then_some(segments)
+    whole_path_call(condition, owner)
 }
 
 /// The offset of the bracket closing the one at `open` in `text`.
@@ -935,14 +1128,93 @@ fn top_level_comma(text: &str) -> Option<usize> {
     None
 }
 
+const ERROR_PATH_NEXT_STEP: &str =
+    "Assert the exact error variant or payload instead of only is_err().";
+
+const ERROR_RETURN_NEXT_STEP: &str = "Add a test input that reaches the changed error path and assert the exact error variant it returns.";
+
+/// #20742: fits the two changed-error templates to the listed related tests.
+///
+/// - A test that calls the owner and compares a whole error of the changed
+///   variant (`assert_eq!(actual, Err(E::Bad(1)))`) has nothing sharper to
+///   assert; ripr only failed to tie it to the changed line. The step names
+///   that test and says how to settle it.
+/// - The error-path template names an `is_err()` check. When no listed test has
+///   one (it asserts only the variant with `matches!(..)`, or checks something
+///   else), the step asks for the exact error without it.
+pub(in crate::analysis) fn error_path_step_for_listed_tests(
+    step: String,
+    probe: &Probe,
+    related: &[RelatedTest],
+) -> String {
+    if step != ERROR_PATH_NEXT_STEP && step != ERROR_RETURN_NEXT_STEP {
+        return step;
+    }
+    if let Some(variant) = super::exact_error_variant(&probe.expression)
+        && let Some(test) = related.iter().find(|test| {
+            test.is_contributing()
+                && test.miss == Some(RelatedTestMiss::ObservationUnconfirmed)
+                && test.oracle_kind == OracleKind::ExactErrorVariant
+                && test.oracle_strength == OracleStrength::Strong
+                && test
+                    .relation_reason
+                    .is_some_and(|reason| reason.establishes_reach(true))
+                && test
+                    .oracle
+                    .as_deref()
+                    .is_some_and(|oracle| compares_whole_variant(oracle, &variant))
+        })
+    {
+        return format!(
+            "The related test `{}` already asserts an exact `{variant}` error, but ripr could not confirm that the changed line returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose error changes when you undo it, and assert that error.",
+            test.name,
+        );
+    }
+    let checks_is_err = |test: &RelatedTest| {
+        test.oracle
+            .as_deref()
+            .is_some_and(|oracle| oracle.contains("is_err"))
+    };
+    if step == ERROR_PATH_NEXT_STEP && !related.is_empty() && !related.iter().any(checks_is_err) {
+        "Assert the exact error the change returns: its variant and any values it carries."
+            .to_string()
+    } else {
+        step
+    }
+}
+
+/// Whether `oracle` compares a whole error of the `variant` path, spelled by
+/// its last two segments: with `assert_eq!`, or with a `matches!` pattern that
+/// holds only literals after the variant, so no `..`, `_` or binding accepts
+/// another payload.
+fn compares_whole_variant(oracle: &str, variant: &str) -> bool {
+    let mut segments = variant.rsplitn(3, "::");
+    let last = segments.next().unwrap_or(variant);
+    let spelled = match segments.next() {
+        Some(owner) => format!("{owner}::{last}"),
+        None => last.to_string(),
+    };
+    let equality = oracle.starts_with("assert_eq!");
+    let masked = crate::analysis::extract::mask_comments_and_strings(oracle);
+    let is_name = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    masked.match_indices(&spelled).any(|(at, _)| {
+        let rest = &masked[at + spelled.len()..];
+        !is_name(masked[..at].chars().next_back())
+            && !is_name(rest.chars().next())
+            && (equality
+                || (oracle.starts_with("assert!(matches!(")
+                    && !rest.contains("..")
+                    && !rest.contains('|')
+                    && reads_the_same_everywhere(rest)))
+    })
+}
+
 fn weakly_exposed_guidance_for_family(family: &ProbeFamily) -> &'static str {
     match family {
         ProbeFamily::Predicate => {
             "Add boundary tests for below, equal, and above the changed threshold with exact assertions."
         }
-        ProbeFamily::ErrorPath => {
-            "Assert the exact error variant or payload instead of only is_err()."
-        }
+        ProbeFamily::ErrorPath => ERROR_PATH_NEXT_STEP,
         ProbeFamily::SideEffect => {
             "Add a mock expectation, event receiver assertion, persisted-state check, or metric assertion for the changed effect."
         }

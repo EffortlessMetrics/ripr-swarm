@@ -50,7 +50,19 @@ pub struct ChangedLine {
     pub new_side_line: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    static REPLACEMENT_RUN_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ChangedFile {
+    /// Times this thread has built a file's replacement runs, the pass under
+    /// every positional pairing map.
+    #[cfg(test)]
+    pub(crate) fn replacement_run_builds() -> usize {
+        REPLACEMENT_RUN_BUILDS.with(std::cell::Cell::get)
+    }
+
     /// The removed line this added line replaced, paired by position inside
     /// one replacement block. See [`Self::replacement_counterparts`]; a
     /// caller visiting every added line of a file should build that map once
@@ -116,7 +128,6 @@ impl ChangedFile {
     /// removed line interrupts (`-a -b +x -c +y`) keeps the same-coordinate
     /// match, the first removed line recorded at each added line's own
     /// coordinate.
-    #[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
     pub(crate) fn aligned_counterparts(&self) -> BTreeMap<usize, &ChangedLine> {
         let mut pairs = BTreeMap::new();
         let added_at: BTreeMap<usize, &ChangedLine> = self
@@ -433,6 +444,8 @@ impl ChangedFile {
     /// new-side coordinate where the block's added run starts.
     fn replacement_runs(&self) -> Vec<ReplacementRun<'_>> {
         let mut runs = Vec::new();
+        #[cfg(test)]
+        REPLACEMENT_RUN_BUILDS.with(|count| count.set(count.get() + 1));
         if self.removed_lines.is_empty() {
             return runs;
         }
@@ -601,7 +614,7 @@ fn none_arm_return(text: &str) -> Option<String> {
 /// `name: value,` struct-literal field line; the one kind of line that may
 /// move within its literal without changing meaning.
 fn is_field_line(text: &str) -> bool {
-    let rest = text.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let rest = text.trim_start_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_');
     rest.len() < text.len() && rest.starts_with(": ") && text.ends_with(',')
 }
 
@@ -635,16 +648,13 @@ impl ReplacementRun<'_> {
 }
 
 /// Blocks with more line pairs than this pair nothing by content.
-#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 const MAX_ALIGNED_CELLS: usize = 65_536;
 
 /// Lines with more code tokens than this, such as a minified bundle line,
 /// never pair by content, which bounds the work per pair of lines.
-#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 const MAX_ALIGNED_TOKENS: usize = 256;
 
 /// Similarity, in thousandths, at or above which two lines may pair.
-#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 const ALIKE_THRESHOLD: u32 = 500;
 
 /// Whether two lines are similar enough to read as one line edited: the
@@ -666,7 +676,6 @@ fn line_similarity(old: &str, new: &str) -> u32 {
 }
 
 /// Similarity of two lines from their precomputed [`line_key`]s.
-#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 fn key_similarity(old: &(&str, Option<Vec<&str>>), new: &(&str, Option<Vec<&str>>)) -> u32 {
     if old.0 == new.0 {
         return 1000;
@@ -678,7 +687,6 @@ fn key_similarity(old: &(&str, Option<Vec<&str>>), new: &(&str, Option<Vec<&str>
 }
 
 /// Dice coefficient, in thousandths, of two sorted token lists.
-#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 fn token_similarity(old: &[&str], new: &[&str]) -> u32 {
     let total = old.len() + new.len();
     if old.is_empty() || new.is_empty() {
@@ -701,13 +709,12 @@ fn token_similarity(old: &[&str], new: &[&str]) -> u32 {
 
 /// The sorted word tokens of one line, outside string literals and before
 /// any `//` comment, or `None` past [`MAX_ALIGNED_TOKENS`].
-#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 fn code_tokens(line: &str) -> Option<Vec<&str>> {
     let mut tokens = Vec::new();
     let mut chars = line.char_indices().peekable();
     let mut token_start = None;
     while let Some((index, ch)) = chars.next() {
-        let is_word = ch.is_alphanumeric() || ch == '_' || ch == '$';
+        let is_word = crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
         if is_word {
             token_start.get_or_insert(index);
             continue;
@@ -745,7 +752,6 @@ fn code_tokens(line: &str) -> Option<Vec<&str>> {
 }
 
 /// A line's trimmed text and sorted code tokens, computed once per line.
-#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 fn line_key(line: &ChangedLine) -> (&str, Option<Vec<&str>>) {
     run_work!();
     (line.text.trim(), code_tokens(&line.text))
@@ -756,7 +762,6 @@ fn line_key(line: &ChangedLine) -> (&str, Option<Vec<&str>>) {
 /// among the block's lines; a tie pairs nothing, since choosing would be a
 /// guess. Pairs that would cross (a later removed line paired with an
 /// earlier added line) are dropped, because a replacement keeps order.
-#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 fn align_by_content(removed: &[&ChangedLine], added: &[&ChangedLine]) -> Vec<(usize, usize)> {
     let (rows, cols) = (removed.len(), added.len());
     if rows == 0 || cols == 0 || rows.saturating_mul(cols) > MAX_ALIGNED_CELLS {

@@ -1,6 +1,7 @@
 use super::render_helpers::{
-    configured_off_gap, configured_off_start_note, no_repair_target_hand_step,
-    push_markdown_recommendation, push_path_field, push_top_seam_json, yes_no,
+    NO_TEST_PATH_START_NOTE, configured_off_gap, configured_off_start_note,
+    no_repair_target_hand_step, no_test_path_gap, push_markdown_recommendation, push_path_field,
+    push_top_seam_json, yes_no,
 };
 use super::why_line;
 use crate::agent::loop_commands::shell_path;
@@ -9,10 +10,13 @@ use crate::domain::LanguageId;
 use crate::output::agent_seam_packets::{
     suggested_assertion_for_classified_seam, targeted_test_brief_outline_for_classified_seam,
 };
+use crate::output::evidence_record::RepairStartVeto;
 use crate::output::human::terminal_safe;
 use crate::output::json::escape as json_escape;
 use crate::output::markdown::{PowershellForm, code_span, powershell_form};
-use crate::output::path::{display_path, display_path_text, human_path, prose_path_text};
+use crate::output::path::{
+    LineBreakNames, display_path, display_path_text, human_path, prose_path_text,
+};
 use crate::output::pilot::commands::{
     PilotCommands, python_card_first_pr_command, repair_edit_scope, repair_inline_target_file,
     repair_start_command,
@@ -25,8 +29,9 @@ use crate::output::pilot::types::PilotPythonFirstUseStatus;
 use crate::output::pilot::{
     ChangeSeams, PILOT_SUMMARY_SCHEMA_VERSION, PilotCurrentChange, PilotLanguageRoute,
     PilotLanguageRoutes, PilotPythonFirstUse, PilotSummaryContext, RUST_EXCLUDED_GUIDANCE,
+    RustNotAnalyzed,
 };
-use crate::output::python_repair_card::PythonRepairCard;
+use crate::output::python_repair_card::{NO_VERIFIED_COMMAND, PythonRepairCard};
 
 /// The actual ranking order, stated once and shared by both constants
 /// through the macro so the header and the note cannot drift at compile
@@ -93,7 +98,9 @@ fn scope_is_incomplete(context: PilotSummaryContext<'_>) -> bool {
 fn actionable_total_is_lower_bound(context: PilotSummaryContext<'_>) -> bool {
     context.seam_limit.is_some()
         || !declined_rust_files(context).is_empty()
+        || !unparsed_rust_files(context).is_empty()
         || scope_is_incomplete(context)
+        || nothing_analyzed(context)
 }
 
 /// `pilot-summary.json` with no repair-start observation: a top seam's
@@ -166,6 +173,10 @@ fn render_pilot_summary_json_with_start(
         .filter(|change| !change.scope_limitations().is_empty())
     {
         push_analysis_scope_json(&mut out, context.root, change);
+    } else if let Some(not_analyzed) = rust_not_analyzed(context)
+        && nothing_analyzed(context)
+    {
+        push_nothing_analyzed_scope_json(&mut out, context.root, not_analyzed);
     }
     out.push_str(&format!(
         "  \"root\": \"{}\",\n",
@@ -278,6 +289,7 @@ fn render_pilot_summary_json_with_start(
         out.push_str("\n  ],\n");
     }
     push_declined_rust_files_json(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_json(&mut out, unparsed_rust_files(context));
     out.push_str(&format!(
         "  \"withheld_static_limitations_total\": {},\n",
         withheld_static_limitations(classified)
@@ -287,7 +299,7 @@ fn render_pilot_summary_json_with_start(
         if idx == 0 {
             out.push('\n');
         }
-        push_top_seam_json(&mut out, entry, context.config);
+        push_top_seam_json(&mut out, entry, context.start_gate());
         if idx + 1 != top.len() {
             out.push_str(",\n");
         } else {
@@ -322,7 +334,8 @@ fn render_pilot_summary_json_with_start(
     let loop_withheld = unanalyzed_only(context).is_some()
         || rust_excluded(context).is_some()
         || withheld_only
-        || scope_is_incomplete(context);
+        || scope_is_incomplete(context)
+        || nothing_analyzed(context);
     if loop_withheld {
         out.push_str("    \"after_snapshot_command\": null,\n");
         out.push_str("    \"outcome_command\": null,\n");
@@ -344,7 +357,7 @@ fn render_pilot_summary_json_with_start(
     }
     match top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry, context.config))
+        .and_then(|entry| repair_start_command(context.root, entry, context.start_gate()))
     {
         Some(command) => {
             // #16409: the start's premise, from the observation the human
@@ -596,9 +609,10 @@ fn observe_repair_start(
     };
     // The target's path-commit hazard is read only when the premise is
     // observed, the one path that prints a commit or start from it.
-    let target = uncommitted_inline_target(context.root, entry, observe_premise, context.config);
+    let target =
+        uncommitted_inline_target(context.root, entry, observe_premise, context.start_gate());
     let premise = (observe_premise
-        && repair_start_command(context.root, entry, context.config).is_some())
+        && repair_start_command(context.root, entry, context.start_gate()).is_some())
     .then(|| {
         crate::app::seam_start_premise(
             context.root,
@@ -611,7 +625,7 @@ fn observe_repair_start(
         entry,
         premise.as_ref(),
         target.as_ref(),
-        context.config,
+        context.start_gate(),
     );
     RepairStartObservation {
         target,
@@ -713,11 +727,11 @@ fn repair_start_prerequisite(
     entry: &ClassifiedSeam,
     premise: Option<&crate::app::SeamStartPremise>,
     inline_target: Option<&HeldInlineTarget>,
-    config: Option<&crate::config::RiprConfig>,
+    gate: RepairStartVeto<'_>,
 ) -> Option<StartStep> {
     let held = inline_target;
     let inline_target = held.map(|target| target.path.as_str());
-    repair_start_command(root, entry, config)?;
+    repair_start_command(root, entry, gate)?;
     let premise = match premise? {
         crate::app::SeamStartPremise::Withheld(advisory)
         | crate::app::SeamStartPremise::Unreadable(advisory) => {
@@ -832,7 +846,9 @@ pub(crate) fn render_pilot_summary_md(
     let top = ranked_top(classified, context.max_seams, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry, false, context.config))
+        .and_then(|entry| {
+            uncommitted_inline_target(context.root, entry, false, context.start_gate())
+        })
         .map(|target| target.path);
     render_pilot_summary_md_with_target(
         classified,
@@ -843,6 +859,21 @@ pub(crate) fn render_pilot_summary_md(
 }
 
 fn render_pilot_summary_md_with_target(
+    classified: &[ClassifiedSeam],
+    context: PilotSummaryContext<'_>,
+    top: &[&ClassifiedSeam],
+    prerequisite: RepairPrerequisite<'_>,
+) -> String {
+    // The body returns from many places; every one of them passes here.
+    line_break_names(classified, context.root).keep_on_one_line(render_pilot_summary_md_unescaped(
+        classified,
+        context,
+        top,
+        prerequisite,
+    ))
+}
+
+fn render_pilot_summary_md_unescaped(
     classified: &[ClassifiedSeam],
     context: PilotSummaryContext<'_>,
     top: &[&ClassifiedSeam],
@@ -893,6 +924,8 @@ fn render_pilot_summary_md_with_target(
         out.push_str("- Rust scan: not run (Rust is not enabled)\n");
     } else if no_rust_source(context) && unreadable_skips(context) == 0 {
         out.push_str("- Rust scan: not run (no Rust code found)\n");
+    } else if rust_unanalyzed(context) {
+        out.push_str("- Rust scan: no code analyzed\n");
     } else if let Some(limit) = context.seam_limit {
         // #5371: name how the analyzed slice was chosen. The pilot budget
         // keeps the inventory's path-order prefix plus the seams the current
@@ -911,7 +944,7 @@ fn render_pilot_summary_md_with_target(
             limit.analyzed, limit.total
         ));
     }
-    if rust_excluded(context).is_none() && !no_rust_source(context) {
+    if rust_excluded(context).is_none() && !no_rust_source(context) && !rust_unanalyzed(context) {
         if actionable_total_is_lower_bound(context) {
             out.push_str(&format!(
                 "- Actionable seams{actionable_scope}: at least {}, showing up to {}\n",
@@ -963,6 +996,11 @@ fn render_pilot_summary_md_with_target(
                 out.push_str(
                     "Pilot found no Rust code to scan. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
                 );
+            } else if let Some(not_analyzed) = rust_not_analyzed(context) {
+                out.push_str(&format!(
+                    "No Rust code was analyzed: {}. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
+                    not_analyzed.markdown_reason()
+                ));
             } else {
                 out.push_str(
                     "Pilot ranks Rust seams and found none in this repository. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
@@ -973,6 +1011,11 @@ fn render_pilot_summary_md_with_target(
                 out.push_str(
                     "Pilot found no Rust code to scan. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
                 );
+            } else if let Some(not_analyzed) = rust_not_analyzed(context) {
+                out.push_str(&format!(
+                    "No Rust code was analyzed: {}. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
+                    not_analyzed.markdown_reason()
+                ));
             } else {
                 out.push_str(
                     "Pilot ranks Rust seams and found none in this repository. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
@@ -985,6 +1028,10 @@ fn render_pilot_summary_md_with_target(
             ));
         } else if unreadable_skips(context) > 0 {
             out.push_str(&format!("None ranked: {UNREADABLE_RANKING_WITHHELD}\n\n"));
+        } else if let Some(not_analyzed) = rust_not_analyzed(context)
+            && nothing_analyzed(context)
+        {
+            out.push_str(&format!("None: {}\n\n", not_analyzed.markdown_verdict()));
         } else if withheld > 0 {
             out.push_str(&format!(
                 "None ranked: {} {WITHHELD_ONLY_VERDICT} Inspect them in `{}`.\n\n",
@@ -1001,7 +1048,7 @@ fn render_pilot_summary_md_with_target(
         if let Some(label) = current_change_label(context, top[0]) {
             out.push_str(&format!("- Current change: {}\n", label.markdown()));
         }
-        push_markdown_recommendation(&mut out, top[0], context.config);
+        push_markdown_recommendation(&mut out, top[0], context.start_gate());
         out.push('\n');
 
         // A ranked seam is a gap worth reading, not a repair offer. When none
@@ -1009,7 +1056,7 @@ fn render_pilot_summary_md_with_target(
         // them actionable (#4216 row 3).
         if top
             .iter()
-            .any(|entry| repair_start_command(context.root, entry, context.config).is_some())
+            .any(|entry| repair_start_command(context.root, entry, context.start_gate()).is_some())
         {
             out.push_str("## Ranked Actionable Seams\n\n");
             out.push_str(RANKING_ORDER_SENTENCE);
@@ -1083,6 +1130,7 @@ fn render_pilot_summary_md_with_target(
         push_python_first_use_md(&mut out, first_use);
     }
     push_declined_rust_files_md(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_md(&mut out, unparsed_rust_files(context));
     if let Some(excluded) = rust_excluded(context) {
         push_rust_exclusion_md(&mut out, excluded);
     }
@@ -1118,13 +1166,13 @@ fn render_pilot_summary_md_with_target(
     out.push_str("## Next Commands\n\n");
     let repair = top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry, context.config));
+        .and_then(|entry| repair_start_command(context.root, entry, context.start_gate()));
     // One ordinary route (#3906): when the top seam can be repaired, the
     // repair transaction replaces the manual before/after snapshot pair.
     let routes = next_language_routes(context, top.is_empty(), withheld);
     let python_card = python_top_repair_card(context.python_first_use).filter(|_| top.is_empty());
     let python_first_pr = python_card_first_pr_command(context.root);
-    let python_verify = python_card.map(PythonRepairCard::verify_display);
+    let python_verify = python_card.and_then(PythonRepairCard::one_line_verify_display);
     let markdown_commit = match prerequisite.start_step {
         Some(StartStep::Commit(commit, subject)) => Some((commit.clone(), *subject)),
         _ => None,
@@ -1173,29 +1221,33 @@ fn render_pilot_summary_md_with_target(
                     "{} `{}` in `{}` (test files only)",
                     capitalized(repair_action_label(&card.repair_action)),
                     card.suggested_test_name,
-                    card.suggested_test_file
+                    card.line_break_names.spell_in(&card.suggested_test_file)
                 );
+                let (run_check, its) = if python_verify.is_some() {
+                    ("run the card's verify command".to_string(), "its")
+                } else {
+                    (
+                        format!("run a project test ({NO_VERIFIED_COMMAND})"),
+                        "the card's",
+                    )
+                };
                 match card.receipt_command.as_ref() {
                     Some(receipt) => {
                         out.push_str(&format!(
-                            "{edit}, then run the card's verify command and its receipt command:\n\n"
+                            "{edit}, then {run_check} and {its} receipt command:\n\n"
                         ));
-                        vec![
-                            python_verify.as_ref().unwrap_or(&card.verify_command),
-                            receipt,
-                        ]
+                        python_verify.iter().chain([receipt]).collect()
                     }
                     None => {
                         out.push_str(&format!(
-                            "Run `ripr first-pr` before the test edit: it names this gap's receipt command (run any regeneration command it prints first). Then {} `{}` in `{}` (test files only), run the card's verify command, and run that receipt command:\n\n",
+                            "Run `ripr first-pr` before the test edit: it names this gap's receipt command (run any regeneration command it prints first). Then {} `{}` in `{}` (test files only), {run_check}, and run that receipt command:\n\n",
                             repair_action_label(&card.repair_action),
                             card.suggested_test_name,
-                            card.suggested_test_file
+                            card.line_break_names.spell_in(&card.suggested_test_file)
                         ));
-                        vec![
-                            &python_first_pr,
-                            python_verify.as_ref().unwrap_or(&card.verify_command),
-                        ]
+                        std::iter::once(&python_first_pr)
+                            .chain(python_verify.as_ref())
+                            .collect()
                     }
                 }
             }
@@ -1214,19 +1266,33 @@ fn render_pilot_summary_md_with_target(
                 match PilotLanguageRoutes::blocked_route_text(routes) {
                     Some(route) => out.push_str(&format!("{route}\n")),
                     None => {
-                        out.push_str(NO_LANGUAGE_ROUTE_COMMAND);
+                        out.push_str(&no_language_command_close(
+                            context,
+                            NO_LANGUAGE_ROUTE_COMMAND,
+                        ));
                         out.push('\n');
                     }
                 }
                 return out;
+            }
+            if let Some(close) = unranked_change_close(context) {
+                out.push_str(&close);
+                out.push_str("\n\n");
             }
             out.push_str(
                 "Analyze the changed code in the languages outside the Rust seam scan with the diff-first check:\n\n",
             );
             commands
         }
+        (None, None) if nothing_analyzed(context) => {
+            push_not_analyzed_next(&mut out, context);
+            return out;
+        }
         (None, None) if unanalyzed_only(context).is_some() => {
-            out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_ANALYZED_LANGUAGE_COMMAND,
+            ));
             out.push('\n');
             return out;
         }
@@ -1240,7 +1306,7 @@ fn render_pilot_summary_md_with_target(
             return out;
         }
         (None, None) if top.is_empty() && withheld > 0 => {
-            out.push_str(&withheld_only_next(context.seam_limit));
+            out.push_str(&withheld_only_next(context));
             out.push('\n');
             return out;
         }
@@ -1248,7 +1314,10 @@ fn render_pilot_summary_md_with_target(
             if can_follow_language_routes(context, top.is_empty(), withheld)
                 && !unranked_languages.is_empty() =>
         {
-            out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_ANALYZED_LANGUAGE_COMMAND,
+            ));
             out.push('\n');
             return out;
         }
@@ -1352,7 +1421,9 @@ pub(crate) fn render_pilot_terminal(
     let top = ranked_top(classified, 1, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry, false, context.config))
+        .and_then(|entry| {
+            uncommitted_inline_target(context.root, entry, false, context.start_gate())
+        })
         .map(|target| target.path);
     render_pilot_terminal_with_target(
         classified,
@@ -1373,12 +1444,21 @@ fn render_pilot_terminal_with_target(
     top: &[&ClassifiedSeam],
     prerequisite: RepairPrerequisite<'_>,
 ) -> String {
-    terminal_safe(render_pilot_terminal_unescaped(
-        classified,
-        context,
-        top,
-        prerequisite,
+    terminal_safe(line_break_names(classified, context.root).keep_on_one_line(
+        render_pilot_terminal_unescaped(classified, context, top, prerequisite),
     ))
+}
+
+/// The repository names a pilot report can quote that hold a line break.
+fn line_break_names(classified: &[ClassifiedSeam], root: &std::path::Path) -> LineBreakNames {
+    let mut names = LineBreakNames::default();
+    for entry in classified {
+        names.add_path(root, entry.seam.file());
+        for test in &entry.evidence.related_tests {
+            names.add_path(root, &test.file);
+        }
+    }
+    names
 }
 
 fn render_pilot_terminal_unescaped(
@@ -1535,17 +1615,21 @@ fn render_pilot_terminal_unescaped(
         if let Some(value) = outline.candidate_value.as_ref() {
             out.push_str(&format!("  candidate value: {value}\n"));
         }
-        push_assertion_shape(
-            &mut out,
-            &outline.assertion_shape,
-            outline.assertion_drafted,
-        );
+        // #20589: without a target, `test to add` above already says what the
+        // test needs, so the internal `not_applicable` value is not printed.
+        if !outline.is_not_applicable() {
+            push_assertion_shape(
+                &mut out,
+                &outline.assertion_shape,
+                outline.assertion_drafted,
+            );
+        }
         // Only a seam that passes the fail-closed repair-packet flip gets the
         // paste-ready command. Route readiness alone is weaker: a ready seam
         // can still be ineligible, and offering a repair transaction there
         // would promise a target `agent repair` refuses. The closing block
         // uses the same builder, so the two lines cannot disagree (#3906).
-        let repair_command = repair_start_command(context.root, entry, context.config);
+        let repair_command = repair_start_command(context.root, entry, context.start_gate());
         if let (Some(_), Some(advisory)) = (repair_command.as_deref(), prerequisite.withheld()) {
             // #16381: no commit clears this premise, so no start is shown.
             out.push_str(&format!("  repair this gap: {advisory}\n"));
@@ -1573,11 +1657,13 @@ fn render_pilot_terminal_unescaped(
             // will never appear. When configuration turned the gap's class
             // off for agent results (#18941), say that instead of the
             // generic line: the reader can change it.
-            if configured_off_gap(entry, context.config) {
+            if configured_off_gap(entry, context.start_gate()) {
                 out.push_str(&format!(
                     "  repair this gap: {}\n",
                     configured_off_start_note(entry)
                 ));
+            } else if no_test_path_gap(entry, context.start_gate()) {
+                out.push_str(&format!("  repair this gap: {NO_TEST_PATH_START_NOTE}\n"));
             } else {
                 out.push_str(&format!(
                     "  repair this gap: {TERMINAL_NO_REPAIR_START_LINE}\n"
@@ -1591,8 +1677,9 @@ fn render_pilot_terminal_unescaped(
         // generic note would say no gap has a route when the setting is the
         // reason (#18941).
         if repair_command.is_none()
-            && !configured_off_gap(entry, context.config)
-            && routable_total(classified, context.config) == 0
+            && !configured_off_gap(entry, context.start_gate())
+            && !no_test_path_gap(entry, context.start_gate())
+            && routable_total(classified, context.start_gate()) == 0
         {
             out.push_str(&format!("  repair route: {NO_ROUTABLE_GAP_NOTE}\n"));
         }
@@ -1618,7 +1705,12 @@ fn render_pilot_terminal_unescaped(
             "  analyze the {} diff: {command}\n",
             route.language.display_name(),
         ));
-        if !no_rust_source(context) {
+        if let Some(not_analyzed) = rust_not_analyzed(context) {
+            out.push_str(&format!(
+                "  {}; see the other languages below\n",
+                not_analyzed.reason()
+            ));
+        } else if !no_rust_source(context) {
             out.push_str(
                 "  (pilot found no gaps in the Rust code it checked; see the other languages below)\n",
             );
@@ -1631,6 +1723,11 @@ fn render_pilot_terminal_unescaped(
             out.push_str(
                 "  none: pilot found no Rust code to scan; see the other languages below\n\n",
             );
+        } else if let Some(not_analyzed) = rust_not_analyzed(context) {
+            out.push_str(&format!(
+                "  none: {}; see the other languages below\n\n",
+                not_analyzed.reason()
+            ));
         } else {
             out.push_str(
                 "  none: pilot found no gaps in the Rust code it checked; see the other languages below\n\n",
@@ -1647,6 +1744,12 @@ fn render_pilot_terminal_unescaped(
     } else if unreadable_skips(context) > 0 {
         out.push_str("Top recommendation:\n");
         out.push_str(&format!("  none ranked: {UNREADABLE_RANKING_WITHHELD}\n\n"));
+        false
+    } else if let Some(not_analyzed) = rust_not_analyzed(context)
+        && nothing_analyzed(context)
+    {
+        out.push_str("Top recommendation:\n");
+        out.push_str(&format!("  none: {}\n\n", not_analyzed.verdict()));
         false
     } else if withheld > 0 {
         out.push_str("Top recommendation:\n");
@@ -1672,6 +1775,7 @@ fn render_pilot_terminal_unescaped(
         push_python_first_use_terminal(&mut out, first_use);
     }
     push_declined_rust_files_terminal(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_terminal(&mut out, unparsed_rust_files(context));
     if let Some(excluded) = rust_excluded(context) {
         push_rust_exclusion_terminal(&mut out, excluded);
     }
@@ -1701,7 +1805,7 @@ fn render_pilot_terminal_unescaped(
     ));
     if let Some(command) = top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry, context.config))
+        .and_then(|entry| repair_start_command(context.root, entry, context.start_gate()))
     {
         if let Some(advisory) = prerequisite.withheld() {
             out.push_str(&format!("Next:\n  {advisory}\n"));
@@ -1745,13 +1849,16 @@ fn render_pilot_terminal_unescaped(
             "{} {} in {} (test files only): {}",
             repair_action_label(&card.repair_action),
             card.suggested_test_name,
-            card.suggested_test_file,
+            card.line_break_names.spell_in(&card.suggested_test_file),
             card.suggested_assertion
         );
+        let verify = card
+            .one_line_verify_display()
+            .unwrap_or_else(|| format!("run a project test ({NO_VERIFIED_COMMAND})"));
         out.push_str("Next, in order:\n");
         if let Some(receipt) = card.receipt_command.as_deref() {
             out.push_str(&format!("  1. {edit}\n"));
-            out.push_str(&format!("  2. {}\n", card.verify_display()));
+            out.push_str(&format!("  2. {verify}\n"));
             out.push_str(&format!("  3. {receipt}\n"));
         } else {
             out.push_str(&format!(
@@ -1759,7 +1866,7 @@ fn render_pilot_terminal_unescaped(
                 python_card_first_pr_command(context.root)
             ));
             out.push_str(&format!("  2. {edit}\n"));
-            out.push_str(&format!("  3. {}\n", card.verify_display()));
+            out.push_str(&format!("  3. {verify}\n"));
             out.push_str("  4. run the receipt command step 1 printed\n");
         }
         return out;
@@ -1780,9 +1887,16 @@ fn render_pilot_terminal_unescaped(
         ) {
             out.push_str(&format!("Next: {route}\n"));
         } else if commands.is_empty() {
-            out.push_str(NO_LANGUAGE_ROUTE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_LANGUAGE_ROUTE_COMMAND,
+            ));
             out.push('\n');
         } else {
+            if let Some(close) = unranked_change_close(context) {
+                out.push_str(&close);
+                out.push('\n');
+            }
             out.push_str("Next, analyze the changed code in these languages:\n");
             for command in commands {
                 out.push_str(&format!("  {command}\n"));
@@ -1790,8 +1904,15 @@ fn render_pilot_terminal_unescaped(
         }
         return out;
     }
+    if nothing_analyzed(context) {
+        push_not_analyzed_next(&mut out, context);
+        return out;
+    }
     if unanalyzed_only(context).is_some() {
-        out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+        out.push_str(&no_language_command_close(
+            context,
+            NO_ANALYZED_LANGUAGE_COMMAND,
+        ));
         out.push('\n');
         return out;
     }
@@ -1801,7 +1922,7 @@ fn render_pilot_terminal_unescaped(
         return out;
     }
     if top.is_empty() && withheld > 0 {
-        out.push_str(&withheld_only_next(context.seam_limit));
+        out.push_str(&withheld_only_next(context));
         out.push('\n');
         return out;
     }
@@ -1813,7 +1934,10 @@ fn render_pilot_terminal_unescaped(
     if can_follow_language_routes(context, top.is_empty(), withheld)
         && !unranked_languages.is_empty()
     {
-        out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+        out.push_str(&no_language_command_close(
+            context,
+            NO_ANALYZED_LANGUAGE_COMMAND,
+        ));
         out.push('\n');
         return out;
     }
@@ -1835,6 +1959,8 @@ fn render_pilot_terminal_unescaped(
             "  repo-exposure.json was cut (byte-bounded or seam-limited); capture a full baseline before editing:\n",
         );
         out.push_str(&format!("  {before}\n"));
+        // The two capture commands differ only in the file they write.
+        out.push_str("  then, with the test added:\n");
     }
     out.push_str(&format!("  {}\n", commands.after_snapshot));
     out.push_str(&format!("  {}\n", commands.outcome));
@@ -1844,6 +1970,13 @@ fn render_pilot_terminal_unescaped(
 /// Nothing was ranked, so no focused test was named. Keep the existing
 /// Rust limitation/current-change recovery when no language route can lead.
 fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'_>) {
+    // #20892: lifting a limit or splitting a file never checks a changed file
+    // pilot does not rank, so its check comes first.
+    let unranked_change = unranked_change_close(context);
+    if let Some(close) = &unranked_change {
+        out.push_str(close);
+        out.push('\n');
+    }
     match context.seam_limit {
         Some(limit) => out.push_str(&format!(
             "No gap was found in the {} spots checked, but {} of {} were not checked and may hold gaps: raise or remove RIPR_PILOT_SEAM_BUDGET and RIPR_REPO_EXPOSURE_SEAM_LIMIT, then rerun `ripr pilot`.\n",
@@ -1851,21 +1984,35 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
             limit.total.saturating_sub(limit.analyzed),
             limit.total
         )),
+        None if !declined_rust_files(context).is_empty() && rust_unanalyzed(context) => out.push_str(
+            "The Rust files listed above were not checked and may hold gaps: split them as described, then rerun `ripr pilot`.\n",
+        ),
         None if !declined_rust_files(context).is_empty() => out.push_str(
             "No gap was found in the files ripr could read, but the Rust files listed above were not checked and may hold gaps: split them as described, then rerun `ripr pilot`.\n",
+        ),
+        None if !unparsed_rust_files(context).is_empty() => out.push_str(
+            "No gap was found in the files ripr could read, but the Rust files listed above do not parse and may hold gaps: fix them, then rerun `ripr pilot`.\n",
         ),
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
         None => match change_check_follow_up(context) {
+            // The line above already says to run and follow that check.
+            _ if unranked_change.is_some() => {}
             Some((CheckFollowUp::ReadsOpen(_), check)) => out.push_str(&format!(
                 "Pilot ranked no gap, but `ripr check` reads your changed code as a gap or cannot tell: run `{check}` and follow its next step.\n"
             )),
             Some((CheckFollowUp::Unconfirmed, check)) => out.push_str(&format!(
                 "Pilot ranked no gap, but ripr could not confirm what `ripr check` reads for your changed code: run `{check}` and follow its next step.\n"
             )),
-            None => out.push_str(
-                "No gap was found, so there is no test to add; rerun `ripr pilot` after the code or its tests change.\n",
-            ),
+            // #20773: code skipped only for its file name was never checked.
+            None => match naming_skip_recovery(context) {
+                Some(recovery) => out.push_str(&format!(
+                    "No gap was found in the files ripr checked, but it skipped others because their path looks generated. {recovery} Then rerun `ripr pilot`.\n"
+                )),
+                None => out.push_str(
+                    "No gap was found, so there is no test to add; rerun `ripr pilot` after the code or its tests change.\n",
+                ),
+            },
         },
     }
 }
@@ -1880,9 +2027,9 @@ fn uncommitted_inline_target(
     root: &std::path::Path,
     entry: &ClassifiedSeam,
     with_hazard: bool,
-    config: Option<&crate::config::RiprConfig>,
+    gate: RepairStartVeto<'_>,
 ) -> Option<HeldInlineTarget> {
-    repair_start_command(root, entry, config)?;
+    repair_start_command(root, entry, gate)?;
     let path = repair_inline_target_file(entry)?;
     let held = crate::edit_cage::inline_target_uncommitted(root, &path, with_hazard)?;
     Some(HeldInlineTarget {
@@ -1907,7 +2054,10 @@ fn dirty_target_precondition(file: &str) -> String {
 /// recommendation below actually is (#9857).
 fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Option<String> {
     let change = context.current_change?;
-    let repository_scope = if no_rust_source(context) || rust_excluded(context).is_some() {
+    let repository_scope = if no_rust_source(context)
+        || rust_excluded(context).is_some()
+        || rust_not_analyzed(context).is_some()
+    {
         "no repository-wide ranking"
     } else if language_scope_is_partial(context) {
         "the repository's Rust files"
@@ -1919,7 +2069,17 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
     // there; say pilot has nothing to rank and point at the routes below.
     let rust_label = matches!(ranked, "Rust seams" | "gaps in Rust code");
     Some(
-        if change.is_changed() && rust_label && no_rust_source(context) {
+        // Also true beside an unreadable path or an incomplete scope, which
+        // disclose their own cause.
+        if change.is_changed() && rust_label && rust_excluded(context).is_some() {
+            "change-first (Rust is not enabled, so pilot ranked no Rust code)".to_string()
+        } else if change.is_changed()
+            && rust_label
+            && (rust_not_analyzed(context).is_some()
+                || (no_rust_source(context) && unreadable_skips(context) > 0))
+        {
+            "change-first (pilot analyzed no Rust code to rank)".to_string()
+        } else if change.is_changed() && rust_label && no_rust_source(context) {
             "change-first (no Rust code here for pilot to rank; the languages below are checked with `ripr check`)"
             .to_string()
         } else if change.is_changed() {
@@ -1962,6 +2122,9 @@ enum CurrentChangeLabel {
         /// #16230: what `ripr check` reads on the other changed spots the
         /// inventory reads as gripped, with the bound check command.
         check: Option<(CheckFollowUp, String)>,
+        /// #16230: how many other changed spots pilot withholds while
+        /// `ripr check` reads a gap there, with the bound check command.
+        withheld: Option<(usize, String)>,
     },
     Elsewhere {
         base: Option<String>,
@@ -1979,17 +2142,24 @@ struct DiffOnlyNote {
     count: usize,
     /// Every changed Rust file is one of them.
     whole_change: bool,
+    /// The diff is empty but untracked build scripts or automation are present.
+    untracked_only: bool,
 }
 
 impl DiffOnlyNote {
     fn of(change: &crate::output::pilot::PilotCurrentChange) -> Option<Self> {
-        let files = change.diff_only_files();
+        let files = change.diff_only_inspection_files();
         let (file, source) = files.first()?;
+        let changed_rust = change.changed_rust_files();
+        let tracked_diff_only = change.diff_only_files();
+        let untracked_only = !change.is_changed() && !change.untracked_diff_only_files().is_empty();
         Some(Self {
             file: file.clone(),
             source: *source,
             count: files.len(),
-            whole_change: files.len() == change.changed_rust_files().len(),
+            whole_change: untracked_only
+                || (!changed_rust.is_empty() && tracked_diff_only.len() == changed_rust.len()),
+            untracked_only,
         })
     }
 
@@ -2018,6 +2188,17 @@ impl DiffOnlyNote {
         } else {
             self.file.clone()
         };
+        if self.untracked_only && !also {
+            if self.count == 1 {
+                return format!(
+                    "an untracked {file}, {kind}, which pilot's repo-wide ranking leaves out"
+                );
+            }
+            return format!(
+                "{count} untracked files pilot's repo-wide ranking leaves out, such as {file} ({kind})",
+                count = self.count
+            );
+        }
         let includes = if also {
             "the change also includes"
         } else {
@@ -2052,6 +2233,11 @@ fn current_change_label(
         CurrentChangeLabel::PartOfChange {
             base,
             check: change_check_follow_up(context),
+            withheld: change
+                .seams()
+                .map(|seams| seams.check_reads_withheld_gap)
+                .filter(|count| *count > 0)
+                .map(|count| (count, bound_check_command(context, change))),
         }
     } else {
         CurrentChangeLabel::Elsewhere {
@@ -2092,6 +2278,41 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
     Some((follow_up, bound_check_command(context, change)))
 }
 
+/// The closing line when nothing ranked and the change includes Rust that
+/// pilot never ranks but `ripr check` reads, such as a build script (#20892).
+fn diff_only_lookup_unconfirmed_close(
+    context: PilotSummaryContext<'_>,
+    change: &PilotCurrentChange,
+) -> String {
+    format!(
+        "Pilot ranked no gap, but ripr could not confirm whether your change includes Rust files pilot does not rank (such as build scripts or repository automation): run `{}` and follow its next step.",
+        bound_check_command(context, change)
+    )
+}
+
+fn unranked_change_close(context: PilotSummaryContext<'_>) -> Option<String> {
+    let change = context.current_change?;
+    if change.diff_only_lookup_unconfirmed() {
+        return Some(diff_only_lookup_unconfirmed_close(context, change));
+    }
+    let note = DiffOnlyNote::of(change)?;
+    let unchecked = if note.untracked_only {
+        if note.count == 1 {
+            format!("the untracked file `{}`", note.file)
+        } else {
+            "untracked build scripts or repository automation".to_string()
+        }
+    } else if note.whole_change {
+        "your changed Rust code".to_string()
+    } else {
+        "all of your changed Rust code".to_string()
+    };
+    Some(format!(
+        "Pilot ranked no gap, but it did not check {unchecked}: run `{}` and follow its next step.",
+        bound_check_command(context, change)
+    ))
+}
+
 fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentChange) -> String {
     let base = context
         .requested_base
@@ -2107,6 +2328,31 @@ fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentCh
 
 fn unranked_change_reason(context: PilotSummaryContext<'_>, code: bool) -> Option<String> {
     let change = context.current_change?;
+    if change.diff_only_lookup_unconfirmed() {
+        return Some(if code {
+            format!(
+                "ripr could not confirm whether your change includes Rust files pilot does not rank (such as build scripts or repository automation); run `{}`",
+                bound_check_command(context, change)
+            )
+        } else {
+            "ripr could not confirm whether your change includes Rust files pilot does not rank (such as build scripts or repository automation)".to_string()
+        });
+    }
+    if !change.is_changed() {
+        let diff_only = DiffOnlyNote::of(change)?;
+        let check = bound_check_command(context, change);
+        return Some(if code {
+            format!(
+                "Pilot checked no spot for this tree: {}; run `{check}`",
+                diff_only.reason(code)
+            )
+        } else {
+            format!(
+                "Pilot checked no spot for this tree: {}.",
+                diff_only.reason(code)
+            )
+        });
+    }
     let seams = change.seams()?;
     let diff_only = DiffOnlyNote::of(change);
     if seams.touched == 0 && seams.unanalyzed.is_none() && diff_only.is_none() {
@@ -2165,6 +2411,9 @@ impl CurrentChangeLabel {
             unanalyzed,
             check_reads_open,
             check_unconfirmed,
+            // The part-of-change label owns this count (#16230); this
+            // sentence already says the withheld spots are not listed.
+            check_reads_withheld_gap: _,
         } = seams;
         let lines = |count| Self::changed_lines(base, code, count);
         // Seams past the inventory limit were never classified, so a reason
@@ -2278,12 +2527,43 @@ impl CurrentChangeLabel {
         }
     }
 
+    /// #16230: pilot withholds a changed spot it cannot judge, so it never
+    /// ranks it, while `ripr check` reads a gap on the changed lines there and
+    /// can lead with it. Printed only when the gripped-spot clause above is
+    /// silent, so the line names the check command once.
+    fn check_on_withheld(
+        check: Option<&(CheckFollowUp, String)>,
+        withheld: Option<&(usize, String)>,
+        code: bool,
+    ) -> String {
+        let (Some((count, command)), None) = (withheld, check) else {
+            return String::new();
+        };
+        let command = if code {
+            format!("`{command}`")
+        } else {
+            command.clone()
+        };
+        let which = match count {
+            1 => "1 other changed spot".to_string(),
+            count => format!("{count} other changed spots"),
+        };
+        format!(
+            ". `ripr check` reads {which} as a gap, which pilot holds back because its whole-spot reading cannot tell (check reads only your changed lines), so check's Start here can name a different gap: run {command}"
+        )
+    }
+
     fn terminal(&self) -> String {
         match self {
-            Self::PartOfChange { base, check } => format!(
-                "part of it (this gap is on {}){}",
+            Self::PartOfChange {
+                base,
+                check,
+                withheld,
+            } => format!(
+                "part of it (this gap is on {}){}{}",
                 Self::changed_line(base.as_ref(), false),
-                Self::check_elsewhere(check.as_ref(), false)
+                Self::check_elsewhere(check.as_ref(), false),
+                Self::check_on_withheld(check.as_ref(), withheld.as_ref(), false)
             ),
             Self::Elsewhere {
                 base,
@@ -2299,10 +2579,15 @@ impl CurrentChangeLabel {
 
     fn markdown(&self) -> String {
         match self {
-            Self::PartOfChange { base, check } => format!(
-                "part of it (this gap is on {}){}",
+            Self::PartOfChange {
+                base,
+                check,
+                withheld,
+            } => format!(
+                "part of it (this gap is on {}){}{}",
                 Self::changed_line(base.as_ref(), true),
-                Self::check_elsewhere(check.as_ref(), true)
+                Self::check_elsewhere(check.as_ref(), true),
+                Self::check_on_withheld(check.as_ref(), withheld.as_ref(), true)
             ),
             Self::Elsewhere {
                 base,
@@ -2356,6 +2641,29 @@ fn push_inventory_evidence_limitations(
             prose_path_text(&limitation.recovery.detail)
         )));
     }
+}
+
+/// The additive incomplete marker for a run that read no code (#20253), so
+/// `status: complete` (the run finished) is never read as a clean result.
+fn push_nothing_analyzed_scope_json(
+    out: &mut String,
+    root: &std::path::Path,
+    not_analyzed: &RustNotAnalyzed,
+) {
+    let root = json_escape(&display_path(root));
+    out.push_str("  \"analysis_status\": \"incomplete\",\n");
+    out.push_str(&format!(
+        "  \"analysis_scope\": {{\"selected_root\": \"{root}\", \"executed_root\": \"{root}\", \"limited_scope\": \"no_source_analyzed\", \"rust_file_count\": {}, \"generated_file_count\": {}, \"skipped_by_name_only\": {}, \"generated_files\": [{}], \"limitations\": []}},\n",
+        not_analyzed.rust_file_count,
+        not_analyzed.generated_file_count,
+        not_analyzed.skipped_by_name_only,
+        not_analyzed
+            .generated_files
+            .iter()
+            .map(|path| format!("\"{}\"", json_escape(path)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
 }
 
 /// Structured form of a producer-limited change-analysis scope. This is
@@ -2586,6 +2894,17 @@ fn scope_incomplete_close(context: PilotSummaryContext<'_>) -> Option<String> {
 const NO_LANGUAGE_ROUTE_COMMAND: &str =
     "No follow-up command applies: this ripr binary cannot analyze the languages listed above.";
 
+/// A closing line that says no command applies, unless `ripr check` covers a
+/// changed Rust file pilot does not rank (#20892).
+fn no_language_command_close(context: PilotSummaryContext<'_>, close: &'static str) -> String {
+    match unranked_change_close(context) {
+        Some(check) => {
+            format!("{check} Review changes in the other languages with their own tests.")
+        }
+        None => close.to_string(),
+    }
+}
+
 /// Why an empty ranking is a non-claim when pilot found only source in
 /// languages no ripr adapter reads.
 const UNANALYZED_ONLY_VERDICT: &str = "this repository's source is in languages ripr does not analyze, so the empty ranking is not a clean result. ripr analyzes Rust, plus TypeScript/JavaScript and Python as previews.";
@@ -2604,16 +2923,25 @@ const WITHHELD_ONLY_NEXT: &str = "Nothing to act on yet: the repo exposure repor
 
 /// [`WITHHELD_ONLY_NEXT`], unless a seam limit cut seams pilot never
 /// classified: those may hold gaps, so "no gap to test" would claim an
-/// absence the run did not establish, and raising the limit is the step.
-fn withheld_only_next(seam_limit: Option<&crate::analysis::SeamLimitInfo>) -> String {
-    match seam_limit {
+/// absence the run did not establish, and raising the limit is the step. A
+/// changed file pilot never ranks is something to act on (#20892).
+fn withheld_only_next(context: PilotSummaryContext<'_>) -> String {
+    let unranked_change = unranked_change_close(context);
+    let next = match context.seam_limit {
         Some(limit) => format!(
             "No gap ranked among the {} spots pilot checked, but its limit left {} of {} spots unchecked and they may hold gaps: raise or remove RIPR_PILOT_SEAM_BUDGET and RIPR_REPO_EXPOSURE_SEAM_LIMIT, then rerun pilot. The repo exposure report says, for each withheld spot, which step ripr could not work out.",
             limit.analyzed,
             limit.total.saturating_sub(limit.analyzed),
             limit.total
         ),
+        None if unranked_change.is_some() => {
+            "For each withheld spot, the repo exposure report says which step ripr could not work out.".to_string()
+        }
         None => WITHHELD_ONLY_NEXT.to_string(),
+    };
+    match unranked_change {
+        Some(close) => format!("{close} {next}"),
+        None => next,
     }
 }
 
@@ -2631,6 +2959,45 @@ fn withheld_count_label(
         Some(_) => format!("at least {}", seam_count_label(count)),
         None => seam_count_label(count),
     }
+}
+
+/// Why the Rust scan analyzed nothing, in a repository that has Rust source
+/// or nothing else to name (#20253).
+fn rust_not_analyzed<'a>(context: PilotSummaryContext<'a>) -> Option<&'a RustNotAnalyzed> {
+    let routes = context.language_routes?;
+    // A repository with no Rust source keeps the other-language verdicts.
+    let other_languages_explain = routes.no_rust_source()
+        && (routes.disclosure().is_some() || routes.unanalyzed_only().is_some());
+    routes
+        .rust_not_analyzed()
+        .filter(|_| !other_languages_explain)
+}
+
+fn push_not_analyzed_next(out: &mut String, context: PilotSummaryContext<'_>) {
+    if let Some(not_analyzed) = rust_not_analyzed(context) {
+        if let Some(close) = unranked_change_close(context) {
+            out.push_str(&close);
+            out.push(' ');
+        }
+        out.push_str(not_analyzed.next_step());
+        out.push('\n');
+    }
+}
+
+/// Rust wording must not say Rust code was checked. An incomplete change
+/// scope keeps its own disclosure.
+fn rust_unanalyzed(context: PilotSummaryContext<'_>) -> bool {
+    rust_not_analyzed(context).is_some() && !scope_is_incomplete(context)
+}
+
+/// Pilot analyzed no Rust and nothing else marks the run incomplete or
+/// reports a Python card: no declined Rust file, unreadable path or
+/// incomplete scope.
+fn nothing_analyzed(context: PilotSummaryContext<'_>) -> bool {
+    rust_unanalyzed(context)
+        && declined_rust_files(context).is_empty()
+        && context.inventory_evidence_limitations.is_empty()
+        && python_top_repair_card(context.python_first_use).is_none()
 }
 
 /// Closing line for [`UNANALYZED_ONLY_VERDICT`]: no ripr command applies.
@@ -2677,6 +3044,7 @@ fn can_follow_language_routes(
         && unreadable_skips(context) == 0
         && context.seam_limit.is_none()
         && declined_rust_files(context).is_empty()
+        && unparsed_rust_files(context).is_empty()
         && !scope_is_incomplete(context)
 }
 
@@ -2800,7 +3168,7 @@ fn ranked_top<'a>(
         classified,
         max_seams,
         context.current_change,
-        context.config,
+        context.start_gate(),
     )
 }
 
@@ -2862,7 +3230,8 @@ fn push_declined_rust_files_md(out: &mut String, declined: &[crate::analysis::De
     }
     out.push_str("## Rust Files Declined By A Parse Limit\n\n");
     for file in declined.iter().take(10) {
-        out.push_str(&format!("- `{}`: {}\n", declined_path(file), file.reason));
+        let path = prose_path_text(&declined_path(file));
+        out.push_str(&format!("- `{path}`: {}\n", file.reason));
     }
     if declined.len() > 10 {
         out.push_str(&format!("- and {} more\n", declined.len() - 10));
@@ -2879,12 +3248,85 @@ fn push_declined_rust_files_terminal(
     }
     out.push_str("Rust files declined by a parse limit:\n");
     for file in declined.iter().take(10) {
-        out.push_str(&format!("  {}: {}\n", declined_path(file), file.reason));
+        let path = prose_path_text(&declined_path(file));
+        out.push_str(&format!("  {path}: {}\n", file.reason));
     }
     if declined.len() > 10 {
         out.push_str(&format!("  and {} more\n", declined.len() - 10));
     }
     out.push_str(&format!("  {DECLINED_RUST_GUIDANCE}\n\n"));
+}
+
+/// Production Rust files that do not parse (#20773); empty when all do.
+fn unparsed_rust_files(context: PilotSummaryContext<'_>) -> &[std::path::PathBuf] {
+    context
+        .language_routes
+        .map(|routes| routes.unparsed_rust_files.as_slice())
+        .unwrap_or(&[])
+}
+
+/// What to do about Rust files skipped only for their name (#20773).
+fn naming_skip_recovery(context: PilotSummaryContext<'_>) -> Option<&str> {
+    context
+        .language_routes
+        .and_then(|routes| routes.naming_skip_recovery.as_deref())
+}
+
+const UNPARSED_RUST_GUIDANCE: &str = "ripr could not parse these files, so it checked no code in them and this run is not a complete result. Run `cargo check` to see the syntax error, fix it, then rerun `ripr pilot`.";
+
+fn portable_path(path: &std::path::Path) -> String {
+    crate::terminal_text::terminal_safe(path.to_string_lossy().replace('\\', "/"))
+}
+
+fn push_unparsed_rust_files_json(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    // Omitted when every file parsed, so ordinary pilot JSON is unchanged.
+    if unparsed.is_empty() {
+        return;
+    }
+    let files = unparsed
+        .iter()
+        .take(10)
+        .map(|path| format!("\"{}\"", json_escape(&portable_path(path))))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str("  \"unparsed_rust_files\": {\n");
+    out.push_str(&format!("    \"file_count\": {},\n", unparsed.len()));
+    out.push_str(&format!("    \"files\": [{files}],\n"));
+    out.push_str(&format!(
+        "    \"files_omitted\": {},\n",
+        unparsed.len().saturating_sub(10)
+    ));
+    json_string_field(out, 4, "guidance", UNPARSED_RUST_GUIDANCE, false);
+    out.push_str("  },\n");
+}
+
+fn push_unparsed_rust_files_md(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    if unparsed.is_empty() {
+        return;
+    }
+    out.push_str("## Rust Files That Do Not Parse\n\n");
+    for path in unparsed.iter().take(10) {
+        let path = prose_path_text(&portable_path(path));
+        out.push_str(&format!("- {}\n", code_span(&path)));
+    }
+    if unparsed.len() > 10 {
+        out.push_str(&format!("- and {} more\n", unparsed.len() - 10));
+    }
+    out.push_str(&format!("\n{UNPARSED_RUST_GUIDANCE}\n\n"));
+}
+
+fn push_unparsed_rust_files_terminal(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    if unparsed.is_empty() {
+        return;
+    }
+    out.push_str("Rust files that do not parse:\n");
+    for path in unparsed.iter().take(10) {
+        out.push_str(&format!("  {}\n", prose_path_text(&portable_path(path))));
+    }
+    if unparsed.len() > 10 {
+        out.push_str(&format!("  and {} more\n", unparsed.len() - 10));
+    }
+    out.push_str(&format!("  {UNPARSED_RUST_GUIDANCE}\n\n"));
 }
 
 fn route_status_label(route: &PilotLanguageRoute) -> &'static str {
@@ -3537,17 +3979,18 @@ fn push_python_first_use_md(out: &mut String, first_use: &PilotPythonFirstUse) {
 }
 
 fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("- Top Python repairable gap:\n");
     out.push_str(&format!("  - Gap: `{}`\n", card.canonical_gap_id));
     out.push_str(&format!("  - Repair action: `{}`\n", card.repair_action));
     out.push_str(&format!("  - Changed owner: `{}`\n", card.changed_owner));
     out.push_str(&format!(
         "  - Changed behavior: {}\n",
-        card.changed_behavior
+        one_line(&card.changed_behavior)
     ));
     out.push_str(&format!(
         "  - Current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         "  - Missing discriminator: `{}`\n",
@@ -3555,7 +3998,7 @@ fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
     ));
     out.push_str(&format!(
         "  - Recommended test shape: {}\n",
-        card.recommended_test_shape
+        one_line(&card.recommended_test_shape)
     ));
     out.push_str(&format!(
         "  - Suggested assertion: {}\n",
@@ -3563,9 +4006,13 @@ fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
     ));
     out.push_str(&format!(
         "  - Suggested test target: `{}` in `{}`\n",
-        card.suggested_test_name, card.suggested_test_file
+        card.suggested_test_name,
+        one_line(&card.suggested_test_file)
     ));
-    out.push_str(&format!("  - Verify: `{}`\n", card.verify_display()));
+    match card.one_line_verify_display() {
+        Some(verify) => out.push_str(&format!("  - Verify: `{verify}`\n")),
+        None => out.push_str(&format!("  - Verify: {NO_VERIFIED_COMMAND}\n")),
+    }
     if let Some(command) = card.receipt_command.as_deref() {
         out.push_str(&format!("  - Receipt: `{command}`\n"));
     } else {
@@ -3598,14 +4045,18 @@ fn push_python_first_use_terminal(out: &mut String, first_use: &PilotPythonFirst
 }
 
 fn push_python_repair_card_terminal(out: &mut String, card: &PythonRepairCard) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("  language: python (preview)\n");
     out.push_str(&format!("  gap: {}\n", card.canonical_gap_id));
     out.push_str(&format!("  repair action: {}\n", card.repair_action));
     out.push_str(&format!("  changed owner: {}\n", card.changed_owner));
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        one_line(&card.changed_behavior)
+    ));
     out.push_str(&format!(
         "  current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         // #4381: the label comes from the shared gap-vocabulary authority.
@@ -3617,11 +4068,19 @@ fn push_python_repair_card_terminal(out: &mut String, card: &PythonRepairCard) {
         "  recommended repair: {} {} in {}\n",
         repair_action_label(&card.repair_action),
         card.suggested_test_name,
-        card.suggested_test_file
+        one_line(&card.suggested_test_file)
     ));
-    out.push_str(&format!("  test shape: {}\n", card.recommended_test_shape));
+    out.push_str(&format!(
+        "  test shape: {}\n",
+        one_line(&card.recommended_test_shape)
+    ));
     out.push_str(&format!("  assertion: {}\n", card.suggested_assertion));
-    out.push_str(&format!("  verify: {}\n", card.verify_display()));
+    out.push_str(&format!(
+        "  verify: {}\n",
+        card.one_line_verify_display()
+            .as_deref()
+            .unwrap_or(NO_VERIFIED_COMMAND)
+    ));
     if let Some(command) = card.receipt_command.as_deref() {
         out.push_str(&format!("  receipt: {command}\n"));
     } else {
@@ -3640,6 +4099,7 @@ fn capitalized(text: &str) -> String {
 fn repair_action_label(action: &str) -> &'static str {
     match action {
         "strengthen_existing_test" => "strengthen",
+        "add_new_test" => "add a new test beside",
         _ => "add or strengthen",
     }
 }

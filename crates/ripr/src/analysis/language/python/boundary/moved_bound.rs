@@ -27,6 +27,9 @@ pub(super) struct MovedBound {
     /// A value between the bounds, for an edit neither bound separates
     /// (`score > 70` -> `score >= 71` differs only strictly between them).
     between_text: String,
+    /// #21910: both sides of the changed `if` give one result at the new
+    /// bound, so an input there tells the two versions apart in nothing.
+    agrees_at_the_new_bound: bool,
 }
 
 /// Largest magnitude an `f64` holds every integer up to.
@@ -42,6 +45,14 @@ fn number(text: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|value| value.is_finite() && value.abs() < EXACT_LIMIT)
+}
+
+/// The number halfway between two bounds, whole when both are and a whole one
+/// lies between them.
+fn between(one: f64, other: f64) -> String {
+    let middle = (one + other) / 2.0;
+    let whole = one.fract() == 0.0 && other.fract() == 0.0 && (one - other).abs() > 1.0;
+    format!("{}", if whole { middle.floor() } else { middle })
 }
 
 impl MovedBound {
@@ -81,7 +92,8 @@ impl MovedBound {
             new: new_value,
             old_text: old_text.to_string(),
             new_text: new_text.to_string(),
-            between_text: format!("{}", (old_value + new_value) / 2.0),
+            between_text: between(old_value, new_value),
+            agrees_at_the_new_bound: false,
         })
     }
 
@@ -100,6 +112,29 @@ impl MovedBound {
             && high - low <= 1.0
             && self.holds(low, false) == self.holds(low, true)
             && self.holds(high, false) == self.holds(high, true)
+    }
+
+    /// The same move, noting whether the changed `if` is a clamp.
+    pub(super) fn on_a_clamp(self, agrees_at_the_new_bound: bool) -> Self {
+        Self {
+            agrees_at_the_new_bound,
+            ..self
+        }
+    }
+
+    /// Whether some input other than the new bound separates the two lines,
+    /// a whole number when both bounds are.
+    pub(super) fn splits_beside_the_new_bound(&self) -> bool {
+        self.splits(&self.old_text) == Some(true)
+            || self.old.fract() != 0.0
+            || self.new.fract() != 0.0
+            || (self.old - self.new).abs() > 1.0
+    }
+
+    /// The operator turned round as well (`score < 70` -> `score >= 71`), so
+    /// calls on the two sides of the bounds trade results.
+    pub(super) fn is_reversed(&self) -> bool {
+        self.old_operator.starts_with('<') != self.new_operator.starts_with('<')
     }
 
     fn holds(&self, value: f64, new: bool) -> bool {
@@ -125,7 +160,11 @@ impl MovedBound {
     /// results. None when `value` is not a plain number.
     pub(super) fn splits(&self, value: &str) -> Option<bool> {
         let value = number(value)?;
-        Some(self.holds(value, false) != self.holds(value, true))
+        let at_the_new_bound = (value - self.new).abs() == 0.0;
+        Some(
+            self.holds(value, false) != self.holds(value, true)
+                && !(self.agrees_at_the_new_bound && at_the_new_bound),
+        )
     }
 
     /// A separating input: the old constant for an inclusive operator moved

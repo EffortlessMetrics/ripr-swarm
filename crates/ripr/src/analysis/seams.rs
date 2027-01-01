@@ -74,11 +74,9 @@ impl SeamKind {
         }
     }
 
-    /// Test-only round-trip helper. The walker constructs `SeamKind`
-    /// values directly from probe shape strings via
-    /// `seam_inventory::seam_kind_from_probe_shape`; nothing in
-    /// production code parses kind discriminants back into the enum.
-    #[cfg(test)]
+    /// Read a kind back from the text a review card carries. The walker
+    /// constructs `SeamKind` values directly from probe shape strings via
+    /// `seam_inventory::seam_kind_from_probe_shape`.
     pub(crate) fn from_str(s: &str) -> Option<Self> {
         Some(match s {
             "predicate_boundary" => SeamKind::PredicateBoundary,
@@ -438,6 +436,11 @@ pub(crate) struct RepoSeam {
     /// seams without the attribute are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner_opt_out: Option<crate::analysis::owner_opt_out::OwnerOptOutReason>,
+    /// Set only by [`Self::read_at_boundary`]: this review read the boundary
+    /// against its diff, not from the head source (#20561). Never serialized,
+    /// so no cache or artifact holds a diff-dependent reading.
+    #[serde(skip)]
+    boundary_read_against_diff: bool,
 }
 
 /// How a test can call a seam's owner function, read from the parser's item
@@ -651,6 +654,7 @@ impl RepoSeam {
             expected_sink,
             span: None,
             source_lines: None,
+            boundary_read_against_diff: false,
             owner_call: OwnerCallShape::Unknown,
             owner_borrows_receiver: None,
             owner_opt_out: None,
@@ -661,6 +665,37 @@ impl RepoSeam {
     /// file/owner/kind/byte offset only, so spans never change identity.
     pub(crate) fn with_span(mut self, span: SeamSpan) -> Self {
         self.span = Some(span);
+        self
+    }
+
+    /// This boundary seam read at `comparison` instead of the comparison the
+    /// source spells (#20561): the expression the evidence stages read and
+    /// the required boundary both become `comparison`. The ID does not hold
+    /// either, so the identity is unchanged.
+    pub(crate) fn read_at_boundary(&self, comparison: String) -> Self {
+        let mut read = self.clone();
+        if let RequiredDiscriminator::BoundaryValue { description } =
+            &mut read.required_discriminator
+        {
+            description.clone_from(&comparison);
+        }
+        read.expression = comparison;
+        read.boundary_read_against_diff = true;
+        read
+    }
+
+    /// Whether a review read this boundary against its diff
+    /// ([`Self::read_at_boundary`]). The required boundary's text does not
+    /// say so: an ordinary seam may word it apart from its expression.
+    pub(crate) fn boundary_read_against_diff(&self) -> bool {
+        self.boundary_read_against_diff
+    }
+
+    /// This seam spelled as `source` spells it: after
+    /// [`Self::read_at_boundary`], the seam a card shows keeps the changed
+    /// line's own text while its required boundary stays the one read.
+    pub(crate) fn spelled_as(mut self, source: &RepoSeam) -> Self {
+        self.expression.clone_from(&source.expression);
         self
     }
 

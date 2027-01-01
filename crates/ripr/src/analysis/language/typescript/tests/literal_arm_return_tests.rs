@@ -30,37 +30,38 @@ fn a_switch_arm_literal_return_is_located_with_its_old_value() {
             old_text: "'one'".to_string(),
             new_value: ArmConstant::Text("uno".to_string()),
             new_value_shared: false,
+            sole_literal: true,
             line: 13,
             line_text: "      return 'uno';".to_string(),
         })
     );
 }
 
+/// Another return that repeats the old literal, computes its value or is
+/// unreadable, and an arm that now returns `undefined`, leave the arm located
+/// but not the only source of its literal.
 #[test]
-fn an_old_literal_another_arm_also_returns_is_refused() {
-    let source = SWITCH.replace("'other'", "'one'");
-    assert_eq!(
+fn an_arm_beside_a_shared_or_computed_return_is_located_as_not_sole() {
+    let located = |source: &str, new: &str| {
         literal_arm_return(
-            &owner(&source),
+            &owner(source),
             13,
-            "      return 'uno';",
-            Some("      return 'one';")
-        ),
-        None
-    );
-}
-
-#[test]
-fn a_non_literal_return_anywhere_in_the_owner_is_refused() {
-    let source = SWITCH.replace("return 'other';", "return String(n);");
+            &format!("      return {new};"),
+            Some("      return 'one';"),
+        )
+        .map(|change| (change.sole_literal, change.new_value_shared))
+    };
+    assert_eq!(located(SWITCH, "'uno'"), Some((true, false)));
+    for other in ["'one'", "String(n)", "5n"] {
+        assert_eq!(
+            located(&SWITCH.replace("'other'", other), "'uno'"),
+            Some((false, false)),
+            "{other}"
+        );
+    }
     assert_eq!(
-        literal_arm_return(
-            &owner(&source),
-            13,
-            "      return 'uno';",
-            Some("      return 'one';")
-        ),
-        None
+        located(&SWITCH.replace("'uno'", "undefined"), "undefined"),
+        Some((false, false))
     );
 }
 
@@ -202,8 +203,9 @@ fn an_undefined_return_is_refused_only_with_a_proven_binding() {
             13,
             "      return 7;",
             Some("      return 5;")
-        ),
-        None
+        )
+        .map(|change| change.sole_literal),
+        Some(false)
     );
     // The catch binding is scoped to its clause: a `return undefined` after
     // the catch reads the global, so the changed arm is still located.
@@ -238,8 +240,9 @@ fn an_undefined_return_is_refused_only_with_a_proven_binding() {
             17,
             "    return 'uno';",
             Some("    return 'one';")
-        ),
-        None
+        )
+        .map(|change| change.sole_literal),
+        Some(false)
     );
     // Numeric control: the same shape with numbers still locates the arm.
     let numeric = "export function dir(n: number): number {\n  if (n === 1) {\n    return 7;\n  }\n  return 2;\n}\n";
@@ -250,12 +253,13 @@ fn an_undefined_return_is_refused_only_with_a_proven_binding() {
 
 #[test]
 fn a_bigint_return_is_not_a_readable_scalar() {
-    // `5n` and `5` are different values: an arm returning `5n` neither
-    // duplicates nor shares a changed `5`, so the reader refuses it.
+    // `5n` and `5` are different values: an arm returning `5n` is an
+    // unreadable return, so the changed `5` may not be alone.
     let source = "export function dir(n: number): unknown {\n  if (n === 1) {\n    return 7;\n  }\n  return 5n;\n}\n";
     assert_eq!(
-        literal_arm_return(&owner(source), 12, "    return 7;", Some("    return 5;")),
-        None
+        literal_arm_return(&owner(source), 12, "    return 7;", Some("    return 5;"))
+            .map(|change| change.sole_literal),
+        Some(false)
     );
     assert_eq!(
         literal_arm_return(
@@ -304,6 +308,8 @@ fn a_class_method_owner_parses_inside_a_class_wrapper() {
     );
 }
 
+/// An owner with an early exit and a computed result.
+const MEAN: &str = "export function dir(xs: number[]): any {\n  const n = xs.length;\n  if (n === 0) {\n    return 0;\n  }\n  let total = 0;\n  for (const x of xs) {\n    total += x;\n  }\n  return n > 2 ? [total, n] : total / n;\n}\n";
 const DIR: &str = "export function dir(n: number): string {\n  switch (n) {\n    case 1:\n      return 'one';\n    case 2:\n      return 'two';\n    default:\n      return 'other';\n  }\n}\n";
 
 /// A catch that binds `undefined`, then two literal arms and a global
@@ -320,10 +326,25 @@ fn finding_at(
     added: &str,
     test: &str,
 ) -> Result<Finding, String> {
+    finding_beside(label, source, line, (removed, added), test, &[])
+}
+
+/// [`finding_at`] in a package that also holds `others`.
+fn finding_beside(
+    label: &str,
+    source: &str,
+    line: usize,
+    (removed, added): (&str, &str),
+    test: &str,
+    others: &[(&str, &str)],
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     let changed_source = source.replacen(removed.trim(), added.trim(), 1);
     ts_write_file(&root.join("src/dir.ts"), &changed_source)?;
     ts_write_file(&root.join("tests/dir.test.ts"), test)?;
+    for (path, text) in others {
+        ts_write_file(&root.join(path), text)?;
+    }
     let changed = ChangedFile {
         path: PathBuf::from("src/dir.ts"),
         added_lines: vec![crate::analysis::diff::ChangedLine {
@@ -350,10 +371,53 @@ fn finding_at(
         .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
 }
 
+/// A suite whose title is template text, which the entered-guard reading of
+/// the tested calls does not see past, so these tests reach the arm rule.
 fn vitest(body: &str) -> String {
+    vitest_titled("`dir`", body)
+}
+
+fn vitest_titled(title: &str, body: &str) -> String {
     format!(
-        "import {{ describe, it, expect }} from 'vitest';\nimport {{ dir }} from '../src/dir';\n\ndescribe('dir', () => {{\n  it('maps', () => {{\n{body}  }});\n}});\n"
+        "import {{ describe, it, expect }} from 'vitest';\nimport {{ dir }} from '../src/dir';\n\ndescribe({title}, () => {{\n  it('maps', () => {{\n{body}  }});\n}});\n"
     )
+}
+
+/// #17885: a suite titled with the owner's name does not hide the tested
+/// calls. `dir(2)` never enters `case 1`, so that arm's line never runs, also
+/// where the arm rule cannot apply because another arm returns the old value.
+#[test]
+fn a_suite_titled_with_the_owner_shows_the_arm_is_never_entered() -> Result<(), String> {
+    for (label, source) in [
+        ("arm-titled", DIR.to_string()),
+        (
+            "arm-titled-duplicate",
+            DIR.replace("return 'other';", "return 'one';"),
+        ),
+    ] {
+        for (input, expected, class) in [
+            (2, "two", ExposureClass::ReachableUnrevealed),
+            (1, "uno", ExposureClass::Exposed),
+        ] {
+            let finding = finding_at(
+                label,
+                &source,
+                4,
+                "      return 'one';",
+                "      return 'uno';",
+                &vitest_titled(
+                    "'dir'",
+                    &format!("    expect(dir({input})).toBe('{expected}');\n"),
+                ),
+            )?;
+            assert_eq!(
+                finding.class, class,
+                "{label} {input}: {:?}",
+                finding.missing
+            );
+        }
+    }
+    Ok(())
 }
 
 /// geolib `getCompassDirection`: the only exact assertion expects another
@@ -502,6 +566,49 @@ fn an_assertion_expecting_the_arms_new_result_keeps_exposed() -> Result<(), Stri
     Ok(())
 }
 
+/// The arm rule left the finding alone. A rule that reads which calls enter
+/// the arm (#21282, #20797) may still withdraw the credit of a test that never
+/// does, or say that no input is shown to reach the return.
+fn assert_arm_rule_left(label: &str, finding: &Finding) {
+    assert!(
+        matches!(
+            finding.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
+        ),
+        "{label}: {:?} {:?}",
+        finding.class,
+        finding.missing
+    );
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.contains("expect other arms' results")),
+        "{label}: {:?}",
+        finding.missing
+    );
+}
+
+/// An exit no assertion can return through earns no credit. Where a test may
+/// still see the edit, the arm rule is silent; another rule that reads the
+/// tested inputs may decide the class.
+fn assert_exit_credit(label: &str, finding: &Finding, seen: bool) {
+    let arm_rule = finding
+        .missing
+        .iter()
+        .any(|line| line.contains("expect other arms' results"));
+    let as_expected = if seen {
+        !arm_rule
+    } else {
+        finding.class != ExposureClass::Exposed
+    };
+    assert!(
+        as_expected,
+        "{label}: {:?} {:?}",
+        finding.class, finding.missing
+    );
+}
+
 /// The paired truth table when the new literal is shared: `gold` stays 7
 /// while `silver` moves 5 -> 7. `silver` expecting 5 passes on the base
 /// only and `silver` expecting 7 on the candidate only, so both keep
@@ -529,7 +636,6 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "    const result = dir('silver');\n    expect(result).toBe(7);\n",
         ),
         ("shared-computed", "    expect(dir(pick())).toBe(7);\n"),
-        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
         (
             "shared-double-quote",
             "    expect(dir(\"silver\")).toBe(7);\n",
@@ -538,9 +644,14 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "shared-gold-and-silver",
             "    expect(dir('gold')).toBe(7);\n    expect(dir('silver')).toBe(7);\n",
         ),
-        // A comma inside a block or line comment is not an argument slot: the
-        // argument list stays unreadable, so the shared-result exclusion does
-        // not apply and the verdict is kept.
+    ] {
+        assert_arm_rule_left(label, &run(label, body)?);
+    }
+    // A spread is no plain argument, and a comma inside a block or line comment
+    // is not an argument slot: the argument list stays unreadable, so the shared-result exclusion does not
+    // apply. `gold` never enters the `silver` arm, which another rule may read.
+    for (label, body) in [
+        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
         (
             "shared-comment-comma",
             "    expect(dir('gold' /* , 'silver' */)).toBe(7);\n",
@@ -550,13 +661,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "    expect(dir('gold' // , 'silver'\n    )).toBe(7);\n",
         ),
     ] {
-        let finding = run(label, body)?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_arm_rule_left(label, &run(label, body)?);
     }
     for (label, body) in [
         ("shared-gold", "    expect(dir('gold')).toBe(7);\n"),
@@ -599,7 +704,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
         finding.missing
     );
     // A changed `default` arm reads no selecting condition, so a call to
-    // another arm expecting the shared new literal keeps the verdict.
+    // another arm expecting the shared new literal is not this rule's to judge.
     let finding = finding_at(
         "shared-default-arm",
         PRICE,
@@ -608,12 +713,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
         "      return 7;",
         &vitest("    expect(dir('gold')).toBe(7);\n"),
     )?;
-    assert_eq!(
-        finding.class,
-        ExposureClass::Exposed,
-        "{:?}",
-        finding.missing
-    );
+    assert_arm_rule_left("shared-default-arm", &finding);
     Ok(())
 }
 
@@ -907,44 +1007,437 @@ fn an_unreadable_expected_side_keeps_the_verdict() -> Result<(), String> {
     Ok(())
 }
 
-/// A duplicated old literal or a computed return elsewhere means another
-/// statement can yield the expected value: the rule does not apply.
+/// An exact assertion that expects neither literal passed through another
+/// return, whatever the owner's other returns look like: a repeated literal, a
+/// computed value, or an arm that now returns `undefined`.
 #[test]
-fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), String> {
-    for (label, source) in [
+fn an_arm_beside_a_repeated_or_computed_return_needs_its_own_assertion() -> Result<(), String> {
+    for (label, source, added) in [
         (
             "arm-duplicate",
             DIR.replace("return 'other';", "return 'one';"),
+            "'uno'",
         ),
         (
             "arm-computed",
             DIR.replace("return 'other';", "return String(n);"),
+            "'uno'",
+        ),
+        ("arm-undefined", DIR.to_string(), "undefined"),
+    ] {
+        let run = |suffix: &str, body: &str| {
+            finding_at(
+                &format!("{label}-{suffix}"),
+                &source,
+                4,
+                "      return 'one';",
+                &format!("      return {added};"),
+                &vitest(body),
+            )
+        };
+        let unseen = run("other", "    expect(dir(2)).toBe('two');\n")?;
+        assert_ne!(
+            unseen.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            unseen.missing
+        );
+        assert!(
+            unseen.missing.iter().any(|line| {
+                line.contains("expect other arms' results (`'two'`)")
+                    || line.contains("whether any test input reaches this return")
+            }),
+            "{label}: {:?}",
+            unseen.missing
+        );
+        let seen = run(
+            "own",
+            "    expect(dir(2)).toBe('two');\n    expect(dir(1)).toBe('one');\n",
+        )?;
+        assert_eq!(
+            seen.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            seen.missing
+        );
+    }
+    Ok(())
+}
+
+/// An early exit of an owner that computes its result. The first two bodies
+/// compare whole results that are neither literal, so no call returned through
+/// the changed line. Each of the others can see the edit.
+#[test]
+fn an_early_exit_is_credited_only_by_an_assertion_that_can_return_through_it() -> Result<(), String>
+{
+    for (label, body, seen) in [
+        ("exit-scalar", "    expect(dir([2, 4])).toBe(3);\n", false),
+        (
+            "exit-array",
+            "    expect(dir([1, 2, 3])).toEqual([6, 3]);\n",
+            false,
+        ),
+        (
+            "exit-throw-check",
+            "    expect(dir([2, 4])).toBe(3);\n    expect(() => dir(null as any)).toThrow();\n",
+            false,
+        ),
+        (
+            "exit-old",
+            "    expect(dir([2, 4])).toBe(3);\n    expect(dir([])).toBe(0);\n",
+            true,
+        ),
+        (
+            "exit-new",
+            "    expect(dir([2, 4])).toBe(3);\n    expect(dir([])).toBe(-1);\n",
+            true,
+        ),
+        (
+            "exit-named-value",
+            "    const none = Number('0');\n    expect(dir([])).toBe(none);\n",
+            true,
+        ),
+        (
+            "exit-argument",
+            "    expect(dir([dir([]), 4])).toBe(2);\n",
+            true,
+        ),
+        (
+            "exit-argument-local",
+            "    const none = dir([]);\n    expect(dir([none, 4])).toBe(2);\n",
+            true,
+        ),
+        (
+            "exit-expected-call",
+            "    expect(dir([1, 2, 3])).toEqual([6, dir([]) + 3]);\n",
+            true,
+        ),
+        (
+            "exit-weak-check",
+            "    expect(dir([2, 4])).toBe(3);\n    expect(dir([])).toBeFalsy();\n",
+            true,
+        ),
+        (
+            "exit-other-test",
+            "    expect(dir([2, 4])).toBe(3);\n  });\n  const run = (xs: number[]) => dir(xs);\n  it('is empty', () => {\n    expect(run([])).toBe(0);\n",
+            true,
+        ),
+        (
+            "exit-array-member",
+            "    expect(dir([])).toBe([0].length - 1);\n",
+            true,
         ),
     ] {
         let finding = finding_at(
             label,
-            &source,
+            MEAN,
             4,
-            "      return 'one';",
-            "      return 'uno';",
-            &vitest("    expect(dir(2)).toBe('two');\n"),
+            "    return 0;",
+            "    return -1;",
+            &vitest(body),
         )?;
         assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            seen,
+            "{label}: {:?} {:?}",
             finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
             finding.missing
         );
     }
     Ok(())
 }
 
-/// #15306 residual: a catch binding `undefined` no longer turns the rule off
-/// for the whole owner. With the binding only read inside its catch, the
-/// input-2 assertion earns no credit for the changed `n === 1` arm; a
-/// `return undefined` inside the catch still keeps the existing verdict.
+/// A second test file can hold the assertion that notices the exit. It counts
+/// however the file loads the owner; a file that cannot load it changes
+/// nothing (type-detect's suite names its default import `type`).
 #[test]
-fn a_catch_bound_undefined_withholds_only_inside_its_clause() -> Result<(), String> {
+fn an_early_exit_is_kept_when_another_test_file_can_load_the_owner() -> Result<(), String> {
+    let with_default = format!("{MEAN}export default dir;\n");
+    let wrapper = "import { dir } from './dir';\nexport const run = (xs: number[]) => dir(xs);\n";
+    let barrel = "export { dir as size } from './dir';\nexport const run = () => 0;\n";
+    let apart = "export const run = (xs: number[]) => xs.length;\n";
+    for (label, source, module, import, check, seen) in [
+        (
+            "exit-file-wrapper",
+            MEAN,
+            wrapper,
+            "{ run } from '../src/more'",
+            "expect(run([])).toBe(0);",
+            true,
+        ),
+        (
+            "exit-file-barrel",
+            MEAN,
+            barrel,
+            "{ size } from '../src/more'",
+            "expect(size([])).toBe(0);",
+            true,
+        ),
+        (
+            "exit-file-named-type",
+            with_default.as_str(),
+            apart,
+            "type from '../src/dir'",
+            "expect(type([]) === 0).toBe(true);",
+            true,
+        ),
+        (
+            "exit-file-unread-alias",
+            MEAN,
+            apart,
+            "{ dir as size } from '../src/dir'",
+            "expect(size([]) === 0).toBe(true);",
+            true,
+        ),
+        (
+            "exit-file-missing-module",
+            MEAN,
+            apart,
+            "{ run } from '../dist/dir'",
+            "expect(run([])).toBe(0);",
+            true,
+        ),
+        (
+            "exit-file-type-only",
+            MEAN,
+            wrapper,
+            "type { run } from '../src/more'",
+            "expect([].length).toBe(0);",
+            false,
+        ),
+        (
+            "exit-file-barrel-apart",
+            MEAN,
+            barrel,
+            "{ run } from '../src/more'",
+            "expect(run()).toBe(0);",
+            false,
+        ),
+        (
+            "exit-file-apart",
+            MEAN,
+            apart,
+            "{ run } from '../src/more'",
+            "expect(run([])).toBe(0);",
+            false,
+        ),
+    ] {
+        let other = format!(
+            "import {{ it, expect }} from 'vitest';\nimport {import};\nit('is empty', () => {{\n  {check}\n}});\n"
+        );
+        let finding = finding_beside(
+            label,
+            source,
+            4,
+            ("    return 0;", "    return -1;"),
+            &vitest("    expect(dir([2, 4])).toBe(3);\n"),
+            &[("src/more.ts", module), ("tests/more.test.ts", &other)],
+        )?;
+        assert_exit_credit(label, &finding, seen);
+    }
+    Ok(())
+}
+
+/// Ways to the owner that following imports forward misses. Each second file
+/// holds the check that notices the edit.
+#[test]
+fn an_exit_is_kept_when_a_test_may_reach_the_owner_by_an_unread_path() -> Result<(), String> {
+    let wrapper = "import { dir } from './dir';\nexport const run = (xs: number[]) => dir(xs);\n";
+    let import = |text: &str| format!("import {{ it, expect, vi }} from 'vitest';\n{text}");
+    let checks =
+        |call: &str| format!("it('is empty', async () => {{\n  expect({call}).toBe(0);\n}});\n");
+    for (label, module, extra, test, seen) in [
+        (
+            "path-barrel-wrapper",
+            "export { dir } from './dir';\n",
+            "import { dir } from './more';\nexport const run = (xs: number[]) => dir(xs);\n",
+            import("import { run } from '../src/top';\n") + &checks("run([])"),
+            true,
+        ),
+        (
+            "path-alias",
+            wrapper,
+            "",
+            import("import { run } from '$lib/more';\n") + &checks("run([])"),
+            true,
+        ),
+        (
+            "path-commented-import",
+            wrapper,
+            "",
+            import("") + &checks("(await import(/* c */ '../src/more')).run([])"),
+            true,
+        ),
+        (
+            "path-actual",
+            wrapper,
+            "",
+            import("") + &checks("(await vi.importActual<any>('../src/more')).run([])"),
+            true,
+        ),
+        (
+            "path-glob",
+            wrapper,
+            "",
+            import("const all: any = (import.meta as any).glob('../src/*.ts', { eager: true });\n")
+                + &checks("all['../src/more.ts'].run([])"),
+            true,
+        ),
+        (
+            "path-script",
+            wrapper,
+            "",
+            import("import { execFileSync } from 'node:child_process';\n")
+                + &checks("Number(execFileSync('node', ['src/more.ts']))"),
+            true,
+        ),
+        (
+            "path-spread",
+            "module.exports = { ...require('./dir') };\n",
+            "",
+            import("const all = require('../src/more');\n") + &checks("all.dir([])"),
+            true,
+        ),
+        (
+            "path-title-only",
+            wrapper,
+            "",
+            import("") + "it('more', () => {\n  expect('dir'.length).toBe(3);\n});\n",
+            false,
+        ),
+    ] {
+        let finding = finding_beside(
+            label,
+            MEAN,
+            4,
+            ("    return 0;", "    return -1;"),
+            &vitest("    expect(dir([2, 4])).toBe(3);\n"),
+            &[
+                ("src/more.ts", module),
+                ("src/top.ts", extra),
+                ("tests/more.test.ts", &test),
+            ],
+        )?;
+        assert_exit_credit(label, &finding, seen);
+    }
+    Ok(())
+}
+
+/// The same proofs hold for an owner that returns only literals: a comparator
+/// checked by sign, a second route in the same file, a module-level call the
+/// tests share, and a loose check of another type.
+#[test]
+fn a_literal_only_owner_keeps_an_exit_a_weaker_check_sees() -> Result<(), String> {
+    const ORDER: &str = "export function dir(a: number, b: number): number {\n  if (a < b) {\n    return -1;\n  }\n  if (a > b) {\n    return 1;\n  }\n  return 0;\n}\n";
+    for (label, body, seen) in [
+        (
+            "order-sign",
+            "    expect(dir(1, 2)).toBeLessThan(0);\n    expect(dir(1, 1)).toBe(0);\n",
+            true,
+        ),
+        (
+            "order-sort",
+            "    expect(dir(1, 1)).toBe(0);\n    expect([2, 1].sort(dir)).toEqual([1, 2]);\n",
+            true,
+        ),
+        (
+            "order-shared-call",
+            "    expect(one).toBe(0);\n  });\n  const one = dir(1, 1);\n  it('again', () => {\n    expect(one).toBe(0);\n  });\n  it('back in', () => {\n    const z = dir(1, 2);\n    expect(dir(z, -1)).toBe(0);\n",
+            true,
+        ),
+        (
+            "order-only-equal",
+            "    expect(dir(1, 1)).toBe(0);\n",
+            false,
+        ),
+    ] {
+        let finding = finding_at(
+            label,
+            ORDER,
+            3,
+            "    return -1;",
+            "    return -5;",
+            &vitest(body),
+        )?;
+        assert_exit_credit(label, &finding, seen);
+    }
+    let beside = "import * as all from '../src/dir';\n";
+    let test =
+        vitest("    expect(dir([2, 4])).toBe(3);\n    expect((all as any)['dir']([])).toBe(0);\n");
+    let finding = finding_at(
+        "exit-computed-member",
+        MEAN,
+        4,
+        "    return 0;",
+        "    return -1;",
+        &format!("{beside}{test}"),
+    )?;
+    assert_exit_credit("exit-computed-member", &finding, true);
+    Ok(())
+}
+
+/// A recursive owner builds the asserted value from its own changed exit,
+/// directly or through a sibling, so an assertion that expects neither
+/// literal still tells the versions apart: `dir(3)` is 6 on the base and 12
+/// after the edit.
+#[test]
+fn a_recursive_owner_keeps_an_exit_its_own_calls_reach() -> Result<(), String> {
+    for (label, source, line) in [
+        (
+            "exit-arrow",
+            "export const dir = (n: number): number => {\n  if (n <= 0) {\n    return 1;\n  }\n  return n * dir(n - 1);\n};\n",
+            3,
+        ),
+        (
+            "exit-inner-name",
+            "export const dir = function fact(n: number): number {\n  if (n <= 0) {\n    return 1;\n  }\n  return n * fact(n - 1);\n};\n",
+            3,
+        ),
+        (
+            "exit-declarator",
+            "const one = 1, next = (n: number): number => dir(n - one);\nexport function dir(n: number): number {\n  if (n <= 0) {\n    return 1;\n  }\n  return n * next(n);\n}\n",
+            4,
+        ),
+        (
+            "exit-destructured",
+            "const { next } = { next: (n: number): number => dir(n - 1) };\nexport function dir(n: number): number {\n  if (n <= 0) {\n    return 1;\n  }\n  return n * next(n);\n}\n",
+            4,
+        ),
+        (
+            "exit-namespace",
+            "namespace Step { export const next = (n: number): number => dir(n - 1); }\nexport function dir(n: number): number {\n  if (n <= 0) {\n    return 1;\n  }\n  return n * Step.next(n);\n}\n",
+            4,
+        ),
+        (
+            "exit-recursive",
+            "export function dir(n: number): number {\n  if (n <= 0) {\n    return 1;\n  }\n  return n * dir(n - 1);\n}\n",
+            3,
+        ),
+        (
+            "exit-mutual",
+            "const next = (n: number): number => dir(n - 1);\nexport function dir(n: number): number {\n  if (n <= 0) {\n    return 1;\n  }\n  return n * next(n);\n}\n",
+            4,
+        ),
+    ] {
+        let finding = finding_at(
+            label,
+            source,
+            line,
+            "    return 1;",
+            "    return 2;",
+            &vitest("    expect(dir(3)).toBe(6);\n"),
+        )?;
+        assert_arm_rule_left(label, &finding);
+    }
+    Ok(())
+}
+
+/// #15306 residual: a catch binding `undefined` no longer turns the rule off
+/// for the whole owner. The input-2 assertion expects `'two'` and earns no
+/// credit for the changed `n === 1` arm, whether the catch only reads the
+/// binding or returns it.
+#[test]
+fn a_catch_bound_undefined_does_not_credit_another_arm() -> Result<(), String> {
     let base = CAUGHT_THEN_ARMS.replace("'uno'", "'one'");
     let test = vitest("    expect(dir(2)).toBe('two');\n");
     let after = finding_at(
@@ -973,6 +1466,6 @@ fn a_catch_bound_undefined_withholds_only_inside_its_clause() -> Result<(), Stri
         "    return 'uno';",
         &test,
     )?;
-    assert_eq!(inside.class, ExposureClass::Exposed);
+    assert_eq!(inside.class, ExposureClass::InfectionUnknown);
     Ok(())
 }

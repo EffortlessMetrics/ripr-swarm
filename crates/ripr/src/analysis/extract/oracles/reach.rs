@@ -825,7 +825,7 @@ fn word_end(bytes: &[u8], at: usize, word: &str) -> Option<usize> {
     .then_some(end)
 }
 
-fn names_word(text: &str, word: &str) -> bool {
+pub(super) fn names_word(text: &str, word: &str) -> bool {
     let bytes = text.as_bytes();
     let mut from = 0usize;
     while let Some(relative) = text[from..].find(word) {
@@ -836,7 +836,7 @@ fn names_word(text: &str, word: &str) -> bool {
         {
             return true;
         }
-        from = at + 1;
+        from = at + word.chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -850,9 +850,9 @@ fn ident_end(bytes: &[u8], start: usize) -> usize {
 }
 
 fn is_ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
+    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_'
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }

@@ -154,7 +154,14 @@ pub(super) fn standard_drop_may_be_shadowed(
     index: &RustIndex,
 ) -> bool {
     let masked = mask_comments_and_strings(source);
-    let declared = masked.matches("fn drop").count();
+    // Only `drop` itself: `fn drop_releases_lock` shadows nothing (#10827).
+    let declared = masked
+        .match_indices("fn drop")
+        .filter(|(at, found)| {
+            let next = masked.as_bytes().get(at + found.len());
+            next.is_none_or(|&byte| !is_ident_byte(byte))
+        })
+        .count();
     let impl_methods = index
         .functions()
         .iter()
@@ -302,7 +309,7 @@ fn is_single_operand(text: &str) -> bool {
     while end < bytes.len() && (is_ident_byte(bytes[end]) || bytes[end] == b':') {
         end += 1;
     }
-    if end == 0 || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+    if end == 0 || !((bytes[0].is_ascii_alphabetic() || !bytes[0].is_ascii()) || bytes[0] == b'_') {
         return false;
     }
     match bytes.get(end) {

@@ -1,0 +1,29 @@
+{
+  "subject_id": "authored-py-mined-decoy-trap",
+  "origin": "authored",
+  "version_label": "authored@80b49036a",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "mined/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "mined/cache_negative.py",
+      "sha256": "5eb6d06ae148a8ff0dec49e6ecbea19ccab43d416adce8673bcd3460d99324d2"
+    },
+    {
+      "path": "setup.cfg",
+      "sha256": "9e706600071cc952d9f43219c6a3eb68a963cf2a0d91d17c4ffa950b8df8fcc9"
+    },
+    {
+      "path": "tests/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "tests/test_cache_negative.py",
+      "sha256": "bcdfc87d9b5e221c52f1359a4f3bebfc97b2dcbaac1e01a677f7876ab85c45e4"
+    }
+  ]
+}

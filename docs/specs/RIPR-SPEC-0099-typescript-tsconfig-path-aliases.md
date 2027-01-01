@@ -375,6 +375,14 @@ unreadable or invalid manifest, a non-string, absolute, root-escaping or
 unresolvable `main`, a symlink, or a join that escaped the root keeps the
 lexical module (fail-closed). The alias branch is unchanged.
 
+Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
+`/`, `/.` or `/..` name the directory also beside a file module of the same
+name, so they never relate a test to that file. A file named exactly like the
+extensionless specifier (`lib/parse` beside `lib/parse.js`) is what such a
+specifier loads, so it does not relate a test to `lib/parse.js` either, unless
+it names `/parse` itself (`require('./parse.js')`): it may then hand that file's
+exports on, and the relation stays.
+
 Own-package build entry (#15342): when a relative directory import names the
 importer's own package and its JavaScript `main` names unindexed build output,
 the adapter can attribute the import to the manifest's single `source` or a
@@ -411,9 +419,7 @@ source extension (`.js` â†’ `.ts`/`.tsx`, `.jsx` â†’ `.tsx`, `.mjs` â
 exactly one such source file exists. The config is read once per run as
 JSONC; `extends` is not followed, but the root file's own `outDir`/`rootDir`
 override any extended value, so they are read even when `extends` is
-present. Both must be the root file's own: without an own `rootDir`, `tsc`
-infers the common directory of its inputs or inherits one, which this reader
-does not model, so no mapping is made. A built tree (a real emitted file at
+present. Without an own `rootDir` the next amendment applies. A built tree (a real emitted file at
 the import) also disables the mapping for that import, unless every entry at
 the join is a regular file the repository both ignores and does not track
 (#17559): that is build output nobody committed, so it reads as absent. The
@@ -428,6 +434,66 @@ absolute, root-escaping or root-identical `outDir`, an absolute or
 root-escaping `rootDir`, a real emitted file, or a missing or ambiguous
 source keeps the lexical module. This is independent of
 `resolve_tsconfig_paths`, which governs non-relative aliases only.
+
+Build-output layouts amendment (#21707): the mapping also covers these
+layouts, under the same rule that nothing the repository keeps exists at the
+join. An ignored `dist/x/index.js` reads as absent too. An extensionless import
+names a file or a directory's `index`, and is not tied when both have a source.
+
+- `outDir` with no `rootDir`. The directory `tsc` then uses depends on its
+  version and on every input, imported files included, so it is not guessed.
+  It always contains every input, so it is the common directory of the files
+  that `include` and `files` surely select, or an ancestor of it. The import
+  is tied to a source only when exactly one of those directories holds a file
+  that could emit it (JavaScript files count when `allowJs` is on or could be
+  inherited). A file that `exclude` may name is not a sure input; leaving one
+  out only adds candidates. An input can import a file above the package, so
+  the ancestors go up to the workspace root; `composite` leaves only the
+  package directory. No mapping is made when an `include` or `exclude` could
+  come from a base config, when a local base sets `rootDir` or another option
+  that decides where output goes, or when no input is certain.
+- tshy (`package.json` has a `tshy` object). `dist/esm/<p>` and
+  `dist/commonjs/<p>`, each optionally below a configured dialect directory,
+  come from `src/<p>`. An import whose source has an override for that build
+  (`<p>-cjs.cts`, `<p>-<dialect>.ts`) is not tied.
+- With `rootDir` set as before, except that no mapping is made when the build
+  runs a known bundler and never `tsc` on this config.
+- No `tsc` layout is used under `noEmit`, `emitDeclarationOnly` or `outFile`,
+  also from a local base, unless a script passes `--noEmit false`.
+- Who wrote the file. The config says where `tsc` writes, not what else does,
+  so the first two layouts, and a `rootDir` below the workspace root, also need
+  the package's own scripts to agree: a build or test script runs `tsc` on this
+  config (or the package has a `tshy` object), and no other command can write
+  the imported file. Build scripts are `build*`, `compile`, `prepare`,
+  `prepack`, `pretest` and the like, with their `pre`/`post` scripts and every
+  script they run by name, read with the arguments passed on to it. In them a
+  command ripr does not know, a script file included, can write anywhere, and
+  so can a `tsc` given `--rootDir` or `--allowJs`. A bundler, a copy, a redirect
+  or a `tsc` on another config counts where its options say it writes, or
+  anywhere when they do not. A script nothing runs counts only when its text
+  names the place, or it runs a library bundler or a file that calls a bundler
+  with an output path. A development server (`vite`) writes nothing.
+- A package below the workspace root is read through its own `tsconfig.json`
+  and `package.json`, also below a directory only named like build output.
+
+A build a module re-exports is tied anew in every run, never kept with the
+module's cached facts.
+
+A source that shares its path without the extension with another file is not
+tied without `rootDir` or under tshy, because a module is identified that way.
+
+When a test file, or a module it imports directly, loads build output that is
+not tied to a source file, a `no_static_path` finding of the same package names
+the test, the import, the cause and the fix. The class does not change. The
+cause replaces the ordinary next step when the test imports the changed name
+from that output or at least half of the package's test files load such output;
+otherwise it is added to the missing summary. A path put together from string
+literals (`require("" + "..")`) is reported this way and is never followed.
+Type-only imports, comments and strings are not loads.
+
+No verify command is offered for a test that loads build output, tied or not:
+run alone it checks the last build, not the source as edited. The finding says
+to rebuild first.
 
 ### Disclosure limitation scope
 
@@ -579,6 +645,14 @@ The capture fills every `*` of a target, as Node does (#19042).
 - `crates/ripr/src/config.rs` + `crates/ripr/src/config/model.rs` â€” `RawTypescriptConfig`, `TypescriptConfig`
 - `crates/ripr/src/analysis/mod.rs` â€” `resolve_tsconfig_paths: bool` in `AnalysisOptions`
 
+## Which Import The Disclosure Names
+
+When several tests import the owner's name
+through specifiers ripr cannot resolve, the `typescript_path_alias_unresolved`
+disclosure names one whose specifier ends in the owner's file name or one of
+its folders (`lib/ui-solid-dom` for `src/ui-solid-dom/Table.tsx`), before a
+sibling entry point that exports the same name (#23012).
+
 ## Later Amendment
 
 RIPR-SPEC-0243 (2026-10-04) records the workspace package resolution of
@@ -588,6 +662,13 @@ manifest to exactly one indexed workspace source, after `paths` and
 whether or not `resolve_tsconfig_paths` is on. A shared or unresolved
 name fails closed.
 
+Unrelated package amendment (#22910): the `typescript_path_alias_unresolved`
+disclosure names an import of a workspace package only when that package
+holds the changed file or depends on the package that does, directly or
+through other workspace packages, by any dependency field, also one that installs
+it under another name (`npm:@acme/ui@1`, `link:../ui`). A shared name or a
+file below no named package counts as related.
+
 Nested-template parent amendment (#18068): a `paths` template's own `..`
 segments are applied lexically after the template is joined onto its anchor
 (the declaring config's directory and `baseUrl`), as `tsc` does, so a nested
@@ -596,6 +677,15 @@ The candidate fails closed before any filesystem probe when the joined path
 climbs above the workspace root or carries a rooted or prefix component, and
 a `..` segment captured from the importer's specifier by a `*` is never
 applied.
+
+Bundle amendment (#22911): when no target of an entry and no `src/`
+counterpart of one is an indexed source, and every runtime target is a file
+directly in build folders whose name is the package's name (with or without its
+scope), the words of the subpath, and then only format or mode words (`cjs`,
+`esm`, `umd`, `production`, `min`), the package's one `src/index` source is the
+entry, or `src/<subpath>` for a subpath. A bundle with another name, a second
+target with another name and two such sources fail closed. A build
+target below `dist/src/` has its counterpart in `src/`.
 
 ## Metrics
 

@@ -19,6 +19,7 @@ Linked issues:
 - #2968/#3037 (slice A: captured path-dependency edges)
 - #2969 (slice B: forward/reverse adjacency)
 - #10353 (Ready does not scan workspace Rust for a docs-only diff)
+- #21975 (a dependent caller outside the index can enter a caller chain)
 
 Linked PRs:
 
@@ -83,6 +84,17 @@ through the reverse path-dependency adjacency:
   limitation, never a refusal. Narrowing keeps the changed packages whole,
   so a changed-package core over the guard is refused before its index is
   built;
+- only an index covering every analyzable Rust file can conclude that no
+  test runs the owner's callers (#21975). An omitted file may call the
+  owner or any intermediate function. A nearby test alone keeps reach
+  undecided. A smoke test with no indexed entry cannot support a positive
+  reach claim on an incomplete primary index (RIPR-SPEC-0114). Within
+  the file budget a completed lexical search keeps its
+  own result even when unrelated files remain outside the index. If the
+  file budget or the caller depth bound leaves dependents out, name the
+  scope, keep proximity evidence, and withhold a bare `no_static_path`
+  as `static_unknown`. A witness found within budget keeps the
+  RIPR-SPEC-0114 treatment;
 - changed files that match no layout heuristic — custom Cargo target paths
   such as `[lib] path = "lib/core.rs"` or `[[bin]] path = "bin/tool.rs"`
   (#3616 review) — are attributed to the nearest discovered manifest
@@ -105,10 +117,17 @@ through the reverse path-dependency adjacency:
 The manifest inventory is read locally; no Cargo invocation, no registry
 metadata, and no network access is added.
 
+When the graph is `unavailable` because the analyzed root sits inside a Cargo
+package (an ancestor at or below the Git top-level holds the manifest, and
+none is at or below the root), the disclosure and the typed limitation name
+that package and give `ripr check --root <dir>` for the root that plain
+`ripr check` resolves from there, instead of asking for a missing manifest to
+be restored (#20825).
+
 ## Non-Goals
 
 No forward-direction scope expansion (a changed crate's own dependencies do
-not enter scope through this behavior). No classification change: the
+not enter scope through this behavior). The
 cross-crate package-prefix guard, its uniqueness bypass, and the
 `workspace_index_complete` derivation keep their semantics — expansion
 participates in that derivation only through the selection it actually
@@ -175,6 +194,8 @@ schema shape (the typed limitation below reuses the existing
 
 ## Test Mapping
 
+- `crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root`
+- `crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_javascript_workspace_below_the_package_is_the_root_named`
 - `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_shared_tail_visits_each_edge_at_most_twice`
 - `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_matches_per_seed_walks_on_all_three_node_graphs`
 - `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_preserves_overlapping_seeds_and_cycle_roots`
@@ -220,6 +241,10 @@ schema shape (the typed limitation below reuses the existing
 
 ## Implementation Mapping
 
+- `crates/ripr/src/analysis/workspace/enclosing_package.rs` —
+  `enclosing_cargo_package`, the one owner of the enclosed-root verdict
+- `crates/ripr/src/analysis/workspace/project_root.rs` —
+  `resolve_project_root`, the implicit-root rule that verdict names
 - `crates/ripr/src/analysis/seam_cache.rs` —
   `workspace_manifest_dir_prefixes` (path-only manifest inventory sharing
   the provenance scan's skip list)

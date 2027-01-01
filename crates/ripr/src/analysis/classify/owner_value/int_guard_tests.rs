@@ -144,8 +144,12 @@ fn the_return_literal_must_fit_the_declared_return_type() {
     assert!(!reads("n: u32) -> bool", ("1", "0")));
     assert!(!reads("n: u32) -> u8", ("1", "300")));
     assert!(!reads("n: u32) -> u32", ("1", "-1")));
-    assert!(!reads("n: u32) -> &'static str", ("\"a\"", "\"b\"")));
-    assert!(!reads("n: u32) -> String", ("\"a\"", "\"b\"")));
+    // #20724: owned text and a `'static` text are read.
+    assert!(reads("n: u32) -> &'static str", ("\"a\"", "\"b\"")));
+    assert!(reads(
+        "n: u32) -> String",
+        ("\"a\".to_string()", "\"b\".to_string()")
+    ));
     assert!(!reads("n: u32) -> Option<u32>", ("Some(1)", "Some(2)")));
     assert!(!reads("n: u32) -> f64", ("1.0", "true")));
     assert!(!reads("n: u32", ("1", "2")), "no return type");
@@ -292,4 +296,12 @@ fn a_guard_both_versions_panic_on_is_no_evidence() {
         assert!(!rem.pin_discriminates("f", call, "true"), "{call}");
     }
     assert!(rem.pin_discriminates("f", "f(-127, -1)", "true"));
+}
+
+#[test]
+fn ok_err_flips_when_guard_relaxes_at_boundary() {
+    let old = "pub fn chk(n: i32) -> Result<i32, &'static str> {\n    if n > 10 {\n        return Err(\"x\");\n    }\n    Ok(n)\n}\n";
+    let new = "pub fn chk(n: i32) -> Result<i32, &'static str> {\n    if n >= 10 {\n        return Err(\"x\");\n    }\n    Ok(n)\n}\n";
+    let change = ClosedChange::from_owner_versions(old, new, "chk");
+    assert!(change.is_some_and(|change| change.ok_err_discriminant_flips("chk", "chk(10)")));
 }

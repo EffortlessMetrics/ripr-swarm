@@ -31,6 +31,7 @@ use crate::output::agent_receipt::AgentReceiptReading;
 use crate::output::markdown::{
     PowershellForm, agent_status_shell_disclosure, command_shell_disclosure, powershell_form,
 };
+use crate::output::pilot::{CheckBlocker, RustNotAnalyzed};
 use serde_json::Value;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1633,6 +1634,16 @@ fn select_next_command(
     )
 }
 
+/// The root a pilot rerun names after a pilot that analyzed nothing: a root
+/// inside a Cargo package analyzes nothing again, so the rerun names the root
+/// plain `ripr check` resolves from there (#20825).
+fn pilot_rerun_root(root: &Path, root_display: &str) -> String {
+    crate::analysis::rust_subdirectory_of_cargo_package(root).map_or_else(
+        || root_display.to_string(),
+        |enclosing| crate::path_text::human_path(&enclosing.analysis_root),
+    )
+}
+
 /// Where `ripr pilot` writes its summary by default, relative to the root.
 const PILOT_SUMMARY_ARTIFACT: &str = "target/ripr/pilot/pilot-summary.json";
 const PILOT_REPO_EXPOSURE_ARTIFACT: &str = "target/ripr/pilot/repo-exposure.json";
@@ -1797,6 +1808,40 @@ fn pilot_found_no_repair_target(root: &Path) -> bool {
         && summary
             .pointer("/next/repair_command")
             .is_some_and(Value::is_null)
+}
+
+/// Why the last `ripr pilot` run analyzed no code, when it recorded that
+/// (#20253). The wording is pilot's own.
+fn pilot_analyzed_nothing(root: &Path) -> Option<RustNotAnalyzed> {
+    let summary: Value = serde_json::from_str(&read_pilot_summary_text(root)?).ok()?;
+    let scope = summary.pointer("/analysis_scope")?;
+    if scope.get("limited_scope").and_then(Value::as_str) != Some("no_source_analyzed") {
+        return None;
+    }
+    let count = |name: &str| {
+        scope
+            .get(name)
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or_default()
+    };
+    Some(RustNotAnalyzed {
+        rust_file_count: count("rust_file_count"),
+        generated_file_count: count("generated_file_count"),
+        skipped_by_name_only: scope
+            .get("skipped_by_name_only")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        generated_files: scope
+            .get("generated_files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take(3)
+            .map(str::to_string)
+            .collect(),
+    })
 }
 
 /// Pilot's recorded corrected-root recovery when its selected scope was
@@ -2358,6 +2403,45 @@ fn pilot_routed_changed_code_to_check(root: &Path) -> Option<PilotCheckRoutes> {
     (!routes.commands.is_empty() || !routes.disabled_config_languages.is_empty()).then_some(routes)
 }
 
+/// Pilot's next step when it ranked no gap and `ripr check` cannot run at this
+/// root, so it recorded no route command (#21095). The step is rebuilt from
+/// the root as it is now, never copied from the artifact: once the root is a
+/// Git work tree there is nothing to warn about and pilot is run again.
+fn pilot_blocked_check_warning(root: &Path) -> Option<AgentStatusWarning> {
+    let summary: Value = serde_json::from_str(&read_pilot_summary_text(root)?).ok()?;
+    let is = |pointer: &str, expected: &str| {
+        summary.pointer(pointer).and_then(Value::as_str) == Some(expected)
+    };
+    let blocked = is("/status", "complete")
+        && is("/language_routes/state", "required")
+        && summary
+            .pointer("/top_actionable_seams")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        && summary
+            .pointer("/next/repair_command")
+            .is_some_and(Value::is_null)
+        && summary
+            .pointer("/language_routes/routes")
+            .and_then(Value::as_array)
+            .is_some_and(|routes| {
+                routes.iter().any(|route| {
+                    route.get("route").and_then(Value::as_str) == Some("needs_git_work_tree")
+                })
+            });
+    if !blocked {
+        return None;
+    }
+    Some(AgentStatusWarning {
+        kind: "pilot_check_blocked_no_repair_target".to_string(),
+        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+        message: format!(
+            "the last `ripr pilot` run ranked no gap and leaves the other languages here to `ripr check`, which cannot run yet: {}",
+            CheckBlocker::probe(root)?.route_text(root)
+        ),
+    })
+}
+
 /// "the python, typescript code", or "the code" for an empty list.
 fn routed_code_phrase(languages: &[String]) -> String {
     if languages.is_empty() {
@@ -2523,6 +2607,34 @@ fn legacy_next_command(
             warnings.push(withheld);
             return None;
         }
+        if let Some(not_analyzed) = pilot_analyzed_nothing(root) {
+            warnings.push(AgentStatusWarning {
+                kind: "pilot_found_no_code_to_analyze".to_string(),
+                artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                message: format!(
+                    "the last `ripr pilot` run: {} {} To rerun: `{}`",
+                    not_analyzed.markdown_verdict(),
+                    not_analyzed.next_step(),
+                    pilot_select_command(&pilot_rerun_root(root, root_display))
+                ),
+            });
+            // Pilot's other-language routes still apply.
+            if let Some(blocked) = pilot_blocked_check_warning(root) {
+                warnings.push(blocked);
+            }
+            if let Some(routes) = pilot_routed_changed_code_to_check(root) {
+                warnings.push(AgentStatusWarning {
+                    kind: "pilot_routed_to_check_no_repair_target".to_string(),
+                    artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                    message: pilot_routed_to_check_message(
+                        &routes,
+                        root_display,
+                        pilot_routed_gap_start(root, root_display, &routes).as_ref(),
+                    ),
+                });
+            }
+            return None;
+        }
         if let Some(recovery) = pilot_incomplete_scope_recovery(root) {
             match recovery {
                 Some(command) => {
@@ -2551,6 +2663,11 @@ fn legacy_next_command(
             });
             return None;
         }
+        // A blocked `ripr check` route says nothing about Rust, so pilot's
+        // reasons below still apply beside it (#21095).
+        let check_blocked = pilot_blocked_check_warning(root);
+        let rerun_changes_nothing = check_blocked.is_some();
+        warnings.extend(check_blocked);
         if let Some(routes) = pilot_routed_changed_code_to_check(root) {
             warnings.push(AgentStatusWarning {
                 kind: "pilot_routed_to_check_no_repair_target".to_string(),
@@ -2642,6 +2759,9 @@ fn legacy_next_command(
             });
             return None;
         }
+        if rerun_changes_nothing {
+            return None;
+        }
         // #11395: `ripr pilot` refuses a root with no Cargo.toml and no source
         // to inspect, so status must not recommend it there. The verdict is the
         // one pilot itself uses; `ripr doctor` names the same missing manifest.
@@ -2656,6 +2776,24 @@ fn legacy_next_command(
                 ),
             });
             return None;
+        }
+        // #20825: a root inside a Cargo package analyzes nothing, so pilot
+        // there ranks nothing. Name the root plain `ripr check` resolves, by
+        // the owner `check`, `init` and `doctor` ask.
+        if let Some(enclosing) = crate::analysis::rust_subdirectory_of_cargo_package(root) {
+            let analysis_root = crate::path_text::human_path(&enclosing.analysis_root);
+            return Some(AgentStatusCommand {
+                step: "select_seam".to_string(),
+                artifact: "target/ripr/pilot".to_string(),
+                reason: format!(
+                    "no repair gap is known yet, and the selected root is inside the {} at {}, which analyzes nothing as a root; `ripr pilot` at {} inspects the workspace and selects the gap to repair. Afterwards run `ripr status --root {}`, which reads what that pilot writes",
+                    enclosing.noun(),
+                    crate::path_text::human_path(&enclosing.package_root),
+                    analysis_root,
+                    shell_arg(&analysis_root)
+                ),
+                command: pilot_select_command(&analysis_root),
+            });
         }
         return Some(AgentStatusCommand {
             step: "select_seam".to_string(),
@@ -3020,7 +3158,10 @@ pub(crate) fn render_agent_status_markdown(report: &AgentStatusReport) -> String
         for warning in &report.warnings {
             rendered.push_str(&format!(
                 "- {}: {} (`{}`)\n",
-                warning.kind, warning.message, warning.artifact
+                warning.kind,
+                // One warning is one row; the JSON field keeps the raw text.
+                crate::output::path::prose_path_text(&warning.message),
+                warning.artifact
             ));
         }
     }

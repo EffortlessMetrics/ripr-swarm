@@ -89,7 +89,7 @@ impl Case<'_> {
         )
     }
 
-    fn workspace(&self) -> Result<Workspace, String> {
+    fn workspace(&self, owner: &str, diff: &str) -> Result<Workspace, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = std::env::temp_dir();
         fs::create_dir_all(&parent)
@@ -112,7 +112,7 @@ impl Case<'_> {
             self.old_throw, self.new_throw,
             "the seeded change must differ"
         );
-        write_file(root, "src/m.ts", &self.owner())?;
+        write_file(root, "src/m.ts", owner)?;
         write_file(
             root,
             "test/m.test.ts",
@@ -121,14 +121,18 @@ impl Case<'_> {
                 self.body
             ),
         )?;
-        write_file(root, "change.diff", &self.diff())?;
+        write_file(root, "change.diff", diff)?;
         Ok(workspace)
+    }
+
+    fn report(&self, owner: &str, diff: &str) -> Result<Value, String> {
+        let workspace = self.workspace(owner, diff)?;
+        ripr_check_json(&workspace.0)
     }
 
     /// The finding's class and the oracle kind its verdict was read from.
     fn read(&self) -> Result<(String, String), String> {
-        let workspace = self.workspace()?;
-        let report = ripr_check_json(&workspace.0)?;
+        let report = self.report(&self.owner(), &self.diff())?;
         let findings = report["findings"]
             .as_array()
             .ok_or_else(|| format!("missing findings: {report}"))?;
@@ -194,6 +198,40 @@ fn weak() -> (String, String) {
 
 fn exact() -> (String, String) {
     ("exposed".to_string(), "exact_error_variant".to_string())
+}
+
+#[test]
+fn a_class_only_assertion_names_the_message_it_leaves_unpinned() -> Result<(), String> {
+    let case = Case {
+        old_throw: TYPE,
+        new_throw: r#"    throw new TypeError("a == b");"#,
+        asynchronous: false,
+        body: "expect(() => check(-1)).toThrow(TypeError);",
+    };
+    let owner = format!("{}\n{}\n}}\n", case.head(), case.new_throw);
+    let diff = format!(
+        "--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,3 +1,3 @@\n {}\n-{}\n+{}\n }}\n",
+        case.head(),
+        case.old_throw,
+        case.new_throw,
+    );
+    let report = case.report(&owner, &diff)?;
+    let finding = &report["findings"][0];
+    assert_eq!(finding["classification"], "weakly_exposed", "{report}");
+    assert_eq!(finding["probe"]["family"], "error_path");
+    let row = &finding["related_tests"][0];
+    assert_eq!(row["oracle_kind"], "exact_error_variant");
+    assert_eq!(row["oracle_strength"], "strong");
+    assert_eq!(row["miss"], "missing_exact_assertion", "{row}");
+    assert_eq!(
+        row["why"],
+        r#"no assertion pins `throws TypeError matching "a == b"`"#
+    );
+    // The guarded fixture has the same class-only check but this bounded
+    // rule cannot confirm that the particular call took the throw branch.
+    let guarded = case.report(&case.owner(), &case.diff())?;
+    assert!(guarded["findings"][0]["related_tests"][0]["miss"].is_null());
+    Ok(())
 }
 
 #[test]
@@ -332,5 +370,103 @@ fn one_line_export_with_two_throws_on_the_line_stays_weak_for_pinned_old() -> Re
         test_body: test,
     };
     assert_eq!(case.read_classification()?, "weakly_exposed");
+    Ok(())
+}
+
+/// #22005: a class matcher also accepts instances of its subclasses. A new
+/// message can distinguish them only if the constructor passes it through
+/// and the old message does not already contain it.
+#[test]
+fn bare_throw_packets_distinguish_the_previous_error() -> Result<(), String> {
+    let classes = r#"export class P extends Error {}
+export class Q extends P {}
+export class R extends Q {}
+export class Generic<T> extends P {}
+function tag(e: Error) { e.message = "bad " + e.message; return true; }
+export class Tagged extends Error { #tagged = tag(this); }
+export class Wrapped extends Error { constructor(text: string) { super("bad " + text); } }
+"#;
+    for (asynchronous, matcher) in [
+        (false, "expect(() => check(-1)).toThrow"),
+        (true, "await expect(check(-1)).rejects.toThrow"),
+    ] {
+        for (old, new, pin) in [
+            ("new Q('bad')", "new P('bad')", None),
+            (
+                "new Q(\n      'bad'\n    )",
+                "new P(\n      'bad'\n    )",
+                None,
+            ),
+            ("(new Q('bad'))", "new P('bad')", None),
+            ("new Generic<number>('bad')", "new P('bad')", None),
+            (
+                "new TypeError( 'worse' )",
+                "new TypeError('bad')",
+                Some("'bad'"),
+            ),
+            ("new R('bad')", "new P('bad')", None),
+            ("new Q('worse')", "new Q('bad')", Some("'bad'")),
+            ("new Q('worse')", "new P('bad')", Some("'bad'")),
+            ("new Q('bad input here')", "new Q('bad input')", None),
+            ("new Wrapped('worse')", "new Wrapped('bad')", None),
+            ("new Tagged('worse')", "new Tagged('bad')", None),
+            (
+                "new TypeError('worse')",
+                "new TypeError('bad')",
+                Some("'bad'"),
+            ),
+            (
+                "new RangeError('bad')",
+                "new TypeError('bad')",
+                Some("TypeError"),
+            ),
+        ] {
+            let case = Case {
+                old_throw: &format!("    throw {old};"),
+                new_throw: &format!("    throw {new};"),
+                asynchronous,
+                body: &format!("{matcher}();"),
+            };
+            // Only the constructor line changes, including when its argument
+            // is on the next line. A diff must leave that continuation alone.
+            let (before, old_tail) = case
+                .old_throw
+                .split_once('\n')
+                .unwrap_or((case.old_throw, ""));
+            let (after, new_tail) = case
+                .new_throw
+                .split_once('\n')
+                .unwrap_or((case.new_throw, ""));
+            assert_eq!(old_tail, new_tail);
+            let diff = format!(
+                "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -3 +3 @@\n-{before}\n+{after}\n"
+            );
+            let report = case.report(&format!("{}{classes}", case.owner()), &diff)?;
+            let finding = &report["findings"][0];
+            let context = format!("{old} -> {new}, {matcher}");
+            assert_eq!(report["summary"]["findings"], 1, "{context}");
+            assert_eq!(finding["probe"]["family"], "error_path", "{context}");
+            assert_eq!(finding["classification"], "weakly_exposed", "{context}");
+            assert_eq!(
+                finding["related_tests"][0]["oracle_kind"], "broad_error",
+                "{context}"
+            );
+            assert_eq!(
+                finding["typescript_repair_packet"]["assertion_shape"].as_str(),
+                pin.map(|arg| format!("{matcher}({arg})")).as_deref(),
+                "{context}"
+            );
+            assert_eq!(
+                finding["typescript_repair_packet"].is_null(),
+                pin.is_none(),
+                "{context}"
+            );
+            assert_eq!(
+                finding["preview_actionability"]["repair_packet_ready"],
+                pin.is_some(),
+                "{context}"
+            );
+        }
+    }
     Ok(())
 }

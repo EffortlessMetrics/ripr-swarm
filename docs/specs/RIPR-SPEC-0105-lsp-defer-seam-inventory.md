@@ -70,7 +70,9 @@ full walk completes; it does not reduce latency.
 
 ### Pass-1-only default on interactive open/save
 
-`did_open` / `did_save` / `did_close` call `refresh_diagnostics(defer_seam_inventory: true)`.
+`did_open`, `did_save` and `did_close` request `RefreshScope::Interactive`.
+The refresh orchestrator samples the current root, configuration and workspace revision
+after the interactive debounce and submits that scope to the scheduler.
 The `workspace_diagnostics_with_config` function skips the
 `inventory_classified_seams_at_with_config` block when `defer_seam_inventory` is
 `true`. Diff-scoped findings are still produced — they are complete and fast.
@@ -95,8 +97,8 @@ The existing limited policy (`is_full_run = run_status == "full"`) applies:
 
 ### Explicit refresh on demand
 
-The `ripr.refresh` (`REFRESH_COMMAND`) handler calls
-`refresh_diagnostics(defer_seam_inventory: false)`. The full seam inventory runs
+The `ripr.refresh` (`REFRESH_COMMAND`) handler requests `RefreshScope::Full`.
+The full seam inventory runs
 and the snapshot transitions to `full` (or `limited`/`stale`/`cache_limited` per
 existing rules) with seam diagnostics present.
 
@@ -116,7 +118,7 @@ Deferral changes WHEN the seam inventory runs, not WHETHER it runs.
 
 ## Behavior
 
-When `refresh_diagnostics(defer_seam_inventory: bool)` is called:
+The executing attempt derives `defer_seam_inventory` from its admitted `RefreshScope`.
 
 - If `defer_seam_inventory = true` (interactive path): `workspace_diagnostics_with_config`
   runs Pass 1 only (`check_workspace_with_config`). The `inventory_classified_seams_at_with_config`
@@ -272,8 +274,9 @@ collect_workspace_status → run_status: "full" (or "limited"/"stale" per existi
 | `defer_seam_inventory: bool` parameter on `workspace_diagnostics_with_config` | `crates/ripr/src/lsp/diagnostics.rs` |
 | `snapshot_run_status` → `"seams_deferred"` branch | `crates/ripr/src/lsp/diagnostics.rs` |
 | `workspace_status_run_status` → `"seams_deferred"` branch | `crates/ripr/src/lsp/backend.rs` |
-| Interactive path: `did_open`/`did_save`/`did_close` pass `defer_seam_inventory=true` | `crates/ripr/src/lsp/backend.rs` |
-| Explicit refresh: `REFRESH_COMMAND` handler passes `defer_seam_inventory=false` | `crates/ripr/src/lsp/backend.rs` |
+| `did_open`, `did_save` and `did_close` request `RefreshScope::Interactive` | `crates/ripr/src/lsp/backend.rs` |
+| `REFRESH_COMMAND` requests `RefreshScope::Full` | `crates/ripr/src/lsp/backend/command_handler/dispatch.rs` |
+| Derive `defer_seam_inventory` from the accepted scope | `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` |
 | `snapshot_run_status_for_test` test-only export | `crates/ripr/src/lsp/diagnostics.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |

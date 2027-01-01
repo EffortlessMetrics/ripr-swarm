@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/tests/crate_macro_reach.rs::a_crate_macro_from_another_file_hides_no_call",
+  "crates/ripr/tests/crate_macro_reach.rs::a_crate_macro_that_may_hide_a_call_keeps_reach_undecided",
+  "crates/ripr/src/analysis/syntax/closed_local_macros/tests.rs::a_crate_macro_from_another_file_is_closed",
+  "crates/ripr/src/analysis/syntax/closed_local_macros/tests.rs::a_crate_macro_that_may_hide_a_call_is_not_closed",
+]
+code = ["crates/ripr/src/analysis/syntax/closed_local_macros.rs::closed_visible_macros"]

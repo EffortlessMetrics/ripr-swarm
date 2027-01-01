@@ -1,0 +1,7 @@
+# Registers the bounded skipped-path recovery text (#20741).
+[[extend]]
+id = "RIPR-SPEC-0082"
+code = ["crates/ripr/src/analysis/pipeline.rs"]
+tests = [
+  "crates/ripr/tests/long_skipped_paths.rs::long_skipped_paths_keep_the_findings_and_the_whole_recovery",
+]

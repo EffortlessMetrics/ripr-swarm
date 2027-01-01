@@ -51,6 +51,7 @@ fn one_limitation_reads_the_same_on_mcp_hover_and_cli() -> Result<(), String> {
             StaticLimitKind::RustAssertionContextUnresolved,
         ),
         (ProbeFamily::Predicate, StaticLimitKind::UnsupportedSyntax),
+        (ProbeFamily::Predicate, StaticLimitKind::GoInterfaceDispatch),
     ] {
         let mut finding = test_finding()?;
         finding.probe.family = family.clone();
@@ -126,6 +127,20 @@ fn hover_names_the_old_line_of_a_finding_on_removed_code() -> Result<(), String>
             "**Source:** base_deleted \u{2014} base-side evidence, not a candidate edit target (old line 15)\n"
         ),
         "{with}"
+    );
+
+    // #18014: a renamed file names the old path with the old line, here and
+    // in the list of the other removed code at the position.
+    finding.base_file = Some("src/__old__.rs".into());
+    let renamed = hover_text(&finding);
+    assert!(
+        renamed.contains("not a candidate edit target (old line 15 of `src/__old__.rs`)\n"),
+        "{renamed}"
+    );
+    let list = super::other_removed_code_note(&[&finding]).unwrap_or_default();
+    assert!(
+        list.contains("\n- old line 15 of `src/__old__.rs`: "),
+        "{list}"
     );
     Ok(())
 }

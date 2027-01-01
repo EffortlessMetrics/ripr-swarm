@@ -8,7 +8,9 @@ Created: 2026-10-13
 
 Linked issues: [#7393](https://github.com/EffortlessMetrics/ripr-swarm/issues/7393),
 [#13037](https://github.com/EffortlessMetrics/ripr-swarm/issues/13037),
-[#15149](https://github.com/EffortlessMetrics/ripr-swarm/issues/15149).
+[#15149](https://github.com/EffortlessMetrics/ripr-swarm/issues/15149),
+[#15274](https://github.com/EffortlessMetrics/ripr-swarm/issues/15274),
+[#22620](https://github.com/EffortlessMetrics/ripr-swarm/issues/22620).
 
 Support-tier impact: None
 
@@ -104,9 +106,74 @@ alone:
   `build_finding` annotates each row's miss before selecting the step, so
   this eligibility reads the same final rows the JSON/human projections
   render.
+- Changed errors already asserted as written (#15274). A `weakly_exposed`
+  `error_path` or `return_value` finding on a changed `Err(Type::Variant ..)`
+  whose eligible, strong related row is `assert_eq!(owner(..), <the changed
+  value>)`, in either operand order and with an optional message, has no
+  sharper assertion to write. The step names that test, says ripr could not
+  confirm that the changed line rather than another path returned the value,
+  and says how to settle it: undo only this line's change, run the test, and
+  look for a separating input only if it still passes. Undoing the whole diff
+  would not settle it, since another added guard may return the same error.
+  The expected value must read exactly as the changed one, up to spacing
+  outside literals, and may hold only literals, type and variant paths,
+  constants of a named type (`u32::MAX`), and a literal's own conversion
+  (`"x".to_string()`): a binding, a free constant or another call can differ
+  under one spelling. The other operand must be the
+  owner call alone, settled on the owner by the same check the `-> bool` step
+  uses, in a test that binds nothing else to that name, in its body or through
+  its file's named imports; a glob import of another crate that exports the
+  same name is not read. Without a same-named function in the package, only a
+  call by the plain name is settled, so `demo::parse(..)` keeps the earlier
+  guidance. A different payload or variant, `assert_ne!`, an adapted
+  call (`parse(s).or(..)`), a method call, another function, or a changed
+  `Err(e)` keeps the earlier guidance. The class does not move.
+  The default human "Missing check" line then reads "No assertion was tied to
+  the changed value", since "No assertion of the exact error variant was
+  detected" would contradict the step; JSON `missing` keeps its wording.
+- Changed errors expected by their printed message (#22620). A changed line
+  returns an error, and a listed related test expects the message that error
+  prints. This applies to an `error_path` or `return_value` finding that is
+  `weakly_exposed`, `reachable_unrevealed` or `propagation_unknown`, names no
+  static limit, and would otherwise ask for a check of the error. The step names
+  the test and the line that holds the message, and says how to settle it, as
+  for #15274.
+  - The message is the literal of `Err("..".into())` and its owned spellings,
+    the text of `Err(format!(..))`, `anyhow!` or `bail!`, or the
+    `#[error("..")]` attribute of the returned enum variant. A placeholder
+    stands for any text on the line.
+  - The test holds the whole message in an operand of `assert_eq!`,
+    `assert_str_eq!` or `assert!`, in `assert_snapshot!`, or in a `let` whose
+    name such an assertion compares. A part of the message, the failure message
+    of an assertion, `assert_ne!`, a negated `assert!`, a call argument and an
+    ignored test do not count.
+  - A variant's message counts with any listed test. Nothing is named when
+    another variant prints it too, or when the workspace has two enums of that
+    name.
+  - Other functions may spell the same literal, so a literal counts only with a
+    test that reaches the owner, and only when the owner spells it once.
+  - A handwritten `Display`, a struct error, a message under eight letters and
+    digits, and an error made by `ok_or` are not read.
+  The class does not move and no test is credited: another path may return the
+  same message.
 - When the strongest related oracle is not exact (broad error check, smoke
   assertion, unreadable shape), or no related test row exists, the existing
   family template stands unchanged; that advice is honest for those shapes.
+- #20742 amendment: the `error_path` template names an `is_err()` check, so
+  it is emitted only while a listed related test's oracle text contains
+  `is_err`, or when no related test is listed. Otherwise (for example
+  `assert!(matches!(open(1), Err(AppError::Denied { .. })))`) the step reads
+  "Assert the exact error the change returns: its variant and any values it
+  carries." The class does not move.
+  When a listed test that calls the owner already compares a whole error of
+  the changed variant (with `assert_eq!`, or with a `matches!` pattern whose
+  payload holds only literals), and its row's miss is
+  `observation_unconfirmed`, both this template and the `return_value` step
+  "Add a test input that reaches the changed error path .." are replaced: the
+  step names that test, says ripr could not confirm that the changed line
+  returned the error there, and says to undo only this line's change and run
+  the test. The default human "Missing check" line then reads "No assertion
+  was tied to the changed value"; JSON `missing` keeps its wording.
 - Boolean owners (#15149). For an owner that declares `-> bool`,
   `assert!(owner(..))` is `assert_eq!(owner(..), true)` and
   `assert!(!owner(..))` is `assert_eq!(owner(..), false)`, so each already
@@ -211,9 +278,16 @@ fact, and it does not cover probe families outside `error_path`,
 - A finding whose strongest related assertion is a bare `assert!(r.is_err())`
   keeps the "assert the exact error variant or payload instead of only
   is_err()" advice unchanged.
+- A finding whose only related assertion checks the variant with
+  `matches!(.., Err(E::Mismatch { .. }))` asks for the variant and the values
+  it carries, and does not mention `is_err()`.
 
 ## Test Mapping
 
+- `analysis::classify::decision::tests::an_asserted_error_value_is_not_asked_for_again`
+- `tests/asserted_error_next_step.rs::the_step_names_an_assertion_on_the_owner_only`
+- `tests/printed_error_message.rs` covers the messages of changed errors
+  (#22620) and their controls.
 - `analysis::classify::decision::tests::exact_related_oracle_names_the_missing_input_for_error_path`
   covers the error-path step with a missing discriminator.
 - `analysis::classify::decision::tests::exact_related_oracle_names_the_missing_input_for_return_value`
@@ -251,6 +325,9 @@ fact, and it does not cover probe families outside `error_path`,
   owns the boolean-owner step; `build_finding` invokes it for
   `weakly_exposed` findings of non-assertion-shaped owners after the exact
   oracle step, only when every matched related row is listed.
+- `crates/ripr/src/analysis/language/rust/asserted_message.rs` reads the message
+  of the changed error and finds the test that expects it (#22620). The Rust
+  adapter runs it after every static limit is settled.
 
 ## Metrics
 

@@ -190,14 +190,18 @@ Complete packet (when actionable and complete):
   "repair_kind": "add_boundary_assertion",
   "source_location": { "file": "src/pricing.rs", "line": 42 },
   "allowed_edit_surface": ["tests/pricing.rs"],
-  "verify_command": "ripr agent verify --root . --json",
-  "receipt_command": "ripr agent receipt --root . --json",
+  "verify_command": "ripr agent verify --root <root> --json",
+  "receipt_command": "ripr agent receipt --root <root> --json",
   "must_not_change": ["Do not infer actionability from raw static class."],
   "raw_evidence_refs": [...],
   "confidence": "static_only",
   "limits_note": "Static evidence only; advisory, not a gate decision."
 }
 ```
+
+When `receipt_command` is a `ripr receipt write` that records
+`--status not_run`, the packet also carries `receipt_status_step`: how to change
+the status to the outcome of the verify command before running it.
 
 Not-actionable / incomplete sentinel:
 
@@ -243,7 +247,8 @@ Not-actionable / incomplete sentinel:
 
 - `crates/ripr/src/lsp.rs` — `COLLECT_REPAIR_PACKET_COMMAND` constant.
 - `crates/ripr/src/lsp/capabilities.rs` — command registered.
-- `crates/ripr/src/lsp/backend.rs` — `collect_repair_packet` selects a current snapshot.
+- `crates/ripr/src/lsp/backend/command_handler/dispatch.rs` —
+  `CommandHandler::collect_repair_packet` selects a current snapshot.
 - `crates/ripr/src/lsp/backend/command_handler.rs` —
   `collect_repair_packet_from_actionable_gaps`,
   `validate_and_render_actionable_gap_packet`,

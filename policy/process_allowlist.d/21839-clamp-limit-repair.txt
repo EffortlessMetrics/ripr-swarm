@@ -1,0 +1,2 @@
+crates/ripr/tests/clamp_limit_repair.rs|Command::new|1|cli-test|#21839/#21910: runs the built ripr binary and git on a temporary fixture repository; no network
+crates/ripr/tests/clamp_limit_repair.rs|use std::process::Command|1|cli-test|#21839/#21910: runs the built ripr binary and git on a temporary fixture repository; no network

@@ -321,7 +321,7 @@ pub(in crate::analysis) fn attributes_inert(text: &str) -> bool {
         };
         let inner = inner.trim_start();
         let name_end = inner
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(inner.len());
         let follows = inner[name_end..].trim_start();
         let path = follows.starts_with("::");

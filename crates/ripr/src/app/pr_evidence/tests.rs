@@ -78,6 +78,7 @@ use super::*;
 fn options() -> PrEvidenceOptions {
     PrEvidenceOptions {
         root: ".".to_string(),
+        root_explicit: false,
         base: "origin/main".to_string(),
         base_explicit: true,
         head: "HEAD".to_string(),
@@ -199,6 +200,7 @@ fn write_diff_ignores_textconv_like_analysis_loaders() -> Result<(), String> {
     let range = "evidence-base...HEAD";
     let options = PrEvidenceOptions {
         root: ".".to_string(),
+        root_explicit: false,
         base: "evidence-base".to_string(),
         base_explicit: true,
         head: "HEAD".to_string(),
@@ -277,8 +279,21 @@ fn write_diff_ignores_textconv_like_analysis_loaders() -> Result<(), String> {
     // edit. Without this control a broken fixture could let the
     // regression pass. Same isolated baseline as above; the textconv
     // driver still comes from the fixture-local configuration, so the
-    // control keeps its meaning under ambient git configuration.
-    let raw = run_git_output(&repo, baseline)?;
+    // control keeps its meaning under ambient git configuration. The
+    // wrapper turns text conversion off, so the control asks for it.
+    let raw = run_git_output(
+        &repo,
+        &[
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--textconv",
+            "--unified=3",
+            "--no-color",
+            range,
+        ],
+    )?;
     assert!(
         raw.trim().is_empty(),
         "the constant textconv must hide the source edit"
@@ -507,6 +522,40 @@ fn packet_without_check_summary_is_incomplete_and_warns() {
 }
 
 #[test]
+fn pr_config_preserves_the_loaded_identity_without_starting_an_exporter() -> Result<(), String> {
+    let root = temp_repo("ripr-pr-language-config")?;
+    let text = "[analysis]\nmode = \"deep\"\n[perl]\nproducer = \"perl-lsp\"\n";
+    write_repo_file(&root, "ripr.toml", text)?;
+    let loaded = crate::config::load_for_root(&root)?;
+    let projected = pr_check_config(&root)?;
+    fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+    assert_eq!(loaded.active_perl_producer(), Some("perl-lsp"));
+    assert_eq!(projected.active_perl_producer(), None);
+    assert_eq!(projected.analysis(), RiprConfig::default().analysis());
+    assert_eq!(
+        crate::config::loaded_config_identity(&projected),
+        Some(crate::config::config_text_identity(text))
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_language_coverage_cannot_claim_complete_evidence() {
+    let warning = coverage_warning(None);
+    let packet = scoped_pr_evidence_packet(
+        &options(),
+        &["src/lib.rs".to_string()],
+        Some(&json!({"summary": {}, "findings": []})),
+        warning.as_deref(),
+        &[],
+        true,
+    );
+    assert_eq!(packet["status"], "incomplete");
+    assert_eq!(packet["summary"]["routing_reason"], "analysis incomplete");
+    assert_eq!(packet["summary"]["severe_gaps"], 0);
+}
+
+#[test]
 fn error_packet_is_contract_valid_and_actionable() {
     let changed = vec!["src/lib.rs".to_string()];
     let packet = pr_evidence_error_packet(
@@ -622,7 +671,7 @@ fn write_pr_evidence_writes_error_packet_when_check_fails() -> Result<(), String
     let generation_error = match write_pr_evidence_with_runner(
         &repo,
         &options,
-        |_repo, _options| {
+        |_repo, _options, _config| {
             Err("ripr check for PR evidence failed; retry command: ripr pr-evidence --base HEAD~1 --head HEAD --root .".to_string())
         },
     ) {
@@ -645,6 +694,26 @@ fn write_pr_evidence_writes_error_packet_when_check_fails() -> Result<(), String
     assert_eq!(packet["warnings"][0]["kind"], "tool_error");
     assert!(repo.join(PR_DIFF).exists());
     assert!(repo.join(PR_EVIDENCE_MD).exists());
+
+    // A successful check with unreadable JSON takes the conversion error
+    // path. Its recovery advice must survive the one-line packet warning.
+    let Err(conversion) = write_pr_evidence_with_runner(&repo, &options, |_, _, _| {
+        Ok(PrCheck {
+            json: "not JSON".to_string(),
+            coverage_warning: None,
+        })
+    }) else {
+        return Err("invalid check output did not fail closed".to_string());
+    };
+    assert!(conversion.contains("not valid JSON"), "{conversion}");
+    assert!(conversion.contains("ripr pr-evidence"), "{conversion}");
+    assert!(
+        conversion.contains("ripr diff --format json"),
+        "{conversion}"
+    );
+    assert!(conversion.contains("--root ."), "{conversion}");
+    assert!(conversion.contains("--base") && conversion.contains("--head"));
+    assert_eq!(check_pr_evidence(&repo, &options), Err(conversion));
 
     fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
     Ok(())
@@ -674,7 +743,7 @@ fn rerun_replaces_packet_files_without_rewriting_them_in_place() -> Result<(), S
         ..options()
     };
     let run = |error: &'static str| -> Result<(), String> {
-        match write_pr_evidence_with_runner(&repo, &options, |_repo, _options| {
+        match write_pr_evidence_with_runner(&repo, &options, |_repo, _options, _config| {
             Err(error.to_string())
         }) {
             Ok(()) => Err("producer failure did not fail closed".to_string()),
@@ -752,6 +821,52 @@ fn rerun_replaces_packet_files_without_rewriting_them_in_place() -> Result<(), S
 
     fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
     Ok(())
+}
+
+/// #17514: the diff's directory is judged, not the file. The write replaces a
+/// link at the file's own name, so the linked file keeps its text.
+#[cfg(unix)]
+#[test]
+fn a_linked_diff_file_is_replaced_and_its_target_is_kept() -> Result<(), String> {
+    let repo = temp_repo("ripr-pr-evidence-linked-diff")?;
+    run_git(&repo, &["init"])?;
+    run_git(&repo, &["config", "user.email", "ripr-pr@example.invalid"])?;
+    run_git(&repo, &["config", "user.name", "RIPR PR Test"])?;
+    write_repo_file(&repo, "README.md", "# sample\n")?;
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "--no-gpg-sign", "-m", "initial"])?;
+    write_repo_file(&repo, "src/lib.rs", "pub fn value() -> u8 { 1 }\n")?;
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "--no-gpg-sign", "-m", "add rust"])?;
+    let outside = repo.with_extension("outside.diff");
+    fs::write(&outside, "keep\n").map_err(|err| format!("write target: {err}"))?;
+    let diff = repo.join(PR_DIFF);
+    fs::create_dir_all(diff.parent().ok_or("no parent")?)
+        .map_err(|err| format!("create diff directory: {err}"))?;
+    std::os::unix::fs::symlink(&outside, &diff).map_err(|err| format!("link: {err}"))?;
+
+    let options = PrEvidenceOptions {
+        base: "HEAD~1".to_string(),
+        head: "HEAD".to_string(),
+        ..options()
+    };
+    // The runner is reached only once the diff is written.
+    let result = write_pr_evidence_with_runner(&repo, &options, |_repo, _options, _config| {
+        Err("runner reached".to_string())
+    });
+    match result {
+        Err(error) if error.contains("runner reached") => {}
+        other => return Err(format!("expected the runner's error, got {other:?}")),
+    }
+    let metadata = fs::symlink_metadata(&diff).map_err(|err| format!("stat diff: {err}"))?;
+    assert!(metadata.is_file(), "the link was not replaced");
+    let written = fs::read_to_string(&diff).map_err(|err| format!("read diff: {err}"))?;
+    assert!(written.contains("value() -> u8 { 1 }"), "{written}");
+    let kept = fs::read_to_string(&outside).map_err(|err| format!("read target: {err}"))?;
+    assert_eq!(kept, "keep\n");
+
+    fs::remove_file(&outside).map_err(|err| format!("cleanup: {err}"))?;
+    fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))
 }
 
 #[test]

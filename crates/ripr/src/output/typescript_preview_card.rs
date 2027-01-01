@@ -112,13 +112,76 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
 /// Its infection summary names the missed guard or default and the calls read.
 pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
     let infect = &finding.ripr.infect;
+    let reach_established = finding.ripr.reach.state == StageState::Yes
+        && !finding
+            .ripr
+            .reach
+            .summary
+            .starts_with(crate::domain::CALLEE_ONLY_REACH_PREFIX);
     (matches!(
         finding.language,
         Some(LanguageId::TypeScript | LanguageId::JavaScript)
     ) && finding.class == ExposureClass::ReachableUnrevealed
+        && reach_established
         && infect.state == StageState::No
         && !infect.summary.is_empty())
     .then_some(infect.summary.as_str())
+}
+
+/// Input guidance can describe either every related call or only the calls a
+/// strong whole-result assertion observes. Only the former establishes absence.
+pub(crate) enum TypeScriptInputGap<'a> {
+    Unreached(&'a str),
+    AssertedCalls(&'a crate::domain::MissingDiscriminatorFact),
+}
+
+impl TypeScriptInputGap<'_> {
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            Self::Unreached(reason) => reason,
+            Self::AssertedCalls(input) => &input.reason,
+        }
+    }
+
+    pub(crate) fn manual_step(&self) -> &'static str {
+        match self {
+            Self::Unreached(_) => "add a test input that exercises the changed behavior",
+            Self::AssertedCalls(_) => "try the input described in the Next step below",
+        }
+    }
+
+    pub(crate) fn repair_refusal_step(&self) -> &'static str {
+        match self {
+            Self::Unreached(_) => "add the missing input described in the Next step above",
+            Self::AssertedCalls(_) => "try the input described in the Next step above",
+        }
+    }
+}
+
+pub(crate) fn typescript_input_gap(finding: &Finding) -> Option<TypeScriptInputGap<'_>> {
+    if !matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) {
+        return None;
+    }
+    let infect = &finding.ripr.infect;
+    match (&finding.class, &infect.state) {
+        (ExposureClass::ReachableUnrevealed, StageState::No) => {
+            unactivated_typescript_input(finding).map(TypeScriptInputGap::Unreached)
+        }
+        (ExposureClass::InfectionUnknown, StageState::Unknown)
+            if evidence_value(finding, "typescript_infection: ")
+                == Some("unknown (fallback_literal)") =>
+        {
+            finding
+                .activation
+                .missing_discriminators
+                .first()
+                .map(TypeScriptInputGap::AssertedCalls)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPreviewCard> {
@@ -333,14 +396,27 @@ fn suggested_assertion_shape(
             .to_string();
     }
 
-    if let Some(reason) = unactivated_typescript_input(finding) {
-        return format!("{reason} Add a test input that exercises the changed behavior.");
+    if let Some(input) = typescript_input_gap(finding) {
+        return match input {
+            TypeScriptInputGap::Unreached(reason) => {
+                format!("{reason} Add a test input that exercises the changed behavior.")
+            }
+            TypeScriptInputGap::AssertedCalls(input) => format!(
+                "{} To exercise the changed fallback, {}.",
+                input.reason, input.value
+            ),
+        };
     }
 
     if let Some(step) = finding.recommended_next_step.as_deref().filter(|step| {
+        if *step == crate::domain::RETURNED_CLAUSE_NEXT_STEP {
+            return true;
+        }
         matches!(
             *step,
-            crate::domain::TERNARY_COMPARISON_NEXT_STEP | crate::domain::RETURNED_LITERAL_NEXT_STEP
+            crate::domain::TERNARY_COMPARISON_NEXT_STEP
+                | crate::domain::RETURNED_LITERAL_NEXT_STEP
+                | crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP
         )
     }) {
         return step.to_string();
@@ -361,8 +437,54 @@ fn suggested_assertion_shape(
             Some(OracleKind::Snapshot | OracleKind::ExactValue)
         )
     {
-        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it."
+        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Check by hand whether that test already notices this change; only if it does not, exercise the changed branch with an input that flips it."
             .to_string();
+    }
+
+    let is_error_path = matches!(finding.probe.family, ProbeFamily::ErrorPath);
+    if is_error_path
+        && finding.class == ExposureClass::Exposed
+        && !matches!(oracle_kind, Some(OracleKind::ExactErrorVariant))
+    {
+        return "Related evidence already discriminates the changed error-path behavior; no additional assertion shape is suggested.".to_string();
+    }
+    // A test that already checks for an error, or a mock, keeps the shape that
+    // names what its own check lacks (#17576).
+    if is_error_path
+        && !matches!(
+            oracle_kind,
+            Some(
+                OracleKind::BroadError
+                    | OracleKind::ExactErrorVariant
+                    | OracleKind::MockExpectation
+            )
+        )
+    {
+        let handled = finding
+            .recommended_next_step
+            .as_deref()
+            .is_some_and(|step| {
+                step.contains("return value") || step.contains("handled internally")
+            });
+        return match oracle_kind {
+            Some(OracleKind::SmokeOnly) if handled && jest_matcher_form => {
+                "Replace the truthiness check with an exact-value toBe/toEqual/toStrictEqual assertion on the return value or other effect that reaches the caller.".to_string()
+            }
+            Some(OracleKind::SmokeOnly) if handled => {
+                "Replace the truthiness check with an exact-value assertion on the return value or other effect that reaches the caller.".to_string()
+            }
+            Some(OracleKind::SmokeOnly) if jest_matcher_form => {
+                "Use literal `toThrow` or awaited `rejects` matchers for the error that reaches the caller rather than escalating with a value equality check.".to_string()
+            }
+            Some(OracleKind::SmokeOnly) => {
+                "Add a throw, rejection, or caller-observable assertion for the changed error path rather than escalating with a value equality check.".to_string()
+            }
+            _ if handled => {
+                "Add an exact-value assertion on the return value or other effect that reaches the caller.".to_string()
+            }
+            _ => "Add an exact error payload or variant assertion for the changed error path."
+                .to_string(),
+        };
     }
 
     match oracle_kind {
@@ -448,12 +570,10 @@ fn suggested_assertion_shape(
 /// (`typescript_package_root`, #5439), reused as-is. `None` for a root-level
 /// package (`.`), so root-level output stays unchanged. A root that is not a
 /// plain relative path is never rooted: it yields `None`, not a `cd` outside
-/// the selected root. The rooted `(cd -- <dir> && ...)` form is POSIX shell
-/// syntax, so Windows keeps the root-relative route, as nested Python does.
+/// the selected root. The directory is the same on every host: the producer's
+/// command is package-relative on Windows too, so dropping it there left a
+/// command that names a missing file from the selected root (#20838).
 pub(crate) fn typescript_nested_verify_cwd(finding: &Finding) -> Option<String> {
-    if cfg!(windows) {
-        return None;
-    }
     let dir = evidence_value(finding, "typescript_package_root: ")?;
     let path = std::path::Path::new(dir);
     let plain = path

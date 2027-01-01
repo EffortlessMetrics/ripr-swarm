@@ -34,6 +34,45 @@ fn sample_diff_input() -> CheckInput {
     }
 }
 
+/// #17656: a finding's text cannot show whether we walked the repository
+/// to prepare a report-only note. Count calls on the invoking test thread.
+#[test]
+fn explain_skips_the_human_check_python_test_walk() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    std::fs::create_dir(root.join("src"))?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn f(x: i32) -> bool { x >= 1 }\n",
+    )?;
+    std::fs::write(root.join("test_external.py"), "def test_f(): pass\n")?;
+    let patch = root.join("edit.diff");
+    std::fs::write(
+        &patch,
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn f(x: i32) -> bool { x > 1 }\n+pub fn f(x: i32) -> bool { x >= 1 }\n",
+    )?;
+    let input = CheckInput {
+        root: root.to_path_buf(),
+        diff_file: Some(patch),
+        ..CheckInput::default()
+    };
+    let before = PYTHON_NOTE_WALKS.get();
+    let report = check_workspace(input.clone())?;
+    let note = report
+        .unlinked_python_tests
+        .ok_or("missing Python test note")?;
+    assert_eq!(note.example, Path::new("test_external.py"));
+    assert_eq!(PYTHON_NOTE_WALKS.get(), before + 1);
+    // The same line also has a return-value finding.
+    let id = "probe:src_lib.rs:predicate:d66f612f";
+    let text = crate::app::explain_finding_with_input(input, id)?;
+    assert!(text.contains(id), "{text}");
+    assert!(text.contains("no_static_path"), "{text}");
+    assert!(text.contains("x >= 1"), "{text}");
+    assert_eq!(PYTHON_NOTE_WALKS.get(), before + 1);
+    Ok(())
+}
+
 #[test]
 fn library_check_input_default_keeps_git_deadline_unbounded() {
     // #2613: the five-minute deadline is a CLI policy. Public library
@@ -251,6 +290,33 @@ fn loaded_config_identity_requires_an_actually_loaded_file_and_tracks_the_text()
         identity, other,
         "a different loaded config text must publish a different identity"
     );
+}
+
+#[test]
+fn loaded_config_identity_ignores_line_endings_only() {
+    let identity = |text: &str| {
+        crate::config::loaded_config_identity(&RiprConfig {
+            source_text: Some(text.to_string()),
+            ..RiprConfig::default()
+        })
+    };
+    let lf = "[languages]\nenabled = [\"rust\"]\n";
+    // An LF config keeps the identity it had before CRLF was folded.
+    assert_eq!(
+        identity(lf),
+        Some(crate::config::config_fingerprint(lf)),
+        "an LF config is fingerprinted as written"
+    );
+    assert_eq!(identity(&lf.replace('\n', "\r\n")), identity(lf));
+    // Only the line ending is folded: an added blank line, a lost final
+    // newline and a lone carriage return are still different text.
+    for other in [
+        "[languages]\n\nenabled = [\"rust\"]\n",
+        "[languages]\nenabled = [\"rust\"]",
+        "[languages]\nenabled = [\"rust\"]\r",
+    ] {
+        assert_ne!(identity(other), identity(lf), "{other:?}");
+    }
 }
 
 #[test]

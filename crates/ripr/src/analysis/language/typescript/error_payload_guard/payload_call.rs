@@ -193,7 +193,7 @@ fn uses_only_imports_and_globals(
     masked: &str,
     is_import: &dyn Fn(&str) -> bool,
 ) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut rest_at = 0;
     while let Some(found) = masked[rest_at..].find(is_word) {
         let start = rest_at + found;
@@ -330,6 +330,87 @@ pub(crate) fn payload_call_may_reach_owner(
     )
 }
 
+/// Whether `observed` rejects with the owner's own error: it is one call of
+/// the owner (`load(-1)`, `() => api.load(-1)`), or a local bound to one. Any
+/// call around it, or another function that calls the owner, may replace the
+/// error, so those read `false`.
+pub(crate) fn payload_is_owner_call(
+    test_body: &str,
+    observed: Option<&str>,
+    owner_name: &str,
+    owner_aliases: &[&str],
+) -> bool {
+    let Some(observed) = observed else {
+        return false;
+    };
+    let masked = ts_mask_literals_and_comments(observed);
+    let forwarded = strip_rejection_forwarding(masked.trim());
+    if is_plain_identifier(forwarded) {
+        return local_binding_initializer(test_body, forwarded).is_some_and(|initializer| {
+            is_owner_call(
+                &ts_mask_literals_and_comments(initializer),
+                owner_name,
+                owner_aliases,
+            )
+        });
+    }
+    is_owner_call(forwarded, owner_name, owner_aliases)
+}
+
+/// Whether masked text is a single call of the owner, alone or as the one
+/// expression of an arrow function.
+fn is_owner_call(masked: &str, owner_name: &str, owner_aliases: &[&str]) -> bool {
+    let mut text = masked.trim().trim_end_matches(';').trim_end();
+    if let Some(body) = text.strip_suffix('}') {
+        text = body.trim_end().trim_end_matches(';').trim_end();
+    }
+    let Some((inner, open)) = text
+        .strip_suffix(')')
+        .and_then(|inner| Some((inner, matching_open_paren(inner)?)))
+    else {
+        return false;
+    };
+    let callee = inner[..open].trim_end();
+    let name_start = callee
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .map_or(0, |at| {
+            at + callee[at..].chars().next().map_or(1, char::len_utf8)
+        });
+    let (before, name) = callee.split_at(name_start);
+    let member = before.trim_end().ends_with('.');
+    if name != owner_name && (member || !owner_aliases.contains(&name)) {
+        return false;
+    }
+    if member {
+        let receiver = before
+            .trim_end()
+            .strip_suffix('.')
+            .map(str::trim_end)
+            .map(|receiver| receiver.strip_suffix('?').unwrap_or(receiver))
+            .unwrap_or_default();
+        if receiver != owner_name && !owner_aliases.contains(&receiver) {
+            return false;
+        }
+    }
+    // What stands before the call: nothing, or an arrow head with an
+    // optional `{`, then `await` or `return`, then the receiver.
+    let before =
+        before.rsplit_once("=>").map_or(
+            before,
+            |(head, body)| {
+                if head.contains("=>") { head } else { body }
+            },
+        );
+    let before = before.trim_start();
+    let mut before = before.strip_prefix('{').unwrap_or(before).trim_start();
+    for word in ["return ", "await "] {
+        before = before.strip_prefix(word).unwrap_or(before).trim_start();
+    }
+    before
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | '?' | '!'))
+}
+
 /// `observed` without trailing calls that settle with the receiver's
 /// rejection unchanged (#19528): `.then(onFulfilled)` with exactly one
 /// argument that is not a spread. `pending.then(v => v)` rejects with
@@ -395,7 +476,7 @@ fn has_top_level_comma(arguments: &str) -> bool {
 fn names_word(text: &str, word: &str) -> bool {
     !word.is_empty()
         && text
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
             .any(|token| token == word)
 }
 
@@ -403,7 +484,7 @@ fn names_word(text: &str, word: &str) -> bool {
 /// name: no `.` (or `?.`) before it, ignoring whitespace. A spread
 /// (`...word`) is a bare reference.
 fn names_bare_word(text: &str, word: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     !word.is_empty()
         && text.match_indices(word).any(|(start, _)| {
             let end = start + word.len();
@@ -421,7 +502,7 @@ fn is_plain_identifier(text: &str) -> bool {
         .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
         && text
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
 }
 
 struct LocalBinding<'a> {
@@ -514,10 +595,9 @@ fn names_bracket_key(observed: &str, word: &str) -> bool {
             observed.match_indices(&key).any(|(start, _)| {
                 // A member access follows a receiver (`lib[...]`, `f()[...]`),
                 // not an operator or `(`: `other(['parse'])` is data.
-                observed[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']'))
+                observed[..start].chars().next_back().is_some_and(|c| {
+                    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | ')' | ']')
+                })
             })
         })
 }

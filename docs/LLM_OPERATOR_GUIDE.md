@@ -52,7 +52,7 @@ The default compatibility paths are:
 | Brief / full packet | `target/ripr/workflow/agent-brief.json` / `agent-packet.json` |
 | Verify | `target/ripr/workflow/agent-verify.json` |
 | Agent receipt | `target/ripr/reports/agent-receipt.json` |
-| Status / review summary | `target/ripr/workflow/agent-status.{json,md}` / `agent-review-summary.{json,md}` |
+| Status / review summary | Printed to stdout. To keep them, create `target/ripr/workflow/` and redirect to `target/ripr/workflow/agent-status.{json,md}` / `agent-review-summary.{json,md}`, as the generated CI workflow does |
 
 These shared paths can be replaced by later operations. The durable transaction
 is `target/ripr/repair-attempts/ATTEMPT_ID/attempt.json` and its retained artifacts,
@@ -347,9 +347,11 @@ List a bounded working set, read one selected gap/card or its earliest limitatio
 and preserve the snapshot identity. MCP `ripr_prepare_repair` is in-memory and
 does not create the durable CLI attempt that `ripr continue` consumes.
 
-Refresh defaults to committed input. For saved tracked edits request
-`source: "worktree"`; unsaved buffers and untracked files are outside that scope.
-Repeat an explicit `base` when it is needed: each refresh chooses its own base.
+With no `source`, each `ripr_refresh` uses the saved worktree when it detects
+staged or unstaged tracked edits. Otherwise it uses committed history. Pass
+`"source": "committed"` to exclude edits or `"source": "worktree"` to include
+saved tracked edits. Unsaved buffers and wholly untracked files are excluded.
+Repeat any explicit `base` and `source` on each call.
 A failed refresh may retain last-known-good evidence, which must not be presented
 as the newly requested result. Inspect source/currentness, outcome, limitations
 and per-item readiness, not only the list length or transport success. The

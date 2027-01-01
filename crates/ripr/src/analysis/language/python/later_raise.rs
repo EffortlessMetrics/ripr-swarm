@@ -22,49 +22,54 @@
 //! Known limit: a property or operator overload that raises the pinned
 //! message from a plain attribute read or arithmetic is not seen.
 
-use super::source_facts::parse_module_result;
+use super::module_parse::parse_module_shared;
+use super::source_utils::SourceText;
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 use std::path::Path;
 
 /// Whether nothing from the statement at `line` to the end of its function
 /// can raise. `false` is "no opinion".
 pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<later-raise>"), source) else {
+    let Ok(module) = parse_module_shared(Path::new("<later-raise>"), source) else {
         return false;
     };
-    let Some((start, end)) = scan_span(&module.body, source, line, None) else {
+    let Mod::Module(module) = module.as_ref() else {
+        return false;
+    };
+    let indexed = SourceText::new(source);
+    let Some((start, end)) = scan_span(&module.body, &indexed, line, None) else {
         return false;
     };
     source
         .lines()
-        .enumerate()
-        .filter(|(index, _)| (start..=end).contains(&(index + 1)))
-        .all(|(_, text)| !line_can_raise(text))
+        .skip(start.saturating_sub(1))
+        .take((end + 1).saturating_sub(start))
+        .all(|text| !line_can_raise(text))
 }
 
 /// The first line of the simple statement or compound header holding `line`
 /// and the last line of the innermost function around it.
 fn scan_span(
     body: &[Stmt],
-    source: &str,
+    source: &SourceText<'_>,
     line: usize,
     function_end: Option<usize>,
 ) -> Option<(usize, usize)> {
     let stmt = body.iter().find(|stmt| {
-        (line_of(source, stmt.start().to_usize())..=end_line(source, stmt)).contains(&line)
+        (stmt_start_line(source, stmt)..=stmt_end_line(source, stmt)).contains(&line)
     })?;
-    let first = line_of(source, stmt.start().to_usize());
+    let first = stmt_start_line(source, stmt);
     let inner = |body: &[Stmt]| -> bool {
         body.first().zip(body.last()).is_some_and(|(head, tail)| {
-            (line_of(source, head.start().to_usize())..=end_line(source, tail)).contains(&line)
+            (stmt_start_line(source, head)..=stmt_end_line(source, tail)).contains(&line)
         })
     };
     match stmt {
         Stmt::FunctionDef(def) if inner(&def.body) => {
-            scan_span(&def.body, source, line, Some(end_line(source, stmt)))
+            scan_span(&def.body, source, line, Some(stmt_end_line(source, stmt)))
         }
         Stmt::AsyncFunctionDef(def) if inner(&def.body) => {
-            scan_span(&def.body, source, line, Some(end_line(source, stmt)))
+            scan_span(&def.body, source, line, Some(stmt_end_line(source, stmt)))
         }
         // A method: the class body is not a function, its methods are.
         Stmt::ClassDef(def) if inner(&def.body) => scan_span(&def.body, source, line, None),
@@ -111,8 +116,8 @@ fn line_can_raise(text: &str) -> bool {
             return true;
         }
         let name_start = head
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |index| index + 1);
+            .trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+            .len();
         let name = head.get(name_start..).unwrap_or("");
         !name.is_empty() && !NON_CALL_KEYWORDS.contains(&name)
     })
@@ -168,21 +173,26 @@ const NON_CALL_KEYWORDS: &[&str] = &[
 ];
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 
-fn end_line(source: &str, stmt: &Stmt) -> usize {
-    line_of(source, stmt.end().to_usize().saturating_sub(1))
+fn stmt_start_line(source: &SourceText<'_>, stmt: &Stmt) -> usize {
+    source.line_for_offset(usize::from(stmt.start()))
 }
 
-/// The 1-based line of byte `offset` in `source`.
-fn line_of(source: &str, offset: usize) -> usize {
-    source
-        .get(..offset)
-        .map_or(0, |head| head.matches('\n').count())
-        + 1
+fn stmt_end_line(source: &SourceText<'_>, stmt: &Stmt) -> usize {
+    let offset = stmt.end().to_usize().saturating_sub(1);
+    if offset < source.len() && !source.is_char_boundary(offset) {
+        // Match the pre-index `source.get(..offset)` scan: a byte inside a
+        // multibyte character yields no slice, so callers saw line 1.
+        return 1;
+    }
+    source.line_for_offset(offset)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod line_index_tests;

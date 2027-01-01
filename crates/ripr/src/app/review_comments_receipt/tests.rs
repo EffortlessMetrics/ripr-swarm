@@ -108,6 +108,75 @@ fn a_worktree_that_is_not_head_withdraws_the_reusable_identity() -> Result<(), S
     Ok(())
 }
 
+/// #19107: a receipt that ends before the working-tree comparison found a
+/// match has not shown that the files it read are `head_sha`. It offers no
+/// identity, and the shared reader takes it as not verified. Control: once
+/// the comparison matched, a later timeout or failure keeps the identity and
+/// reads as bound.
+#[test]
+fn a_run_that_ends_before_the_worktree_matched_head_offers_no_identity() -> Result<(), String> {
+    use crate::output::review_comments_receipt::HeadUnbound;
+    type End = fn(&mut ReviewCommentsReceiptRun);
+    let endings: [(&str, &str, End); 3] = [
+        ("failed", "failed", |run: &mut ReviewCommentsReceiptRun| {
+            run.failed("diff_discovery", "analysis_failed", "git diff failed")
+        }),
+        (
+            "limited_timeout",
+            "limited_timeout",
+            |run: &mut ReviewCommentsReceiptRun| run.limited_timeout("diff_discovery"),
+        ),
+        (
+            "oversized",
+            "failed",
+            |run: &mut ReviewCommentsReceiptRun| run.oversized("diff_discovery", "too large"),
+        ),
+    ];
+    for (label, status, end) in endings {
+        let mut early = sample_receipt();
+        assert!(early.reusable_cache_identity.is_some(), "{label}");
+        end(&mut early);
+        let value = serde_json::to_value(&*early).map_err(|err| err.to_string())?;
+        assert_eq!(value["status"], status, "{label}");
+        assert!(
+            value["reusable_cache_identity"].is_null(),
+            "{label}: {value}"
+        );
+        assert_eq!(
+            HeadUnbound::of_receipt(&value),
+            Some(HeadUnbound::Unverified),
+            "{label}"
+        );
+        // Only the ending's own limitation: nothing is invented.
+        assert_eq!(
+            value["limitations"].as_array().map(Vec::len),
+            Some(1),
+            "{label}: {value}"
+        );
+
+        let mut matched = sample_receipt();
+        let identity = matched.reusable_cache_identity.clone();
+        matched.worktree_matches_head();
+        end(&mut matched);
+        let value = serde_json::to_value(&*matched).map_err(|err| err.to_string())?;
+        assert_eq!(value["status"], status, "{label}");
+        assert_eq!(
+            value["reusable_cache_identity"].as_str(),
+            identity.as_deref(),
+            "{label}: {value}"
+        );
+        assert_eq!(HeadUnbound::of_receipt(&value), None, "{label}");
+
+        // A match that a later comparison result withdrew stays withdrawn.
+        let mut withdrawn = sample_receipt();
+        withdrawn.worktree_matches_head();
+        withdrawn.worktree_differs_from_head();
+        end(&mut withdrawn);
+        assert!(withdrawn.reusable_cache_identity.is_none(), "{label}");
+    }
+    Ok(())
+}
+
 fn non_claims_of(value: &Value) -> Vec<String> {
     value["non_claims"]
         .as_array()
@@ -371,6 +440,19 @@ fn receipt_revision_probes_respect_the_caller_budget() -> Result<(), String> {
             resolved.base_sha
         ));
     }
+    // #18667: the resolved commits are the range and the canonical-delta
+    // subject every later stage reads.
+    let pinned = (resolved.base_sha.clone(), resolved.head_sha.clone());
+    if resolved.pinned_range("HEAD", "HEAD") != pinned {
+        return Err("a resolved run must hand out its commits, not the names".to_string());
+    }
+    let expected_subject = CausalDeltaSubject::new(pinned.1.clone(), Some(pinned.0.clone()));
+    if resolved.causal_subject() != Some(&expected_subject) {
+        return Err(format!(
+            "the delta subject must be the receipt's commits, got {:?}",
+            resolved.causal_subject()
+        ));
+    }
     let skipped = ReviewCommentsReceiptRun::new(
         &dir,
         "HEAD",
@@ -384,6 +466,12 @@ fn receipt_revision_probes_respect_the_caller_budget() -> Result<(), String> {
             "an exhausted budget must skip both probes and fall back to the raw revision, got base={:?} head={:?}",
             skipped.base_sha, skipped.head_sha
         ));
+    }
+    // With no commit known, the names pass through and no delta applies.
+    if skipped.causal_subject().is_some()
+        || skipped.pinned_range("HEAD", "HEAD") != ("HEAD".to_string(), "HEAD".to_string())
+    {
+        return Err("an unresolved run must pin nothing".to_string());
     }
     let ceiling = ReviewCommentsReceiptRun::new(&dir, "HEAD", "HEAD", 30_000, &artifacts, None);
     if ceiling.base_sha != resolved.base_sha {
@@ -780,6 +868,7 @@ fn in_progress_checkpoint_persists_the_open_phase_and_step() -> Result<(), Strin
         ("root_identity", Value::from("<root>")),
         ("base_sha", Value::from("<base>")),
         ("head_sha", Value::from("<head>")),
+        ("analyzer_version", Value::from("<build>")),
         ("reusable_cache_identity", Value::from("<cache>")),
         ("phase_timings_measured_through_unix_ms", Value::from(0)),
     ] {

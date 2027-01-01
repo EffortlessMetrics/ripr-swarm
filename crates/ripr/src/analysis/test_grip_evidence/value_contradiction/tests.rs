@@ -84,6 +84,30 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn a_quoted_parenthesis_does_not_end_the_call_operand() {
+    assert_eq!(
+        owner_call_arguments("over(')', 10)", "over"),
+        Some(vec!["')'".to_string(), "10".to_string()])
+    );
+    assert_eq!(
+        owner_call_arguments(r##"over(r#"a,b"#, 10)"##, "over"),
+        Some(vec!["r#\"a,b\"#".to_string(), "10".to_string()])
+    );
+}
+
+#[test]
+fn a_quoted_parenthesis_cannot_hide_a_trailing_expression() {
+    for operand in [
+        "over('(', 10) + other(')')",
+        r#"over("(", 10) + other(")")"#,
+        "over(10).abs()",
+        "other::over(10)",
+    ] {
+        assert_eq!(owner_call_arguments(operand, "over"), None, "{operand}");
+    }
+}
+
 /// #15277 review: a turbofish call is the same owner call, so a wrong
 /// literal through it is contradicted, not left not evaluable (which
 /// kept a statically wrong pin at full strength).
@@ -871,9 +895,12 @@ fn integer_methods_fold_on_integer_receivers() {
 
 #[test]
 fn unsupported_methods_floats_and_overflow_stay_not_evaluable() {
-    // Only pow/min/max fold; any other method, a float literal and a
-    // `pow` that overflows the declared width fail the whole fold.
-    assert_eq!(fold_text("fn f(a: u32) -> u32 { a.abs() }", &[1]), None);
+    // A method that the fold does not know, a float literal and a `pow` that
+    // overflows the declared width fail the whole fold.
+    assert_eq!(
+        fold_text("fn f(a: u32) -> u32 { a.count_ones() }", &[1]),
+        None
+    );
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a.pow(-1) }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a * 0.85 }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u8 { 3u8.pow(a) }", &[9]), None);
@@ -903,6 +930,37 @@ fn bitwise_shift_clamp_and_saturating_forms_fold_with_rust_precedence() {
     assert_eq!(fold("a.clamp(2, 5)", 0), Some(2));
     assert_eq!(fold("a.saturating_sub(10)", 4), Some(0));
     assert_eq!(fold("a.saturating_add(10)", 4), Some(14));
+}
+
+#[test]
+fn sign_and_remainder_methods_fold_where_they_cannot_overflow() {
+    let fold = |expression: &str, argument: i128| {
+        fold_text(
+            &format!("fn f(a: i8) -> i8 {{ {expression} }}"),
+            &[argument],
+        )
+    };
+    assert_eq!(fold("(a - 5).abs()", 3), Some(2));
+    assert_eq!(fold("(a - 5).abs()", 7), Some(2));
+    assert_eq!(fold("(a - 5).signum()", 3), Some(-1));
+    assert_eq!(fold("a.rem_euclid(4)", -3), Some(1));
+    assert_eq!(
+        fold_text("fn f(a: i8, b: i8) -> u8 { a.abs_diff(b) }", &[-128, 127]),
+        Some(255)
+    );
+    // `i8::MIN.abs()` and `i8::MIN.rem_euclid(-1)` panic, as a zero divisor
+    // does.
+    assert_eq!(fold("a.abs()", -128), None);
+    assert_eq!(fold("a.rem_euclid(-1)", -128), None);
+    assert_eq!(fold("a.rem_euclid(0)", 4), None);
+    // The receiver's own width is not known here.
+    assert_eq!(
+        fold_text(
+            "fn f(a: i8) -> i32 { if a.abs() > 0 { 1 } else { 0 } }",
+            &[-128]
+        ),
+        None
+    );
 }
 
 #[test]
@@ -1472,6 +1530,32 @@ fn a_byte_literal_input_or_operand_is_read_as_its_integer() -> Result<(), String
     Ok(())
 }
 
+/// #21280: `'a'` is read as `97u32`. Where the owner spells that number too, the
+/// changed place is not known in the read text, and nothing is compared.
+#[test]
+fn a_changed_char_beside_its_own_number_is_not_compared() -> Result<(), String> {
+    for (number, compared) in [("96u32", true), ("97u32", false)] {
+        let source = format!(
+            "pub fn owner(c: char, n: u32) -> u32 {{\n    if n > {number} {{ 1 }} else if c > 'a' {{ 2 }} else {{ 3 }}\n}}\n"
+        );
+        let facts = RaRustSyntaxAdapter
+            .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+            .map_err(|error| format!("source summarizes: {error}"))?;
+        let function = facts
+            .functions
+            .iter()
+            .find(|function| function.name == "owner")
+            .ok_or("owner function is indexed")?;
+        let change = PointerReturnChange::new(function, Some("'b'"), "'a'", true);
+        assert_eq!(change.is_some(), compared, "{number}");
+        if let Some(change) = change {
+            assert!(change.refuses_call("owner('c', 0)"));
+            assert!(!change.refuses_call("owner('b', 0)"));
+        }
+    }
+    Ok(())
+}
+
 /// #19705: the owner pin's both-versions comparison reads the same literals,
 /// so a separating byte input is told from one at which the versions agree.
 #[test]
@@ -2011,7 +2095,7 @@ fn invisible_with_constants_changing(
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_with_module_constants(
         function,
-        (before, after),
+        (before, after, None),
         &tests,
         || Some(source.as_str()),
         changed_new_lines,
@@ -2106,6 +2190,7 @@ fn clamp_comparisons(
             &index,
             || Some(source.as_str()),
             changed_new_lines,
+            None,
         ),
     ))
 }
@@ -2154,6 +2239,8 @@ fn an_expected_integer_neither_version_returns_is_recognized() -> Result<(), Str
     assert!(read.expected_matches_neither_version("owner(6)", "999"));
     assert!(!read.expected_matches_neither_version("owner(6)", "5_000"));
     assert!(!read.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(read.expected_matches_neither_version("owner(6)", "3_000_000_000"));
+    assert!(read.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
     // An expected operand or a call the fold does not read says nothing.
     assert!(!read.expected_matches_neither_version("owner(6)", "CAP"));
     assert!(!read.expected_matches_neither_version("owner(n)", "999"));
@@ -2185,6 +2272,30 @@ fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
     assert!(plain.refuses_call("owner(0)"));
     assert!(!plain.refuses_call("owner(6)"));
     assert!(!plain.refuses_call("owner(n)"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!plain.expected_matches_neither_version("owner(n)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "18_446_744_073_709_556_616u64",));
+    assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
+    // A compound operand is read when each literal in it fits, and not when
+    // one may wrap to a value a version returns.
+    assert!(plain.expected_matches_neither_version("owner(6)", "5_001u64.min(7_000u64)"));
+    assert!(!plain.expected_matches_neither_version(
+        "owner(6)",
+        "5_001u64.min(18_446_744_073_709_556_616u64)",
+    ));
+    // Two signs around the least `i128` are not read, and do not overflow.
+    assert!(!plain.expected_matches_neither_version(
+        "owner(6)",
+        "-(-170141183460469231731687303715884105728)",
+    ));
+    assert_eq!(
+        integer_literal_magnitude("--170141183460469231731687303715884105728"),
+        None
+    );
     Ok(())
 }
 
@@ -2353,4 +2464,39 @@ fn a_const_generic_parameter_of_the_const_name_stays_unread() -> Result<(), Stri
         None
     );
     Ok(())
+}
+
+#[test]
+fn immutable_let_before_the_tail_folds_at_literal_inputs() -> Result<(), String> {
+    let after = "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 6400;\n    (100 + offset + n).min(5100)\n}\n";
+    let before =
+        "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 5000;\n    100 + offset + n\n}\n";
+    assert_eq!(fold_owner_body_at(after, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(after, 50), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 50), Some(5150));
+    Ok(())
+}
+
+#[test]
+fn a_let_the_fold_cannot_type_stays_unread() {
+    for body in [
+        // A narrower annotation, a cast and a suffixed literal each give the
+        // binding a type the return range does not hold.
+        "pub fn f(n: u64) -> u64 { let k: u8 = 5; k as u64 + n }",
+        "pub fn f(n: u64) -> u64 { let k = n as u8; k as u64 + 1 }",
+        "pub fn f(n: u64) -> u64 { let k = 5u8; k as u64 + n }",
+        "pub fn f(n: u64) -> bool { let k = 5; n > k }",
+        // The bound value may change before the tail reads it.
+        "pub fn f(n: u64) -> u64 { let mut k = 5; k += 1; k + n }",
+        "pub fn f(n: u64) -> u64 { let n = n + 1; n * 2 }",
+        "pub fn f(n: u64) -> u64 { let k = 5; if n > 3 { return 0; } k + n }",
+        "pub fn f(n: u64) -> u64 { #[cfg(test)] let k = 5; k + n }",
+        "pub fn f(n: u64) -> u64 { let Some(k) = Some(5) else { return 0 }; k + n }",
+        "pub fn f(n: u64) -> u64 { let k = read(n); k + n }",
+    ] {
+        assert_eq!(fold_owner_body_at(body, 1), None, "{body}");
+    }
+    let typed = "pub fn f(n: u64) -> u64 { let k: u64 = n * 2; let j = k + 1; j * 3 }";
+    assert_eq!(fold_owner_body_at(typed, 2), Some(15));
 }

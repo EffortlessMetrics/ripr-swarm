@@ -68,6 +68,14 @@ can only hint that a caller "may lead here" without changing anything.
   multi-site caller higher up keeps the chain stopped below it, so the
   single-site wrapper hops there still bind, and a test caller keeps relating
   directly.
+- Several reached callers (#21668): when tests enter the owner through more
+  than one production function, the first in source order stands with its hop
+  marked `multi_site`, so it carries reach and binds no value. Tests through
+  the other callers stay unrelated. This too holds only directly above the
+  owner, and not where a test or test helper calls the owner itself.
+- A call that names its types (`add::<u8>(x)`) is read as the plain call
+  (#21668). Type arguments with a block, an arrow or a line break keep the
+  "not statically splittable" stop.
 - On resolution, a test that calls any resolved hop's caller relates
   to the helper-owned probe (`RelationReason::HelperOwnerCall`): the
   reach, observation, and oracle stages see the same related tests a
@@ -478,8 +486,11 @@ can only hint that a caller "may lead here" without changing anything.
   return when the body is simple single-line `let` statements plus a
   bare-binding tail expression evaluated through the #3295 families.
   Anything else fails closed.
-- The test-to-entry edge is a direct free-function call. One qualified
-  spelling also counts (#8999): an integration test under `tests/` of the
+- The test-to-entry edge is a direct free-function call. A test in the entry's
+  own file may also spell it `super::entry(..)` or `crate::entry(..)` (the
+  latter with the entry's inline modules, in a crate root file) when the
+  same-file call resolver settles that path on the entry (#21087). One more
+  qualified spelling also counts (#8999): an integration test under `tests/` of the
   root package calling a crate-root item of that package's `src/lib.rs`
   as `<lib>::entry(..)` with no `use`, where `<lib>` is the root manifest's
   `[lib] name`, else its package name with hyphens folded to underscores
@@ -785,7 +796,10 @@ close that gap, both reach-only and both fail-closed:
   module in another member neither satisfies nor ambiguates the path), the caller mentions the name exactly
   once, and the qualifier (`crate::`, `self::`, `super::` or a child module of
   the caller's module; no import, crate alias, type alias, generic parameter,
-  local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. Anything else keeps the
+  local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. An import or
+  declaration inside an inline module that does not hold the caller binds names
+  only there, so `mod tests { use super::*; }` does not refuse the hop.
+  Anything else keeps the
   "not statically splittable" stop. The bound hop carries the same positional
   arguments as a direct call.
 - **Inherent method entry.** A test relates to the helper as
@@ -817,7 +831,7 @@ close that gap, both reach-only and both fail-closed:
   "not statically splittable" stop. The hop is reach only: it carries the
   module-qualified provenance, so it forwards no result and a finding cannot
   become `exposed` through it. A callee that a second reached caller also
-  enters keeps the multi-caller stop.
+  enters keeps the multi-caller stop when either caller is test code.
 
 The receiver name must resolve through the shared call-identity authority to
 one nongeneric declared struct, enum or union in the method impl's own module. The
@@ -860,9 +874,13 @@ read as item-preserving by name, so the names must be the compiler's own:
   deriving crate; that is wider than needed and only ever declines. (The
   macro scans under "Other targets" below are separate and are narrowed.)
   A nearest manifest that cannot be read or parsed decides nothing here. The deriving file must
-  also hold no glob import rooted outside `std`, `core`, `crate`, `self` and
-  `super`, and a `crate`/`self`/`super` glob in it is admitted only while no
-  indexed file holds a foreign glob it could relay. A file with no syntax
+  also hold no foreign glob import, one rooted outside `std`, `core`, `crate`,
+  `self`, `super`, a module declared beside the import and the package the root
+  manifest names (that name counts only while no indexed file spells
+  `proc_macro_derive`, #20447). A glob of the workspace's own is admitted only
+  while no indexed file holds a foreign glob it could relay. A derive that a
+  glob brings in unseen does not compile: the compiler calls its name ambiguous
+  with the standard one (E0659). A file with no syntax
   tree, or an index with no workspace root to read manifests from, declines.
   A derive spelled with a leading `::`, or spelled or imported through
   `alloc::`, declines.
@@ -1080,6 +1098,61 @@ the chain records one call site and no control-flow condition. That is
 acceptable because only a hop whose tail is exactly the call forwards a
 result, and such a tail has no loop, branch or arm around the call.
 
+## A method that delegates to the free function of its own name (#5330)
+
+`pub fn min_version(&self) -> Option<Version> { eval::min_version(self) }`
+gives the changed `pub(crate)` function and its public entry one name. The
+name-keyed chain stopped as ambiguous, so integration tests calling
+`req.min_version()` related to nothing. The two cannot be confused at either
+end: the method spells the free function's module path, and a method call can
+never run a free function. The hop is read by identity
+(`qualified_hop::namesake_method_delegation`), both for the changed function
+itself and for a private function the walk reaches below it. All of:
+
+- the free function is a module-level `fn` of its package's library, private
+  to its crate;
+- every other function of its name is an inherent method taking `self`, or
+  lives in a plain integration-test file;
+- exactly one production function calls the name other than by method syntax,
+  and it is one of those methods. A declaration of the name (another type's
+  `fn min_version`) is not a call;
+- that method hands out the call's value on every run: the call, or a method
+  chain or `?` on it, is the body's tail expression or a `return` statement of
+  the body itself. A call under a branch, loop, closure, nested block or macro,
+  one bound to a `let` or passed as an argument, one after a `return`, `?` or
+  macro, and a body holding an attribute all decline. The method's layout does
+  not matter;
+- the call resolves to the function by the module-qualified hop rules above.
+
+**Read only when nothing else reaches.** The edge is added only when no test
+reaches the changed function without it. Where a test does, the finding is
+exactly the one without the edge and the test behind the method is not listed,
+as a test behind a free wrapper is not listed beside a direct caller. So a test
+entering through the method never adds its assertions to another test's.
+
+The test relates only by the #8999 inherent method entry, on a typed receiver,
+with the method additionally required to be the one inherent function of its
+name on its impl type and no trait or unplaced function of the name anywhere.
+The hop is **reach only**: it forwards no result, even when the method's tail
+is exactly the call, so a finding cannot become `exposed` through it. Several
+readers of a test's calls still identify a callee by name and cannot separate
+the method from the function. For the same reason propagation through this edge
+alone is at most unknown, and the constant-return and tier evaluations do not
+run over its tests.
+
+**Factory-typed receivers.** For an entry that delegates to the function of its
+own name, and no other entry, the route also types a receiver bound
+by a bare call of a test factory (`let r = req("^1");`) whose declared return
+type is spelled exactly as the entry's impl type, when that name binds the type
+in the factory's own file. The factory is either the one top-level `fn` of that
+name in the test's file, or the helper of a mounted module
+(`tests/util/mod.rs`) admitted by the sibling-module rule of #5334. A generic
+or `async` factory, a `cfg` gate, a parameter or local of the same name, a
+`use` of the name and any other return spelling (an alias, `Option<T>`, `&T`)
+leave the receiver untyped. The test file need not import the type, because the
+factory's file names it; the test file's traits and imports must still leave
+the method alone. This types the receiver for relation only.
+
 ## An associated-function entry, the standard `FromStr` hop and a sibling-module test helper (#5334)
 
 semver's `dot` edit read `no_static_path` although `tests/test_version.rs`
@@ -1134,6 +1207,16 @@ reach-only, so no forwarding or binding rule reads them) and fail-closed:
   not a call of the enclosing function) and no import of the type's name in
   its file. A caller whose every call of the name is a method call or a path
   through another once-declared type is not a caller of the typed function.
+- **Helper with a `fn` of its own (#20607).** A same-file assertion helper that
+  declares a nested `fn` still lends its owner call and its assertions when
+  every nested `fn` is parsed and its body holds no call, method call, macro,
+  closure or item. A call by a nested name is not lent, and neither is an
+  assertion whose compared operands or condition name one: `assert_eq!(same(
+  gate(x)), want)` pins `same`. A nested name in the failure message does not
+  matter. Any other nested `fn`, one made by a macro, and a nested `fn` in a
+  helper that invokes a closure parameter keep the helper refused.
+  This relates the test. Pairing the caller's boundary value with the lent
+  assertion (#6482) still needs a helper without a nested `fn`.
 - **Sibling-module test helper.** The same-file helper credit never lends a
   helper of another file. A test in a test-crate root `tests/<file>.rs`
   relates through a bare call of a helper that is a top-level, visible,
@@ -1205,6 +1288,42 @@ helper hop is read by the test-crate-root shape only; helpers reached by
 named imports, qualified calls (`util::version(..)`), nested modules or
 `#[path]` remaps keep their previous reading.
 Controls: `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`.
+
+## A test that calls `T::from_str(..)` (#20723)
+
+bytesize's private `mul_decimal` is called by `from_str` of `impl FromStr for
+ByteSize`. A test running `ByteSize::from_str(..)` runs the changed line, yet
+the finding read "No test is seen calling `mul_decimal`": the chain climbed to
+`from_str`, but no test related to that entry. A test relates as
+`helper_owner_call` when it spells `T::from_str(..)` and that `from_str` is a
+chain entry. This is reach only; the finding reads what the same helper reads
+below a free public caller.
+
+The entry is admitted only when all of these hold:
+
+- it is the `from_str` of the one plain `impl FromStr for T` of std's trait,
+  with no inherent `from_str` that could be `T`'s (the standard-impl authority
+  of the section above);
+- no trait declaration and no other trait's impl in the workspace names a
+  method `from_str`, since a test importing that trait would run it;
+- `T` is the one unconditional, non-generic `struct`, `enum` or `union` of its
+  name, in the library of the test's package; it may be declared in another
+  module than the impl;
+- the impl and the type sit in library files whose attributes are
+  item-preserving, apart from a plain `#[cfg(..)]` on an unrelated item, and
+  neither the `from_str` nor the type is gated;
+- the impl's file has no item-position macro, and no `macro_rules!` in the
+  workspace writes a `from_str`;
+- the test binds `T` by the lexical authority of the associated-function entry.
+  `use super::*;` in an inline test module of the impl's own file also binds it
+  when the impl and `T`'s declaration are both outside every inline module of
+  that file.
+
+Limits kept: `T::from_str` in an inline test module of a file that imports `T`
+from another module stays unrelated (the parent-module declaration reads as a
+possible shadow), and `.parse::<T>()` does not enter this route.
+
+Controls: `crates/ripr/tests/from_str_entry_helper_reach.rs`.
 
 ## Relation to RIPR-SPEC-0114
 
@@ -1382,6 +1501,13 @@ method entry through a module-qualified hop: typed-receiver positives, and the
 untyped/constructor-factory, `str::matches`, second-method, foreign/renamed
 imports, foreign UFCS, sibling namesakes, crate/type aliases and Unicode
 qualifier refusals; the class stays below `exposed`);
+`crates/ripr/tests/namesake_method_delegation.rs` (#5330 method delegating to
+the function of its own name: constructed, factory, assertion-helper,
+mounted-module-factory, unimported-type, one-line, `return`, reshaped,
+other-type-declaration and helper-below positives, all below `exposed`; the
+beside-a-unit-test controls that keep the unit test's class; and the
+other-type, trait, factory-type, shadowed-factory, two-caller, free-rival and
+conditional-call refusals);
 `crates/ripr/tests/assoc_fn_entry_chain_reach.rs` (#5334 associated-function
 entry, standard `FromStr` hop and sibling-module helper: the semver-shaped and
 direct positives, and the method-call, alias, missing-import, trait-function,
@@ -1398,12 +1524,16 @@ public-wrapper and unrelated-import positives, the below-`exposed` bound, and
 the other-crate, wrong-path, rebound-name, second-mention, opaque-macro and
 `[lib] name` refusals);
 `crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs` (the qualifier
-resolution and each decline);
+resolution, each decline and the imports of another inline module);
 `crates/ripr/tests/module_qualified_hop_forwarding.rs` (#5330 qualified tail
 forwarding: the bare baseline, the `eval::`, `crate::eval::` and
-`self::eval::` positives, the reshaped and wrapped tail refusals and the
+`self::eval::` positives, the #21087 unit-test spellings and their
+same-named wrapper and wrapper-side glob refusals, the reshaped and wrapped tail refusals and the
 non-unique callee refusal); fixtures
-`rust_module_qualified_hop_forwards_result` and
+`rust_module_qualified_hop_forwards_result`,
+`rust_module_qualified_hop_test_module_glob`,
+`rust_same_file_super_path_entry`,
+`rust_module_qualified_hop_same_named_helper_control` and
 `rust_module_qualified_hop_reshaped_result_not_credited` with their
 honesty-corpus rows; corpus cases `spec-b-0159-path-qualified-call-site` (accept shape of
 example 5) and `spec-b-0159-path-qualified-imported-module` (reject shape).

@@ -20,8 +20,15 @@ static TEMP_FILE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// only for commands whose output is entirely redirected by that variable;
 /// report-only writers use [`ensure_report_output_contained`].
 pub(crate) fn ensure_default_output_contained(root: &Path) -> Result<(), String> {
+    ensure_default_output_contained_recovering(root, OutputRecovery::Cache)
+}
+
+fn ensure_default_output_contained_recovering(
+    root: &Path,
+    recovery: OutputRecovery,
+) -> Result<(), String> {
     let cache_dir_env = std::env::var("RIPR_CACHE_DIR").ok();
-    ensure_default_output_contained_with(root, cache_dir_env.as_deref())?;
+    check_output_tree(root, cache_dir_env.as_deref(), recovery)?;
     // An explicit `RIPR_CACHE_DIR` waives the check above, so the default tree
     // self-ignores only once it is established as contained on its own.
     if cache_dir_env.is_none_or(|value| value.trim().is_empty())
@@ -41,6 +48,141 @@ pub(crate) fn ensure_report_output_contained(root: &Path) -> Result<(), String> 
     ensure_default_output_contained_with(root, None)?;
     register_self_ignoring_output_root(root);
     Ok(())
+}
+
+/// `ripr pilot`'s guard: it writes the cache and, under `--out`, its reports.
+/// `RIPR_CACHE_DIR` moves only the cache, so an `out_dir` under
+/// `{root}/target/ripr` is judged as well, whether it is the default or a typed
+/// `--out`: ripr prints `ripr pilot --out <root>/target/ripr/pilot` itself
+/// (#9365). Every existing component of that directory must stay inside the
+/// workspace, and a `..` below the root is refused. A path that only starts
+/// under that tree and climbs out of it (`target/ripr/../reports`) is the
+/// caller's own choice like any other `--out`, unless a `..` in it climbs from
+/// a link, where the path leads somewhere else than it reads.
+pub(crate) fn ensure_pilot_output_contained(root: &Path, out_dir: &Path) -> Result<(), String> {
+    ensure_default_output_contained_recovering(root, OutputRecovery::Pilot)?;
+    if let Some((spelled_root, below_root)) = spelled_under_output_tree(root, out_dir) {
+        pilot_report_output_refusal(root)?;
+        if leaves_output_tree_as_spelled(&spelled_root, &below_root) {
+            return Ok(());
+        }
+        ensure_path_within_root(&spelled_root, &spelled_root.join(below_root), "ripr output")
+            .map_err(|refusal| {
+                format!(
+                    "{}. Next step: fix that path, or {}",
+                    refusal.trim_end_matches('.'),
+                    pilot_relocation(root)
+                )
+            })?;
+        register_self_ignoring_output_root(root);
+    }
+    Ok(())
+}
+
+/// When `out_dir` is under `{root}/target/ripr`, the leading part of it that
+/// names the workspace root and the rest as typed.
+///
+/// The root is found by where a leading part resolves, so `../..`, a path
+/// through a symlinked checkout and a symlinked `--root` all count. The rest is
+/// compared as spelled, because a linked `target` resolves elsewhere.
+fn spelled_under_output_tree(
+    root: &Path,
+    out_dir: &Path,
+) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    use std::path::Component;
+    let canonical_root = root.canonicalize().ok()?;
+    let out = lexical_absolute(out_dir)?;
+    // Deepest first: `crates/a/../..` must name the root as a whole.
+    out.ancestors().find_map(|prefix| {
+        if prefix.canonicalize().ok()? != canonical_root {
+            return None;
+        }
+        let rest = out.strip_prefix(prefix).ok()?;
+        let mut collapsed = std::path::PathBuf::new();
+        for part in rest.components() {
+            match part {
+                Component::ParentDir if !collapsed.pop() => return None,
+                Component::ParentDir => {}
+                other => collapsed.push(other),
+            }
+        }
+        (rest.starts_with(DEFAULT_OUTPUT_ROOT) || collapsed.starts_with(DEFAULT_OUTPUT_ROOT))
+            .then(|| (prefix.to_path_buf(), rest.to_path_buf()))
+    })
+}
+
+/// Whether `below_root` ends outside `target/ripr` once its `..` parts are
+/// taken, and none of them climbs from a link or a path that can't be read.
+fn leaves_output_tree_as_spelled(root: &Path, below_root: &Path) -> bool {
+    use std::path::Component;
+    let mut collapsed = std::path::PathBuf::new();
+    for part in below_root.components() {
+        if part != Component::ParentDir {
+            collapsed.push(part);
+            continue;
+        }
+        match std::fs::symlink_metadata(root.join(&collapsed)) {
+            Ok(entry) if entry.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+        if !collapsed.pop() {
+            return false;
+        }
+    }
+    !collapsed.starts_with(DEFAULT_OUTPUT_ROOT)
+}
+
+/// Why `ripr pilot` would refuse its default report directory, without writing.
+pub(crate) fn pilot_report_output_refusal(root: &Path) -> Result<(), String> {
+    check_output_tree(root, None, OutputRecovery::Pilot)
+}
+
+/// Which next step an output-tree refusal can truthfully offer.
+#[derive(Clone, Copy)]
+enum OutputRecovery {
+    /// `RIPR_CACHE_DIR` alone moves the caller's output.
+    Cache,
+    /// `ripr pilot` also writes reports, so it needs `--out` as well.
+    Pilot,
+}
+
+/// Pilot's relocation, bound to `root` so the example can be pasted from any
+/// directory.
+fn pilot_relocation(root: &Path) -> String {
+    // The shared display drops the Windows verbatim prefix, which a shell
+    // would not hand back intact.
+    let root = root
+        .canonicalize()
+        .ok()
+        .and_then(|resolved| crate::output::path::command_root_display(root, &resolved).ok())
+        .map_or_else(
+            || "<workspace root>".to_string(),
+            |display| crate::agent::loop_commands::shell_arg(&display),
+        );
+    format!(
+        "move both outputs by adding RIPR_CACHE_DIR and an --out outside target/ to the command, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --root {root} --out /tmp/ripr-pilot"
+    )
+}
+
+impl OutputRecovery {
+    fn for_link(self, root: &Path) -> String {
+        match self {
+            Self::Cache => {
+                "choose the location yourself, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr check"
+                    .to_string()
+            }
+            Self::Pilot => pilot_relocation(root),
+        }
+    }
+
+    fn for_unreadable(self, root: &Path) -> String {
+        match self {
+            Self::Cache => "set RIPR_CACHE_DIR to another location".to_string(),
+            Self::Pilot => pilot_relocation(root),
+        }
+    }
 }
 
 /// Repository-relative default output tree that ignores itself.
@@ -191,6 +333,18 @@ pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Re
         return Ok(());
     }
     ensure_report_output_contained(cwd)?;
+    ensure_output_tree_contained(cwd, path)
+}
+
+/// Judge only the ancestry of one `path` a command is about to write, resolved
+/// against `base`. For commands whose output directory the caller can move:
+/// a link at an unrelated default directory does not block them, as
+/// [`ensure_relative_output_contained_in`] would. An absolute path is the
+/// caller's explicit choice.
+pub(crate) fn ensure_output_tree_contained(base: &Path, path: &Path) -> Result<(), String> {
+    if path.is_absolute() {
+        return Ok(());
+    }
     // #17514: ripr's fixed in-repository output trees (`.ripr/` for
     // `baseline create`'s default `.ripr/gate-baseline.json` and the
     // documented `--out-jsonl` ledgers, and anything deeper than the
@@ -207,7 +361,7 @@ pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Re
     if first.is_some_and(|part| {
         matches!(part, std::path::Component::Normal(name) if name == ".ripr" || name == "target")
     }) {
-        ensure_path_within_root(cwd, &cwd.join(path), "ripr output")?;
+        ensure_path_within_root(base, &base.join(path), "ripr output")?;
     }
     Ok(())
 }
@@ -215,6 +369,14 @@ pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Re
 pub(crate) fn ensure_default_output_contained_with(
     root: &Path,
     cache_dir_env: Option<&str>,
+) -> Result<(), String> {
+    check_output_tree(root, cache_dir_env, OutputRecovery::Cache)
+}
+
+fn check_output_tree(
+    root: &Path,
+    cache_dir_env: Option<&str>,
+    recovery: OutputRecovery,
 ) -> Result<(), String> {
     if cache_dir_env.is_some_and(|value| !value.trim().is_empty()) {
         return Ok(());
@@ -254,8 +416,9 @@ pub(crate) fn ensure_default_output_contained_with(
             for entry in entries {
                 let entry = entry.map_err(|error| {
                     format!(
-                        "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or set RIPR_CACHE_DIR to another location",
-                        ripr_dir.display()
+                        "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or {}",
+                        ripr_dir.display(),
+                        recovery.for_unreadable(root)
                     )
                 })?;
                 children.push(entry.path());
@@ -266,8 +429,9 @@ pub(crate) fn ensure_default_output_contained_with(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(format!(
-                "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or set RIPR_CACHE_DIR to another location",
-                ripr_dir.display()
+                "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or {}",
+                ripr_dir.display(),
+                recovery.for_unreadable(root)
             ));
         }
     }
@@ -276,18 +440,23 @@ pub(crate) fn ensure_default_output_contained_with(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             _ => {}
         }
-        let problem = match path.canonicalize() {
-            Ok(canonical) if canonical.starts_with(&canonical_root) => continue,
-            Ok(_) => "resolves outside the workspace",
-            Err(_) => "cannot be resolved (dangling or looping link)",
-        };
-        return Err(format!(
-            "refusing to write ripr output: {} {problem} (workspace {}). \
-             A repository can check in a link to redirect where ripr writes. Next step: replace it with a real directory, \
-             or choose the location yourself, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr check",
-            path.display(),
-            root.display()
-        ));
+        match resolved_containment(&path, &canonical_root) {
+            ResolvedContainment::Contained | ResolvedContainment::Vanished => continue,
+            ResolvedContainment::Outside => {
+                return refuse_containment_outside(
+                    &path,
+                    root,
+                    OutputContainmentRefusal::DefaultTree(recovery),
+                );
+            }
+            ResolvedContainment::Unresolvable => {
+                return refuse_containment_unresolvable(
+                    &path,
+                    root,
+                    OutputContainmentRefusal::DefaultTree(recovery),
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -349,20 +518,188 @@ pub(crate) fn ensure_path_within_root(
             }
             _ => {}
         }
-        let problem = match ancestor.canonicalize() {
-            Ok(canonical) if canonical.starts_with(&canonical_root) => return Ok(()),
-            Ok(_) => "resolves outside the workspace",
-            Err(_) => "cannot be resolved (dangling or looping link)",
-        };
-        return Err(format!(
-            "refusing to write {what}: {} {problem} (workspace {}). \
-             A repository can check in a link to redirect where ripr writes; replace it with a real directory.",
-            ancestor.display(),
-            root.display()
-        ));
+        match resolved_containment(ancestor, &canonical_root) {
+            ResolvedContainment::Contained => return Ok(()),
+            ResolvedContainment::Vanished => continue,
+            ResolvedContainment::Outside => {
+                return refuse_containment_outside(
+                    ancestor,
+                    root,
+                    OutputContainmentRefusal::PathWithin { what },
+                );
+            }
+            ResolvedContainment::Unresolvable => {
+                return refuse_containment_unresolvable(
+                    ancestor,
+                    root,
+                    OutputContainmentRefusal::PathWithin { what },
+                );
+            }
+        }
     }
     Ok(())
 }
+
+enum ResolvedContainment {
+    Contained,
+    /// The entry existed for `symlink_metadata` but disappeared before
+    /// `canonicalize`, as when another ripr run renames a staging file away
+    /// (#22436). This is not a dangling link.
+    Vanished,
+    Outside,
+    Unresolvable,
+}
+
+/// Resolve `path` and judge whether it stays inside `canonical_root`.
+///
+/// Call only after `symlink_metadata(path)` has not returned `NotFound`, or
+/// when re-checking after a `canonicalize` `NotFound`.
+fn resolved_containment(path: &Path, canonical_root: &Path) -> ResolvedContainment {
+    invoke_containment_canonicalize_test_hook(path);
+    match path.canonicalize() {
+        Ok(canonical) if canonical.starts_with(canonical_root) => ResolvedContainment::Contained,
+        Ok(_) => ResolvedContainment::Outside,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::symlink_metadata(path) {
+                Err(retry) if retry.kind() == std::io::ErrorKind::NotFound => {
+                    ResolvedContainment::Vanished
+                }
+                _ => ResolvedContainment::Unresolvable,
+            }
+        }
+        Err(_) => ResolvedContainment::Unresolvable,
+    }
+}
+
+enum OutputContainmentRefusal<'a> {
+    DefaultTree(OutputRecovery),
+    PathWithin { what: &'a str },
+}
+
+fn refuse_containment_outside(
+    path: &Path,
+    root: &Path,
+    refusal: OutputContainmentRefusal<'_>,
+) -> Result<(), String> {
+    match refusal {
+        OutputContainmentRefusal::DefaultTree(recovery) => Err(format!(
+            "refusing to write ripr output: {} resolves outside the workspace (workspace {}). \
+             A repository can check in a link to redirect where ripr writes. Next step: replace it with a real directory, \
+             or {}",
+            path.display(),
+            root.display(),
+            recovery.for_link(root)
+        )),
+        OutputContainmentRefusal::PathWithin { what } => Err(format!(
+            "refusing to write {what}: {} resolves outside the workspace (workspace {}). \
+             A repository can check in a link to redirect where ripr writes; replace it with a real directory.",
+            path.display(),
+            root.display()
+        )),
+    }
+}
+
+fn refuse_containment_unresolvable(
+    path: &Path,
+    root: &Path,
+    refusal: OutputContainmentRefusal<'_>,
+) -> Result<(), String> {
+    match refusal {
+        OutputContainmentRefusal::DefaultTree(recovery) => Err(format!(
+            "refusing to write ripr output: {} cannot be resolved (dangling or looping link) (workspace {}). \
+             A repository can check in a link to redirect where ripr writes. Next step: replace it with a real directory, \
+             or {}",
+            path.display(),
+            root.display(),
+            recovery.for_link(root)
+        )),
+        OutputContainmentRefusal::PathWithin { what } => Err(format!(
+            "refusing to write {what}: {} cannot be resolved (dangling or looping link) (workspace {}). \
+             A repository can check in a link to redirect where ripr writes; replace it with a real directory.",
+            path.display(),
+            root.display()
+        )),
+    }
+}
+
+#[cfg(test)]
+type ContainmentCanonicalizeTestHook = fn(&Path);
+
+#[cfg(test)]
+static CONTAINMENT_CANONICALIZE_TEST_HOOK: std::sync::Mutex<
+    Option<ContainmentCanonicalizeTestHook>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(super) fn set_containment_canonicalize_test_hook(
+    hook: Option<ContainmentCanonicalizeTestHook>,
+) {
+    let mut guard = match CONTAINMENT_CANONICALIZE_TEST_HOOK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = hook;
+}
+
+#[cfg(test)]
+fn invoke_containment_canonicalize_test_hook(path: &Path) {
+    let guard = match CONTAINMENT_CANONICALIZE_TEST_HOOK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(hook) = *guard {
+        hook(path);
+    }
+}
+
+#[cfg(not(test))]
+fn invoke_containment_canonicalize_test_hook(_path: &Path) {}
+
+/// The regular file a report path under `root` names, for a reader that
+/// prints or summarizes what it finds. The analyzed checkout supplies these
+/// paths, so a link at the file itself, or a parent link that resolves outside
+/// the root, is refused: following it would print a file from elsewhere on the
+/// machine (#17514). `Ok(None)` means no regular file is there. `Err` is a
+/// one-line reason that never quotes file content.
+pub(crate) fn contained_report_file(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let path = root.join(relative);
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return Ok(None);
+    };
+    if metadata.file_type().is_symlink() {
+        return Err("it is a link; delete it, or replace it with a regular file");
+    }
+    let (Ok(root), Ok(path)) = (root.canonicalize(), path.canonicalize()) else {
+        return Err(
+            "its location cannot be resolved; check that its parent directories are readable",
+        );
+    };
+    if !path.starts_with(&root) {
+        return Err(OUTSIDE_REPORT_DIRECTORY);
+    }
+    Ok(path.is_file().then_some(path))
+}
+
+/// [`contained_report_file`] for a directory the reader lists or looks for.
+/// A link that stays inside the root is followed; one that leaves it is
+/// refused before anything below it is listed.
+pub(crate) fn contained_report_directory(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let (Ok(root), Ok(path)) = (root.canonicalize(), root.join(relative).canonicalize()) else {
+        return Ok(None);
+    };
+    if !path.starts_with(&root) {
+        return Err(OUTSIDE_REPORT_DIRECTORY);
+    }
+    Ok(path.is_dir().then_some(path))
+}
+
+const OUTSIDE_REPORT_DIRECTORY: &str = "its report directory resolves outside the project; rerun with `target/ripr` as a regular directory inside the repository";
 
 /// Grace before treating a cache staging file as abandoned. A stalled writer
 /// older than this may lose staging and fail its best-effort publication.
@@ -445,6 +782,16 @@ pub(crate) fn cache_mutation_suppressed(path: &Path) -> bool {
         Err(poisoned) => poisoned.into_inner(),
     };
     dirs.iter().any(|dir| path.starts_with(dir))
+}
+
+/// Create a cache entry directory, unless a live [`CacheMutationSuppressed`]
+/// guard covers it. The write that follows is suppressed too, and an empty
+/// cache base would still be probed by later lookups (#21567).
+pub(crate) fn create_cache_dir_all(dir: &Path) -> std::io::Result<()> {
+    if cache_mutation_suppressed(dir) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)
 }
 
 /// Atomically replace an expendable cache entry without forcing a physical

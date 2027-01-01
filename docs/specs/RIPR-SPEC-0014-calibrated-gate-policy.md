@@ -48,6 +48,10 @@ The contract is:
   success;
 - configured-off and suppressed evidence cannot block and must remain visible
   in decision metadata when present in inputs;
+- a change that hides its own gap through `ripr.toml` never reads `pass`: the
+  decision names each switched-off changed gap, each changed file that
+  `generated_file_patterns` left out, and a `ripr.toml` the range changes
+  (issue #21216). None of the three blocks;
 - imported runtime mutation calibration is confidence evidence only; the gate
   never runs a mutation tool;
 - when targeted mutation is routed, the evidence packet carries a structured
@@ -96,6 +100,16 @@ It does not resolve ancestor symlinks, compare hard links or case-fold names;
 it does not guarantee filesystem alias detection. Distinct parent/local paths
 and, on Unix, backslash filenames versus directory separators remain distinct.
 
+Every single-file gate input or output flag is named once. A repeat with a
+different value is refused as a usage error (exit 2) naming both values, in
+`gate evaluate` and `gate check`, before evaluation or either output write,
+and an identical repeat is absorbed. A later file never silently replaces an
+earlier one (#21621). Values are compared as written. `--mode` keeps its
+last-wins override and the label flags accumulate. The commands around the
+gate follow the same rule: `review-comments` and `baseline diff` and `update`
+for their range, input and output flags, and `baseline create` for `--out`
+(#21654).
+
 The evaluator must not:
 
 - post GitHub comments;
@@ -130,6 +144,10 @@ or unknown confidence. They must not invent evidence. Missing required inputs
 for a configured mode should produce `config_error` with a repair command in
 the Markdown output.
 
+An exception policy's `status` is `active` (the default) or `final`. Any
+other value is a load error, so a misspelled `final` cannot load as a ledger
+without final enforcement (#21197).
+
 Only `--pr-guidance` and `--gap-ledger` feed gate candidates. `--repo-exposure`
 is advisory context, never a gate candidate source, so `gate evaluate` refuses
 an invocation that supplies `--repo-exposure`, with or without `--baseline`,
@@ -137,7 +155,8 @@ and no candidate-feeding input up front instead of accepting it and failing
 later as `config_error` after writing reports (#7741). `--baseline` is a
 comparison input, not a candidate source (#7654). SARIF policy, receipts,
 recommendation calibration, mutation calibration, and baseline artifacts
-refine the decision only when present.
+refine the decision only when present. The gate warns with the count when items
+of a baseline's `entries` array name no gap and so cannot match one (#21195).
 
 ## Gate Modes
 
@@ -185,6 +204,13 @@ opt-in.
 Future acknowledgement labels may be configurable, but every configured label
 must be explicit in the decision report.
 
+The labels JSON is an array of labels, or an object with a `labels` array.
+Each label is a string, or an object with a string `name` (the shape
+`gh pr view --json labels` and the GitHub API write). A document or entry in
+any other shape adds a warning to the decision, repeated on stderr, and
+contributes no label; it never acknowledges a candidate. A blank label is
+dropped, as a blank `--label` is (#21198).
+
 `ripr-waive` does not override `visible-only` into blocking behavior. `full-ci`
 or an equivalent future exhaustive label may opt into stricter modes only when
 the generated workflow explicitly maps that label to a gate mode.
@@ -195,6 +221,49 @@ A policy-eligible candidate must satisfy all of these conditions:
 
 1. Current PR guidance or a gap ledger supplies the candidate. Repo exposure
    provides advisory context only. A baseline supplies comparison data.
+   When both are supplied, the ledger's records are the candidates and the
+   guidance supplies its scope disclosures. A guidance finding whose seam,
+   canonical gap identity and gap id name no ledger record is not left
+   undecided: it becomes a candidate from the guidance and gets the decision
+   it gets without a ledger, in every mode. The gate then warns with the
+   count and the first location, so the status is never `pass` (#21215).
+   The same holds for a guidance finding whose only ledger records are ones
+   the gate does not judge: a record that is not gate-candidate eligible
+   (every repo-exposure record is `repo_scoped_not_pr_local`), fails the
+   safe gate predicate, or lacks a complete repair route. The finding is
+   judged from the guidance, with the labels, baseline and acknowledgements
+   given to the gate; the unjudged records naming it are dropped rather than
+   shown as a second `not_applicable` decision, and the warning names the
+   first record's reason. A suppressed guidance row that names its gap only
+   by gap id, such as the `not_pr_comment_eligible` row that
+   `ripr review-comments --gap-ledger` writes for a record it declines, is
+   the record restated: it cannot block and has no seam or canonical
+   identity, so the ledger keeps its record, with its identities, and the
+   row is not judged in its place. The status is then the ledger's own,
+   which can be `pass` where that row alone reads `advisory`; neither can
+   block. A record the ledger suppresses or configures off
+   is the ledger's decision: it stays the finding's one visible `suppressed`
+   decision and the guidance finding is not judged beside it. A supplied
+   ledger therefore never leaves a guidance finding that can block less
+   judged than the guidance alone does, except by a suppression it records
+   (#21652). A record in policy state `waived`, `acknowledged`, `baseline_known` or
+   `resolved` is not such a decision unless it is also suppressed: the
+   guidance finding it names is judged with the acknowledgement and
+   baseline inputs given to the gate.
+   Whenever a finding is judged from the guidance beside a ledger, the limits
+   of that review (`cap_omitted_seams`,
+   `cap_omitted_seams_may_include_changed_lines`,
+   `static_limited_omitted_seams` and `budget_stopped_seams`) are carried into
+   the gate's `analysis_scope`, with the warnings and the `calibrated-gate`
+   block they cause without a ledger (#21681). When the ledger decides every
+   finding, they are not. Nor are they when the guidance was rendered from a
+   ledger (`scope: gap_ledger_artifact`) and every finding has a record in the
+   ledger given to the gate, because that ledger holds what the rendering left
+   out (#21622).
+   Two seams of one function can share a canonical gap. A record with another
+   seam id does not name a finding when the ledger also has a record for the
+   finding's own seam, or when that other seam is a finding of the same
+   guidance (#22086).
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
@@ -211,6 +280,10 @@ A policy-eligible candidate must satisfy all of these conditions:
    module proximity, name similarity, a test edit whose function could not be
    attributed, and the PR-wide `summary.unchanged_tests` flag never keep a
    candidate advisory, and a card without the field gets no waiver (#13893).
+   Nor does an edit that adds no code to the test: a comment, a blank line, or
+   a deleted line (#21177). Code added to the test does keep the candidate
+   advisory, whether or not static evidence credits it, because a right test
+   that `ripr` does not recognise must not block.
 
 Unknown-stage and opaque classes may remain visible as advisory decisions, but
 they must not block in the initial policy.
@@ -242,6 +315,32 @@ Canonical gap identity is semantic evidence identity, not a new policy mode.
 When present it lets reviewed baseline debt survive line movement and ordinary
 refactors without making generated workflows blocking by default.
 
+Rules 2-4 name where a gap is, not what it is. A seam id is minted from the
+file, owner, kind and byte offset, so an edit to the condition at that offset
+keeps the seam id while the missing value changes. When the baseline entry and
+the candidate both carry a canonical gap id and the ids differ, no other rule
+may join them: the candidate is new, and its reason names both ids (issue
+#20364). The rules still join when either side carries no canonical gap id.
+
+One baseline entry covers one gap. Two conditions in one owner can miss the
+same value and share a canonical gap id. When more current gaps carry an id than
+the baseline has entries for it (issue #20365):
+
+- an entry covers the gap with the same seam id first;
+- a remaining entry covers a gap on unchanged code before a gap on a changed
+  line, and a suppressed gap last;
+- when more gaps of one of those kinds remain than entries, none of them is
+  covered, because the baseline cannot say which one was reviewed. Each is new,
+  and its reason states how many gaps share the id and how many entries exist.
+  Those entries do not pass on to a gap of a later kind.
+
+`ripr check` names a Rust gap with a readable `gap:rust:...` id, and
+`ripr baseline create --from-check` records that id. The evaluator derives the
+same id from a guidance card's seam file, owner, kind and expression, records it
+as `check_gap_id`, and treats it as a second spelling of the canonical gap id
+for these rules (issue #20363). `ripr baseline diff` and `ripr baseline update`
+apply the same divergence, one-entry-one-gap and `check_gap_id` rules.
+
 Rule 5 is the legacy fallback selector. It is the least stable identity: a
 stale entry left behind by a source edit, or a genuinely different gap that
 shares the anchor, collides with it. A baseline match that succeeds only via
@@ -267,6 +366,36 @@ rule 5 is a legacy compatibility event and must not stay silent:
 
 A match on any of rules 1-4 is a canonical identity match and carries no
 fallback disclosure, even when the fallback selector would also have matched.
+
+A change must not waive its own gaps by editing the baseline (#21193). When the
+candidate input records the evaluated base and head (`run_receipt` on PR
+guidance) and the base commit is readable, an identity in a baseline item
+is honored only if the baseline at the base revision, or at its merge base with
+the head, already carries it. Identities are filtered one by one, so an item
+recreated after its line moved stays honored through its canonical gap id. Because
+one entry covers one gap, at most as many entries of a canonical gap id are
+honored as that copy has, and an entry whose gap id was removed or replaced keeps
+only the positions that copy leaves open to any gap. Either copy that can be read is
+enough. The base copy is looked up under the configured path, following the
+symlinks that revision's tree records, and only then under the path the
+worktree resolves it to. When the base has nothing there and the head commits
+the file, or puts a submodule or an outward link in the way, no item is honored.
+An item honored only on the merge-base copy is listed in
+`baseline_change.entries_removed_on_base` without a warning
+(`status: "entries_removed_on_base"` when nothing was ignored). Other identities are ignored for
+this evaluation, so a gap that only they name is new. This covers committed and uncommitted
+edits, and a baseline file the base revision did not have. Metadata such as
+`review` is not an identity. The decision reports
+`baseline_change.status: "entries_not_honored"` with the base commit when an
+item loses a canonical gap id or keeps no identity, lists that id (or an identity
+of the item), and warns. It marks the reason of each new decision an ignored
+identity named, also when no item is listed. Acknowledgement labels apply as usual.
+
+When no comparison is possible (no recorded range, base commit not in the
+checkout, baseline outside the repository or committed at neither revision),
+the file is used as given. If it waived any candidate, the decision reports
+`baseline_change.status: "not_checked"` with the reason; this does not change
+the status or add a warning.
 
 If the baseline is required but missing, unreadable, malformed, or produced by
 an incompatible schema, the evaluator returns `config_error`. It must not guess
@@ -315,9 +444,12 @@ Top-level decision values are:
   `advisory`, including one that recorded nothing; there the token describes
   the mode, not a finding (#7445).
 - `acknowledged` - at least one policy-eligible candidate was acknowledged by a
-  configured label and no candidate blocked.
+  configured label or an acknowledgement ledger row and nothing blocked.
 - `blocked` - at least one policy-eligible candidate blocks under the explicit
-  mode.
+  mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in
+  `analysis_scope` a changed file that was not read or parsed, or a malformed
+  `parser_declined_files` or `absent_changed_files` list, or finds that the
+  guidance was not shown to be read from the head commit (#21184).
 - `config_error` - required input or policy configuration is invalid.
 
 Per-candidate decision values are:
@@ -341,6 +473,10 @@ Top-level decision derivation order:
 
 The evaluator may return a non-zero exit code only for `blocked` or
 `config_error`.
+
+The PR guidance warning `preview_language_findings_not_projected` is copied
+verbatim into `warnings[]` (#20346), so the status is never `pass`. It is
+warning-only: no candidate is added, changed or blocked because of it.
 
 The Markdown report discloses the one case where `advisory` says nothing about
 findings (#7445): when the mode is `visible-only`, the status is `advisory`,
@@ -451,13 +587,16 @@ The gate decision JSON uses schema version `0.1`:
 - `summary.evaluated` - candidate count considered after parsing inputs.
 - `summary.blocking` - count of candidate decisions that make the gate fail.
 - `summary.acknowledged` - count of candidate decisions made non-failing by an
-  acknowledgement label.
+  acknowledgement label or an acknowledgement ledger row.
 - `summary.advisory` - count of visible non-blocking decisions.
 - `summary.suppressed` - count of suppressed or configured-hidden candidates
   preserved in the gate report.
 - `summary.not_applicable` - count of parsed records that are outside the
   configured policy scope, including gap-ledger records that are not
-  gate-candidate eligible, such as an already-observed gap.
+  gate-candidate eligible, such as an already-observed gap. A record the gate
+  does not judge is not counted when it names a supplied PR-guidance finding
+  that no ledger record decides; that finding is counted by its guidance
+  decision.
 - `summary.unknown_confidence` - count of candidates that could not satisfy
   high-confidence requirements.
 - `decisions[].source` - source artifact family such as `pr_guidance`,
@@ -579,6 +718,13 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A PR-guidance `static_limitation` row (a withheld changed seam, or a
+  `ripr check` finding with no guidance entry) is a `suppressed` decision and
+  never blocks. Rows carrying a check finding `id` also add a warning naming
+  their count (#20315).
+- A change that adds a boundary gap and switches its class off in `ripr.toml`
+  exits 0 with status `advisory`, one suppressed decision for the gap and a
+  warning that the range changes `ripr.toml`.
 - Ambiguous mutation calibration does not raise confidence enough to block.
 - Missing optional mutation calibration does not invent runtime confidence.
 - A severe RIPR gap with a safe Rust predicate/operator fact emits a bounded

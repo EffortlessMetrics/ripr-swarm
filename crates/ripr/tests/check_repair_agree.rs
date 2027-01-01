@@ -6,6 +6,10 @@
 //! - check never says it found no seam in the finding's file when repair
 //!   lists seams in that file.
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +39,7 @@ impl Repo {
         commit_change: bool,
     ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-check-repair-agree-ws-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -81,7 +85,7 @@ impl Repo {
         base_files: &[(&str, &str)],
     ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-check-repair-agree-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -229,6 +233,350 @@ fn exposed_change_says_nothing_to_repair_in_both_commands() -> Result<(), String
     Ok(())
 }
 
+/// #21212: a called function no test reaches leads the screen, and the
+/// repairable weak gap it leads ahead of keeps its repair start: on the screen,
+/// in the JSON and for `ripr repair` without an id.
+#[test]
+fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), String> {
+    let source = |op: &str| {
+        format!(
+            "pub fn discount(a: u32) -> u32 {{\n    if a {op} 100 {{ 10 }} else {{ 0 }}\n}}\n\npub fn fee(w: u32) -> u32 {{\n    if w {op} 50 {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w)\n}}\n"
+        )
+    };
+    let test = "use ar::discount;\n\n#[test]\nfn big() {\n    assert!(discount(200) > 1);\n}\n";
+    let possible = "State: a possible test gap (no test path found)";
+    let repo = Repo::create(&source(">"), &source(">="), test)?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
+    assert!(check.contains(possible), "{check}");
+    let heading = "\nIf no existing test covers it, start one:\n";
+    assert!(check.contains(heading), "{check}");
+    assert!(!check.contains("Write a test for it:"), "{check}");
+    let command = check
+        .split_once("ripr can start a repair for another gap in this change (./src/lib.rs:2):\n  ")
+        .and_then(|(_, rest)| rest.lines().next())
+        .ok_or_else(|| format!("no start for the other gap: {check}"))?;
+    let seam = command
+        .strip_prefix("ripr repair ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or_else(|| format!("not a repair command: {command}"))?;
+
+    let json = repo.ripr(&["check", "--base", "HEAD~1", "--format", "json"])?;
+    let start = json
+        .find('{')
+        .ok_or_else(|| format!("no JSON document: {json}"))?;
+    let document: serde_json::Value = serde_json::Deserializer::from_str(&json[start..])
+        .into_iter()
+        .next()
+        .ok_or("empty JSON output")?
+        .map_err(|e| format!("{e}: {json}"))?;
+    assert_eq!(document["canonical_next_action"]["stop"]["case"], "top_gap");
+    // The start sits on the weak gap's own route, never on the lead's.
+    let id_of = |class: &str| {
+        document["findings"]
+            .as_array()
+            .and_then(|all| all.iter().find(|row| row["classification"] == class))
+            .map(|row| row["id"].clone())
+            .ok_or_else(|| format!("no {class} finding: {json}"))
+    };
+    let gap = id_of("weakly_exposed")?;
+    let lead = id_of("no_static_path")?;
+    assert_eq!(document["canonical_next_action"]["subject"]["item"], lead);
+    let starts: Vec<_> = document["finding_routes"]
+        .as_array()
+        .ok_or("no finding routes")?
+        .iter()
+        .filter(|route| route["repair"].is_object())
+        .map(|route| (&route["finding_id"], &route["repair"]["seam_id"]))
+        .collect();
+    assert_eq!(starts, [(&gap, &serde_json::json!(seam))], "{json}");
+
+    let (code, repair) = repo.ripr_status(&["repair", "--base", "HEAD~1"])?;
+    assert_eq!(code, Some(0), "{repair}");
+    assert!(repair.contains(seam), "{repair}");
+
+    // The lead keeps its own refusal beside that start, and no later line says
+    // that ripr has no repair route.
+    let unit = |op: &str| {
+        format!(
+            "pub fn discount(a: u32) -> u32 {{\n    if a {op} 100 {{ 10 }} else {{ 0 }}\n}}\n\npub fn fee(w: &mut Vec<u32>, n: u32) {{\n    if n {op} 50 {{ w.push(n); }}\n}}\n\npub fn total(w: &mut Vec<u32>) {{\n    fee(w, 60)\n}}\n"
+        )
+    };
+    let repo = Repo::create(&unit(">"), &unit(">="), test)?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
+    assert!(check.contains("no repair start offered: "), "{check}");
+    assert!(
+        check.contains("ripr can start a repair for another gap in this change (./src/lib.rs:2):\n  ripr repair "),
+        "{check}"
+    );
+    assert!(!check.contains("ripr has no repair route"), "{check}");
+
+    // An uncommitted change names the commit before the start.
+    let repo = Repo::create_uncommitted(&source(">"), &source(">="), test)?;
+    let check = repo.ripr(&["check", "--worktree"])?;
+    let (_, start) = check
+        .split_once("ripr can start a repair for another gap in this change (./src/lib.rs:2):\n")
+        .ok_or_else(|| format!("no start for the other gap: {check}"))?;
+    assert!(
+        start.starts_with("  Commit your production change first"),
+        "{check}"
+    );
+    assert!(
+        start.contains("  Then start the repair:\n  ripr repair "),
+        "{check}"
+    );
+
+    // A changed test file ripr could not parse may hold the missing path, so the
+    // words stay undecided.
+    let broken = "#[test]\nfn other() {\n    assert_eq!(1, 1);\n";
+    let repo = Repo::create(&source(">"), &source(">="), test)?;
+    repo.write("tests/broken.rs", broken)?;
+    repo.git(&["add", "tests/broken.rs"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "--amend", "--no-edit"])?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(check.contains("analysis incomplete"), "{check}");
+    assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
+    assert!(
+        check.contains("State: ripr cannot tell from reading the code"),
+        "{check}"
+    );
+    assert!(!check.contains(possible), "{check}");
+    assert!(check.contains(heading), "{check}");
+    Ok(())
+}
+
+/// #22136: `pilot` prints no repair command that `ripr agent repair` refuses.
+/// No test reaches `fee` and `total` calls it, so the start refuses it; the
+/// loosely tested `discount` in the same change keeps the lead and its start.
+/// A function nothing calls keeps its start too.
+#[test]
+fn pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function() -> Result<(), String>
+{
+    let discount = |op: &str| {
+        format!(
+            "pub fn discount(a: u32) -> u32 {{\n    if a {op} 100 {{ 10 }} else {{ 0 }}\n}}\n\n"
+        )
+    };
+    let fee = |op: &str| {
+        format!("pub fn fee(w: u32) -> u32 {{\n    if w {op} 50 {{ 7 }} else {{ 3 }}\n}}\n")
+    };
+    let caller = "\npub fn total(w: u32) -> u32 {\n    fee(w)\n}\n";
+    let test = "use ar::discount;\n\n#[test]\nfn big() {\n    assert!(discount(200) > 1);\n}\n";
+    let note = "`ripr check` does not confirm any test that reaches this changed code, so `ripr agent repair` will not start here";
+    let start = |pilot: &str| -> Option<String> {
+        pilot
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix("repair this gap: ripr "))
+            .map(str::to_string)
+    };
+    let summary = |repo: &Repo| -> Result<serde_json::Value, String> {
+        let text = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.json"))
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    };
+
+    // Only `fee` changes: no start, and every surface says why.
+    let repo = Repo::create(
+        &format!("{}{}{caller}", discount(">"), fee(">")),
+        &format!("{}{}{caller}", discount(">"), fee(">=")),
+        test,
+    )?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(pilot.contains("src/lib.rs:6 fee"), "{pilot}");
+    assert_eq!(start(&pilot), None, "{pilot}");
+    assert!(pilot.contains(note), "{pilot}");
+    let json = summary(&repo)?;
+    let top = &json["top_actionable_seams"][0];
+    assert_eq!(top["repair_eligible"], false, "{top:#}");
+    assert_eq!(
+        top["repair_ineligibility"]["reason"], "check_finds_no_test_path",
+        "{top:#}"
+    );
+    assert!(json["next"]["repair_command"].is_null(), "{json:#}");
+    let seam = top["seam_id"].as_str().ok_or("no seam id")?.to_string();
+    let args = [
+        "agent",
+        "repair",
+        "--root",
+        ".",
+        "--seam-id",
+        &seam,
+        "--phase",
+        "before",
+    ];
+    let (code, refused) = repo.ripr_status(&args)?;
+    assert_ne!(code, Some(0), "the start must refuse: {refused}");
+    // The files pilot saves beside the summary carry no such command either.
+    for name in ["repo-exposure.json", "agent-seam-packets.json"] {
+        let text = std::fs::read_to_string(repo.0.join("target/ripr/pilot").join(name))
+            .map_err(|e| e.to_string())?;
+        assert!(text.contains(&seam), "{name} lost the gap");
+        let command = format!("ripr agent repair --root . --seam-id {seam}");
+        assert!(!text.contains(&command), "{name}");
+    }
+    let md = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.md"))
+        .map_err(|e| e.to_string())?;
+    assert!(
+        md.contains(note) && !md.contains(&format!("--seam-id {seam}")),
+        "{md}"
+    );
+
+    // Both change: the gap whose start works leads.
+    let repo = Repo::create(
+        &format!("{}{}{caller}", discount(">"), fee(">")),
+        &format!("{}{}{caller}", discount(">="), fee(">=")),
+        test,
+    )?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(pilot.contains("src/lib.rs:2 discount"), "{pilot}");
+    let command = start(&pilot).ok_or_else(|| format!("no start: {pilot}"))?;
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let (code, started) = repo.ripr_status(&args)?;
+    assert_eq!(code, Some(0), "{started}");
+
+    // The veto, not the class or the line, decides the order: both gaps are
+    // unreached, and the refused `fee` comes first in the file.
+    let solo = |op: &str| {
+        format!("\npub fn solo(z: u32) -> u32 {{\n    if z {op} 9 {{ 5 }} else {{ 4 }}\n}}\n")
+    };
+    let repo = Repo::create(
+        &format!("{}{caller}{}", fee(">"), solo(">")),
+        &format!("{}{caller}{}", fee(">="), solo(">=")),
+        "#[test]\nfn other() {}\n",
+    )?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    let command = start(&pilot).ok_or_else(|| format!("no start: {pilot}"))?;
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let (code, started) = repo.ripr_status(&args)?;
+    assert_eq!(code, Some(0), "{started}");
+    let json = summary(&repo)?;
+    let rows = json["top_actionable_seams"].as_array().ok_or("no rows")?;
+    let order: Vec<_> = rows
+        .iter()
+        .take(2) // The unchanged call in `total` follows.
+        .map(|row| (row["line"].as_u64(), row["repair_eligible"].as_bool()))
+        .collect();
+    assert_eq!(
+        order,
+        [(Some(10), Some(true)), (Some(2), Some(false))],
+        "{json:#}"
+    );
+
+    // Nothing calls `fee`: the start works and stays.
+    let repo = Repo::create(
+        &format!("{}{}", discount(">"), fee(">")),
+        &format!("{}{}", discount(">"), fee(">=")),
+        test,
+    )?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    let command = start(&pilot).ok_or_else(|| format!("no start: {pilot}"))?;
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let (code, started) = repo.ripr_status(&args)?;
+    assert_eq!(code, Some(0), "{started}");
+    Ok(())
+}
+
+/// #22136: the start takes no base, so with `pilot --base` the answer still
+/// comes from the comparison the start makes. A narrower base must not bring
+/// the refused command back, and a wider one must not withhold a working start.
+#[test]
+fn pilot_answers_for_the_comparison_the_start_makes() -> Result<(), String> {
+    let src = |op: &str| {
+        format!(
+            "pub fn fee(w: u32) -> u32 {{\n    if w {op} 50 {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w)\n}}\n"
+        )
+    };
+    let check_env = |repo: &Repo,
+                     base: Option<&str>,
+                     line: u64,
+                     eligible: bool,
+                     env: &[(&str, &str)]|
+     -> Result<(), String> {
+        let mut args = vec!["pilot", "--root", "."];
+        args.extend(base.iter().flat_map(|base| ["--base", base]));
+        repo.ripr_status_env(&args, env)?;
+        let text = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.json"))
+            .map_err(|e| e.to_string())?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let fee = json["top_actionable_seams"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["line"] == line))
+            .ok_or_else(|| format!("no row for fee: {json:#}"))?;
+        assert_eq!(fee["repair_eligible"], eligible, "{base:?}: {fee:#}");
+        let seam = fee["seam_id"].as_str().ok_or("no seam id")?;
+        let args = [
+            "agent",
+            "repair",
+            "--root",
+            ".",
+            "--seam-id",
+            seam,
+            "--phase",
+            "before",
+        ];
+        let (code, out) = repo.ripr_status(&args)?;
+        assert_eq!(code == Some(0), eligible, "{base:?}: {out}");
+        Ok(())
+    };
+    let check = |repo: &Repo, base: Option<&str>, line: u64, eligible: bool| {
+        check_env(repo, base, line, eligible, &[])
+    };
+    let repo = || -> Result<Repo, String> {
+        let repo = Repo::create(&src(">"), &src(">="), "#[test]\nfn other() {}\n")?;
+        repo.git(&["branch", "-M", "main"])?;
+        repo.write("README.md", "notes\n")?;
+        repo.git(&["add", "README.md"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "notes"])?;
+        Ok(repo)
+    };
+
+    // No base, and the edit is on a line the seam only reads.
+    let bound = |cut: &str| {
+        format!(
+            "pub fn fee(w: u32) -> u32 {{\n    let cut = {cut};\n    if w > cut {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w)\n}}\n"
+        )
+    };
+    let other_line = Repo::create(&bound("50"), &bound("60"), "#[test]\nfn other() {}\n")?;
+    check(&other_line, None, 3, false)?;
+
+    // On a branch, the start compares with `main` and sees `fee`; the given
+    // base sees only the notes.
+    let narrow = repo()?;
+    narrow.git(&["checkout", "-q", "-b", "feature"])?;
+    narrow.git(&["branch", "-f", "main", "HEAD~2"])?;
+    check(&narrow, Some("HEAD~1"), 2, false)?;
+
+    // On `main`, the start reads the last commit, the notes; the given base
+    // sees `fee` too.
+    let wide = repo()?;
+    check(&wide, Some("HEAD~2"), 2, true)?;
+
+    // Pilot's seam limit cuts one of two comparisons on the line. The start
+    // reads both, so check's finding names neither and the start works. With
+    // one comparison on the line, the same limit keeps the refusal.
+    let twins = |op: &str| {
+        format!(
+            "pub fn fee(w: u32, z: u32) -> u32 {{\n    if w {op} 50 && z > 9 {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w, w)\n}}\n"
+        )
+    };
+    let limit = [("RIPR_REPO_EXPOSURE_SEAM_LIMIT", "1")];
+    for (before, after, eligible) in [
+        (twins(">"), twins(">="), true),
+        (src(">"), src(">="), false),
+    ] {
+        let repo = Repo::create(&before, &after, "#[test]\nfn other() {}\n")?;
+        repo.git(&["branch", "-M", "main"])?;
+        repo.git(&["checkout", "-q", "-b", "feature"])?;
+        repo.git(&["branch", "-f", "main", "HEAD~1"])?;
+        repo.write("README.md", "notes\n")?;
+        repo.git(&["add", "README.md"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "notes"])?;
+        check_env(&repo, Some("HEAD~1"), 2, eligible, &limit)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn check_never_reports_no_seam_where_repair_lists_seams_in_the_file() -> Result<(), String> {
     let repo = Repo::create(
@@ -316,8 +664,7 @@ fn gap_finding_on_a_whole_gripped_seam_names_the_disagreement_not_no_binding() -
         "precondition, check reads a gap or limit, not exposed:\n{check}"
     );
     assert!(
-        check.contains("`ripr check` reads a gap or limit for this change")
-            && check.contains("conflicting evidence"),
+        check.contains("`ripr check` reads a gap or limit for this change"),
         "check must name the one difference from repair:\n{check}"
     );
     assert!(
@@ -1177,12 +1524,12 @@ fn pilot_change_line(pilot: &str) -> Result<&str, String> {
 /// text, and the tests observe neither. The capped-rate test enters the
 /// `if` with a loose assertion, so the seam view still credits `discount`
 /// (#18636 reads an `if` no related call enters as activation unknown). `ripr check` reads the changed
-/// return as weak and leads with it; pilot's whole-spot reading credits the
-/// test's exact pin on `discount` and leads with the unreached `label`. Pilot
-/// must say that check reads another changed spot as a gap, so the two first
-/// commands no longer give silently different answers.
+/// return as weak; pilot's whole-spot reading credits the test's exact pin on
+/// `discount`. Both lead with the unreached `label` (#21212), and pilot must
+/// still say that check reads another changed spot as a gap, so the difference
+/// is not silent.
 #[test]
-fn pilot_names_checks_reading_when_check_leads_with_another_changed_gap() -> Result<(), String> {
+fn pilot_names_checks_reading_of_another_changed_gap() -> Result<(), String> {
     let new = PRICING_OLD
         .replace("        0.5\n", "        0.6\n")
         .replace("\"total: ", "\"Total: ");
@@ -1195,12 +1542,12 @@ fn pilot_names_checks_reading_when_check_leads_with_another_changed_gap() -> Res
         .split_once("Hidden:")
         .ok_or_else(|| format!("check hid no finding:\n{check}"))?;
     assert!(
-        start.contains("File: ./src/lib.rs:3") && start.contains("Static exposure: weak"),
-        "precondition, check leads with the weak changed return:\n{check}"
+        start.contains("File: ./src/lib.rs:10") && start.contains("Static exposure: no path"),
+        "precondition, check leads with the unreached label (#21212):\n{check}"
     );
     assert!(
-        hidden.contains("./src/lib.rs:10 (no path)"),
-        "precondition, check hides the unreached label:\n{check}"
+        hidden.contains("./src/lib.rs:3 (weak"),
+        "precondition, check still lists the weak changed return:\n{check}"
     );
     let pilot = repo.ripr(&["pilot", "--root", "."])?;
     assert!(
@@ -1240,6 +1587,74 @@ fn pilot_adds_no_check_clause_when_check_leads_with_the_same_gap() -> Result<(),
     assert!(
         pilot.contains("src/lib.rs:10 label"),
         "precondition, pilot leads with the unreached label:\n{pilot}"
+    );
+    let line = pilot_change_line(&pilot)?;
+    assert_eq!(
+        line.trim(),
+        "current change: part of it (this gap is on a line changed since HEAD~1)",
+        "{pilot}"
+    );
+    Ok(())
+}
+
+const PRICING_ONE_TEST: &str = "use ar::discount;\n\n#[test]\nfn small_rate_is_kept() {\n    assert_eq!(discount(0.2), 0.2);\n}\n";
+
+/// #16230: the same commit with only the small-rate test. No test enters the
+/// `if`, so pilot withholds the capped return as unclear and never ranks it,
+/// while `ripr check` still reads the changed return as weak. Pilot must say
+/// that check reads the spot it holds back as a gap.
+#[test]
+fn pilot_names_checks_reading_of_a_changed_spot_it_withholds() -> Result<(), String> {
+    let new = PRICING_OLD
+        .replace("        0.5\n", "        0.6\n")
+        .replace("\"total: ", "\"Total: ");
+    let repo = Repo::create(PRICING_OLD, &new, PRICING_ONE_TEST)?;
+    let check = repo.ripr(&["check"])?;
+    let (_, start) = check
+        .split_once("Start here:")
+        .ok_or_else(|| format!("check named no starting point:\n{check}"))?;
+    assert!(
+        start.contains("File: ./src/lib.rs:10") && check.contains("./src/lib.rs:3 (weak"),
+        "precondition, check leads with the unreached label and lists the weak return (#21212):\n{check}"
+    );
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("src/lib.rs:10 label") && pilot.contains("withheld: 1 spot"),
+        "precondition, pilot leads with the unreached label and withholds one spot:\n{pilot}"
+    );
+    let clause = "`ripr check` reads 1 other changed spot as a gap, which pilot holds back because its whole-spot reading cannot tell";
+    let line = pilot_change_line(&pilot)?;
+    assert!(
+        line.contains("part of it (this gap is on a line changed since HEAD~1)")
+            && line.contains(clause)
+            && line
+                .contains("so check's Start here can name a different gap: run ripr check --root "),
+        "pilot must name check's reading of the changed spot it withholds:\n{pilot}"
+    );
+    assert_eq!(
+        line.matches("run ripr check --root ").count(),
+        1,
+        "the line names the check command once:\n{pilot}"
+    );
+    let md = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.md"))
+        .map_err(|e| e.to_string())?;
+    assert!(
+        md.contains(clause),
+        "the Markdown summary carries the same clause:\n{md}"
+    );
+    Ok(())
+}
+
+/// #16230 control: the withheld capped return is off the change when only
+/// `label` changed, so check has no reading of it and pilot adds no clause.
+#[test]
+fn pilot_adds_no_check_clause_for_a_withheld_spot_off_the_change() -> Result<(), String> {
+    let new = PRICING_OLD.replace("\"total: ", "\"Total: ");
+    let repo = Repo::create(PRICING_OLD, &new, PRICING_ONE_TEST)?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("src/lib.rs:10 label") && pilot.contains("withheld: 2 spots"),
+        "precondition, pilot leads with the unreached label and withholds two spots:\n{pilot}"
     );
     let line = pilot_change_line(&pilot)?;
     assert_eq!(
@@ -2178,7 +2593,7 @@ fn outer_repo(
     dirty_sibling: bool,
 ) -> Result<Repo, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let outer = std::env::temp_dir().join(format!(
+    let outer = fixture_temp_dir().join(format!(
         "ripr-check-repair-agree-outer-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)

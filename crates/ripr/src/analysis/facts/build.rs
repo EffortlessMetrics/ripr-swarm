@@ -33,6 +33,12 @@ pub(crate) struct CachedRustIndex {
     /// the same bytes, so a caller holding a key from an earlier read can
     /// detect that a file changed before this build read it (#4996).
     pub(crate) files_content_hash: String,
+    /// The index as parsed, before any post-parse pass, kept by
+    /// `build_extensible_analysis_index_from_loaded_files` so a later
+    /// extension post-processes parsed facts once instead of rerunning the
+    /// passes over their own output (#21723). `None` for every other production build,
+    /// and once a reuse has consumed or discarded it.
+    pub(crate) unprocessed: Option<Box<RustIndex>>,
 }
 
 /// Whether a cached build names which misses replaced an entry this build
@@ -78,6 +84,7 @@ pub(super) fn build_fixture_index(
         &cache,
         None,
         KnownFilePaths::default,
+        None,
     )?;
     Ok(super::post_process_cached_index(cached, root, &[])?.index)
 }
@@ -134,6 +141,7 @@ pub(crate) fn extend_index_from_loaded_files_with_cache(
         &cache,
         process_fact_memo(),
         KnownFilePaths::default,
+        None,
     )?;
     let paths: Vec<PathBuf> = extra_index
         .files()
@@ -232,6 +240,7 @@ fn build_index_from_paths_with_cache_and_adapters(
     let batches = paths
         .chunks(PARSE_BATCH_FILES)
         .map(|chunk| StreamedBatch::read(root, chunk, consumed.as_deref_mut()));
+    let index_progress_total = u64::try_from(paths.len()).ok();
     build_index_with_file_fact_cache_batches(
         root,
         batches,
@@ -243,6 +252,7 @@ fn build_index_from_paths_with_cache_and_adapters(
             MissAttribution::Named => cache.known_file_paths(),
             MissAttribution::Skipped => KnownFilePaths::default(),
         },
+        index_progress_total,
     )
 }
 
@@ -254,6 +264,7 @@ fn build_index_with_file_fact_cache(
     cache: &RepoFileFactCache,
     load_known_file_paths: impl FnMut() -> KnownFilePaths,
 ) -> Result<CachedRustIndex, String> {
+    let index_progress_total = u64::try_from(files.len()).ok();
     build_index_with_file_fact_cache_batches(
         root,
         files.chunks(PARSE_BATCH_FILES).map(Ok),
@@ -262,6 +273,7 @@ fn build_index_with_file_fact_cache(
         cache,
         process_fact_memo(),
         load_known_file_paths,
+        index_progress_total,
     )
 }
 
@@ -318,6 +330,10 @@ impl AsRef<[(PathBuf, Vec<u8>)]> for StreamedBatch {
 /// yields one `PARSE_BATCH_FILES` slice at a time, either borrowed from a
 /// loaded corpus or read from disk on demand. A batch read error is the
 /// same fail-closed `Err` as a parse error in that batch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "policy:4996: loaded-corpus and streaming paths share one batch index entry"
+)]
 fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     root: &Path,
     batches: impl Iterator<Item = Result<B, String>>,
@@ -326,6 +342,7 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     cache: &RepoFileFactCache,
     memo: Option<&ProcessFactMemo>,
     load_known_file_paths: impl FnMut() -> KnownFilePaths,
+    index_progress_total: Option<u64>,
 ) -> Result<CachedRustIndex, String> {
     let (mut index, stats, files_content_hash) = parse_cached_file_batches(
         root,
@@ -335,6 +352,7 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
         cache,
         memo,
         load_known_file_paths,
+        index_progress_total,
     )?;
     cancellation::checkpoint()?;
     super::includes::resolve_repository_local_includes(root, &mut index);
@@ -364,6 +382,7 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
         index,
         file_fact_cache: stats,
         files_content_hash,
+        unprocessed: None,
     })
 }
 
@@ -372,6 +391,10 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
 /// root-level workspace metadata. Shared by the whole build, which finishes
 /// the index, and by [`extend_index_from_loaded_files_with_cache`], whose
 /// merged index recomputes every finishing step itself.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "policy:4996: loaded-corpus and streaming paths share one batch parse entry"
+)]
 fn parse_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     root: &Path,
     batches: impl Iterator<Item = Result<B, String>>,
@@ -380,6 +403,7 @@ fn parse_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     cache: &RepoFileFactCache,
     memo: Option<&ProcessFactMemo>,
     mut load_known_file_paths: impl FnMut() -> KnownFilePaths,
+    index_progress_total: Option<u64>,
 ) -> Result<(RustIndex, FileFactCacheStats, String), String> {
     cancellation::checkpoint()?;
     cache.sweep_stale_temp_files();
@@ -392,6 +416,7 @@ fn parse_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
         FactCaches { disk: cache, memo },
         &mut load_known_file_paths,
         &mut accounting,
+        index_progress_total,
     );
     let CacheAccounting {
         stats,
@@ -444,6 +469,10 @@ struct FactCaches<'a> {
 ///
 /// Also returns the input-order fold of each file's cache-key digest, so
 /// the index and that hash always describe the same bytes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "policy:4996: batch insert shares cache, memo, and progress authority"
+)]
 fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     root: &Path,
     batches: impl Iterator<Item = Result<B, String>>,
@@ -452,6 +481,7 @@ fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     caches: FactCaches<'_>,
     load_known_file_paths: &mut impl FnMut() -> KnownFilePaths,
     accounting: &mut CacheAccounting,
+    index_progress_total: Option<u64>,
 ) -> Result<(RustIndex, String), String> {
     let FactCaches { disk: cache, memo } = caches;
     let CacheAccounting {
@@ -476,7 +506,9 @@ fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     let mut known_cached_file_paths: Option<KnownFilePaths> = None;
     let mut index = RustIndex::default();
     let mut content_hash = FilesContentHashBuilder::new();
+    let mut indexed_count = 0u64;
     let token = cancellation::current_token();
+    let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
     for batch in batches {
         let batch = batch?;
         let batch = batch.as_ref();
@@ -492,15 +524,20 @@ fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
         let lookups: Vec<Result<Lookup, String>> = batch
             .par_iter()
             .map(|(file, bytes)| {
-                cancellation::with_optional_token(token.as_ref(), || {
-                    cancellation::checkpoint()?;
-                    let key = RepoFileFactCacheKey::new(file, bytes);
-                    if let Some(facts) = memo.and_then(|memo| memo.lookup(file, bytes)) {
-                        return Ok((key, CacheLoad::Hit(facts), true));
-                    }
-                    let load = cache.load_file_facts_for_path(&key, file);
-                    Ok((key, load, false))
-                })
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || {
+                        cancellation::with_optional_token(token.as_ref(), || {
+                            cancellation::checkpoint()?;
+                            let key = RepoFileFactCacheKey::new(file, bytes);
+                            if let Some(facts) = memo.and_then(|memo| memo.lookup(file, bytes)) {
+                                return Ok((key, CacheLoad::Hit(facts), true));
+                            }
+                            let load = cache.load_file_facts_for_path(&key, file);
+                            Ok((key, load, false))
+                        })
+                    },
+                )
             })
             .collect();
         let mut pending: Vec<Pending> = Vec::with_capacity(batch.len());
@@ -655,6 +692,18 @@ fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
                 continue;
             }
             insert_file_summary(&mut index, file.clone(), summary);
+            if let Some(total) = index_progress_total {
+                indexed_count = indexed_count.saturating_add(1);
+                let report = indexed_count == 1
+                    || indexed_count == total
+                    || indexed_count.is_multiple_of(250);
+                if report {
+                    crate::analysis::workspace_prep_progress::report_indexed_files(
+                        indexed_count,
+                        total,
+                    );
+                }
+            }
             if let Err(error) = cancellation::checkpoint() {
                 abort = Some(error);
             }
@@ -727,6 +776,10 @@ pub(crate) struct SecondaryPassGuard(bool);
 impl SecondaryPassGuard {
     pub(crate) fn enter() -> Self {
         Self(SECONDARY_PASS.with(|flag| flag.replace(true)))
+    }
+
+    pub(crate) fn active() -> bool {
+        SECONDARY_PASS.with(|flag| flag.get())
     }
 }
 
@@ -1023,10 +1076,15 @@ fn workspace_member_directories(root: &Path) -> Vec<PathBuf> {
     let mut members: Vec<(String, bool)> = Vec::new();
     for pattern in patterns("members") {
         if let Some(parent) = pattern.strip_suffix("/*") {
-            let Ok(entries) = std::fs::read_dir(root.join(parent)) else {
+            use crate::analysis::committed_source::{absent_at_head, read_dir_at};
+            let Ok(entries) = read_dir_at(&root.join(parent)) else {
                 continue;
             };
             for entry in entries.flatten() {
+                // A glob does not reach a member HEAD has no manifest for.
+                if absent_at_head(&entry.path().join("Cargo.toml")) {
+                    continue;
+                }
                 if let Some(name) = entry.file_name().to_str() {
                     members.push((format!("{parent}/{name}"), false));
                 }

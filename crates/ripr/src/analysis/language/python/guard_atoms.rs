@@ -172,6 +172,37 @@ fn conjunction_holds(
     (!unreadable).then_some(true)
 }
 
+/// The literal a call row binds to a parameter, as the reader above sees it
+/// at `line`: a scalar, or the scalar elements of a container display.
+pub(super) enum RowSubject {
+    Scalar(String),
+    Sequence(Vec<String>),
+}
+
+/// `None` when the row does not bind `name` readably at `line`.
+pub(super) fn row_subject(
+    owner: &PythonOwner,
+    name: &str,
+    line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+) -> Option<RowSubject> {
+    let reader = Reader {
+        owner,
+        condition_line: line,
+        row,
+        constants,
+        owner_source,
+    };
+    if reader.stable(name)
+        && let Some(elements) = reader.elements(name)
+    {
+        return Some(RowSubject::Sequence(elements.clone()));
+    }
+    reader.scalar(name).map(RowSubject::Scalar)
+}
+
 struct Reader<'a> {
     owner: &'a PythonOwner,
     condition_line: usize,
@@ -575,7 +606,7 @@ fn pure_condition_mention(trimmed: &str, name: &str) -> bool {
 /// subscript or call (`.`, `[`, `(`) that could mutate the value
 /// (`not items.pop()` is not a pure test of `items`).
 fn strip_standalone_form(text: &str, form: &str) -> String {
-    let is_ident_char = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident_char = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
     while let Some(offset) = text[cursor..].find(form) {
@@ -605,8 +636,8 @@ fn is_plain_name(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !matches!(
             text,
             "None" | "True" | "False" | "not" | "and" | "or" | "in" | "is" | "lambda" | "await"

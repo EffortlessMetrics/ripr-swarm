@@ -19,8 +19,7 @@ mod tests {
     const GATE_PLAN_DOC: &str = include_str!("../../docs/ci/PRODUCT_GATE_PLAN.md");
     const MEASURED_POLICY_PREFLIGHT: &str =
         "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
-    const MEASURED_CI_POLICY: &str =
-        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+    const MEASURED_CI_POLICY: &str = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
 
     /// Shell command lines with `run:` unwrapped and the two exact measured
     /// alias expansions mapped to their existing owners. Decorations and other
@@ -165,6 +164,13 @@ mod tests {
             || (trimmed.contains("CARGO_TARGET_") && trimmed.contains("_RUNNER"))
     }
 
+    /// The one other test command the workflow may run (#17207, #20418): the
+    /// non-default `lang-perl` library tests at the end of the PR evidence job.
+    /// It is no substitute for a declared row. `rust_gate_workflow_contract`
+    /// owns its position, conditions and failure.
+    const PERL_LIBRARY_TESTS: &str =
+        "cargo test -p ripr --lib --locked --features lang-perl -- perl";
+
     fn required_workflow_runner_violations(workflow: &str) -> Vec<String> {
         let lines = workflow_command_lines(workflow);
         let mut violations = Vec::new();
@@ -206,7 +212,11 @@ mod tests {
         // Any executed line that invokes a test runner must be a declared row.
         for line in logical_lines(workflow) {
             let line = line.strip_prefix("run: ").unwrap_or(&line);
-            if !line.starts_with('#') && invokes_test_runner(line) && !runner_rows.contains(line) {
+            if !line.starts_with('#')
+                && invokes_test_runner(line)
+                && !runner_rows.contains(line)
+                && line != PERL_LIBRARY_TESTS
+            {
                 violations.push(format!(
                     "required workflow runs undeclared test command `{line}`"
                 ));
@@ -399,6 +409,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_exact_perl_command_joins_the_declared_runner_rows() {
+        assert_eq!(REQUIRED_WORKFLOW.matches(PERL_LIBRARY_TESTS).count(), 1);
+        for changed in [
+            format!("{PERL_LIBRARY_TESTS} || true"),
+            format!("{PERL_LIBRARY_TESTS} --skip digest"),
+            PERL_LIBRARY_TESTS.replace(" -- perl", ""),
+            PERL_LIBRARY_TESTS.replace("lang-perl", "lang-python"),
+        ] {
+            let workflow = REQUIRED_WORKFLOW.replace(PERL_LIBRARY_TESTS, &changed);
+            assert_eq!(
+                required_workflow_runner_violations(&workflow),
+                [format!(
+                    "required workflow runs undeclared test command `{changed}`"
+                )]
+            );
+        }
+    }
+
+    #[test]
     fn measured_policy_commands_require_exact_alias_expansions() {
         for (measured, alias, owner) in [
             (
@@ -569,8 +598,13 @@ mod tests {
                 "declares `continue-on-error:`",
             ),
             (
-                "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
-                "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    continue-on-error: true\n",
+                "    name: Rust gates\n",
+                "    name: Rust gates\n    continue-on-error: true\n",
+                "a job in the required workflow declares `continue-on-error:`",
+            ),
+            (
+                "    name: PR evidence\n",
+                "    name: PR evidence\n    continue-on-error: true\n",
                 "a job in the required workflow declares `continue-on-error:`",
             ),
             (
@@ -589,8 +623,13 @@ mod tests {
                 "cargo +1.95.0 nextest r",
             ),
             (
-                "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
-                "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    if: ${{ false }}\n",
+                "    name: Rust gates\n",
+                "    name: Rust gates\n    if: ${{ false }}\n",
+                "a job in the required workflow declares `if:`",
+            ),
+            (
+                "    name: PR evidence\n",
+                "    name: PR evidence\n    if: ${{ false }}\n",
                 "a job in the required workflow declares `if:`",
             ),
             (
@@ -604,8 +643,8 @@ mod tests {
                 "declares `shell:`",
             ),
             (
-                "    steps:\n",
-                "    defaults:\n      run:\n        shell: bash -c 'exit 0' {0}\n    steps:\n",
+                "    name: Rust gates\n",
+                "    name: Rust gates\n    defaults:\n      run:\n        shell: bash -c 'exit 0' {0}\n",
                 "declares `defaults:`",
             ),
             (

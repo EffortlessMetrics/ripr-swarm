@@ -17,6 +17,7 @@ fn stub_detail_lines_escape_repository_controls() {
                 .to_string(),
         ),
         input_setup: Some("s = \"\u{1b}[2J\", as in the existing test `t`".to_string()),
+        replaced_condition: None,
     };
     let lines = stub_detail_lines(&stub);
     assert_eq!(
@@ -34,16 +35,22 @@ fn stub_detail_lines_escape_repository_controls() {
 
 #[test]
 fn human_refusal_carries_the_at_substitution_note() {
-    let plain = refusal_message("seam:1", "observer_required", "needs an observer", None);
+    let plain = refusal_message(
+        "seam:1",
+        "observer_required",
+        "needs an observer",
+        [&None, &None],
+    );
     assert_eq!(
         plain,
         "agent stub: no test stub for seam seam:1 (observer_required): needs an observer"
     );
+    let note = Some("note: src/lib.rs:8 has no stubbable gap".to_string());
     let noted = refusal_message(
         "seam:1",
         "observer_required",
         "needs an observer",
-        Some("note: src/lib.rs:8 has no stubbable gap"),
+        [&note, &None],
     );
     assert_eq!(
         noted,
@@ -66,7 +73,7 @@ fn not_found_refusal_renders_the_typed_envelope() -> Result<(), String> {
     .map_err(|error| format!("envelope render refused: {error:?}"))?;
     let document: serde_json::Value = serde_json::from_str(&rendered)
         .map_err(|error| format!("envelope was not parseable JSON: {error}"))?;
-    assert_eq!(document["schema_version"], "0.4");
+    assert_eq!(document["schema_version"], "0.5");
     assert_eq!(document["kind"], "rust_test_stub");
     assert_eq!(document["seam_id"], "no-such-seam");
     assert_eq!(document["state"], "refused");
@@ -90,7 +97,7 @@ fn next_repair_block_carries_the_start_command_and_surface() -> Result<(), Strin
         allowed_edit_surface: "tests/clamp_tests.rs".to_string(),
         placement_divergence: None,
     };
-    let value = next_repair_json(&agreement);
+    let value = next_repair_json(&agreement, &[]);
     assert_eq!(
         value["start_command"],
         "ripr agent repair --root . --seam-id 8f7fa8644fd12280 --phase before"
@@ -108,7 +115,7 @@ fn next_repair_block_carries_the_start_command_and_surface() -> Result<(), Strin
         }),
         ..agreement
     };
-    let value = next_repair_json(&divergent);
+    let value = next_repair_json(&divergent, &[]);
     assert_eq!(value["placement_divergence"]["stub_file"], "src/clamp.rs");
     assert_eq!(
         value["placement_divergence"]["packet_file"],
@@ -313,7 +320,9 @@ fn stub_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), CommandEr
         root: root.to_path_buf(),
         root_explicit: true,
         selector,
+        was: None,
         write: false,
+        nearest: false,
         json: false,
     })
 }
@@ -326,7 +335,24 @@ fn stub_write_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), Com
         root: root.to_path_buf(),
         root_explicit: true,
         selector,
+        was: None,
         write: true,
+        nearest: false,
+        json: false,
+    })
+}
+
+fn stub_nearest_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), CommandError> {
+    let selector = TestStubSelector::parse_at(at)
+        .and_then(|selector| selector.with_kind(kind))
+        .map_err(CommandError::Failure)?;
+    run_agent_stub(AgentStubOptions {
+        root: root.to_path_buf(),
+        root_explicit: true,
+        selector,
+        write: false,
+        nearest: true,
+        was: None,
         json: false,
     })
 }
@@ -357,8 +383,9 @@ fn second_write_for_the_same_seam_reports_already_written() -> Result<(), String
     let selector = TestStubSelector::parse_at("src/lib.rs:2")
         .and_then(|selector| selector.with_kind("predicate"))
         .map_err(|error| error.to_string())?;
-    let resolution = resolve_test_stub(&root, &RiprConfig::default(), &selector)
-        .map_err(|error| format!("{error:?}"))?;
+    let resolution =
+        crate::app::test_stub::resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map_err(|error| format!("{error:?}"))?;
     let already_present = resolution
         .outcome
         .as_ref()
@@ -431,8 +458,9 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
         .map_err(|error| format!("first write must succeed: {error:?}"))?;
     let selector = TestStubSelector::parse_at("src/lib.rs:2")?.with_kind("predicate")?;
     // Resolve while the stub is on disk: already_present.
-    let resolution = resolve_test_stub(&root, &RiprConfig::default(), &selector)
-        .map_err(|error| format!("{error:?}"))?;
+    let resolution =
+        crate::app::test_stub::resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map_err(|error| format!("{error:?}"))?;
     let present = resolution
         .outcome
         .as_ref()
@@ -442,7 +470,7 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
         return Err("fixture: the stub on disk must resolve as already present".to_string());
     }
     // Unchanged bytes: the skip survives the re-read.
-    match revalidate_already_present_stub(&root, &RiprConfig::default(), &selector) {
+    match revalidate_already_present_stub(&root, &RiprConfig::default(), &selector, None) {
         Ok(AlreadyPresentRevalidation::Current(_)) => {}
         other => {
             let _ = std::fs::remove_dir_all(&root);
@@ -456,7 +484,7 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
     // returns a fresh resolution whose stub writes through the guarded
     // path.
     std::fs::write(root.join("src/lib.rs"), OPEN_GAP).map_err(|error| error.to_string())?;
-    let outcome = revalidate_already_present_stub(&root, &RiprConfig::default(), &selector);
+    let outcome = revalidate_already_present_stub(&root, &RiprConfig::default(), &selector, None);
     let AlreadyPresentRevalidation::Rewrite(fresh) = outcome.inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&root);
     })?
@@ -503,9 +531,16 @@ const ASYNC_PREDICATE: &str =
 #[test]
 fn off_line_predicate_at_on_a_gripped_gap_stays_ready() -> Result<(), String> {
     let root = scratch_crate("gripped-predicate", GRIPPED_PREDICATE)?;
-    let result = stub_at(&root, "src/lib.rs:3", "predicate");
+    let refused = stub_at(&root, "src/lib.rs:3", "predicate");
+    let result = stub_nearest_at(&root, "src/lib.rs:3", "predicate");
     let _ = std::fs::remove_dir_all(&root);
-    result.map_err(|error| format!("off-line --at must still stub the nearest predicate: {error}"))
+    let Err(CommandError::Decision(message)) = refused else {
+        return Err(format!("off-line --at must refuse, got {refused:?}"));
+    };
+    if !message.contains("no_gap_at_line") {
+        return Err(format!("refusal must be typed: {message}"));
+    }
+    result.map_err(|error| format!("--nearest must stub the nearest predicate: {error}"))
 }
 
 /// #8444 item 3: an off-line `--at` whose nearest gap then refuses is a
@@ -516,7 +551,7 @@ fn off_line_predicate_at_on_a_gripped_gap_stays_ready() -> Result<(), String> {
 #[test]
 fn off_line_at_that_ends_in_a_refusal_names_the_nearest_seam() -> Result<(), String> {
     let root = scratch_crate("async-predicate", ASYNC_PREDICATE)?;
-    let result = stub_at(&root, "src/lib.rs:3", "predicate");
+    let result = stub_nearest_at(&root, "src/lib.rs:3", "predicate");
     let _ = std::fs::remove_dir_all(&root);
     let Err(CommandError::Decision(message)) = result else {
         return Err(format!(
@@ -534,4 +569,45 @@ fn off_line_at_that_ends_in_a_refusal_names_the_nearest_seam() -> Result<(), Str
         ));
     }
     Ok(())
+}
+
+/// #11978: a stub present at first resolution is revalidated before `--write`;
+/// a fresh resolution for another line is refused like the first would be.
+#[test]
+fn revalidation_cannot_bypass_the_off_target_refusal() -> Result<(), String> {
+    const OPEN_GAP: &str =
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+    let root = scratch_crate("revalidate-gate", OPEN_GAP)?;
+    stub_write_at(&root, "src/lib.rs:2", "predicate")
+        .map_err(|error| format!("first write must succeed: {error:?}"))?;
+    let resolve = |at: &str| {
+        let selector = TestStubSelector::parse_at(at).and_then(|s| s.with_kind("predicate"))?;
+        crate::app::test_stub::resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map(|resolution| (selector, resolution))
+            .map_err(|error| format!("{error:?}"))
+    };
+    let (selector, moved) = resolve("src/lib.rs:3")?;
+    let (_, present) = resolve("src/lib.rs:2")?;
+    assert!(moved.at_off_target);
+    assert!(present.outcome.as_ref().is_ok_and(|s| s.already_present));
+    let options = AgentStubOptions {
+        root: root.clone(),
+        root_explicit: true,
+        selector,
+        write: true,
+        nearest: false,
+        was: None,
+        json: false,
+    };
+    let result = revalidate_then_gate(&options, present, || {
+        Ok(AlreadyPresentRevalidation::Rewrite(Box::new(moved)))
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    match result {
+        Err(CommandError::Decision(message)) if message.contains("no_gap_at_line") => Ok(()),
+        other => Err(format!(
+            "expected no_gap_at_line, got {:?}",
+            other.map(|(resolution, _)| resolution.seam_line)
+        )),
+    }
 }

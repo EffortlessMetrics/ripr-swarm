@@ -20,6 +20,11 @@ mod language_line;
 pub(crate) mod options_builder;
 mod output_builder;
 
+#[cfg(test)]
+std::thread_local! {
+    static PYTHON_NOTE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Runs the end-to-end static exposure analysis for a workspace.
 ///
 /// # Errors
@@ -66,7 +71,7 @@ pub fn try_check_workspace_with_config(
     input: CheckInput,
     config: &RiprConfig,
 ) -> Result<CheckOutput, crate::RiprError> {
-    check_with_progress_core(input, config, AnalysisProgressScope::Diff, None)
+    check_with_progress_core(input, config, AnalysisProgressScope::Diff, None, false)
         .map_err(crate::RiprError::from_core)
 }
 
@@ -92,7 +97,7 @@ pub(crate) fn check_workspace_with_config_typed(
     CoreError,
 > {
     let (output, _, consumed_sources, view) =
-        check_with_progress_and_origins(input, config, AnalysisProgressScope::Diff, None)?;
+        check_with_progress_and_origins(input, config, AnalysisProgressScope::Diff, None, false)?;
     Ok((output, view, consumed_sources))
 }
 
@@ -117,8 +122,13 @@ pub(crate) fn check_workspace_worktree_with_config_typed(
     ),
     CoreError,
 > {
-    let (output, _, consumed_sources, view) =
-        check_with_progress_and_origins(input, config, AnalysisProgressScope::Worktree, None)?;
+    let (output, _, consumed_sources, view) = check_with_progress_and_origins(
+        input,
+        config,
+        AnalysisProgressScope::Worktree,
+        None,
+        false,
+    )?;
     Ok((output, view, consumed_sources))
 }
 
@@ -140,7 +150,7 @@ pub(crate) fn check_workspace_worktree_with_origins(
     ),
     String,
 > {
-    check_with_progress_and_origins(input, config, AnalysisProgressScope::Worktree, None)
+    check_with_progress_and_origins(input, config, AnalysisProgressScope::Worktree, None, false)
         .map(|(output, origins, _, _)| (output, origins))
         .map_err(Into::into)
 }
@@ -148,25 +158,33 @@ pub(crate) fn check_workspace_worktree_with_origins(
 /// The disclosure-probe policy per consumer, as a named table so a future
 /// consumer cannot silently inherit the wrong half of the contract (#7716).
 ///
-/// `Skip` is honest only for a consumer that renders NEITHER the
-/// untracked-routed-files naming (RIPR-SPEC-0116) NOR the analyzed-revisions
-/// naming (#5997) from the returned check output. Today that is exactly one
-/// consumer:
+/// The cheaper policy is honest only for a consumer that renders NEITHER the
+/// analyzed-revisions naming (#5997) NOR, for a scope that has changed
+/// lines, the untracked-routed-files naming (RIPR-SPEC-0116) from the
+/// returned check output. Today that is exactly one consumer:
 ///
 /// - LSP diagnostics refresh (`check_workspace_worktree_with_sources_open_
-///   rust_paths_and_progress`, the only caller of this table) — its
-///   `publishDiagnostics` reads findings only; the untracked boundary is
-///   disclosed by its static limits note, and revisions are never rendered.
-///   On a loaded host its probe worker loses the #7292 overlap race and the
-///   join extends every refresh by the probes' full wall time.
+///   rust_paths_and_progress`, the only caller of this table) — revisions
+///   are never rendered, and a scope with changed lines publishes findings
+///   only. On a loaded host its probe worker loses the #7292 overlap race
+///   and the join extends every refresh by the probes' full wall time.
+///   Its empty-scope marker does render the untracked naming (#20388), so
+///   it passes `UntrackedOnEmptyScope`: that one listing runs inline, only
+///   when nothing was analyzed, and never starts the worker.
 ///
 /// Every other consumer (CLI check output, JSON envelope, GitHub
 /// annotations, MCP workspace status) renders at least one of the fields and
 /// must keep [`crate::analysis::DisclosureProbes::Run`]. Adding a consumer
 /// here requires the same two-part proof: it renders neither field, and it
 /// sits on a latency-critical path.
+///
+/// #20388: the LSP empty-scope marker, hover and status sentence do render
+/// the untracked naming, so the refresh selects `UntrackedOnEmptyScope`: no
+/// probe worker and no revisions, and the untracked list only when the scope
+/// came back empty, where no analysis ran and the read costs nothing a user
+/// can notice.
 fn lsp_diagnostics_refresh_disclosure_probes() -> crate::analysis::DisclosureProbes {
-    crate::analysis::DisclosureProbes::Skip
+    crate::analysis::DisclosureProbes::UntrackedOnEmptyScope
 }
 
 /// Sink-bearing variant of the worktree+sources+open-paths check entry
@@ -198,6 +216,7 @@ pub(crate) fn check_workspace_worktree_with_sources_open_rust_paths_and_progress
             sink,
             open_rust_index_paths,
             disclosure_probes,
+            false,
         );
     }
     check_with_progress_and_origins_with_open_rust_paths(
@@ -207,6 +226,7 @@ pub(crate) fn check_workspace_worktree_with_sources_open_rust_paths_and_progress
         sink,
         open_rust_index_paths,
         disclosure_probes,
+        false,
     )
 }
 
@@ -242,7 +262,7 @@ pub(crate) fn check_workspace_repo_with_origins(
     ),
     String,
 > {
-    check_with_progress_and_origins(input, config, AnalysisProgressScope::Repo, None)
+    check_with_progress_and_origins(input, config, AnalysisProgressScope::Repo, None, false)
         .map(|(output, origins, _, _)| (output, origins))
         .map_err(Into::into)
 }
@@ -254,7 +274,7 @@ pub(crate) fn check_with_progress(
     scope: AnalysisProgressScope,
     sink: Option<&dyn AnalysisProgressSink>,
 ) -> Result<CheckOutput, String> {
-    check_with_progress_core(input, config, scope, sink).map_err(Into::into)
+    check_with_progress_core(input, config, scope, sink, false).map_err(Into::into)
 }
 
 /// Typed core of [`check_with_progress`]: the same run, with failures kept
@@ -265,8 +285,9 @@ pub(crate) fn check_with_progress_core(
     config: &RiprConfig,
     scope: AnalysisProgressScope,
     sink: Option<&dyn AnalysisProgressSink>,
+    defer_terminal_to_cli: bool,
 ) -> Result<CheckOutput, CoreError> {
-    Ok(check_with_progress_and_origins(input, config, scope, sink)?.0)
+    Ok(check_with_progress_and_origins(input, config, scope, sink, defer_terminal_to_cli)?.0)
 }
 
 fn check_with_progress_and_origins(
@@ -274,6 +295,7 @@ fn check_with_progress_and_origins(
     config: &RiprConfig,
     scope: AnalysisProgressScope,
     sink: Option<&dyn AnalysisProgressSink>,
+    defer_terminal_to_cli: bool,
 ) -> Result<
     (
         CheckOutput,
@@ -290,6 +312,7 @@ fn check_with_progress_and_origins(
         sink,
         &Default::default(),
         crate::analysis::DisclosureProbes::Run,
+        defer_terminal_to_cli,
     )
 }
 
@@ -299,12 +322,13 @@ fn check_with_progress_and_origins_with_open_rust_paths(
     scope: AnalysisProgressScope,
     sink: Option<&dyn AnalysisProgressSink>,
     open_rust_index_paths: &std::collections::BTreeSet<PathBuf>,
-    // #7716: the LSP diagnostics refresh renders neither the
-    // untracked-routed-files naming (RIPR-SPEC-0116) nor the
-    // analyzed-revisions naming (#5997), so it passes `Skip` and pays no
-    // probe worker; every other consumer renders the check output's
-    // disclosure fields and keeps `Run`.
+    // #7716/#20388: the LSP diagnostics refresh never renders the
+    // analyzed-revisions naming (#5997) and renders the untracked-routed-files
+    // naming (RIPR-SPEC-0116) only for an empty scope, so it passes
+    // `UntrackedOnEmptyScope` and pays no probe worker; every other consumer
+    // renders the check output's disclosure fields and keeps `Run`.
     disclosure_probes: crate::analysis::DisclosureProbes,
+    defer_terminal_to_cli: bool,
 ) -> Result<
     (
         CheckOutput,
@@ -314,7 +338,11 @@ fn check_with_progress_and_origins_with_open_rust_paths(
     ),
     CoreError,
 > {
-    let mut progress = ProgressRun::new(sink, scope);
+    let mut progress = if defer_terminal_to_cli {
+        ProgressRun::new_deferring_terminal_to_cli(sink, scope)
+    } else {
+        ProgressRun::new(sink, scope)
+    };
     // #9922: a user-fixable input failure (unresolvable base, unusable root
     // or config, missing `--diff` file) is reported by the real error the
     // caller prints; the CLI progress sink must not also project `failed`.
@@ -455,21 +483,13 @@ fn check_with_progress_and_origins_run(
         );
     }
 
-    progress.emit(AnalysisProgressStage::Analyzing);
-    let mut analysis = match scope {
-        AnalysisProgressScope::Diff => run_analysis_with_oracle_policy_and_rust_config(
-            &options,
-            config.oracles(),
-            &languages,
-            &config.languages().rust,
-            config.languages(),
-            crate::analysis::DiffIntake {
-                perl_cache_dir: config.perl().cache_dir(),
-                scope: &input.scope,
-            },
-        )?,
-        AnalysisProgressScope::Worktree => {
-            run_worktree_analysis_with_oracle_policy_and_rust_config(
+    progress.emit(AnalysisProgressStage::PreparingWorkspace);
+    let prep_units = progress.workspace_prep_unit_emitter();
+    let mut on_rust_workspace_index_ready =
+        crate::app::WorkspaceIndexReadyBoundary::from_progress(progress);
+    let analysis_result =
+        crate::analysis::workspace_prep_progress::with_listener(prep_units, || match scope {
+            AnalysisProgressScope::Diff => run_analysis_with_oracle_policy_and_rust_config(
                 &options,
                 config.oracles(),
                 &languages,
@@ -478,18 +498,35 @@ fn check_with_progress_and_origins_run(
                 crate::analysis::DiffIntake {
                     perl_cache_dir: config.perl().cache_dir(),
                     scope: &input.scope,
+                    on_rust_workspace_index_ready: Some(&mut on_rust_workspace_index_ready),
                 },
-                disclosure_probes,
-            )?
-        }
-        AnalysisProgressScope::Repo => run_repo_analysis_with_oracle_policy_and_rust_config(
-            &options,
-            config.oracles(),
-            &languages,
-            &config.languages().rust,
-            config.languages(),
-        )?,
-    };
+            ),
+            AnalysisProgressScope::Worktree => {
+                run_worktree_analysis_with_oracle_policy_and_rust_config(
+                    &options,
+                    config.oracles(),
+                    &languages,
+                    &config.languages().rust,
+                    config.languages(),
+                    crate::analysis::DiffIntake {
+                        perl_cache_dir: config.perl().cache_dir(),
+                        scope: &input.scope,
+                        on_rust_workspace_index_ready: Some(&mut on_rust_workspace_index_ready),
+                    },
+                    disclosure_probes,
+                )
+            }
+            AnalysisProgressScope::Repo => run_repo_analysis_with_oracle_policy_and_rust_config(
+                &options,
+                config.oracles(),
+                &languages,
+                &config.languages().rust,
+                config.languages(),
+            )
+            .map_err(CoreError::from),
+        });
+    let mut analysis = analysis_result?;
+    progress.emit_analyzing_if_not_reached();
     // #5988: the published identity block must distinguish runs whose loaded
     // `ripr.toml` differs — a config edit that flips findings used to leave
     // every identity field equal. Bind the canonical finding-affecting
@@ -577,6 +614,8 @@ fn check_with_progress_and_origins_run(
     // #6340: only a human-rendered run pays for the Python test walk; JSON, LSP
     // refreshes and other machine consumers never read the note.
     if human_output && python_test_note_possible(&output.findings) {
+        #[cfg(test)]
+        PYTHON_NOTE_WALKS.set(PYTHON_NOTE_WALKS.get() + 1);
         output.unlinked_python_tests = crate::analysis::discover_python_test_files(&output.root)?;
     }
     if let Some(policy) = suppression_policy {
@@ -612,7 +651,11 @@ fn check_with_progress_and_origins_run(
             eprintln!("{line}");
         }
     }
-    progress.complete();
+    if progress.defers_terminal_to_cli() {
+        progress.handoff_deferred_terminal_to_cli();
+    } else {
+        progress.complete();
+    }
     Ok((output, origins, consumed_sources, language_view))
 }
 
@@ -1208,6 +1251,9 @@ fn invoke_perl_lsp_producer(
         ))
     })?;
     let mut command = Command::new(&executable);
+    // The exporter runs inside the checkout, so what it starts by name (a
+    // `#!/usr/bin/env perl` line included) must not resolve there (#17514).
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command
         .args(&argv)
         .current_dir(&input.root)

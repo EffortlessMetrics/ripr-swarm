@@ -1,0 +1,11 @@
+# Python file questions are answered once per check (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/print_readers/tests.rs::each_file_is_read_once_for_its_imports",
+  "crates/ripr/src/analysis/language/python/package_alias_tests.rs::a_refused_initializer_reads_no_other_module",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/print_readers.rs",
+  "crates/ripr/src/analysis/language/python/package_aliases.rs",
+]

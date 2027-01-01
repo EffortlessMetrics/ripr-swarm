@@ -29,8 +29,8 @@ The same transaction with explicit phases:
   # edit one focused test outside RIPR
   ripr agent repair --attempt ID --phase after
 
-From a Rust `ripr check` finding, `ripr agent stub --at FILE:LINE` (the location
-the finding prints) gives a ready-to-run test for that gap in one step. Stub
+From a Rust `ripr check` finding, the `ripr agent stub --at FILE:LINE` command
+the finding prints gives a ready-to-run test for that gap in one step. Stub
 generation supports Rust files only; a Python or TypeScript path exits `3`.
 
 `--seam-id` takes a repair ID from `ripr pilot --root .` or `ripr agent status`,
@@ -76,7 +76,7 @@ pub(super) const AGENT_BRIEF_HELP: &str = r#"Write a bounded brief for a coding 
 
 Usage: ripr agent brief [--root PATH]
                         (--diff PATH|--base REV|--files PATHS|--seam-id ID)
-                        --json [--max-seams N] [--line-ranges]
+                        --json [--max-seams N] [--line-ranges] [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -95,6 +95,9 @@ Options:
   --line-ranges    JSON-only lossless grouped inclusive changed-line ranges.
                    Minifies output; requires --json. May grow for many files.
                    Does not truncate locations or change the seam cap.
+  --out PATH       Write the brief to a file instead of stdout. Relative paths
+                   resolve against --root, and missing directories are
+                   created. A refusal writes no file.
 
 When --files or --base produces a working set that matches no seams, the brief
 falls back to all repo-actionable seams. This scope-widening is disclosed in
@@ -107,8 +110,9 @@ tests, edit files, change cache behavior, or touch LSP/MCP surfaces.
 "#;
 pub(super) const AGENT_PACKET_HELP: &str = r#"Write a per-change handoff packet for a coding agent.
 
-Usage: ripr agent packet [--root PATH] --seam-id ID --json
+Usage: ripr agent packet [--root PATH] --seam-id ID --json [--out PATH]
        ripr agent packet [--root PATH] --gap-ledger PATH --gap-id ID --json
+                         [--out PATH]
 
 Options:
   --root PATH        Workspace root. Defaults to the current directory, then
@@ -120,6 +124,9 @@ Options:
                      the current directory.
   --gap-id ID        Select a GapRecord by gap_id or canonical_gap_id.
   --json             Required until a human packet surface exists.
+  --out PATH         Write the packet to a file instead of stdout. Relative
+                     paths resolve against --root, and missing directories
+                     are created. A refusal writes no file.
 
 The packet command expands a seam selected by `ripr agent brief` into the
 existing agent-seam-packets-json envelope with one packet. With `--gap-ledger`,
@@ -171,15 +178,23 @@ prose only, like the sibling verify and repair commands.
 pub(super) const AGENT_STUB_HELP: &str = r#"Write a compiling Rust test stub for one gap, ready to fill and run (Rust files only).
 
 Usage: ripr agent stub [--root PATH]
-                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write]
-                       [--json]
+                       (--seam-id ID | --at FILE:LINE [--kind FAMILY])
+                       [--nearest] [--was CONDITION] [--write] [--json]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
   --seam-id ID     Select one visible seam by ID.
-  --at FILE:LINE   Select the gap at a `ripr check` finding location.
+  --at FILE:LINE   Select the gap at this line, as in the command a
+                   `ripr check` finding prints.
+  --nearest        With --at: when no stubbable gap is at FILE:LINE, stub
+                   the nearest one in the same function instead. Without it
+                   that case is refused as `no_gap_at_line` (exit `3`),
+                   naming the nearest gap, and nothing is written. The
+                   commands `ripr check` prints never need it. It has no
+                   effect with `--kind return_value`, which never
+                   substitutes another line's gap.
   --kind FAMILY    With --at: the finding's probe family (`predicate`,
                    `return_value`, `error_path`, `match_arm`,
                    `call_deletion`, `field_construction`, `side_effect`).
@@ -189,8 +204,15 @@ Options:
                    that kind on one line are refused with their seam IDs.
                    `ripr check` prints it. Without it, --at considers only
                    the file's reported gaps; when existing tests already pin
-                   the seam, the refusal says no reported gap is in the
-                   function. Pass --kind FAMILY or --seam-id ID instead.
+                   the seam, the refusal says no gap ripr can stub is in
+                   the function. Pass --kind FAMILY or --seam-id ID instead.
+  --was CONDITION  The old condition a changed comparison replaced, such as
+                   'value >= 10', so the inputs tell the two apart. Pass
+                   `false` when the change added the comparison as a guard
+                   or `||` operand, and `true` for an `&&` operand.
+                   `ripr check` prints it when the inputs depend on it.
+                   Without it they sit on the new condition's boundary,
+                   which can pass on both versions.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -198,7 +220,7 @@ Options:
                    second --write for the same seam reports the stub already
                    written instead of suffixing a `_2` duplicate.
   --json           Emit one `rust_test_stub` JSON document (schema_version
-                   `0.4`) with the placement, test name, exact text, the
+                   `0.5`) with the placement, test name, exact text, the
                    `todo!()` fill-ins, derived inputs, run command, and
                    inventory `grip_class` plus check `classification`
                    when known. A strongly_gripped seam stays `state:
@@ -210,7 +232,8 @@ Options:
                    start command, the repair packet's admitted edit
                    surface, and — when the stub's placement differs from
                    that surface — a `placement_divergence` naming both
-                   files.
+                   files. It is absent once the stub is in its file: a
+                   repair starts from the committed test file.
 
 Stub generation supports Rust `.rs` paths only. Other --at paths receive
 `unsupported_language` (exit `3`), including with --write. For a reported
@@ -220,10 +243,12 @@ with `ripr check`. No stub is written for an unsupported language.
 
 The stub calls the changed function with its real receiver and parameters,
 fills a boundary input when the changed comparison names one (for a `&str`
-length boundary such as `s.len() > 3`, a string of that length), copies a
-free function's other inputs from the first call with all-literal arguments
-in an existing test of its inline test module, when the copied values do not
-steer the function away from the changed comparison, fills the input
+length boundary such as `s.len() > 3`, a string of that length), copies
+the other inputs from the first call with all-literal arguments in an existing
+test of its inline test module (a free function, or a method or associated
+function of an inherent impl whose receiver is provably that type) or, for a
+crate-root free function, of the `tests/` file it is appended to, when the copied
+values do not steer it away from the changed comparison, fills the input
 a changed match arm's own pattern names (`Event::Fail`, `2`), builds a method's
 receiver from a constructor when the impl has one (the first literal-argument
 call an existing test in that module makes, else a no-argument `new`, `empty`
@@ -252,7 +277,7 @@ the prose; without `--json` stdout stays empty on a refusal.
 pub(super) const AGENT_VERIFY_HELP: &str = r#"Verify static-evidence movement between a before and after snapshot.
 
 Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID]
-                         --json
+                         --json [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -268,6 +293,10 @@ Options:
                    absence from the after snapshot is never closure. Any other
                    outcome is a named refusal (exit `3`, empty stdout).
   --json           Required until a human verify surface exists.
+  --out PATH       Write the comparison to a file instead of stdout. Relative
+                   paths resolve against --root, and missing directories are
+                   created. A refusal writes no file, and a path that names
+                   --before or --after is refused.
 
 The verify command compares two saved static artifacts (`repo-exposure-json`,
 or `check-findings-json` for a diff-scoped TypeScript gap) and emits
@@ -278,19 +307,21 @@ LSP/MCP surfaces.
 
 Refusal contract: a typed verify refusal — drifted analysis inputs
 (`analysis input identities differ`) or no repository movement between the
-artifacts — names the cause on stderr, exits `3`, and leaves stdout empty
-. Other rejections (unreadable or invalid artifacts, lineage
-or metadata mismatches) exit `2`.
+artifacts — names the cause on stderr, exits `3`, and leaves stdout empty.
+Other rejections (unreadable or invalid artifacts, lineage or metadata
+mismatches) exit `2`.
 
 Movement vocabulary: the JSON output uses two related fields:
   - `change` (per-item): improved | changed | regressed | unchanged | new | resolved
-  - `gap_movement` (per-item): closed | persisted | new
-Precedence: `change: improved` means the grip class moved up; `gap_movement: closed`
-means the gap disappeared entirely. A gap can persist even when grip improves.
+  - `gap_movement` (per-item): closed | opened | improved | regressed |
+    changed | unchanged
+Precedence: `change: improved` means the grip class moved up; `gap_movement:
+closed` means the item no longer needs attention. A gap can stay open
+(`gap_movement: improved`) even when grip improves.
 
-The stdout document is the artifact `ripr agent receipt --verify-json` reads;
-save it in the verify loop, for example:
-  ripr agent verify --before before.repo-exposure.json --after after.repo-exposure.json --json > agent-verify.json
+The document is the artifact `ripr agent receipt --verify-json` reads; save it
+in the verify loop, for example:
+  ripr agent verify --before before.repo-exposure.json --after after.repo-exposure.json --json --out agent-verify.json
 "#;
 pub(super) const AGENT_VERIFY_EXECUTE_HELP: &str = r#"Execute one validated producer-owned verification route.
 

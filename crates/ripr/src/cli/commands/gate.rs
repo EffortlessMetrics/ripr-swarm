@@ -9,14 +9,18 @@
 use crate::cli::CommandError;
 use crate::cli::commands_options::GateOptions;
 use crate::cli::help;
-use crate::cli::parse::{default_output_under_root, expect_value, reconcile_root};
+use crate::cli::parse::{default_output_under_root, expect_value, reconcile_root, reconcile_value};
 use crate::cli::suggest::{unknown_argument, unknown_value};
 use crate::output;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use super::{non_empty_path_arg, non_empty_string_arg, write_text_file};
-use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR};
+use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR, GuidanceOrigin};
+use previous_decision::PreviousDecision;
+
+#[path = "gate/previous_decision.rs"]
+mod previous_decision;
 
 /// Map a failing gate-evaluate status onto the process exit contract.
 /// The producer tokens live on `output::gate`; `blocked` is a completed
@@ -54,28 +58,47 @@ pub(in crate::cli) fn gate(args: &[String]) -> Result<(), CommandError> {
     } else {
         "gate"
     };
-    match subcommand {
-        "evaluate" => gate_evaluate(rest, evaluate_label),
-        "check" => gate_check(rest),
-        _ => Err(CommandError::from(unknown_value(
-            "gate subcommand",
-            subcommand,
-            GATE_SUBCOMMANDS,
-        ))),
+    // #21223: only a run that ends early, on a usage error or before the
+    // evaluation, can leave an older decision in place.
+    let previous = PreviousDecision::read(rest);
+    let mut written = Vec::new();
+    let result = match subcommand {
+        "evaluate" => gate_evaluate(rest, evaluate_label, &mut written),
+        "check" => gate_check(rest, &mut written),
+        _ => {
+            return Err(CommandError::from(unknown_value(
+                "gate subcommand",
+                subcommand,
+                GATE_SUBCOMMANDS,
+            )));
+        }
+    };
+    if result.is_err() {
+        previous.withdraw(&written);
     }
+    result
 }
 
 const GATE_SUBCOMMANDS: &[&str] = &["evaluate", "check"];
 
-fn gate_evaluate(args: &[String], command: &str) -> Result<(), CommandError> {
+fn gate_evaluate(
+    args: &[String],
+    command: &str,
+    written: &mut Vec<PathBuf>,
+) -> Result<(), CommandError> {
     let options = parse_gate_options_for(args, command)?;
-    evaluate_and_write(&options)
+    evaluate_and_write(&options, &GuidanceOrigin::EarlierCommand, written)
 }
 
 /// Evaluate a parsed gate request, write both reports, and map the decision
 /// onto the exit contract. Shared by `gate evaluate` and `gate check` so the
-/// two commands cannot drift into separate decision or exit paths.
-fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
+/// two commands cannot drift into separate decision or exit paths. Each report
+/// this run wrote is added to `written`.
+fn evaluate_and_write(
+    options: &GateOptions,
+    guidance_origin: &GuidanceOrigin,
+    written: &mut Vec<PathBuf>,
+) -> Result<(), CommandError> {
     crate::atomic_file::ensure_report_output_contained(&options.input.root)?;
     // Surface the missing-input requirement directly instead of burying it
     // inside the gate-decision.json config_errors array (#2589 review).
@@ -90,7 +113,7 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
             &options.input,
         )));
     }
-    let report = output::gate::build_gate_decision_report(&options.input)?;
+    let report = output::gate::build_gate_decision_report_for(&options.input, guidance_origin)?;
     // Mode disclosure is only meaningful after a completed evaluation (#7447).
     // A config_error report is a written fail-closed artifact, not a mode
     // decision: the run never applied visible-only to findings.
@@ -107,18 +130,39 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
         let rest = unavailable.strip_prefix("optional ").unwrap_or(unavailable);
         let (field, detail) = rest.split_once(' ').unwrap_or((rest, ""));
         let flag = format!("--{}", field.replace('_', "-"));
+        if !unavailable.contains(" is unavailable: ") {
+            // #21198: a labels file that parsed but was not read as labels.
+            eprintln!(
+                "ripr gate: {flag} {detail}. Write the labels as a JSON array, or an object with a `labels` array, of strings or objects with a string `name`, then rerun"
+            );
+            continue;
+        }
         eprintln!(
             "ripr gate: {flag} {detail}; the decision was evaluated without it. Pass a readable file of the kind {flag} names, or drop the flag"
         );
     }
+    if let Some(warning) = output::gate::gate_decision_other_commit_warning(&report) {
+        eprintln!("ripr gate: {warning}");
+    }
+    if let Some(detail) = output::gate::gate_decision_baseline_change(&report) {
+        eprintln!("ripr gate: {detail}");
+    }
     let rendered_json = output::gate::render_gate_decision_json(&report)?;
     let rendered_md = output::gate::render_gate_decision_markdown(&report);
     write_text_file(&options.out, &rendered_json)?;
+    written.push(options.out.clone());
     write_text_file(&options.out_md, &rendered_md)?;
+    written.push(options.out_md.clone());
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
+    // #21204: seams the review cap left out got no decision. Say so here as
+    // well as in the report, so an exit-0 run is not silent about them.
+    let cap_notice = output::gate::gate_decision_cap_omission_notice(&report);
     if output::gate::gate_decision_should_fail(&report) {
         let detail = output::gate::gate_decision_inline_detail(&report);
+        if let Some(notice) = cap_notice.as_deref().filter(|n| !detail.contains(*n)) {
+            eprintln!("ripr gate: {notice}");
+        }
         let message = format!(
             "ripr gate decision is {}{}; see {} for the full report",
             output::gate::gate_decision_status(&report),
@@ -132,6 +176,13 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
             output::gate::gate_decision_status(&report),
             message,
         ));
+    }
+    if let Some(notice) = cap_notice {
+        eprintln!("ripr gate: {notice}");
+    }
+    // #21220: exit 0 otherwise reads as "every changed file was judged".
+    for warning in output::gate::gate_decision_unjudged_files(&report) {
+        eprintln!("ripr gate: this result does not cover every changed file: {warning}");
     }
     Ok(())
 }
@@ -177,23 +228,23 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
             }
             "--repo-exposure" => {
                 i += 1;
-                repo_exposure = Some(non_empty_path_arg(args, i, "--repo-exposure", command)?);
+                super::set_single_path(&mut repo_exposure, args, i, "--repo-exposure", command)?;
             }
             "--pr-guidance" => {
                 i += 1;
-                pr_guidance = Some(non_empty_path_arg(args, i, "--pr-guidance", command)?);
+                super::set_single_path(&mut pr_guidance, args, i, "--pr-guidance", command)?;
             }
             "--gap-ledger" => {
                 i += 1;
-                gap_ledger = Some(non_empty_path_arg(args, i, "--gap-ledger", command)?);
+                super::set_single_path(&mut gap_ledger, args, i, "--gap-ledger", command)?;
             }
             "--sarif-policy" => {
                 i += 1;
-                sarif_policy = Some(non_empty_path_arg(args, i, "--sarif-policy", command)?);
+                super::set_single_path(&mut sarif_policy, args, i, "--sarif-policy", command)?;
             }
             "--labels-json" => {
                 i += 1;
-                labels_json = Some(non_empty_path_arg(args, i, "--labels-json", command)?);
+                super::set_single_path(&mut labels_json, args, i, "--labels-json", command)?;
             }
             "--label" => {
                 i += 1;
@@ -201,43 +252,55 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
             }
             "--agent-verify" => {
                 i += 1;
-                agent_verify = Some(non_empty_path_arg(args, i, "--agent-verify", command)?);
+                super::set_single_path(&mut agent_verify, args, i, "--agent-verify", command)?;
             }
             "--agent-receipt" => {
                 i += 1;
-                agent_receipt = Some(non_empty_path_arg(args, i, "--agent-receipt", command)?);
+                super::set_single_path(&mut agent_receipt, args, i, "--agent-receipt", command)?;
             }
             "--recommendation-calibration" => {
                 i += 1;
-                recommendation_calibration = Some(non_empty_path_arg(
+                super::set_single_path(
+                    &mut recommendation_calibration,
                     args,
                     i,
                     "--recommendation-calibration",
                     command,
-                )?);
+                )?;
             }
             "--mutation-calibration" => {
                 i += 1;
-                mutation_calibration = Some(non_empty_path_arg(
+                super::set_single_path(
+                    &mut mutation_calibration,
                     args,
                     i,
                     "--mutation-calibration",
                     command,
-                )?);
+                )?;
             }
             "--baseline" => {
                 i += 1;
-                baseline = Some(non_empty_path_arg(args, i, "--baseline", command)?);
+                super::set_single_path(&mut baseline, args, i, "--baseline", command)?;
             }
             "--exception-policy" => {
                 i += 1;
-                exception_policy =
-                    Some(non_empty_path_arg(args, i, "--exception-policy", command)?);
+                super::set_single_path(
+                    &mut exception_policy,
+                    args,
+                    i,
+                    "--exception-policy",
+                    command,
+                )?;
             }
             "--acknowledgements" => {
                 i += 1;
-                acknowledgements =
-                    Some(non_empty_path_arg(args, i, "--acknowledgements", command)?);
+                super::set_single_path(
+                    &mut acknowledgements,
+                    args,
+                    i,
+                    "--acknowledgements",
+                    command,
+                )?;
             }
             "--mode" => {
                 i += 1;
@@ -255,11 +318,11 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
             }
             "--out" => {
                 i += 1;
-                out = Some(non_empty_path_arg(args, i, "--out", command)?);
+                super::set_single_path(&mut out, args, i, "--out", command)?;
             }
             "--out-md" => {
                 i += 1;
-                out_md = Some(non_empty_path_arg(args, i, "--out-md", command)?);
+                super::set_single_path(&mut out_md, args, i, "--out-md", command)?;
             }
             other => return Err(unknown_argument(command, other)),
         }
@@ -334,17 +397,18 @@ struct GateCheckPlan {
 ///
 /// Fail-closed contract: a stale guidance document from an earlier run is
 /// removed first, so a producer that fails before writing leaves no document
-/// and the gate's existing `config_error` path (exit 2) decides. A producer
+/// and the gate's `config_error` path (exit 2) decides, naming that failure. A producer
 /// that writes an incomplete or refused document is likewise a
 /// `config_error`. No decision is derived here; `evaluate_and_write` owns it.
-fn gate_check(args: &[String]) -> Result<(), CommandError> {
-    gate_check_with_producer(args, super::review_comments)
+fn gate_check(args: &[String], written: &mut Vec<PathBuf>) -> Result<(), CommandError> {
+    gate_check_with_producer(args, written, super::review_comments)
 }
 
 /// `gate check` over an injectable producer, so tests can prove the
 /// fail-closed contract for a producer that writes guidance and then fails.
 fn gate_check_with_producer(
     args: &[String],
+    written: &mut Vec<PathBuf>,
     produce: impl FnOnce(&[String]) -> Result<(), String>,
 ) -> Result<(), CommandError> {
     let plan = parse_gate_check_plan(args)?;
@@ -365,11 +429,10 @@ fn gate_check_with_producer(
         eprintln!(
             "ripr gate check: review-comments could not complete: {error}; the gate fails closed with config_error (exit 2)"
         );
-        // The evaluator then reports the guidance gate check itself just
-        // removed as "not found", which reads as a user mistake. Keep its
-        // written config_error report and exit status, but say what happened
-        // (#15257).
-        return evaluate_and_write(&plan.gate).map_err(|failure| match failure {
+        // The evaluator writes the same failure into its config_error report
+        // (#20358). stderr already printed it above, so the exit message points
+        // there instead of repeating it (#15257).
+        return evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRunFailed(error), written).map_err(|failure| match failure {
             CommandError::Failure(message)
                 if message.starts_with("ripr gate decision is config_error") =>
             {
@@ -381,7 +444,7 @@ fn gate_check_with_producer(
             other => other,
         });
     }
-    evaluate_and_write(&plan.gate)
+    evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun, written)
 }
 
 /// Refuse destinations that would overwrite each other. review-comments
@@ -496,18 +559,25 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
     let mut head = None;
     let mut mode = None;
     let mut guidance_out = None;
+    let mut suppression_policy: Option<String> = None;
 
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
+            // #21621: the range and the guidance path are inputs, so a
+            // repeat with a different value is refused, not last-wins.
             "--base" => {
                 i += 1;
-                base = Some(non_empty_string_arg(args, i, flag, "gate check")?);
+                let value = non_empty_string_arg(args, i, flag, "gate check")?;
+                reconcile_value(base.as_deref(), flag, &value, "gate check")?;
+                base = Some(value);
             }
             "--head" => {
                 i += 1;
-                head = Some(non_empty_string_arg(args, i, flag, "gate check")?);
+                let value = non_empty_string_arg(args, i, flag, "gate check")?;
+                reconcile_value(head.as_deref(), flag, &value, "gate check")?;
+                head = Some(value);
             }
             "--timeout-ms" => {
                 i += 1;
@@ -519,13 +589,16 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
             }
             "--guidance-out" => {
                 i += 1;
-                guidance_out = Some(non_empty_path_arg(args, i, flag, "gate check")?);
+                let value = non_empty_path_arg(args, i, flag, "gate check")?;
+                super::set_single_path_value(&mut guidance_out, value, flag, "gate check")?;
             }
             // #13895: the suppression policy belongs to the producer, so a
             // suppressed seam reaches the gate as non-blocking.
             "--suppression-policy" => {
                 i += 1;
                 let value = non_empty_string_arg(args, i, flag, "gate check")?;
+                reconcile_value(suppression_policy.as_deref(), flag, &value, "gate check")?;
+                suppression_policy = Some(value.clone());
                 review_args.extend([flag.to_string(), value]);
             }
             "--mode" => {

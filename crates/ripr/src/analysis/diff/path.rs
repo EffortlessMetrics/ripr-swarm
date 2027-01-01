@@ -65,6 +65,26 @@ pub(super) fn parse_new_path_marker(raw: &str) -> Option<PathBuf> {
     confine_to_relative_path(&path)
 }
 
+/// A path token taken as written, with no side prefix stripped.
+pub(super) fn parse_unstripped_path(token: &str) -> Option<PathBuf> {
+    confine_to_relative_path(&parse_diff_path_token(token)?)
+}
+
+/// #20919: the path of a `---`/`+++` pair that names one `a/` or `b/` path on
+/// both sides. A prefixed patch spells the old side `a/...` and the new side
+/// `b/...`, so such a pair was written without prefixes and the directory is
+/// part of the path.
+pub(super) fn parse_one_name_marker_pair(old: &str, new: &str) -> Option<PathBuf> {
+    let old = old.strip_prefix("--- ")?;
+    let new = new.strip_prefix("+++ ")?;
+    let path = parse_diff_path_token(new)?;
+    let under_side_name = path.as_path().starts_with("a") || path.as_path().starts_with("b");
+    if parse_diff_path_token(old)? != path || !under_side_name {
+        return None;
+    }
+    confine_to_relative_path(&path)
+}
+
 pub(super) fn is_dev_null_new_path_marker(raw: &str) -> bool {
     raw.strip_prefix("+++ ")
         .and_then(parse_diff_path_token)
@@ -456,6 +476,29 @@ pub(crate) fn native_path_from_git_token(raw: &str) -> PathBuf {
     parse_diff_path_token(raw)
         .map(|decoded| decoded.as_path().to_path_buf())
         .unwrap_or_else(|| PathBuf::from(raw.trim().trim_matches('"')))
+}
+
+/// Relative workspace paths named on both sides of a `diff --git` header.
+pub(crate) fn relative_paths_in_diff_git_header(raw: &str) -> Option<(PathBuf, PathBuf)> {
+    let marker = raw.trim_end_matches('\r').strip_prefix("diff --git ")?;
+    let (old_token, new_token) = diff_git_header_tokens(marker)?;
+    let old = parse_diff_path_token(old_token)
+        .and_then(|path| confine_to_relative_path(&path.without_side_prefix("a/")))?;
+    let new = parse_diff_path_token(new_token)
+        .and_then(|path| confine_to_relative_path(&path.without_side_prefix("b/")))?;
+    Some((old, new))
+}
+
+fn diff_git_header_tokens(marker: &str) -> Option<(&str, &str)> {
+    if marker.starts_with('"') {
+        let end = quoted_token_end(marker)?;
+        let old = &marker[..end];
+        let new = marker[end..].strip_prefix(' ')?.trim_start();
+        Some((old, new))
+    } else {
+        let boundary = marker.find(" b/")?;
+        Some((&marker[..boundary], &marker[boundary + 1..]))
+    }
 }
 
 fn parse_diff_path_token(raw: &str) -> Option<DecodedPath> {

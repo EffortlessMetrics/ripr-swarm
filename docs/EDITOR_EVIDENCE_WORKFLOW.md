@@ -89,7 +89,7 @@ does not have enough evidence for that specific handoff.
 For external agents or clipboard-driven workflows, use:
 
 - `Start repair: copy repair command` when it is shown: it copies
-  `ripr agent repair --root . --seam-id <id> --phase before` and appears only
+  `ripr agent repair --root <workspace-root> --seam-id <id> --phase before` and appears only
   for a seam that passes the repair-packet flip (RIPR-SPEC-0087 §8) with a
   test-surface target (while tracked source files are uncommitted it is listed
   disabled with the commit command to run first);
@@ -116,6 +116,16 @@ Stop.
 
 ## 6. Write One Focused Test
 
+Before you edit the test, use the editor action:
+
+```text
+Before adding the test: copy before-snapshot command
+```
+
+It copies a `ripr pilot` command that writes
+`target/ripr/pilot/repo-exposure.json`, the snapshot the verify step compares
+against. Run it first; the after-snapshot and verify commands depend on it.
+
 Write the test outside RIPR. Target the missing observation named by the hover
 or packet, and imitate the related test's style when one is available.
 
@@ -138,9 +148,9 @@ After saving the test, use the editor action:
 Verify after test: copy after-snapshot command
 ```
 
-Paste the copied command in a terminal rooted at the open workspace. The command
-uses the editor's configured mode and writes the after snapshot to the shared
-agent-loop artifact path.
+Paste the copied command in any terminal. The command names the workspace
+root, uses the editor's configured mode and writes the after snapshot to the
+shared agent-loop artifact path under that root.
 
 Do not hand-edit the command unless you intentionally changed the workspace
 root, mode, or artifact path.

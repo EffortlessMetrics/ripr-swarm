@@ -50,7 +50,7 @@ pub(crate) struct ComputedLoadReach {
 
 /// The owner that `import_binds_owner` must land on: the class for a class
 /// member, which is what another module imports.
-fn import_target(owner: &TypeScriptOwner) -> TypeScriptOwner {
+pub(super) fn import_target(owner: &TypeScriptOwner) -> TypeScriptOwner {
     let mut target = owner.clone();
     if let Some(class) = &owner.class_name {
         target.name = class.clone();
@@ -160,7 +160,7 @@ impl ComputedLoadReach {
 
 /// The file's ES and plain `require` import bindings; `None` when it does
 /// not parse cleanly.
-fn module_imports(file: &Path, source: &str) -> Option<Vec<TypeScriptImport>> {
+pub(super) fn module_imports(file: &Path, source: &str) -> Option<Vec<TypeScriptImport>> {
     parse_on_worker(file, source, |file, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(file)).parse();
         if ret.panicked || !ret.errors.is_empty() {
@@ -199,7 +199,9 @@ fn first_computed_load_line(source: &str, keyword: &str) -> Option<usize> {
         let at = from + found;
         from = at + keyword.len();
         let before = source[..at].chars().next_back();
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') {
+        if before
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$' || c == '.')
+        {
             continue;
         }
         let rest = source[from..].trim_start();

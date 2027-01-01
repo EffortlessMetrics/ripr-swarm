@@ -4,6 +4,7 @@
 //! and atomic persistence. The CLI adapter delegates here; output keeps the
 //! receipt DTO and JSON attachment only.
 
+use crate::app::causal_projection::CausalDeltaSubject;
 use crate::output::review_comments_receipt::{
     CANONICAL_ANALYSIS_NOT_RESUMABLE_NON_CLAIM, REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION,
     REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY, REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM,
@@ -33,6 +34,13 @@ pub(crate) struct ReviewCommentsReceiptRun {
     /// receipt's `root_identity` is a normalized identity, not a replayable
     /// argument, so the analyzed directory is kept separately.
     recovery_root: String,
+    /// The commits `--base` and `--head` named when this run started, or
+    /// `None` when either did not resolve (#18667).
+    pinned_subject: Option<CausalDeltaSubject>,
+    /// Whether the working-tree comparison ran and found the tracked files to
+    /// be the `head_sha` commit. A run that ends without it offers no
+    /// reusable identity (#19107).
+    worktree_matched_head: bool,
 }
 
 impl Deref for ReviewCommentsReceiptRun {
@@ -78,8 +86,20 @@ impl ReviewCommentsReceiptRun {
             }
             None => Some(RECEIPT_REVISION_DEADLINE),
         };
-        let base_sha = resolve_revision(root, base, remaining(resolve_started.elapsed()));
-        let head_sha = resolve_revision(root, head, remaining(resolve_started.elapsed()));
+        // #18667: these two probes are the run's only reading of `--base`
+        // and `--head`. The diff, the selection and the canonical-delta
+        // binding use the commits they return, so a ref that moves during
+        // the run cannot give one stage a different commit from another.
+        let base_commit = resolve_revision(root, base, remaining(resolve_started.elapsed()));
+        let head_commit = resolve_revision(root, head, remaining(resolve_started.elapsed()));
+        let pinned_subject = match (&base_commit, &head_commit) {
+            (Some(base), Some(head)) => {
+                Some(CausalDeltaSubject::new(head.clone(), Some(base.clone())))
+            }
+            _ => None,
+        };
+        let base_sha = base_commit.unwrap_or_else(|| base.to_string());
+        let head_sha = head_commit.unwrap_or_else(|| head.to_string());
         let reusable_cache_identity = Some(reusable_cache_identity(
             &root_identity,
             &base_sha,
@@ -97,12 +117,15 @@ impl ReviewCommentsReceiptRun {
             current_steps: Vec::new(),
             phase_open: true,
             recovery_root,
+            pinned_subject,
+            worktree_matched_head: false,
             receipt: ReviewCommentsRunReceipt {
                 schema_version: REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION,
                 status: "in_progress",
                 root_identity,
                 base_sha,
                 head_sha,
+                analyzer_version: Some(crate::build_identity::cache_identity().to_string()),
                 configured_timeout_ms: timeout_ms,
                 last_completed_phase: None,
                 active_phase: Some("input_validation".to_string()),
@@ -121,6 +144,24 @@ impl ReviewCommentsReceiptRun {
                 atomic_write_status: "not_written",
             },
         }
+    }
+
+    /// The base and head every later stage of this run reads (#18667): the
+    /// commits resolved at admission when both resolved, otherwise the
+    /// revisions as the caller gave them, so an unresolved revision is still
+    /// refused by the diff loader under its own name.
+    pub(crate) fn pinned_range(&self, base: &str, head: &str) -> (String, String) {
+        match self.pinned_subject {
+            Some(_) => (self.receipt.base_sha.clone(), self.receipt.head_sha.clone()),
+            None => (base.to_string(), head.to_string()),
+        }
+    }
+
+    /// The commits a workspace canonical delta must record to describe this
+    /// run. `None` when either revision did not resolve, so no delta is
+    /// applied to a run whose commits are unknown.
+    pub(crate) fn causal_subject(&self) -> Option<&CausalDeltaSubject> {
+        self.pinned_subject.as_ref()
     }
 
     fn close_step(&mut self, completed: bool) {
@@ -222,6 +263,7 @@ impl ReviewCommentsReceiptRun {
 
     pub fn limited_timeout(&mut self, active_phase: &str) {
         self.close_phase(active_phase, false);
+        self.withdraw_unconfirmed_identity();
         let repair_route = self.timeout_repair_route(active_phase);
         self.receipt.status = "limited_timeout";
         self.receipt.active_phase = Some(active_phase.to_string());
@@ -271,6 +313,23 @@ impl ReviewCommentsReceiptRun {
         )
     }
 
+    /// The working-tree comparison ran and the tracked files are the
+    /// `head_sha` commit, so a later failure or timeout keeps the identity.
+    pub(crate) fn worktree_matches_head(&mut self) {
+        self.worktree_matched_head = true;
+    }
+
+    /// A run that stops before the comparison found a match has not shown
+    /// that the files it read are `head_sha`, so its terminal receipt offers
+    /// no identity to reuse (#19107). Readers take a `null` identity with no
+    /// worktree limitation as not confirmed
+    /// ([`crate::output::review_comments_receipt::HeadUnbound`]).
+    fn withdraw_unconfirmed_identity(&mut self) {
+        if !self.worktree_matched_head {
+            self.receipt.reusable_cache_identity = None;
+        }
+    }
+
     /// The tracked files this run reads are not the `head_sha` commit
     /// (#19023). The run continues, because guidance for a tree with
     /// uncommitted work is still useful, but it no longer offers an identity
@@ -297,6 +356,7 @@ impl ReviewCommentsReceiptRun {
     }
 
     fn unbind_from_head(&mut self, category: &str, repair_route: String, non_claim: &str) {
+        self.worktree_matched_head = false;
         self.receipt.reusable_cache_identity = None;
         if !self
             .receipt
@@ -323,6 +383,7 @@ impl ReviewCommentsReceiptRun {
 
     pub fn failed(&mut self, active_phase: &str, category: &str, error: &str) {
         self.close_phase(active_phase, false);
+        self.withdraw_unconfirmed_identity();
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
         let repair_route = if error.trim().is_empty() {
@@ -368,6 +429,7 @@ impl ReviewCommentsReceiptRun {
 
     pub fn oversized(&mut self, active_phase: &str, error: &str) {
         self.close_phase(active_phase, false);
+        self.withdraw_unconfirmed_identity();
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
         let repair_route = if error.trim().is_empty() {
@@ -522,7 +584,9 @@ const RECEIPT_REVISION_DEADLINE: Duration = Duration::from_mins(1);
 /// `rev-parse` failure always has. The caller's remaining `--timeout-ms`
 /// budget further caps each probe (#4363 review); `None` means the budget is
 /// exhausted or the caller declared none, and the probe is skipped entirely.
-fn resolve_revision(root: &Path, revision: &str, deadline: Option<Duration>) -> String {
+/// The commit `revision` names now, or `None` when it does not resolve or the
+/// probe had no budget left.
+fn resolve_revision(root: &Path, revision: &str, deadline: Option<Duration>) -> Option<String> {
     let object = format!("{revision}^{{commit}}");
     // `current_dir(root)` in the shared helper is equivalent to the previous
     // `git -C root` form for every root git could resolve; a missing root now
@@ -542,7 +606,6 @@ fn resolve_revision(root: &Path, revision: &str, deadline: Option<Duration>) -> 
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| revision.to_string())
 }
 
 fn atomic_temp_path(path: &Path) -> PathBuf {

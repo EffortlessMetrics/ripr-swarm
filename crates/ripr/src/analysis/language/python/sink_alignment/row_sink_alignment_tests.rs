@@ -12,7 +12,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         end_line: 2,
         owner_kind: None,
         decorators: Vec::new(),
-        imports: Vec::new(),
+        imports: Default::default(),
         cli_receiver_names: Vec::new(),
         route_paths: Vec::new(),
         route_methods: Vec::new(),
@@ -23,12 +23,18 @@ fn row_align_owner(name: &str) -> PythonOwner {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
-        rival_definition_modules: Vec::new(),
+        rival_definition_modules: Default::default(),
+        used_otherwise: false,
+        method_named_elsewhere: None,
+        used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
@@ -43,9 +49,11 @@ fn row_align_owner(name: &str) -> PythonOwner {
         class_facts: Default::default(),
         foreign_writes: Default::default(),
         version_conditional: false,
+        conditional: Default::default(),
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -53,6 +61,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
@@ -82,10 +91,13 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
+        parametrized_constructions: Vec::new(),
         module_classes: Default::default(),
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
+        django_requests: Default::default(),
         name: name.to_string(),
         qualified_name: name.to_string(),
         file: PathBuf::from("tests/test_fees.py"),
@@ -104,11 +116,42 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: super::super::PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
+        may_be_skipped: false,
         assertions: Vec::new(),
         assertion_admission: super::super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
     }
+}
+
+#[test]
+fn repeated_owner_aliases_keep_first_seen_order_and_test_scope() {
+    let owner = row_align_owner("calculate_tax");
+    let tests = ["quote", "tax", "quote", "tax"].map(|alias| {
+        let mut test = row_importing_test("test_fees", "calculate_tax");
+        test.imports[0].alias = alias.to_string();
+        test
+    });
+    let prep = AlignmentPrep::new(&owner, &tests);
+    assert_eq!(prep.alias_tokens, ["quote", "tax"]);
+    assert_eq!(owner_import_aliases(&owner, &tests[1]), ["tax"]);
+}
+
+#[test]
+fn exact_start_preserves_all_source_matches_in_order() {
+    let row = row_related("test_total", "assert calculate_tax(10) == 2");
+    let test = row_importing_test("test_total", "calculate_tax");
+    let mut tests = vec![test; 5];
+    tests[0].line += 1;
+    tests[2].file = PathBuf::from("tests/test_other.py");
+    tests[3].name = "test_other".into();
+    let lookup = TestLookup::new(&tests);
+    let matches: Vec<_> = lookup.matching_at(&row).collect();
+    assert_eq!(matches.len(), 2);
+    assert!(std::ptr::eq(matches[0], &tests[1]));
+    assert!(std::ptr::eq(matches[1], &tests[4]));
+    assert_eq!(lookup.matching(&row).count(), 3);
 }
 
 #[test]

@@ -21,11 +21,11 @@
 # the astral-sh/ruff workspace and unavailable on crates.io.
 # tree-sitter|production_analyzer|analysis|ADR 0025 approves tree-sitter with
 # tree-sitter-go as the Go syntax substrate for the lang-go preview adapter
-# (exact byte spans, local ERROR-node recovery). Add the Cargo dependency only
-# in the scoped scaffold PR (#5535).
+# (exact byte spans, local ERROR-node recovery). #6352 pins 0.27.1 (MIT);
+# its cc build compiles the bundled C runtime only under lang-go.
 # tree-sitter-go|production_analyzer|analysis|ADR 0025 approves the official
-# tree-sitter-go grammar crate as the Go grammar for the same adapter. Add the
-# Cargo dependency only in the scoped scaffold PR (#5535).
+# tree-sitter-go grammar crate for the same adapter. #6352 pins 0.25.0 (MIT);
+# its cc build compiles the shipped generated src/parser.c only under lang-go.
 # rayon|production_parallelism|analysis|Issue #2300 approves data-parallel
 # ra_ap_syntax parsing in the facts index build; the parallel collect preserves
 # input order and byte-identical output. Add the Cargo dependency only in the
@@ -56,17 +56,20 @@ editors/vscode/test-fixtures/**/Cargo.toml|fixture_input|lsp/editor|VS Code exte
 editors/zed/Cargo.lock|editor_extension_lockfile|lsp/editor|Pinned Cargo dependency graph for the Zed extension (#4460).
 editors/zed/Cargo.toml|editor_extension_manifest|lsp/editor|Zed extension crate manifest; depends only on zed_extension_api (#4460).
 fixtures/**/Cargo.toml|fixture_input|analysis-fixtures|Fixture workspaces may contain Cargo manifests as analyzed inputs.
+fixtures/go_*/input/go.mod|fixture_input|analysis-fixtures|Go owner fixture module markers (#6373) are analyzed inputs; no require lines and no go.sum, never built by repository checks.
 benchmarks/stub_quality/cases/**/Cargo.toml|fixture_input|analysis-fixtures|Stub quality corpus crates are analyzed inputs for judging suggested tests (#8361).
 fixtures/**/package-lock.json|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: npm lockfile is intentional discovery input.
 fixtures/**/package.json|fixture_input|analysis-fixtures|TypeScript adapter package-discovery fixtures: package.json is intentional discovery input.
 fixtures/**/pnpm-lock.yaml|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: pnpm lockfile is intentional discovery input.
 fixtures/go-judged-corpus/input/*/go.mod|fixture_input|analysis-fixtures|Go judged-corpus case module markers (#6545) are analyzed inputs; never built, no go.sum, and their require lines exist only as test-framework detection input.
+fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal/input/go.mod|fixture_input|analysis-fixtures|Verbatim upstream Masterminds/semver module file (#6547) retained as a content-pinned input; never built by repository checks.
 fixtures/blind_journey_installed_python/**/pyproject.toml|fixture_input|analysis-fixtures|Installed-Python blind journey fixture needs a project marker as analyzed input (#4518).
 fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|analysis-fixtures|First successful PR Python preview fixture needs a project marker as analyzed input.
 fixtures/python/basic/pyproject.toml|fixture_input|analysis-fixtures|Python project detection fixture needs a project marker as analyzed input.
 fixtures/python_coarse_sign/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
 fixtures/python_forwarded_param_bound/input/pyproject.toml|fixture_input|analysis-fixtures|Python forwarded-parameter honesty fixture keeps a minimal pytest project marker as analyzed input (#17976).
 fixtures/python_forwarded_param_dropped/input/pyproject.toml|fixture_input|analysis-fixtures|Python forwarded-parameter honesty fixture keeps a minimal pytest project marker as analyzed input (#17976).
+fixtures/python_inserted_guard_boundary_input/input/pyproject.toml|fixture_input|analysis-fixtures|Python inserted-guard honesty fixture needs a dependency-free project marker as analyzed input (#21929).
 fixtures/python_moved_bound_new_constant_input/input/pyproject.toml|fixture_input|analysis-fixtures|Python moved-bound honesty fixture needs a dependency-free project marker as analyzed input (#18250).
 fixtures/python_moved_bound_separating_input/input/pyproject.toml|fixture_input|analysis-fixtures|Python moved-bound control needs a dependency-free project marker as analyzed input (#18250).
 fixtures/python_swallowed_assert/input/pyproject.toml|fixture_input|analysis-fixtures|Python swallowed-assertion honesty fixture needs a dependency-free project marker as analyzed input (#17971).
@@ -87,6 +90,9 @@ fixtures/python_installed_package_unique_name_exposed/input/svc/*/pyproject.toml
 fixtures/python_no_config_repair_gap/input/pyproject.toml|fixture_input|analysis-fixtures|Python no-config repair-routing fixture needs a project marker as analyzed input.
 fixtures/python_empty_sink_module_comparison/input/pyproject.toml|fixture_input|analysis-fixtures|Python empty-token module comparison honesty control needs the original project marker as analyzed input (#7526).
 fixtures/python_operator_method_helper_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python operator-method helper-reach honesty control needs a dependency-free project marker as analyzed input (#17472).
+fixtures/python_operand_or_never_evaluated/input/pyproject.toml|fixture_input|analysis-fixtures|Python skipped-operand honesty fixture needs a dependency-free project marker as analyzed input (#18855).
+fixtures/python_operand_and_added_true/input/pyproject.toml|fixture_input|analysis-fixtures|Python unchanged-operand honesty fixture needs a dependency-free project marker as analyzed input (#18855).
+fixtures/python_operand_and_added_false/input/pyproject.toml|fixture_input|analysis-fixtures|Python operand-activation control needs a dependency-free project marker as analyzed input (#18855).
 fixtures/python_empty_sink_observed_short_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python genuine short-function observation control needs the original project marker as analyzed input (#7526).
 fixtures/python_empty_sink_unrelated_short_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python unrelated short-function oracle honesty control needs the original project marker as analyzed input (#7526).
 fixtures/python_environment_membership_member_no_credit/input/pyproject.toml|fixture_input|analysis-fixtures|Python environment membership honesty case needs a dependency-free project marker as analyzed input (#17643).
@@ -101,6 +107,8 @@ fixtures/python_protocol_entry_both_sides_relational/input/pyproject.toml|fixtur
 fixtures/python_protocol_entry_literal_expectation_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python protocol-entry literal-expectation control needs a dependency-free project marker with a src pythonpath as analyzed input (#17849).
 fixtures/rust-verdict-corpus/subjects/**/Cargo.lock|fixture_input|verdict-corpus|Authored subjects that pin registry crates retain a hash-checked Cargo.lock so relabel can replay with --locked (#7000).
 fixtures/python-verdict-corpus/subjects/**/pyproject.toml|fixture_input|analysis-fixtures|Python verdict corpus subjects need a project marker so ripr enables Python the way a new user's repository does (RIPR-SPEC-0245).
+fixtures/python_pytest_addopts_marker_deselected/input/pyproject.toml|fixture_input|analysis-fixtures|Python addopts -m deselection honesty case needs a dependency-free pytest config with addopts as analyzed input (#17966).
+fixtures/python_pytest_addopts_marker_selected/input/pyproject.toml|fixture_input|analysis-fixtures|Python addopts -m selection control needs a dependency-free pytest config with addopts as analyzed input (#17966).
 metrics/rust-judged-behavior-panel/subjects/**/Cargo.lock|fixture_input|rust-judged-panel|Governed replay subjects pin their empty Cargo dependency graphs for deterministic offline materialization.
 metrics/rust-judged-behavior-panel/subjects/**/Cargo.toml|fixture_input|rust-judged-panel|Governed replay subjects carry analyzed Cargo package manifests for issue #3198.
 packaging/npm/launcher/package.json|npm_distribution_manifest|release/distribution|Source manifest for the script-free scoped npm launcher; dependencies are exact platform payload identities governed by policy/distribution.toml.

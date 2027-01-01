@@ -51,7 +51,11 @@ fn finding_with_files(
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/cart.js", &[(line, CHANGED)])],
+        &[replaced_line(
+            "src/cart.js",
+            "    if (n >= 50) {",
+            (line, CHANGED),
+        )],
     )?;
     let _ = std::fs::remove_dir_all(&root);
     result

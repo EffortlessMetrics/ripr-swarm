@@ -24,6 +24,16 @@ fn check_artifact(
     base_tree: Option<&str>,
     findings: Vec<Value>,
 ) -> String {
+    check_artifact_with_limitations(kind, complete, base_tree, findings, json!([])).to_string()
+}
+
+fn check_artifact_with_limitations(
+    kind: &str,
+    complete: bool,
+    base_tree: Option<&str>,
+    findings: Vec<Value>,
+    limitations: Value,
+) -> String {
     json!({
         "schema_version": "0.2",
         "tool": "ripr",
@@ -33,11 +43,38 @@ fn check_artifact(
             "outcome": {
                 "kind": kind,
                 "identity": {"git_candidate_subject": {"base_tree": base_tree}},
+                "limitations": limitations,
             },
         },
         "findings": findings,
     })
     .to_string()
+}
+
+fn requested_scope_note(detail: &str) -> Value {
+    json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "diff_load",
+        "bounded_detail": detail,
+        "recovery": {"kind": "retry", "detail": "widen scope"},
+    }])
+}
+
+fn requested_scope_note_without_detail() -> Value {
+    json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "diff_load",
+        "recovery": {"kind": "retry", "detail": "widen scope"},
+    }])
+}
+
+fn configured_scope_exclusion_note(detail: &str) -> Value {
+    json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "language_adapter",
+        "bounded_detail": detail,
+        "recovery": {"kind": "retry", "detail": "narrow pattern"},
+    }])
 }
 
 fn from_check(text: &str) -> Result<super::BaselineCreateReport, String> {
@@ -240,11 +277,163 @@ fn whole_repo_check_refuses_scoped_incomplete_or_foreign_artifacts() {
         assert!(error.contains(needle), "{name}: {error}");
         if name != "not json" {
             assert!(
-                error.contains("--candidate-tree $(git rev-parse HEAD^{tree})"),
+                error.contains("`ripr check --candidate-tree HEAD --format json > check.json`"),
                 "{name}: {error}"
             );
+            // #20658: nothing in the hint is shell syntax that cmd.exe or
+            // PowerShell reads differently from POSIX sh.
+            for shell_syntax in ["$(", "^", "{"] {
+                assert!(!error.contains(shell_syntax), "{name}: {error}");
+            }
         }
     }
+}
+
+/// #20368: the refusal quotes each limitation's own recovery, because the
+/// producer command alone repeats the same partial run.
+#[test]
+fn whole_repo_check_names_what_limited_a_partial_run() -> Result<(), String> {
+    let mut document: Value = serde_json::from_str(&check_artifact(
+        "partial_with_limitations",
+        false,
+        Some(EMPTY_TREE),
+        Vec::new(),
+    ))
+    .map_err(|err| err.to_string())?;
+    let limitation = |kind: &str, path: Value, detail: &str| {
+        json!({
+            "kind": kind,
+            "producer_stage": "diff_loading",
+            "path": path,
+            "recovery": { "kind": "narrow_input", "detail": detail },
+        })
+    };
+    document["analysis_outcome"]["outcome"]["limitations"] = json!([
+        limitation(
+            "language_scope_unsupported",
+            json!("docs/conf.py"),
+            "list the file"
+        ),
+        limitation("diff_scope_oversized", Value::Null, "raise the budget"),
+    ]);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    for needle in [
+        "run `ripr check --candidate-tree",
+        "; before that rerun, fix what limited this one: `language_scope_unsupported` in \
+         docs/conf.py: list the file; `diff_scope_oversized`: raise the budget",
+        "partial_with_limitations",
+    ] {
+        assert!(error.contains(needle), "{error}");
+    }
+
+    let many = (0..7)
+        .map(|index| {
+            limitation(
+                "unevaluated_condition",
+                json!(format!("test/{index}.ts")),
+                "verify it",
+            )
+        })
+        .collect::<Vec<_>>();
+    document["analysis_outcome"]["outcome"]["limitations"] = Value::Array(many);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    assert!(error.contains("test/4.ts"), "{error}");
+    assert!(!error.contains("test/5.ts"), "{error}");
+    assert!(
+        error.contains("2 more in analysis_outcome.outcome.limitations"),
+        "{error}"
+    );
+
+    document["analysis_outcome"]["outcome"]["limitations"] = json!([]);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    assert!(!error.contains("what limited this one"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn whole_repo_check_refuses_a_scoped_run_that_omits_source_files() -> Result<(), String> {
+    let gap = vec![finding("weakly_exposed", Some("gap:a"), "src/ship.rs", 1)];
+    let scoped = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        gap,
+        requested_scope_note(
+            "3 changed file(s) were outside the requested scope (--path src/ship.rs): .gitignore, Cargo.toml, src/lib.rs",
+        ),
+    );
+    let error = from_check(&scoped).err().unwrap_or_default();
+    for needle in [
+        "requested_scope_excluded",
+        "src/lib.rs",
+        "cover only part of the repository",
+        "`ripr check --candidate-tree HEAD --format json > check.json`",
+    ] {
+        assert!(error.contains(needle), "{error}");
+    }
+
+    let non_source_only = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding("weakly_exposed", Some("gap:a"), "src/ship.rs", 1)],
+        requested_scope_note(
+            "2 changed file(s) were outside the requested scope (--path src/ship.rs): .gitignore, Cargo.toml",
+        ),
+    );
+    assert!(
+        from_check(&non_source_only).is_ok_and(|report| super::baseline_entry_count(&report) == 1)
+    );
+
+    let missing_detail = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding("weakly_exposed", Some("gap:a"), "src/ship.rs", 1)],
+        requested_scope_note_without_detail(),
+    );
+    let error = from_check(&missing_detail).err().unwrap_or_default();
+    assert!(
+        error.contains("without a bounded_detail path list"),
+        "{error}"
+    );
+
+    let truncated_hides_source = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding("weakly_exposed", Some("gap:b"), "src/only.rs", 1)],
+        requested_scope_note(
+            "4 changed file(s) were outside the requested scope (--path src/only.rs): .gitignore, Cargo.toml, README.md and 1 more",
+        ),
+    );
+    let error = from_check(&truncated_hides_source)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        error.contains("bounded sample") && error.contains("and N more"),
+        "{error}"
+    );
+
+    let policy_excludes_generated = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding(
+            "weakly_exposed",
+            Some("gap:c"),
+            "src/handwritten.rs",
+            1,
+        )],
+        configured_scope_exclusion_note(
+            "1 changed file(s) were outside the configured `generated_file_patterns` scope: src/generated_values.rs",
+        ),
+    );
+    assert!(
+        from_check(&policy_excludes_generated)
+            .is_ok_and(|report| super::baseline_entry_count(&report) == 1)
+    );
+    Ok(())
 }
 
 #[test]
@@ -448,7 +637,7 @@ fn baseline_create_refuses_fallback_only_identity_as_primary_authority() -> Resu
     assert!(rendered.contains("\"entries\": 0"));
     assert!(rendered.contains("\"fallback_only\": 1"));
     assert!(rendered.contains(
-        "refused baseline entry from fallback path/line/static_class identity `src/pricing.rs:88:weakly_gripped` alone"
+        "refused 1 baseline entry from fallback path/line/static_class identity `src/pricing.rs:88:weakly_gripped` alone"
     ));
     assert!(!rendered.contains("\"fallback\": \"src/pricing.rs:88:weakly_gripped\""));
     Ok(())

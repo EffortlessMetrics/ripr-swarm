@@ -49,11 +49,14 @@
 //! residual that reads unsettled or mismatched, never as a new grant.
 
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
+use crate::analysis::executable_tests::without_duplicate_suffix;
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::extract::stringify_ranges;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
     NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -87,7 +90,7 @@ type TestKey = (PathBuf, usize, String);
 
 /// Macro-rebound answers by module-edge reading and requested name set.
 type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
-    BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
+    BTreeMap<(bool, Vec<String>), Arc<std::sync::OnceLock<Arc<super::activation::ReboundSites>>>>,
 >;
 
 /// One identity per owner and purpose per run, built on first ask. Keyed by
@@ -112,15 +115,51 @@ pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u6
 /// module that holds the other type (#19948).
 type SiblingForwardKey = (String, Vec<String>);
 
+mod dependency_name;
+mod free_fn_files;
 mod loaded_test_file;
 mod local_macro_items;
+mod moved_modules;
 mod rename_spellings;
 mod sibling_forward;
 mod spelled_inherent_owner;
 mod test_file_type;
+pub(super) use dependency_name::test_calls_the_dependencys_item;
+pub(in crate::analysis) use dependency_name::test_calls_the_owner_in_its_dependency;
 pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 pub(in crate::analysis) use test_file_type::qualified_calls_bind_test_file_type;
+pub(in crate::analysis::classify) use test_file_type::{
+    test_names_type_beside, type_declared_beside,
+};
+
+/// File, first line, last line, name and call kind of a function whose
+/// unindexed rivals are asked for.
+pub(super) type UnindexedRivalKey = (
+    std::path::PathBuf,
+    usize,
+    usize,
+    String,
+    super::owner_pin::CallKind,
+);
+
+/// Test file, first line and name of a test, the imported name and what is
+/// asked about it.
+type TestModuleImportKey = (std::path::PathBuf, usize, String, String, TestModuleImport);
+
+/// The index's storage identity, the slots of an owner and a test in it,
+/// whether a formatting dispatch already bound the call, and whether the index
+/// spans the workspace.
+pub(super) type OwnerRelationKey = ((usize, usize, u64), usize, usize, bool, bool);
+
+/// A question about the `use` items of the modules around a test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestModuleImport {
+    /// Whether one may rebind a free function of the name.
+    RebindsFreeFunction,
+    /// Whether one names the file root's tuple struct of the name.
+    ParentTupleStruct,
+}
 
 /// `(bare name, enum name, test file)`.
 type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
@@ -132,6 +171,19 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
 
+/// #21901: the macro names the workspace defines, read once per
+/// index. See `owner_pin::single_exit_unwrap::macro_made_name`.
+#[derive(Debug, Default)]
+pub(super) struct MacroDefinitions {
+    /// Every name a `macro_rules!` defines.
+    pub(super) defined: BTreeSet<String>,
+    /// Some macro may define macros `defined` does not list.
+    pub(super) defines_macros: bool,
+    /// Some file holds `#[macro_use] extern crate`, other than of the
+    /// standard crates.
+    pub(super) macro_use_crate: bool,
+}
+
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a
 /// memo held here lives exactly one run and can never outlive the sources it
@@ -142,11 +194,20 @@ pub(super) type ReboundIntegerUseByOwner =
 /// the work is identical across probes.
 #[derive(Default)]
 pub(crate) struct CallIdentityMemos {
+    /// #20056: the modules and constant-making macros the workspace names.
+    pub(super) workspace_names: super::arm_selection::WorkspaceNameMemos,
     /// #19968: per owner name, the positions in `index.tests()` of the
     /// asserting, not ignored tests whose raw body spells that name. The
     /// answer reads the index alone, so every finding on one owner shares one
     /// pass over the workspace's tests.
     pub(super) asserting_tests_spelling:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
+    /// #21429: what [`test_file_answer`] read from a test file, per (file,
+    /// question).
+    test_file_answers: crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), bool>>,
+    /// #22116: per owner id, the positions in `index.tests()` of the first tests
+    /// that may run the owner on a value a function returned to them.
+    pub(super) returned_value_tests:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
@@ -157,8 +218,12 @@ pub(crate) struct CallIdentityMemos {
     identities: Mutex<SharedIdentities>,
     /// #19134: whether any indexed file rebinds a prelude derive name (or a
     /// `std`/`core`/`alloc` root), and whether any holds a glob import rooted
-    /// outside those roots and the crate itself. One workspace pass per index.
-    entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool)>,
+    /// outside those roots and the workspace; then the names that
+    /// `workspace_glob_roots` gives. One workspace pass per index.
+    entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool, BTreeSet<String>)>,
+    /// #22068: what the reading of untouched parts asks of the workspace.
+    pub(super) part_read_workspace:
+        std::sync::OnceLock<super::untouched_part_read::PartReadWorkspace>,
     /// #19134: each indexed file's crate roots by the execution-context
     /// authority (`None` when its module ancestry is unresolved).
     crate_roots_by_file: std::sync::OnceLock<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
@@ -167,6 +232,15 @@ pub(crate) struct CallIdentityMemos {
     /// assertion), and each ask read and walked the whole test file.
     pub(in crate::analysis) test_file_root_bindings:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), TestFileRootBinding>>,
+    /// #20645: where production code constructs each enum variant asked about,
+    /// by variant name. Only a guard whose error a test pins exactly asks.
+    pub(in crate::analysis) error_variant_sites: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<crate::analysis::test_grip_evidence::VariantSites>>,
+    >,
+    /// #20645: whether anything a function may call leads back to it, by
+    /// function id. Asked only for the guard of an exactly pinned error.
+    pub(in crate::analysis) owner_reentry:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<bool>>>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
@@ -255,6 +329,10 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #21901: see [`MacroDefinitions`].
+    macro_definitions: std::sync::OnceLock<MacroDefinitions>,
+    /// #11613: see [`super::owner_pin::names_after_type_or_as`].
+    pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     /// Per-key boolean answers that are pure functions of the index sources
     /// (#5334: the sole std `from_str` impl of an owner, the typed uniqueness
     /// of an associated callee, a module name's declaration ambiguity), so a
@@ -286,6 +364,19 @@ pub(crate) struct CallIdentityMemos {
     /// `cargo test` runs compiles it.
     pub(super) ordinarily_tested:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<std::path::PathBuf, bool>>,
+    /// #22234: how many parse-assertion prep tables were built on this index.
+    /// Test-only scaling probe: every assertion of one related test must reuse
+    /// the first prep instead of re-parsing its body.
+    #[cfg(test)]
+    parse_assertion_prep_builds: std::sync::atomic::AtomicUsize,
+    /// #22234: per (owner, test, impl type), linked parse sites and scope
+    /// syntax for parse-result assertion admission (#5334).
+    parse_assertion_preps: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<super::related_tests::ParseAssertionPrep>>,
+    >,
+    /// #22234: per `from_str` owner id, the `type Err = ..` name when declared.
+    parse_owner_error_types:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<Option<String>>>>,
     /// #10977: how many unmemoized rebound scans ran on this index.
     /// Test-only scaling probe: repeated probes must not rescan.
     #[cfg(test)]
@@ -326,6 +417,9 @@ pub(crate) struct CallIdentityMemos {
     /// index, owner and test alone, so the per-(seam, related test) check
     /// pays it once.
     local_rival_modules: Mutex<BTreeMap<LocalRivalKey, bool>>,
+    /// #8629: which files define a free function of a name, so a pair whose
+    /// test file defines no rival never builds a [`LocalRivalKey`].
+    free_fn_files: free_fn_files::FreeFnFiles,
     /// Per (trait name, receiver head), whether some indexed source may
     /// implement the trait for a std-headed type. The answer reads every
     /// indexed file's syntax and depends on the index alone, so the
@@ -353,10 +447,31 @@ pub(crate) struct CallIdentityMemos {
     /// its name without a `r#` prefix, built once per index so a per-(seam,
     /// test) free-function lookup reads one bucket instead of every function.
     functions_by_unraw_name: std::sync::OnceLock<std::collections::HashMap<String, Vec<usize>>>,
+    /// #8629: whether some file holds a competing `fn name` the parser never
+    /// indexed, per (file, first line, last line, name, call kind) of the
+    /// function asked about. Each answer reads every indexed source and
+    /// depends on the index alone.
+    unindexed_rivals: Mutex<BTreeMap<UnindexedRivalKey, bool>>,
+    /// #8629: what the modules around a test import, per (test file, first
+    /// line, test name, imported name, question). Each answer walks the whole
+    /// test file to find the test, and is asked per receiver.
+    test_module_imports: Mutex<BTreeMap<TestModuleImportKey, bool>>,
+    /// #8629: how a test that names an owner relates to it, read once per
+    /// (owner, test) instead of once per changed expression of the owner.
+    owner_relations: Mutex<BTreeMap<OwnerRelationKey, crate::domain::RelationReason>>,
+    /// #8629 test witness: how many of the answers above were computed.
+    #[cfg(test)]
+    pub(super) repeated_scan_reads: std::sync::atomic::AtomicUsize,
     /// #12886: the cross-file resolver for assertion-forwarding workspace
     /// macros, built on first use by a gap that needs it.
     assertion_wrapper_visibility:
         std::sync::OnceLock<crate::analysis::facts::macro_visibility::MacroVisibility>,
+    /// #21279: the cross-file resolver for every workspace macro, and per
+    /// test file the macros whose expansion hides no call. Many probes ask
+    /// about the same file.
+    every_macro_visibility:
+        std::sync::OnceLock<crate::analysis::facts::macro_visibility::MacroVisibility>,
+    closed_macros: Mutex<BTreeMap<PathBuf, Arc<std::collections::BTreeSet<String>>>>,
     /// #15277: whether no workspace source may answer `.into()` another way
     /// and the workspace is closed, read once per index by the `.into()`
     /// through `From` reading.
@@ -490,7 +605,7 @@ impl CallIdentityMemos {
 
     /// Positions (in [`RustIndex::functions`] order) of the functions whose
     /// name, `r#` prefix removed, is `unraw_name`; ascending.
-    pub(super) fn function_positions_named<'m>(
+    pub(in crate::analysis) fn function_positions_named<'m>(
         &'m self,
         index: &RustIndex,
         unraw_name: &str,
@@ -507,6 +622,67 @@ impl CallIdentityMemos {
             })
             .get(unraw_name)
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// The memoized answer of [`Self::unindexed_rivals`] for `key`, computed by
+    /// `compute` on first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn unindexed_rival(
+        &self,
+        key: UnindexedRivalKey,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        self.scan_once(&self.unindexed_rivals, key, compute)
+    }
+
+    /// The memoized answer of [`Self::test_module_imports`] for `name` in the
+    /// modules around `test`, computed by `compute` on first use (recomputed,
+    /// not cached, if the lock is poisoned).
+    pub(super) fn test_module_import(
+        &self,
+        test: &TestSummary,
+        name: &str,
+        question: TestModuleImport,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        let key = (
+            test.file.clone(),
+            test.start_line,
+            test.name.clone(),
+            name.to_string(),
+            question,
+        );
+        self.scan_once(&self.test_module_imports, key, compute)
+    }
+
+    /// The memoized answer of [`Self::owner_relations`] for `key`, computed by
+    /// `compute` on first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn owner_relation(
+        &self,
+        key: OwnerRelationKey,
+        compute: impl FnOnce() -> crate::domain::RelationReason,
+    ) -> crate::domain::RelationReason {
+        self.scan_once(&self.owner_relations, key, compute)
+    }
+
+    fn scan_once<K: Ord, V: Copy>(
+        &self,
+        memo: &Mutex<BTreeMap<K, V>>,
+        key: K,
+        compute: impl FnOnce() -> V,
+    ) -> V {
+        if let Ok(cache) = memo.lock()
+            && let Some(found) = cache.get(&key)
+        {
+            return *found;
+        }
+        #[cfg(test)]
+        self.repeated_scan_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let answer = compute();
+        if let Ok(mut cache) = memo.lock() {
+            cache.insert(key, answer);
+        }
+        answer
     }
 
     /// The memoized std-impl source answer for (`trait_name`, `head`),
@@ -602,6 +778,37 @@ impl CallIdentityMemos {
         self.assertion_wrapper_visibility.get_or_init(build)
     }
 
+    /// The memoized set of macros that hide no call from `file`'s text, read
+    /// by `read` through the resolver of every workspace macro.
+    pub(super) fn closed_macros(
+        &self,
+        index: &RustIndex,
+        file: &std::path::Path,
+        read: impl FnOnce(
+            &crate::analysis::facts::macro_visibility::MacroVisibility,
+        ) -> std::collections::BTreeSet<String>,
+    ) -> Arc<std::collections::BTreeSet<String>> {
+        if let Ok(cache) = self.closed_macros.lock()
+            && let Some(closed) = cache.get(file)
+        {
+            return closed.clone();
+        }
+        let visibility = self.every_macro_visibility.get_or_init(|| {
+            crate::analysis::facts::macro_visibility::MacroVisibility::for_every_macro(
+                index
+                    .files()
+                    .iter()
+                    .map(|(path, file)| (path.clone(), file.source.clone())),
+            )
+            .with_declared_roots(index.declared_crate_roots.clone())
+        });
+        let closed = Arc::new(read(visibility));
+        if let Ok(mut cache) = self.closed_macros.lock() {
+            cache.insert(file.to_path_buf(), closed.clone());
+        }
+        closed
+    }
+
     pub(super) fn hidden_impls(&self, index: &RustIndex) -> &super::implicit_call::HiddenImpls {
         self.hidden_impls
             .get_or_init(|| super::implicit_call::HiddenImpls::build(index))
@@ -667,6 +874,52 @@ impl CallIdentityMemos {
         *self.memo_flags.get_or_build(&key, compute)
     }
 
+    /// The linked-parse prep for `key`, built by `build` on first use.
+    pub(super) fn parse_assertion_prep(
+        &self,
+        key: String,
+        build: impl FnOnce() -> super::related_tests::ParseAssertionPrep,
+    ) -> std::sync::Arc<super::related_tests::ParseAssertionPrep> {
+        if let Some(found) = self.parse_assertion_preps.borrow().get(&key) {
+            return std::sync::Arc::clone(found);
+        }
+        let built = std::sync::Arc::new(build());
+        #[cfg(test)]
+        self.parse_assertion_prep_builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::sync::Arc::clone(
+            self.parse_assertion_preps
+                .borrow_mut()
+                .entry(key)
+                .or_insert(built),
+        )
+    }
+
+    /// How many parse-assertion prep tables this index built (#22234 scaling
+    /// probe).
+    #[cfg(test)]
+    pub(in crate::analysis) fn parse_assertion_prep_build_count(&self) -> usize {
+        self.parse_assertion_prep_builds
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The memoized `type Err` name of a `from_str` owner (#22234).
+    pub(super) fn parse_owner_error_type(
+        &self,
+        key: String,
+        build: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        (*self.parse_owner_error_types.get_or_build(&key, build)).clone()
+    }
+
+    /// The memoized macro definitions of #21901, built by `build` on first use.
+    pub(super) fn macro_definitions(
+        &self,
+        build: impl FnOnce() -> MacroDefinitions,
+    ) -> &MacroDefinitions {
+        self.macro_definitions.get_or_init(build)
+    }
+
     /// The memoized type-name declaration counts, built by `build` on first use.
     pub(super) fn type_name_counts(
         &self,
@@ -676,33 +929,41 @@ impl CallIdentityMemos {
     }
 
     /// The memoized rebound answer for requested macro set `key`
-    /// (sorted), computed by `compute` outside the lock on first use.
+    /// (sorted), computed by `compute` outside the map lock on first use.
     /// The scan is a pure function of the index sources, which never
     /// change after the build except through producers that
-    /// [`clear`](Self::clear) these memos. Two workers that miss together
-    /// may each scan; the first insert wins and both get the same answer.
+    /// [`clear`](Self::clear) these memos. Workers that miss one key
+    /// together wait for the first to finish its scan rather than each
+    /// walking the corpus (#21592); other keys stay free. The scan runs in
+    /// line and never asks for a rebound answer, so the wait cannot cycle.
     pub(in crate::analysis) fn macro_rebound(
         &self,
         key: (bool, Vec<String>),
         compute: impl FnOnce() -> super::activation::ReboundSites,
     ) -> Arc<super::activation::ReboundSites> {
-        if let Some(found) = self.macro_rebound.borrow().get(&key) {
-            return found.clone();
-        }
-        let computed = Arc::new(compute());
-        #[cfg(test)]
-        self.rebound_scans
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.macro_rebound
-            .borrow_mut()
-            .entry(key)
-            .or_insert(computed)
-            .clone()
+        let known = self.macro_rebound.borrow().get(&key).cloned();
+        let cell = match known {
+            Some(cell) => cell,
+            None => self
+                .macro_rebound
+                .borrow_mut()
+                .entry(key)
+                .or_default()
+                .clone(),
+        };
+        cell.get_or_init(|| {
+            #[cfg(test)]
+            self.rebound_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Arc::new(compute())
+        })
+        .clone()
     }
 
-    /// How many unmemoized rebound scans ran on this index (#10977
-    /// scaling probe). Every repeated probe of one analysis must reuse
-    /// the first scan, so a repeated fixed-set query keeps this at one.
+    /// How many rebound memo entries were filled on this index, by an
+    /// in-line scan or by the priming pass (#10977 scaling probe). Every
+    /// repeated probe of one analysis must reuse the first scan, so a
+    /// repeated fixed-set query keeps this at one.
     #[cfg(test)]
     pub(in crate::analysis) fn rebound_scan_count(&self) -> usize {
         self.rebound_scans
@@ -735,6 +996,9 @@ struct PackageCallIdentityShape {
     /// ([`path_attributes_stay_in_test_dir`]): that moves no module of an
     /// owner outside `tests/`, so only owners under `tests/` turn the rule off.
     remaps_test_modules: bool,
+    /// The module segments of every file a `#[path]` of the package moves,
+    /// when all of them settle ([`moved_modules`], #21838).
+    moved: Option<BTreeMap<String, Vec<String>>>,
     /// A file of the package invokes `include!`, which can compile another
     /// file's items (a `tests/` file into the library, a `src/` file into an
     /// integration test) into a crate its location does not show.
@@ -755,6 +1019,8 @@ struct CallIdentityFileReading {
     /// A `#[path]` remap that may move a module: `Some(true)` when it only
     /// rearranges an integration-test crate.
     remap: Option<bool>,
+    /// The moves behind a remap outside `tests/`, when each is readable.
+    moves: Option<Vec<moved_modules::ModuleMove>>,
     root: Option<(CrateRootSource, std::sync::Arc<str>)>,
 }
 
@@ -774,6 +1040,9 @@ fn read_call_identity_file(
     // A `tests/` file whose remaps stay in its own directory can only
     // rearrange that integration-test crate (#12771).
     .then(|| under_tests_dir(path) && path_attributes_stay_in_test_dir(source));
+    let moves = (remap == Some(false))
+        .then(|| moved_modules::module_moves(path, source))
+        .flatten();
     let root = if under_tests_dir(path) {
         None
     } else {
@@ -788,6 +1057,7 @@ fn read_call_identity_file(
         includes_source: source_includes_a_file(source),
         mounts_outside_directory: has_path_attribute(source) && !path_literals_stay_below(source),
         remap,
+        moves,
         root,
     }
 }
@@ -804,6 +1074,7 @@ fn scan_call_identity_shapes(
     // Per package: (a `#[path]` that may move any module, a `#[path]` that
     // only rearranges an integration-test crate).
     let mut remaps: BTreeMap<Option<String>, (bool, bool)> = BTreeMap::new();
+    let mut moves: BTreeMap<Option<String>, Vec<_>> = BTreeMap::new();
     let mut includes: BTreeSet<Option<String>> = BTreeSet::new();
     let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
@@ -812,6 +1083,7 @@ fn scan_call_identity_shapes(
     // so they fan out where that is safe; the fold below stays in index order.
     let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
     let files: Vec<_> = index.files().iter().collect();
+    let paths: Vec<&PathBuf> = files.iter().map(|(path, _)| *path).collect();
     let read: Vec<CallIdentityFileReading> = if super::owner_pin::scan_fans_out() {
         use rayon::prelude::*;
         // A reading asks the member-crate authority for the file's package,
@@ -829,7 +1101,7 @@ fn scan_call_identity_shapes(
     } else {
         files.into_iter().map(read_file).collect()
     };
-    for file in read {
+    for (path, file) in paths.into_iter().zip(read) {
         let package = file.package;
         remaps.entry(package.clone()).or_insert((false, false));
         if file.includes_source {
@@ -844,6 +1116,10 @@ fn scan_call_identity_shapes(
                 flags.1 = true;
             } else {
                 flags.0 = true;
+                moves
+                    .entry(package.clone())
+                    .or_default()
+                    .push((path.clone(), file.moves));
             }
         }
         match file.root {
@@ -869,6 +1145,9 @@ fn scan_call_identity_shapes(
             let shape = PackageCallIdentityShape {
                 remaps_module_paths,
                 remaps_test_modules,
+                moved: moves.get(&package).and_then(|declared| {
+                    moved_modules::moved_module_segments(index, package.as_deref(), declared)
+                }),
                 includes_source: includes.contains(&package),
                 mounts_outside_directory: mounts.contains(&package),
                 layout: CrateLayout {
@@ -983,6 +1262,7 @@ fn call_identity_shape(
             std::sync::Arc::new(PackageCallIdentityShape {
                 remaps_module_paths: false,
                 remaps_test_modules: false,
+                moved: None,
                 includes_source: false,
                 mounts_outside_directory: false,
                 layout: CrateLayout {
@@ -1310,6 +1590,39 @@ fn first_segment_rebound(scopes: &NameScopes, path: &[String]) -> bool {
     })
 }
 
+/// Whether every item of `file` is in its text, and no trait or `as _` import
+/// in it could redirect an inherent call: the refusals of
+/// [`OwnerCallIdentity::binds_entry_type`] that read the test's file alone.
+///
+/// Imported traits can beat the inherent method during receiver candidate
+/// lookup. In particular, `as _` imports are not recorded in NameScopes but
+/// still put a trait in scope. #19134: an import that cannot bind the type's
+/// name and cannot bring a trait carrying the entry method into scope is fine;
+/// `as _` stays refused because it hides which name is bound.
+fn file_may_name_entry_type(file: &Path, index: &RustIndex) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let files = index.files();
+    let Some(facts) = files.get(file) else {
+        return false;
+    };
+    if source_may_splice_items(&facts.source, true) {
+        return false;
+    }
+    let Some(snapshot) = index.source_syntax.get(index, file) else {
+        return false;
+    };
+    snapshot.tree().is_some_and(|tree| {
+        entry_attributes_preserve_items(index, tree.syntax())
+            && !tree.syntax().descendants().any(|node| {
+                ast::Trait::can_cast(node.kind())
+                    || ast::UseTree::cast(node).is_some_and(|item| {
+                        item.rename()
+                            .is_some_and(|rename| rename.underscore_token().is_some())
+                    })
+            })
+    })
+}
+
 impl OwnerCallIdentity {
     /// One source file's module/function namespace, using the same scope and
     /// path resolver as repository owner identity. This grants no crate/target
@@ -1410,6 +1723,21 @@ impl OwnerCallIdentity {
             {
                 continue;
             }
+            // A free function at the owner's own module path is its `cfg`
+            // twin. Only a twin the package's features provably compile out,
+            // beside an owner they provably compile in, is no rival. Any
+            // other twin may be the arm a test's build binds (`cfg(test)`, a
+            // target or an enabled feature), and a twin under a gate the
+            // owner shares proves nothing about the owner's own arm; no call
+            // spelling can tell the two apart, so the twin stays a rival and
+            // the call reads unsettled.
+            if function.item.container == FunctionContainer::Free
+                && without_duplicate_suffix(&function.id.0) == without_duplicate_suffix(&owner.id.0)
+                && super::owner_pin::compiled_out_by_features(index, function)
+                && super::owner_pin::compiled_in_by_features(index, owner)
+            {
+                continue;
+            }
             if function.item.container == FunctionContainer::Free
                 && super::related_tests::path_is_absolute_form(&function.file) != owner_absolute
             {
@@ -1420,7 +1748,7 @@ impl OwnerCallIdentity {
                 rivals.push(function);
             }
         }
-        if (rivals.is_empty() && !solo) || package_remaps_owner_module_paths(index, owner) {
+        if (rivals.is_empty() && !solo) || package_moves_are_unsettled(index, owner) {
             return None;
         }
         let layout = CrateLayout::new(index, owner_package.as_deref());
@@ -1526,7 +1854,7 @@ impl OwnerCallIdentity {
         let mut unsettled = false;
         for qualifier in qualifiers {
             let matches = match qualifier {
-                None => Matches::Any,
+                None => self.resolve_spelled(&[], &scope),
                 Some(segments) => self.resolve_spelled(&segments, &scope),
             };
             match self.target_of(&matches) {
@@ -1709,10 +2037,20 @@ impl OwnerCallIdentity {
                             Some((_, module)) if !module.is_empty() => {
                                 // An import does not rebind its own path prefix:
                                 // `use thr::thr` imports a value from crate `thr`.
-                                let mut import_scope = NameScope::clone(scope);
-                                import_scope.imports.retain(|import| {
-                                    !matches!(&import.binding, UseBinding::Path(bound) if bound == path)
-                                });
+                                // Only the first segment is looked up in the
+                                // scope, which holds every item of the file, so
+                                // it is copied only when that import binds it.
+                                let is_this = |binding: &UseBinding| matches!(binding, UseBinding::Path(bound) if *bound == *path);
+                                let mut import_scope = Cow::Borrowed(&**scope);
+                                if scope.imports.iter().any(|import| {
+                                    is_this(&import.binding)
+                                        && module.first() == Some(&import.bound)
+                                }) {
+                                    import_scope
+                                        .to_mut()
+                                        .imports
+                                        .retain(|import| !is_this(&import.binding));
+                                }
                                 // `use member::owner;` through the member's own
                                 // re-export of the owner (#15911).
                                 self.matches_module(
@@ -1753,9 +2091,30 @@ impl OwnerCallIdentity {
             }
             if scope.fn_body {
                 // A glob in a function body may bind the name there,
-                // shadowing every enclosing module.
+                // shadowing every enclosing module (#22064).
                 if !scope.globs.is_empty() {
-                    return Matches::Any;
+                    if scope.globs.len() > 1 {
+                        return Matches::Any;
+                    }
+                    let mut body_globs = Matches::none();
+                    for glob in &scope.globs {
+                        match glob {
+                            Some(glob) => {
+                                body_globs = body_globs.union(self.matches_module(use_target(
+                                    glob,
+                                    base,
+                                    scope,
+                                    crate_names,
+                                )));
+                            }
+                            None => return Matches::Any,
+                        }
+                    }
+                    match body_globs {
+                        Matches::Any => return Matches::Any,
+                        Matches::Some(set) if set.is_empty() => {}
+                        other => return from_globs.union(other),
+                    }
                 }
                 continue;
             }
@@ -1944,6 +2303,35 @@ impl OwnerCallIdentity {
             .collect();
         Matches::Some(set)
     }
+
+    /// Whether the test function body's only glob import narrows the owner's
+    /// bare name to the owner alone (#22064).
+    fn body_single_glob_narrows_to_owner_alone(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> bool {
+        let scope = self.test_scope(test, index);
+        let Some(scopes) = scope.scopes.as_deref() else {
+            return false;
+        };
+        let file_segments = scope.file_segments.as_deref();
+        let Some(body_scope) = scopes.scopes.iter().find(|scope| scope.fn_body) else {
+            return false;
+        };
+        if body_scope.globs.len() != 1 {
+            return false;
+        }
+        let Some(Some(glob)) = body_scope.globs.first() else {
+            return false;
+        };
+        let base = file_segments.map(|file| join(file, &body_scope.modules));
+        let module = use_target(glob, base.as_deref(), body_scope, &scope.crate_names);
+        let Matches::Some(set) = self.matches_module(module) else {
+            return false;
+        };
+        set == BTreeSet::from([0])
+    }
 }
 
 /// The crate-anchored module a `use` path in `scope` names, whose module is
@@ -1966,6 +2354,29 @@ fn use_target(
         }
         _ => crate_names.reexports.crate_module(path, scope),
     }
+}
+
+/// The answer `read` gives for the text of the indexed file `file`, read once
+/// for the run. Each assertion of each related test asks the same `question` of
+/// one file, and an answer walks the whole file. A file the index does not hold
+/// answers `true`: every question here is whether the file may get in the way.
+pub(super) fn test_file_answer(
+    index: &RustIndex,
+    file: &Path,
+    question: &str,
+    read: impl FnOnce(&str) -> bool,
+) -> bool {
+    let key = (file.to_path_buf(), question.to_string());
+    let memo = &index.call_identity_memos.test_file_answers;
+    if let Some(known) = memo.borrow().get(&key).copied() {
+        return known;
+    }
+    let answer = index
+        .files()
+        .get(file)
+        .is_none_or(|facts| read(&facts.source));
+    memo.borrow().insert(key, answer);
+    answer
 }
 
 /// Whether `scope` binds the crate-name identifier `name` to something other
@@ -2013,6 +2424,27 @@ fn package_remaps_module_paths(index: &RustIndex, package: Option<&str>) -> bool
 fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary) -> bool {
     let shape = call_identity_shape(index, package_key_in(index, &owner.file).as_deref());
     shape.remaps_module_paths || (shape.remaps_test_modules && under_tests_dir(&owner.file))
+}
+
+/// [`package_remaps_owner_module_paths`] for a reader that takes module paths
+/// from [`definition_module_path_in`] and [`file_module_segments_in`], which
+/// give a moved file its real path once every move of the package settles
+/// (#21838).
+fn package_moves_are_unsettled(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    package_remaps_owner_module_paths(index, owner)
+        && (under_tests_dir(&owner.file)
+            || call_identity_shape(index, package_key_in(index, &owner.file).as_deref())
+                .moved
+                .is_none())
+}
+
+/// The module segments a settled `#[path]` gives `file` (#21838).
+fn moved_module_segments_of(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
+    call_identity_shape(index, package_key_in(index, file).as_deref())
+        .moved
+        .as_ref()?
+        .get(&super::related_tests::normalize_path(file))
+        .cloned()
 }
 
 /// Whether `source` invokes `include!` (not `include_str!` or
@@ -2138,7 +2570,6 @@ fn path_literals_stay_below(source: &str) -> bool {
 /// may export or rewrite it (`#[no_mangle]`, `#[wasm_bindgen]`), or it
 /// declares a foreign ABI.
 pub(super) fn owner_is_private_to_its_crate(index: &RustIndex, owner: &FunctionSummary) -> bool {
-    use ra_ap_syntax::{AstNode, ast, ast::HasVisibility};
     if !matches!(
         owner.item.container,
         FunctionContainer::Free | FunctionContainer::Inherent { .. }
@@ -2149,6 +2580,22 @@ pub(super) fn owner_is_private_to_its_crate(index: &RustIndex, owner: &FunctionS
     {
         return false;
     }
+    // Asked for one chain hop beside every test of the workspace, and the
+    // declaration below is found by walking its whole file.
+    let key = format!(
+        "private_to_its_crate:{}:{}:{}",
+        owner.file.display(),
+        owner.start_line,
+        owner.id.0
+    );
+    index
+        .call_identity_memos
+        .memo_flag(key, || declaration_is_private_to_its_crate(index, owner))
+}
+
+/// The declaration half of [`owner_is_private_to_its_crate`].
+fn declaration_is_private_to_its_crate(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasVisibility};
     let Some(declaration) = super::transitive_reach::indexed_declaration(index, owner) else {
         return false;
     };
@@ -2268,8 +2715,8 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
 
 /// Whether every `#[path]` in a `tests/` file is a plain `#[path = ".."]` on
 /// a module declaration whose literal stays below the declaring directory: no
-/// `..` segment, no absolute or drive path, no backslash (#12771). Such a remap
-/// only mounts files below that directory into its integration-test crate, so
+/// `..` segment, no absolute or drive path, no backslash in its value
+/// (#12771). Such a remap only mounts files below that directory into its integration-test crate, so
 /// it cannot move the module path of an owner or rival read from `src/`
 /// (a file mounted from a nested `src/` under `tests/` is classified by its
 /// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
@@ -2298,11 +2745,7 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
             if !attribute_sets_path(&text) {
                 continue;
             }
-            let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-            let Some(value) = compact
-                .strip_prefix("#[path=\"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-            else {
+            let Some(value) = path_attribute_literal(&attr) else {
                 return false;
             };
             if value.is_empty()
@@ -2324,8 +2767,30 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
     accepted > 0 && total == accepted
 }
 
+/// The file name a `#[path = "file.rs"]` holds, its escapes read as rustc
+/// reads them.
+fn path_attribute_literal(attr: &ra_ap_syntax::ast::Attr) -> Option<String> {
+    use ra_ap_syntax::{AstNode, AstToken, ast};
+    let compact: String = attr.to_string().split_whitespace().collect();
+    if !(compact.starts_with("#[path=\"") && compact.ends_with("\"]")) {
+        return None;
+    }
+    let mut literals = attr
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| ast::String::cast(element.into_token()?));
+    let literal = literals.next()?;
+    literals.next().is_none().then_some(())?;
+    literal.value().ok().map(|value| value.into_owned())
+}
+
 pub(super) fn has_path_attribute(source: &str) -> bool {
-    let bytes = source.as_bytes();
+    if !source.contains("path") {
+        return false;
+    }
+    // A bracket in a string (`feature = "a]"`) closes no attribute.
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let bytes = masked.as_bytes();
     let skip_space = |mut at: usize| {
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
@@ -2387,11 +2852,52 @@ fn ident_char_at(text: &str, at: usize) -> bool {
         .is_some_and(is_ident_char)
 }
 
-/// Whether the attribute text holds `path =` as a whole word.
+/// Whether the attribute, with or without its `#[..]`, is `path = ..`, or a
+/// `cfg_attr` that introduces it. A `path` argument of another attribute
+/// (`utoipa::path(get, path = "/pets")`, `template(path = "x.html")`) moves
+/// no module (#23145). An attribute that does not start with its name, such as
+/// one with a comment there or a macro's `$name`, keeps the word reading.
 fn attribute_sets_path(attribute: &str) -> bool {
+    if !attribute_names_path(attribute) {
+        return false;
+    }
+    let inner = attribute.trim_start();
+    let inner = inner.strip_prefix('#').map_or(inner, str::trim_start);
+    let inner = inner.strip_prefix('!').map_or(inner, str::trim_start);
+    let inner = match inner.strip_prefix('[') {
+        Some(body) => body.trim_end().strip_suffix(']').unwrap_or(body),
+        None => inner,
+    }
+    .trim_start();
+    let name = inner.strip_prefix("r#").unwrap_or(inner);
+    let end = name
+        .find(|ch: char| !is_ident_char(ch))
+        .unwrap_or(name.len());
+    match &name[..end] {
+        "" => true,
+        "path" => crate::analysis::extract::mask_comments_and_strings(&name[end..])
+            .trim_start()
+            .starts_with('='),
+        // rustc refuses `unsafe(path = "x.rs")`, so it proves nothing.
+        "unsafe" => true,
+        "cfg_attr" => {
+            let plain = name.replace("r#cfg_attr", "cfg_attr");
+            plain.contains("unsafe")
+                || crate::analysis::facts::cfg_predicates::attributes_conditionally_introduce_path(
+                    [format!("#[{plain}]")],
+                )
+        }
+        _ => false,
+    }
+}
+
+/// Whether the attribute text holds `path =` as a whole word.
+fn attribute_names_path(attribute: &str) -> bool {
+    // A comment may stand before the `=`.
+    let attribute = crate::analysis::extract::mask_comments_and_strings(attribute);
     attribute.match_indices("path").any(|(start, _)| {
         let end = start + "path".len();
-        if ident_char_before(attribute, start) {
+        if ident_char_before(&attribute, start) {
             return false;
         }
         let tail = attribute[end..].trim_start();
@@ -2433,6 +2939,9 @@ pub(super) fn definition_module_path_in(
     if let Some(mounted) = mounted_flat_bin(index, &function.file) {
         return module_path_from(mounted.segments, function, false);
     }
+    if let Some(segments) = moved_module_segments_of(index, &function.file) {
+        return module_path_from(segments, function, false);
+    }
     match custom_lib_root_reading(index, &function.file) {
         CustomRootReading::Placed(segments) => module_path_from(segments, function, false),
         CustomRootReading::Unplaced => None,
@@ -2446,6 +2955,9 @@ pub(super) fn definition_module_path_in(
 fn file_module_segments_in(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
     if let Some(mounted) = mounted_flat_bin(index, file) {
         return Some(mounted.segments);
+    }
+    if let Some(segments) = moved_module_segments_of(index, file) {
+        return Some(segments);
     }
     match custom_lib_root_reading(index, file) {
         CustomRootReading::Placed(segments) => Some(segments),
@@ -2670,7 +3182,11 @@ fn module_path_from(
     let prefix = format!("{}::", crate::analysis::stable_path_text(&function.file));
     let rest = function.id.0.strip_prefix(&prefix)?;
     let mut segments: Vec<&str> = rest.split("::").collect();
-    if segments.pop()? != function.name {
+    // A same-named item elsewhere in the file (a trait method, a nested `fn`,
+    // a foreign declaration) suffixes a free function's id (`shout#1`). Its
+    // module path is unchanged; reading it as unplaced let it match every
+    // spelled path, so a call of it could not rule out its twin (#20729).
+    if without_duplicate_suffix(segments.pop()?) != function.name {
         return None;
     }
     if let Some(at) = segments
@@ -2850,7 +3366,7 @@ fn inherent_type_declaration<'a>(
     owner: &'a FunctionSummary,
     member: EntryMember,
 ) -> Option<(&'a str, Vec<String>)> {
-    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    use ra_ap_syntax::AstNode;
     let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
         return None;
     };
@@ -2894,7 +3410,75 @@ fn inherent_type_declaration<'a>(
     }
     // A unique spelling alone is insufficient: find the declared type in the
     // impl's own module. Aliases, generics and namesakes remain unestablished.
-    let mut declarations = 0;
+    let (file, declared) = sole_data_declaration(index, self_ty)?;
+    if file != owner.file || declared != module {
+        return None;
+    }
+    Some((self_ty, module))
+}
+
+/// Whether `name` reaches the test only through `use super::*;` from the
+/// declaration at the file's top level. [`OwnerCallIdentity::resolve_bare`]
+/// answers for a value, where a tuple `struct` of the name binds a bare call
+/// to itself; a type path `name::..` reads the declaration.
+fn super_glob_reaches_own_declaration(scopes: &NameScopes, name: &str) -> bool {
+    let name = unraw_identifier(name);
+    let mut declared = false;
+    for scope in &scopes.scopes {
+        let top = scope.modules.is_empty() && !scope.fn_body;
+        let declares = scope.defines.contains(name) || scope.value_items.contains(name);
+        if scope.block_binds(name)
+            || scope.macro_may_bind(name)
+            || scope.block_value_bound.contains(name)
+            || scope.imports_of(name).next().is_some()
+            || (!top && declares)
+        {
+            return false;
+        }
+        declared |= top && declares;
+    }
+    declared
+}
+
+/// Whether some `macro_rules!` in `source` has `from_str` among its tokens.
+/// The search runs for every entry over the whole workspace, so a file without
+/// both words is not parsed.
+fn a_macro_writes_from_str(source: &str) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    if !source.contains("macro_rules!") || !source.contains("from_str") {
+        return false;
+    }
+    crate::analysis::syntax::parse_clean_source_file(source).is_none_or(|parse| {
+        parse.tree().syntax().descendants().any(|node| {
+            ast::MacroRules::can_cast(node.kind()) && node.text().to_string().contains("from_str")
+        })
+    })
+}
+
+/// Whether `function` is written outside every inline module of its file.
+fn declared_at_file_top_level(index: &RustIndex, function: &FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    index
+        .source_syntax
+        .get(index, &function.file)
+        .and_then(|snapshot| {
+            snapshot.declaration(function).map(|declaration| {
+                !declaration
+                    .syntax()
+                    .ancestors()
+                    .any(|node| ast::Module::can_cast(node.kind()))
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// The file and module path of the one unconditional, non-generic `struct`,
+/// `enum` or `union` named `name`, when no other named item in the workspace
+/// shares the spelling.
+fn sole_data_declaration(index: &RustIndex, name: &str) -> Option<(PathBuf, Vec<String>)> {
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    let self_ty = name;
+    let mut found = None;
     for (file, facts) in index.files().iter() {
         if !facts.source.contains(self_ty) {
             continue;
@@ -2909,7 +3493,7 @@ fn inherent_type_declaration<'a>(
             if name.text().trim_start_matches("r#") != self_ty {
                 continue;
             }
-            if file != &owner.file
+            if found.is_some()
                 || !(ast::Struct::can_cast(node.kind())
                     || ast::Enum::can_cast(node.kind())
                     || ast::Union::can_cast(node.kind()))
@@ -2929,16 +3513,74 @@ fn inherent_type_declaration<'a>(
                 .filter_map(|item| item.name().map(|name| name.text().to_string()))
                 .collect();
             inline.reverse();
-            if join(&file_module_segments(file)?, &inline) != module {
-                return None;
-            }
-            declarations += 1;
+            found = Some((file.clone(), join(&file_module_segments(file)?, &inline)));
         }
     }
-    if declarations != 1 {
+    found
+}
+
+/// The type binding for the `from_str` of the one standard `impl FromStr for
+/// T` as a helper-chain entry (#20723). `T` may be declared in another module
+/// than the impl (`use super::Size;` beside `impl FromStr for Size`), so the
+/// identity names `T`'s own declaration. The caller establishes the standard
+/// trait ([`super::related_tests::sole_std_from_str_impl_type`]).
+pub(super) fn from_str_entry_type_identity(
+    index: &RustIndex,
+    entry: &FunctionSummary,
+    self_ty: &str,
+) -> Option<OwnerCallIdentity> {
+    use ra_ap_syntax::AstNode;
+    if !super::helper_transfer::is_identifier(self_ty) || entry.item.has_self_param {
         return None;
     }
-    Some((self_ty, module))
+    let owner_package = package_key_in(index, &entry.file);
+    if package_remaps_module_paths(index, owner_package.as_deref()) {
+        return None;
+    }
+    let (file, module) = sole_data_declaration(index, self_ty)?;
+    if package_key_in(index, &file) != owner_package
+        || module.iter().any(|segment| {
+            module_declaration_is_ambiguous(index, segment, true, owner_package.as_deref())
+        })
+    {
+        return None;
+    }
+    // Both the impl and the type sit in the library. A `cfg` around the
+    // `from_str` or an attribute macro in either file leaves it unread; the
+    // type's own gate is read by `sole_data_declaration`.
+    let entry_snapshot = index.source_syntax.get(index, &entry.file)?;
+    let declaration = entry_snapshot.declaration(entry)?;
+    for (path, around) in [(&entry.file, Some(declaration.syntax())), (&file, None)] {
+        let snapshot = index.source_syntax.get(index, path)?;
+        if super::owner_pin::target_root(path, index, &BTreeSet::new())?
+            != library_root_path(owner_package.as_deref())
+            || !library_declaration_chain_reaches_file(index, path, false)
+            || !attributes_leave_declaration_in_place(index, snapshot.tree()?.syntax(), around)
+        {
+            return None;
+        }
+    }
+    // An item-position macro beside the impl, or a `macro_rules!` anywhere
+    // that writes a `from_str`, could add an inherent one the index misses.
+    // The impl's module name needs no check of its own: the call spells the
+    // type, not that module.
+    if source_may_splice_items(&index.files().get(&entry.file)?.source, true)
+        || index
+            .files()
+            .values()
+            .any(|facts| a_macro_writes_from_str(&facts.source))
+    {
+        return None;
+    }
+    Some(OwnerCallIdentity {
+        name: self_ty.to_owned(),
+        owner_crate: Some("lib".to_string()),
+        layout: CrateLayout::new(index, owner_package.as_deref()),
+        owner_file: file,
+        owner_package,
+        definitions: vec![Some(module)],
+        memo: Mutex::new(BTreeMap::new()),
+    })
 }
 
 /// Whether every attribute in `source` leaves the file's items as written.
@@ -2969,6 +3611,32 @@ pub(super) fn file_attributes_preserve_items(index: &RustIndex, file: &Path) -> 
 }
 
 fn entry_attributes_preserve_items(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
+    entry_attributes_preserve_items_tolerating(index, source, |_| false)
+}
+
+/// [`entry_attributes_preserve_items`], also admitting a plain `#[cfg(..)]`
+/// that gates neither `declaration` nor anything around it (#20723): an
+/// `#[cfg(feature = "std")] impl Error for ..` beside `impl FromStr` leaves
+/// the `from_str` a test calls in place.
+fn attributes_leave_declaration_in_place(
+    index: &RustIndex,
+    source: &ra_ap_syntax::SyntaxNode,
+    declaration: Option<&ra_ap_syntax::SyntaxNode>,
+) -> bool {
+    use ra_ap_syntax::AstNode;
+    entry_attributes_preserve_items_tolerating(index, source, |attr| {
+        attr.simple_name().as_deref() == Some("cfg")
+            && attr.syntax().parent().is_some_and(|gated| {
+                declaration.is_none_or(|node| !node.ancestors().any(|outer| outer == gated))
+            })
+    })
+}
+
+fn entry_attributes_preserve_items_tolerating(
+    index: &RustIndex,
+    source: &ra_ap_syntax::SyntaxNode,
+    tolerated: impl Fn(&ra_ap_syntax::ast::Attr) -> bool,
+) -> bool {
     use ra_ap_syntax::{AstNode, ast};
     let mut derives = false;
     source
@@ -2988,6 +3656,7 @@ fn entry_attributes_preserve_items(index: &RustIndex, source: &ra_ap_syntax::Syn
             derives |= text.contains("derive");
             crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items(&text)
                 || gates_only_an_out_of_line_module(&attr)
+                || tolerated(&attr)
         })
         && (!derives || entry_prelude_macros_are_std(index, source))
 }
@@ -3034,6 +3703,12 @@ pub(super) struct CrateMates<'a> {
 }
 
 impl CrateMates<'_> {
+    /// Text equal for two values over one index only when they hold the same
+    /// files: the crate roots that decide [`Self::contains`].
+    pub(super) fn memo_key(&self) -> String {
+        format!("{:?}", self.own)
+    }
+
     pub(super) fn contains(&self, path: &Path) -> bool {
         self.roots_by_file.get(path).is_none_or(|roots| {
             roots
@@ -3088,9 +3763,10 @@ struct EntryMacroBindings {
     /// std root to something this scan cannot show is std's own item, or a
     /// `#[macro_use] extern crate` of a non-std crate may inject one.
     rebinds: bool,
-    /// A glob import rooted outside std and the crate (`use dep::*`).
+    /// A glob import rooted outside std and the workspace (`use dep::*`).
     external_glob: bool,
-    /// A glob import rooted at `crate`, `self` or `super`.
+    /// A glob import rooted at `crate`, `self`, `super`, a module declared
+    /// beside the import or the root package.
     internal_glob: bool,
 }
 
@@ -3138,7 +3814,39 @@ fn collect_use_leaves(
     out.push((segments, tree.star_token().is_some(), rename));
 }
 
-fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings {
+/// Whether the module that holds `item` declares a module named `root`.
+fn declares_module_beside(item: &ra_ap_syntax::ast::Use, root: &str) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    item.syntax()
+        .parent()
+        .into_iter()
+        .flat_map(|list| list.children())
+        .filter_map(ast::Module::cast)
+        .filter_map(|module| module.name())
+        .any(|name| name.text().trim_start_matches("r#") == root)
+}
+
+/// The names a `use` path may start with to reach the package the root manifest
+/// names, none when a file of the workspace may define derives.
+fn workspace_glob_roots(index: &RustIndex) -> BTreeSet<String> {
+    let writes_derives = index
+        .files()
+        .iter()
+        .any(|(_, facts)| facts.data().source.contains("proc_macro_derive"));
+    if writes_derives {
+        return BTreeSet::new();
+    }
+    index
+        .package_names
+        .iter()
+        .map(|name| name.replace('-', "_"))
+        .collect()
+}
+
+fn entry_macro_bindings(
+    source: &ra_ap_syntax::SyntaxNode,
+    packages: &BTreeSet<String>,
+) -> EntryMacroBindings {
     use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
     let mut found = EntryMacroBindings::default();
     for node in source.descendants() {
@@ -3187,7 +3895,10 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
                 let std_rooted = DERIVE_ROOTS.contains(&root);
                 if glob {
                     if std_rooted {
-                    } else if matches!(root, "crate" | "self" | "super") {
+                    } else if matches!(root, "crate" | "self" | "super")
+                        || packages.contains(root)
+                        || declares_module_beside(&item, root)
+                    {
                         found.internal_glob = true;
                     } else {
                         found.external_glob = true;
@@ -3224,11 +3935,15 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
 
 /// Whether `derive` and the builtin derive names read in `source` are std's
 /// own macros: no indexed file rebinds one of them (or a std root), `source`
-/// holds no glob import of a foreign crate, and a `crate`/`self`/`super` glob
-/// in `source` cannot relay a foreign glob from another file. A file with no
-/// syntax tree refuses.
-fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
-    let (workspace_rebinds, workspace_external_glob) = *index
+/// holds no glob import of a foreign crate, and a glob of the workspace's own
+/// in `source` has no foreign glob in an indexed file to relay. A file with no
+/// syntax tree refuses. A derive that a glob brings in unseen does not compile:
+/// its name is ambiguous with the standard one (E0659).
+pub(super) fn entry_prelude_macros_are_std(
+    index: &RustIndex,
+    source: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    let (workspace_rebinds, workspace_external_glob, packages) = index
         .call_identity_memos
         .entry_prelude_macro_shape
         .get_or_init(|| {
@@ -3255,6 +3970,7 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                 None => true,
             };
             let mut external_glob = false;
+            let packages = workspace_glob_roots(index);
             for (file, _) in index.files().iter() {
                 let found = index
                     .source_syntax
@@ -3262,7 +3978,7 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                     .and_then(|snapshot| snapshot.tree())
                     .map(|tree| {
                         use ra_ap_syntax::AstNode;
-                        entry_macro_bindings(tree.syntax())
+                        entry_macro_bindings(tree.syntax(), &packages)
                     });
                 match found {
                     Some(found) => {
@@ -3272,13 +3988,13 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                     None => rebinds = true,
                 }
             }
-            (rebinds, external_glob)
+            (rebinds, external_glob, packages)
         });
-    if workspace_rebinds {
+    if *workspace_rebinds {
         return false;
     }
-    let local = entry_macro_bindings(source);
-    !local.external_glob && (!local.internal_glob || !workspace_external_glob)
+    let local = entry_macro_bindings(source, packages);
+    !local.external_glob && (!local.internal_glob || !*workspace_external_glob)
 }
 
 /// A syntactic data declaration cannot establish an import's kind if a cfg,
@@ -3576,7 +4292,20 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, false)
+        self.binds_entry_type(test, index, method, false, true, None)
+    }
+
+    /// [`Self::binds_inherent_entry_type`] for a receiver whose type a test
+    /// factory's declared return type already gives (#5330): the test file
+    /// need not name the type, but its imports and traits must still leave the
+    /// method alone.
+    pub(super) fn leaves_factory_receiver_method(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        method: &str,
+    ) -> bool {
+        self.binds_entry_type(test, index, method, false, false, None)
     }
 
     /// [`Self::binds_inherent_entry_type`] for a spelled associated-function
@@ -3590,7 +4319,23 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, true)
+        self.binds_entry_type(test, index, method, true, true, None)
+    }
+
+    /// [`Self::binds_assoc_entry_type`] for the `from_str` of `impl FromStr
+    /// for T` (#20723). `#[cfg(test)] mod tests { use super::*; }` beside a
+    /// top-level impl also binds `T`: the glob names the module the impl is
+    /// written in, where `T` can only be this crate's type (the orphan rule
+    /// refuses a foreign one).
+    pub(super) fn binds_from_str_entry_type(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        entry: &FunctionSummary,
+    ) -> bool {
+        let own_file = (test.file == entry.file && declared_at_file_top_level(index, entry))
+            .then_some(entry.file.as_path());
+        self.binds_entry_type(test, index, &entry.name, true, true, own_file)
     }
 
     fn binds_entry_type(
@@ -3599,12 +4344,17 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
         assoc_path: bool,
+        names_type: bool,
+        parent_glob_file: Option<&Path>,
     ) -> bool {
         use ra_ap_syntax::{AstNode, ast, ast::HasName};
-        let Some(facts) = index.files().get(&test.file) else {
-            return false;
-        };
-        if source_may_splice_items(&facts.source, true) {
+        // The file's own refusals read all of it, and every test of the file
+        // asks, so they are answered once per file.
+        let settles = index.call_identity_memos.memo_flag(
+            format!("entry_type_file_settles:{}", test.file.display()),
+            || file_may_name_entry_type(&test.file, index),
+        );
+        if !settles {
             return false;
         }
         let context = self.test_scope(test, index);
@@ -3619,31 +4369,6 @@ impl OwnerCallIdentity {
             && !index
                 .member_crates
                 .import_names_are_plain(&self.owner_file, &context.crate_names.names)
-        {
-            return false;
-        }
-        let Some(snapshot) = index.source_syntax.get(index, &test.file) else {
-            return false;
-        };
-        let Some(tree) = snapshot.tree() else {
-            return false;
-        };
-        // Imported traits can beat the inherent method during receiver
-        // candidate lookup. In particular, `as _` imports are not recorded
-        // in NameScopes but still put a trait in scope. Keep this new route
-        // to explicit, unrenamed imports of directly declared data types in
-        // the owner's module; unresolved trait/import dispatch grants no reach.
-        // #19134: an import that cannot bind the type's name and cannot bring a
-        // trait carrying the entry method into scope is also fine (below);
-        // `as _` stays refused because it hides which name is bound.
-        if !entry_attributes_preserve_items(index, tree.syntax())
-            || tree.syntax().descendants().any(|node| {
-                ast::Trait::can_cast(node.kind())
-                    || ast::UseTree::cast(node).is_some_and(|item| {
-                        item.rename()
-                            .is_some_and(|rename| rename.underscore_token().is_some())
-                    })
-            })
         {
             return false;
         }
@@ -3695,7 +4420,11 @@ impl OwnerCallIdentity {
                 || !scope.block_bindings.is_empty()
                 || !scope.globs.iter().all(|glob| {
                     glob.as_deref().is_some_and(|prefix| {
-                        self.glob_imports_no_trait_or_type(prefix, scope, test, index)
+                        parent_glob_file.is_some()
+                            && matches!(prefix, [only] if only == "super")
+                            && scope.modules.len() == 1
+                            && !scope.fn_body
+                            || self.glob_imports_no_trait_or_type(prefix, scope, test, index)
                     })
                 })
             {
@@ -3740,11 +4469,13 @@ impl OwnerCallIdentity {
         }) {
             return false;
         }
-        self.target_of(&self.resolve_bare(
-            context.file_segments.as_deref(),
-            scopes,
-            &context.crate_names,
-        )) == CallTarget::Owner
+        !names_type
+            || parent_glob_file.is_some() && super_glob_reaches_own_declaration(scopes, &self.name)
+            || self.target_of(&self.resolve_bare(
+                context.file_segments.as_deref(),
+                scopes,
+                &context.crate_names,
+            )) == CallTarget::Owner
     }
 }
 
@@ -3791,17 +4522,22 @@ pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) 
     source_may_splice_items_in(source, item_position_macros, false)
 }
 
-/// [`source_may_splice_items`] for a test target file. With
-/// `native_host_build` (a plain `cargo test` builds the target for the host,
-/// #17399), a macro definition or call that a native host build does not
-/// compile (`#[cfg(target_family = "wasm")]
-/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
-pub(super) fn source_may_splice_items_in(
+fn source_may_splice_flags_discriminator(
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> usize {
+    (usize::from(item_position_macros)) | (usize::from(native_host_build) << 1)
+}
+
+/// The syntax-tree scan behind [`source_may_splice_items_in`].
+fn source_may_splice_items_compute(
     source: &str,
     item_position_macros: bool,
     native_host_build: bool,
 ) -> bool {
     use ra_ap_syntax::{AstNode, ast};
+    #[cfg(test)]
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(walks.get() + 1));
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
@@ -3833,6 +4569,43 @@ pub(super) fn source_may_splice_items_in(
                         || ast::MacroItems::can_cast(parent.kind())
                 })
     })
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
+    let discriminator =
+        source_may_splice_flags_discriminator(item_position_macros, native_host_build);
+    crate::analysis::syntax::run_memo::memoize(
+        crate::analysis::syntax::run_memo::Product::SourceMaySpliceItems,
+        discriminator,
+        source,
+        || source_may_splice_items_compute(source, item_position_macros, native_host_build),
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whole-file walks [`source_may_splice_items_compute`] ran on this thread.
+    static SOURCE_MAY_SPLICE_ITEM_WALKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn source_may_splice_item_walks_for_test() -> usize {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.get())
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn reset_source_may_splice_item_walks_for_test() {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(0));
 }
 
 /// Whether every segment of the entry's definition module path is bound by
@@ -4459,7 +5232,8 @@ impl CrateLayout {
         {
             return CrateClass::Crate(shape);
         }
-        let Some(first) = file_module_segments(file).and_then(|segments| segments.first().cloned())
+        let Some(first) =
+            file_module_segments_in(index, file).and_then(|segments| segments.first().cloned())
         else {
             return CrateClass::Ambiguous;
         };
@@ -4483,17 +5257,19 @@ impl CrateLayout {
 }
 
 /// The first module segment of every module a crate root declares: `mod a;`
-/// gives `a`, and so does `mod a { mod b; }`. `None` when the scan is
-/// incomplete outside function bodies (an item-position macro, a parse
-/// error) or the root `include!`s another file, which may declare more. A
-/// body macro (`log::info!` in `fn main`) can only declare a module local
-/// to its function, never a crate-level one, so it does not count.
+/// gives `a`, and so does `mod a { mod b; }`. `None` when the scan may miss
+/// a top-level one (a top-level item macro, a parse error) or the root
+/// `include!`s another file, which may declare more. A body macro
+/// (`log::info!` in `fn main`) can only declare a module local to its
+/// function, never a crate-level one, so it does not count.
 fn declared_first_segments(source: &str) -> Option<BTreeSet<String>> {
     let scan = rust_module_tree_scan(source);
-    if !scan.items_complete {
+    if !scan.root_modules_complete {
         return None;
     }
-    let mut names = BTreeSet::new();
+    // An item macro inside an inline module may declare file modules under
+    // that module's name, so the root owns the name (#20729).
+    let mut names: BTreeSet<String> = scan.macro_module_roots.into_iter().collect();
     for edge in scan.edges {
         match edge {
             RustModuleTreeEdge::Default { inline, name } => {
@@ -4655,7 +5431,10 @@ pub(in crate::analysis) fn calls_only_a_module_function(text: &str, name: &str) 
 /// since then the call may name any same-named function, and when the name
 /// is mentioned anywhere else (a path not called in place, a nested `fn
 /// name`). Comments and strings are masked.
-pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<String>> {
+pub(in crate::analysis) fn path_qualified_call_types(
+    body: &str,
+    name: &str,
+) -> Option<Vec<String>> {
     let sites = call_sites(body, name, true);
     // Every mention must be such a call: a path not called in place
     // (`let f = Size::add;`, `.map(Size::add)`) or a nested `fn name` may
@@ -4715,46 +5494,6 @@ fn call_site_offsets(
         calls.push((qualifier_before(head), false, start));
     }
     calls
-}
-
-/// Byte ranges of `body` inside a `stringify!` token tree, whose tokens are
-/// never evaluated (#15278). `body` is read with comments and strings masked,
-/// so a delimiter inside either does not end the range; an unclosed tree runs
-/// to the end of `body`.
-fn stringify_ranges(body: &str) -> Vec<std::ops::Range<usize>> {
-    let masked = mask_comments_and_strings(body);
-    let bytes = masked.as_bytes();
-    let mut ranges = Vec::new();
-    for (start, _) in masked.match_indices("stringify") {
-        if ident_char_before(&masked, start) {
-            continue;
-        }
-        let rest = &masked[start + "stringify".len()..];
-        let Some(after_bang) = rest.trim_start().strip_prefix('!') else {
-            continue;
-        };
-        let open_at = masked.len() - after_bang.trim_start().len();
-        if !matches!(bytes.get(open_at), Some(b'(' | b'[' | b'{')) {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut end = masked.len();
-        for (offset, byte) in bytes.iter().enumerate().skip(open_at) {
-            match byte {
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        end = offset + 1;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        ranges.push(open_at..end);
-    }
-    ranges
 }
 
 /// Whether a call of this name may have the function's container kind (#12234).
@@ -5609,13 +6348,366 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
                     last == self_type
                         && !module.is_empty()
                         && anchored_rest(index, owner, test, module).is_some_and(|rest| {
-                            rival_paths.iter().any(|path| path[..] == *rest)
+                            rival_paths
+                                .iter()
+                                .any(|path| *path == *module || *path == *rest)
                                 && !sibling_forward::sibling_method_forwards_to_owner(
-                                    index, owner, rest, self_type,
+                                    index,
+                                    owner,
+                                    if rest.is_empty() { module } else { rest },
+                                    self_type,
                                 )
                         })
                 })
         })
+}
+
+fn ufcs_module_path_names_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+    module: &[String],
+) -> bool {
+    if module.is_empty() {
+        return false;
+    }
+    let rest = anchored_rest(index, owner, test, module);
+    let matched_module = rival_paths.iter().any(|path| path.as_slice() == module);
+    let matched_rest = rest
+        .as_ref()
+        .is_some_and(|rest| rival_paths.iter().any(|path| path.as_slice() == *rest));
+    if !matched_module && !matched_rest {
+        return false;
+    }
+    let forward_path: &[String] = match &rest {
+        Some(rest) if matched_rest && !rest.is_empty() => &rest[..],
+        _ => module,
+    };
+    !sibling_forward::sibling_method_forwards_to_owner(index, owner, forward_path, self_type)
+}
+
+fn ufcs_call_sites_name_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+    text: &str,
+    name: &str,
+) -> bool {
+    let sites = call_sites(text, name, true);
+    !sites.is_empty()
+        && sites.into_iter().all(|(qualifier, is_method)| {
+            !is_method
+                && qualifier.as_ref().is_some_and(|segments| {
+                    let Some((last, module)) = segments.split_last() else {
+                        return false;
+                    };
+                    last == self_type
+                        && ufcs_module_path_names_rival_impl(
+                            index,
+                            owner,
+                            test,
+                            rival_paths,
+                            self_type,
+                            module,
+                        )
+                })
+        })
+}
+
+fn assertion_ufcs_path_calls_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let name = &owner.name;
+    let read_as = assertion
+        .line
+        .checked_sub(test.start_line + 1)
+        .and_then(|offset| body_lines.get(offset))
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    let mut line_pins = ufcs_call_sites_name_a_rival_impl(
+        index,
+        owner,
+        test,
+        rival_paths,
+        self_type,
+        read_as,
+        name,
+    );
+    for call in test
+        .calls
+        .iter()
+        .filter(|call| call.line == assertion.line && call.name == *name)
+    {
+        let text = call.text.as_ref();
+        if call_sites(text, name, true).is_empty() {
+            continue;
+        }
+        if ufcs_call_sites_name_a_rival_impl(index, owner, test, rival_paths, self_type, text, name)
+        {
+            line_pins = true;
+        } else {
+            return false;
+        }
+    }
+    line_pins
+}
+
+/// Whether some UFCS call of `name` in `text` names the owner through its
+/// type-path qualifier (`demo::a::C::check`, `crate::r::C::check`, …).
+fn type_path_call_in_text_names_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    text: &str,
+    name: &str,
+    self_type: &str,
+) -> bool {
+    call_sites(text, name, true)
+        .into_iter()
+        .any(|(qualifier, is_method)| {
+            !is_method
+                && qualifier.as_ref().is_some_and(|segments| {
+                    segments.split_last().is_some_and(|(last, module)| {
+                        last == self_type
+                            && type_path_qualifier_names_owner(index, owner, test, module)
+                    })
+                })
+        })
+}
+
+/// Whether `assertion` executes an inherent UFCS call that names the owner
+/// type path (#22216; `demo::a::C::check` behind the crate name).
+pub(in crate::analysis) fn assertion_observes_owner_type_path_call(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+    self_type: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let name = &owner.name;
+    let read_as = assertion
+        .line
+        .checked_sub(test.start_line + 1)
+        .and_then(|offset| body_lines.get(offset))
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    if type_path_call_in_text_names_owner(index, owner, test, read_as, name, self_type) {
+        return true;
+    }
+    test.calls
+        .iter()
+        .filter(|call| call.line == assertion.line && call.name == *name)
+        .any(|call| {
+            type_path_call_in_text_names_owner(
+                index,
+                owner,
+                test,
+                call.text.as_ref(),
+                name,
+                self_type,
+            )
+        })
+}
+
+/// Whether `assertion` checks a rival inherent method spelling, not the owner
+/// (`let f = p::V::name; assert_eq!(f(..), ..)` or `assert_eq!(p::V::name(..), ..)`).
+pub(in crate::analysis) fn assertion_settles_on_rival_inherent_method(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+) -> bool {
+    if assertion_exercises_rival_function_item_binding(index, owner, test, assertion) {
+        return true;
+    }
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some(rival_paths) = rival_impl_module_paths(index, owner, self_type) else {
+        return false;
+    };
+    assertion_ufcs_path_calls_a_rival_impl(index, owner, test, assertion, &rival_paths, self_type)
+}
+
+/// Whether no assertion observes the owner but at least one assertion settles
+/// on a rival UFCS path or rival function-item binding (#22216).
+pub(in crate::analysis) fn assertions_settle_only_on_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if super::related_tests::test_assertion_observes_inherent_owner(index, owner, test) {
+        return false;
+    }
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    if rival_impl_module_paths(index, owner, self_type).is_none() {
+        let rival_binding = |assertion: &super::super::rust_index::OracleFact| {
+            assertion_exercises_rival_function_item_binding(index, owner, test, assertion)
+        };
+        return test.assertions.iter().any(rival_binding)
+            && test.assertions.iter().all(rival_binding);
+    }
+    test.assertions
+        .iter()
+        .any(|assertion| assertion_settles_on_rival_inherent_method(index, owner, test, assertion))
+        && test.assertions.iter().all(|assertion| {
+            assertion_settles_on_rival_inherent_method(index, owner, test, assertion)
+        })
+}
+
+pub(in crate::analysis) fn simple_let_initializer_binding(line: &str) -> Option<(String, String)> {
+    let rest = line.trim().strip_prefix("let ")?.trim();
+    let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+    let (name_part, init) = rest.split_once('=')?;
+    let name = name_part
+        .split_whitespace()
+        .next()
+        .filter(|part| !part.is_empty())?
+        .to_string();
+    let init = init.trim().trim_end_matches(';').trim().to_string();
+    (!init.is_empty()).then_some((name, init))
+}
+
+fn rival_impl_module_paths(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    self_type: &str,
+) -> Option<Vec<Vec<String>>> {
+    let owner_path = module_path_of(owner, true)?;
+    if package_remaps_owner_module_paths(index, owner) {
+        return None;
+    }
+    let owner_package = package_key_in(index, &owner.file);
+    let layout = CrateLayout::new(index, owner_package.as_deref());
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
+        return None;
+    };
+    let rival_paths: Vec<Vec<String>> = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.name == owner.name
+                && other.id != owner.id
+                && matches!(&other.impl_context,
+                    FunctionImplContext::Impl { self_type: own } if own == self_type)
+                && package_key_in(index, &other.file) == owner_package
+                && matches!(layout.classify(index, &other.file),
+                    CrateClass::Crate(other_crate) if other_crate == owner_crate)
+        })
+        .filter_map(|other| module_path_of(other, true))
+        .filter(|path| *path != owner_path)
+        .collect();
+    (!rival_paths.is_empty()).then_some(rival_paths)
+}
+
+fn function_item_init_names_non_owner_method(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    init: &str,
+) -> bool {
+    let name = &owner.name;
+    let init = init
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .trim_end_matches("()");
+    let Some((type_path, method)) = init.rsplit_once("::") else {
+        return false;
+    };
+    if method != name {
+        return false;
+    }
+    if !type_path.contains("::") {
+        return false;
+    }
+    let qualifier: Vec<String> = type_path
+        .split("::")
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| segment.to_string())
+        .collect();
+    if qualifier.is_empty() {
+        return false;
+    }
+    let Some(ty) = super::related_tests::impl_self_type_name(&owner.id.0) else {
+        return false;
+    };
+    let Some((type_segment, prefix)) = qualifier.split_last() else {
+        return false;
+    };
+    if type_segment != &ty {
+        return false;
+    }
+    if prefix.is_empty() {
+        return false;
+    }
+    !type_path_qualifier_names_owner(index, owner, test, &qualifier)
+}
+
+fn assertion_text_invokes_binding(
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+    read_as: &str,
+    binding_name: &str,
+) -> bool {
+    let invokes = |text: &str| {
+        super::related_tests::method_call_sites(text, binding_name)
+            .next()
+            .is_some()
+            || text.contains(&format!("{binding_name}("))
+    };
+    invokes(read_as)
+        || invokes(assertion.text.as_ref())
+        || test
+            .calls
+            .iter()
+            .any(|call| call.line == assertion.line && call.name == binding_name)
+}
+
+/// Whether `assertion` compares through a `let` binding whose initializer
+/// names a rival UFCS path of the owner's inherent method (#22216).
+pub(in crate::analysis) fn assertion_exercises_rival_function_item_binding(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+) -> bool {
+    let FunctionImplContext::Impl { .. } = &owner.impl_context else {
+        return false;
+    };
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let read_as = assertion
+        .line
+        .checked_sub(test.start_line + 1)
+        .and_then(|offset| body_lines.get(offset))
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    for line in body_lines.iter() {
+        let Some((binding_name, init)) = simple_let_initializer_binding(line) else {
+            continue;
+        };
+        let rival_init = function_item_init_names_non_owner_method(index, owner, test, &init);
+        if !rival_init {
+            continue;
+        }
+        if assertion_text_invokes_binding(test, assertion, read_as, &binding_name) {
+            return true;
+        }
+    }
+    false
 }
 
 fn production_call_context(caller: &FunctionSummary) -> TestSummary {
@@ -5809,6 +6901,44 @@ fn read_member_reexports(
         }
     }
     Some(found)
+}
+
+/// The names under which the crate of `test_file` imports a second workspace
+/// library whose root holds one plain `pub use owner_crate::..::name;`, so
+/// `use facade::name;` in the test names the owner crate's type (#22730). Two
+/// types of the name in the workspace give no answer: a longer path through
+/// that library could name the other one.
+pub(super) fn libraries_handing_on_type(
+    index: &RustIndex,
+    owner_root: &Path,
+    test_file: &Path,
+    name: &str,
+) -> Vec<String> {
+    if super::owner_pin::workspace_type_name_count(name, index) != 1 {
+        return Vec::new();
+    }
+    let hands_on = |library: &PathBuf| {
+        let Some(root) = index.files().get(library) else {
+            return false;
+        };
+        let source = &root.data().source;
+        library != owner_root
+            && source.contains(name)
+            && index
+                .member_crates
+                .library_dependency_name(library, owner_root)
+                .and_then(|owner_as| root_reexports(source, &owner_as, name))
+                .is_some_and(|exports| exports.item_module.is_some())
+            && super::owner_pin::library_hands_on_one(index, library, name)
+    };
+    index
+        .member_crates
+        .library_root_files()
+        .unwrap_or_default()
+        .iter()
+        .filter(|library| hands_on(library))
+        .flat_map(|library| index.member_crates.import_names(test_file, library))
+        .collect()
 }
 
 /// What one library root re-exports of the crate it names `owner_as`.
@@ -6160,7 +7290,7 @@ pub(in crate::analysis) fn test_call_settles_on_owner(
         return false;
     };
     let body: &str = &test.body;
-    let quoted = stringify_ranges(body);
+    let quoted = stringify_ranges(&mask_comments_and_strings(body));
     call_site_offsets(body, &owner.name, false)
         .into_iter()
         .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))
@@ -6373,7 +7503,7 @@ pub(super) fn test_calls_only_name_other_crates(
         return false;
     }
     let body: &str = &test.body;
-    let quoted = stringify_ranges(body);
+    let quoted = stringify_ranges(&mask_comments_and_strings(body));
     let read: Vec<(Option<Vec<String>>, usize)> = call_site_offsets(body, &owner.name, false)
         .into_iter()
         .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))
@@ -6516,6 +7646,42 @@ pub(super) fn owner_call_identity_unplaceable(index: &RustIndex, owner: &Functio
         && shared_solo_owner_call_identity(index, owner).is_none()
 }
 
+/// Whether a test at the file root may call the owner through a single
+/// body-local glob of the owner's dependency, despite a same-named
+/// file-root function in the test file (#22064).
+pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if test.file == owner.file
+        || owner.item.container != FunctionContainer::Free
+        || !index.functions().iter().any(|function| {
+            function.file == test.file
+                && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
+                && function.item.container == FunctionContainer::Free
+                && function.item.has_body
+        })
+    {
+        return false;
+    }
+    let Some(facts) = index.files().get(&test.file) else {
+        return false;
+    };
+    let modules = LocalModules::scan(
+        facts.data().source.as_ref(),
+        unraw_identifier(&owner.name),
+        &test.name,
+        test.start_line,
+        &test.body,
+    );
+    modules.has_single_body_glob_at_file_root()
+        && owner_or_solo_call_identity(index, owner).is_some_and(|identity| {
+            identity.body_single_glob_narrows_to_owner_alone(test, index)
+                && identity.resolve_call(test, index, &[]) == CallTarget::Owner
+        })
+}
+
 /// Whether the owner's bare name is bound outside the owner's own crate in
 /// `test`: an explicit import from a sibling, dependency or otherwise
 /// unplaceable first segment, or a same-file definition in a file outside
@@ -6570,6 +7736,7 @@ pub(super) fn name_bound_outside_owner_crate(
         && scopes.scopes.iter().any(|scope| {
             !scope.fn_body && scope.defines.contains(owner.name.trim_start_matches("r#"))
         })
+        && !test_body_glob_overrides_file_root_fn_rival(index, owner, test)
     {
         return true;
     }
@@ -7080,6 +8247,157 @@ fn source_spells_rename_to(source: &str, name: &str) -> bool {
     })
 }
 
+fn previous_line_ends_statement_boundary(prev: Option<&str>) -> bool {
+    prev.is_none_or(|line| {
+        let trimmed = line.trim_end();
+        trimmed.ends_with(';') || trimmed.ends_with('{') || trimmed.ends_with('}')
+    })
+}
+
+/// Whether `line` is only a free call to `name`, from the name through `);`.
+fn line_is_only_owner_free_call_statement(line: &str, name: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(body) = trimmed.strip_suffix(';') else {
+        return false;
+    };
+    let body = body.trim();
+    if body.contains(',') || body.contains("assert") {
+        return false;
+    }
+    if body.contains('.') && !body.contains("::") {
+        return false;
+    }
+    let sites = call_sites(body, name, true);
+    !sites.is_empty() && sites.iter().all(|(_, is_method)| !*is_method)
+}
+
+/// Whether a resolved owner call on this line is discarded (`let _ = tag(1);`,
+/// or a bare `tag(1);` whose previous line ends a statement or opens a block)
+/// (#22216).
+fn free_fn_owner_call_line_discards_value(line: &str, prev: Option<&str>, name: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.starts_with("let ") {
+        let rest = trimmed.strip_prefix("let ").unwrap_or(trimmed).trim();
+        let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+        let binding = rest
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        return binding == "_" && line.contains(name);
+    }
+    if trimmed.contains('=') {
+        return false;
+    }
+    if line_is_only_owner_free_call_statement(line, name) {
+        return previous_line_ends_statement_boundary(prev);
+    }
+    false
+}
+
+/// Whether the test retains the value of any production owner free call (so a
+/// rival assertion must not demote the relation to token-only) (#22216).
+fn free_fn_test_retains_any_owner_call_value(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let name = &owner.name;
+    let lines: Vec<&str> = test.body.lines().collect();
+    lines.iter().enumerate().any(|(offset, line)| {
+        if !line.contains(name) {
+            return false;
+        }
+        let names_owner = call_sites(line, name, true)
+            .into_iter()
+            .any(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Owner
+            });
+        if !names_owner {
+            return false;
+        }
+        let prev = offset.checked_sub(1).and_then(|i| lines.get(i)).copied();
+        !free_fn_owner_call_line_discards_value(line, prev, name)
+    })
+}
+
+/// Whether an assertion line's owner-name calls (including alias-expanded
+/// facts) settle on the production owner (#22216 free-function form).
+pub(in crate::analysis) fn test_assertion_observes_free_owner_call(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let name = &owner.name;
+    test.assertions.iter().any(|assertion| {
+        test.calls
+            .iter()
+            .filter(|call| call.line == assertion.line && call.name == *name)
+            .flat_map(|call| call_sites(&call.text, name, true))
+            .any(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Owner
+            })
+    })
+}
+
+/// Rival assertion lines pin the test only when every production owner call
+/// discards its value (`tag(1);`, `let _ = tag(1);`) and no assertion settles
+/// on the owner (#22216).
+pub(in crate::analysis) fn test_assertion_settles_only_on_rival_free_fn(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if free_fn_test_retains_any_owner_call_value(index, owner, test)
+        || test_assertion_observes_free_owner_call(index, owner, test)
+    {
+        return false;
+    }
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let name = &owner.name;
+    let mut pinned = false;
+    for assertion in &test.assertions {
+        let mut line_pins = false;
+        for call in test
+            .calls
+            .iter()
+            .filter(|call| call.line == assertion.line && call.name == *name)
+        {
+            let sites = call_sites(&call.text, name, true);
+            if sites.is_empty() {
+                continue;
+            }
+            if sites.iter().all(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Other
+            }) {
+                line_pins = true;
+            } else {
+                return false;
+            }
+        }
+        if line_pins {
+            pinned = true;
+        }
+    }
+    pinned
+}
+
 /// Whether every free-call spelling of the owner's name in `test` is bare
 /// and that bare name is a renaming import of another function, or is bound
 /// only by standard-library globs (#14069): the test then calls the other
@@ -7155,11 +8473,9 @@ pub(in crate::analysis) fn test_calls_only_a_local_binding(
         return false;
     }
     // A generated test is read from its expanded body, so it reads as its
-    // hand-written twin does; an expansion that declares its own items may
-    // import the name and keeps the earlier reading.
+    // hand-written twin does, `for gate in ..` included (#21380).
     let generated_body = match test.generated.as_ref() {
         None => None,
-        Some(origin) if origin.body_declares_items => return false,
         Some(_) => match index.source_syntax.parse_fragment(&test.body) {
             Some(parse) => Some(parse.tree()),
             None => return false,
@@ -7180,7 +8496,7 @@ pub(in crate::analysis) fn test_calls_only_a_local_binding(
 }
 
 /// Text prefilter for [`test_calls_only_a_local_binding`]: whether `body`
-/// spells `name` where a binder may stand (after `let`, `mut`, `ref`, `fn`,
+/// spells `name` where a binder may stand (after `let`, `mut`, `ref`, `for`, `fn`,
 /// `|`, `,`, `(`, `{`, `[`, `&` or `:`, as in tuple, field, slice and
 /// reference patterns), not
 /// followed by a call or path. Most tests spell their owner only as a call
@@ -7198,7 +8514,7 @@ fn spells_a_local_binder(body: &str, name: &str) -> bool {
             return true;
         }
         let tail = masked[end..].trim_start();
-        let binder_head = matches!(head_word(head), "let" | "mut" | "ref")
+        let binder_head = matches!(head_word(head), "let" | "mut" | "ref" | "for")
             || head.ends_with(['|', ',', '(', '{', '[', '&', ':']);
         binder_head && !tail.starts_with('(') && !tail.starts_with("::")
     })
@@ -7385,7 +8701,7 @@ fn module_reexports_owner(
 /// rules are [`module_reexports_owner`]'s: a top-level `pub use` leaf, not
 /// renamed, resolving to `owner_path::C`. A package with a `#[path]` remap
 /// reads `false`.
-fn module_reexports_self_type(
+pub(in crate::analysis) fn module_reexports_self_type(
     index: &RustIndex,
     owner: &FunctionSummary,
     owner_path: &[String],
@@ -7613,6 +8929,17 @@ fn exports_binding(
     }
 }
 
+/// Whether a type-path qualifier (`a::C`, `crate::r::C`, `h::V`, …) names
+/// the owner's definition (#22216 UFCS disambiguation).
+pub(in crate::analysis) fn type_path_qualifier_names_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    qualifier: &[String],
+) -> bool {
+    qualified_call_names_owner(index, owner, test, qualifier)
+}
+
 fn qualified_call_names_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -7733,12 +9060,11 @@ pub(in crate::analysis) fn test_calls_only_a_local_value_item(
 /// test's file that defines the rival, a bare call bound to it by a simple
 /// `use`, a `use m::*` glob, and the test's own `use` items, which shadow the
 /// module's. Cases that still keep the production relation although Rust
-/// would resolve to the local rival: grouped or chained `use` items, a
-/// renamed bare import (shared call identity, #10240), and a rival fn at the
-/// file root reached from a nested test module (`use super::*`, `use
-/// super::name`, `use crate::name`), because root-level rivals are not
-/// representable in the module table (#10855). A bare call in the rival's own
-/// module is withheld. A wrapper module that delegates to the library is
+/// would resolve to the local rival: grouped or chained `use` items and a
+/// renamed bare import (shared call identity, #10240). A rival fn at the file
+/// root counts from any module nested in the file (`use super::*`, `use
+/// super::name`, `super::name(..)`). A bare call in the rival's own module is
+/// withheld. A wrapper module that delegates to the library is
 /// withheld too, because its call names the wrapper.
 pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
     index: &RustIndex,
@@ -7748,6 +9074,17 @@ pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
     if test.file == owner.file {
         return false;
     }
+    // The reading withholds nothing unless the test's file defines a rival,
+    // which is the case for few pairs: answer that before the key is built.
+    if !index.call_identity_memos.free_fn_files.defines(
+        index,
+        &test.file,
+        unraw_identifier(&owner.name),
+    ) {
+        return false;
+    }
+    #[cfg(test)]
+    LOCAL_RIVAL_KEYED_ASKS.with(|asks| asks.set(asks.get() + 1));
     // Two inline sibling modules can put a same-named test on one physical
     // line, so the body is part of the test's identity here.
     let body_hash = {
@@ -7768,11 +9105,24 @@ pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
         .local_rival_module(key, || local_rival_module_reading(index, owner, test))
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOCAL_RIVAL_KEYED_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many local-rival questions on this thread got as far as building a
+/// memo key (test-only work count).
+#[cfg(test)]
+fn local_rival_keyed_asks() -> usize {
+    LOCAL_RIVAL_KEYED_ASKS.with(std::cell::Cell::get)
+}
+
 fn local_rival_module_reading(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
 ) -> bool {
+    // Before `LocalModules::scan`, which reads the whole test file (#22550).
     let defines_rival = index.functions().iter().any(|function| {
         function.file == test.file
             && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
@@ -7893,7 +9243,8 @@ struct LocalModules {
     /// Modules (the file root is the empty path) directly defining a
     /// body-ful `fn <owner>`; such a definition shadows a glob import.
     defining: BTreeSet<Vec<String>>,
-    /// The rivals declared `pub`, the only ones a glob import reaches.
+    /// The rivals in named modules declared `pub`. A glob reaches these from
+    /// anywhere, and a private rival only from inside its own module.
     public_rivals: BTreeSet<Vec<String>>,
     /// A `use` mentioning the owner's name that the reader could not parse.
     unreadable_owner_use: bool,
@@ -8030,7 +9381,12 @@ impl LocalModules {
                         let module: Vec<String> =
                             stack.iter().map(|(name, _)| name.clone()).collect();
                         found.defining.insert(module.clone());
-                        if !module.is_empty() {
+                        // The file root is the empty path. A glob reaches its
+                        // private items from every module nested in the file,
+                        // so only a rival in a named module needs `pub`.
+                        if module.is_empty() {
+                            found.rivals.insert(module);
+                        } else {
                             // Importable by a glob from anywhere only as plain
                             // `pub` or `pub(crate)`; any other restriction
                             // (`pub(self)`, `pub(super)`, `pub(in ..)`) is
@@ -8132,7 +9488,10 @@ impl LocalModules {
                 }
                 (None, true) => match text {
                     Some(text) => {
-                        found.unreadable_owner_use |= mentions_word(text, owner);
+                        // `use dep::{self, *};` may bring in the owner as
+                        // `use dep::*;` does (#22064).
+                        found.unreadable_owner_use |=
+                            mentions_word(text, owner) || text.contains('*');
                         found.unreadable_uses.push(text.to_string());
                     }
                     None => {
@@ -8176,6 +9535,24 @@ impl LocalModules {
         Some(scope)
     }
 
+    /// Whether a glob import of `module` at the test brings a rival into
+    /// scope: a public one, or a private one of a module the test is nested
+    /// in, whose private items its descendants see (`use super::*`).
+    fn glob_reaches_rival(&self, module: &[String]) -> bool {
+        self.public_rivals.contains(module)
+            || (self.rivals.contains(module) && self.scope.starts_with(module))
+    }
+
+    /// Whether the test body has exactly one glob `use` at the file-root test
+    /// module (#22064 shape check only; export is settled separately).
+    fn has_single_body_glob_at_file_root(&self) -> bool {
+        !self.nested_blocked
+            && self.scope.is_empty()
+            && self.defining.contains(&Vec::new())
+            && self.body_uses.len() == 1
+            && self.body_uses[0].glob
+    }
+
     /// What an explicit import binds `name` to at the test. The test's own
     /// `use` items shadow its module's; two different bindings of one name
     /// (for example in separate nested blocks) are a conflict, which keeps
@@ -8217,7 +9594,7 @@ impl LocalModules {
                 let body_glob_unsettled = self.body_uses.iter().any(|item| {
                     item.glob
                         && !Self::absolute(&self.scope, &item.path, integration_crate)
-                            .is_some_and(|module| self.public_rivals.contains(&module))
+                            .is_some_and(|module| self.glob_reaches_rival(&module))
                 });
                 if body_glob_unsettled {
                     return Binding::Conflict;
@@ -8268,7 +9645,7 @@ impl LocalModules {
         self.body_uses.iter().chain(module_uses).any(|item| {
             item.glob
                 && Self::absolute(&self.scope, &item.path, integration_crate)
-                    .is_some_and(|module| self.public_rivals.contains(&module))
+                    .is_some_and(|module| self.glob_reaches_rival(&module))
         })
     }
 
@@ -8287,7 +9664,9 @@ impl LocalModules {
             return false;
         };
         let Some((first, tail)) = rest.split_first() else {
-            return false;
+            // `super::owner(..)`, `self::owner(..)` or, in an integration
+            // crate, `crate::owner(..)` names the item of that module.
+            return self.rivals.contains(&base);
         };
         if self
             .unreadable_uses
@@ -8507,6 +9886,9 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
     segments.reverse();
     Some(segments)
 }
+
+#[cfg(test)]
+mod source_may_splice_tests;
 
 #[cfg(test)]
 mod tests;

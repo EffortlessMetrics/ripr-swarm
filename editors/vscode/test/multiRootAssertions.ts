@@ -74,6 +74,7 @@ const artifactFields = {
 const commandArtifacts: Record<string, string> = {
   'ripr.copyAgentPacketCommand': artifactFields.agent_packet_json,
   'ripr.copyAgentBriefCommand': artifactFields.agent_brief_json,
+  'ripr.copyBeforeSnapshotCommand': artifactFields.before_snapshot,
   'ripr.copyAfterSnapshotCommand': artifactFields.after_snapshot,
   'ripr.copyAgentVerifyCommand': artifactFields.agent_verify_json,
   'ripr.copyAgentReceiptCommand': artifactFields.agent_receipt_json,
@@ -120,7 +121,14 @@ export function assertActionTargets(commands: CommandObservation[], expected: Ro
         assert.strictEqual(typeof target.command, 'string');
         const tokens = assertCommandRoot(target.command, expected);
         if (['ripr.copyAgentPacketCommand', 'ripr.copyAgentBriefCommand',
-          'ripr.copyAfterSnapshotCommand', 'ripr.copyAgentVerifyCommand'].includes(command.command)) {
+          'ripr.copyAgentVerifyCommand'].includes(command.command)) {
+          assert.deepStrictEqual(tokens.slice(-2), ['--out', artifact]);
+        }
+        if (command.command === 'ripr.copyBeforeSnapshotCommand') {
+          assert.deepStrictEqual(tokens.slice(0, 2), ['ripr', 'pilot']);
+        }
+        if (command.command === 'ripr.copyAfterSnapshotCommand') {
+          assert.ok(!tokens.includes('--base'));
           assert.strictEqual(tokens[tokens.length - 2], '>');
           assert.strictEqual(normalized(tokens[tokens.length - 1]), normalized(path.join(expected.root, artifact)));
         }

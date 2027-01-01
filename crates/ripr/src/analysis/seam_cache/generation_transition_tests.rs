@@ -321,9 +321,10 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     expected.extend([
         (RepoModuleTreeScanCache::at(root).dir, false),
         (
-            cache_base_dir(root).join("repo-macro-site-scans/0.1"),
+            cache_base_dir(root).join("repo-macro-site-scans/0.2"),
             false,
         ),
+        (cache_base_dir(root).join("repo-module-readings/0.1"), false),
         (RepoScopedInventoryCache::at(root).dir, false),
     ]);
     assert_eq!(production_entry_dirs(&cache_base_dir(root)), expected);
@@ -340,6 +341,7 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     constructed.push(PythonFileFactStore::at(root).entry_dir());
     constructed.push(RepoModuleTreeScanCache::at(root).entry_dir());
     constructed.push(RepoMacroSiteScanCache::at(root).entry_dir());
+    constructed.push(RepoModuleReadingCache::at(root).entry_dir());
     constructed.push(RepoScopedInventoryCache::at(root).entry_dir());
     assert_eq!(constructed, expected);
 }

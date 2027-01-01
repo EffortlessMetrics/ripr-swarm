@@ -1,8 +1,9 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 //! RIPR-SPEC-0005: numeric generations are wire namespaces, not sufficient
-//! semantic identities. Model two repair builds and a feature-only sibling at
-//! the SAME generation. These are synthesized predecessors, not historical
-//! analyzer captures. Existing generation-transition tests cover old schemas.
+//! semantic identities. At the same generation, model two repair builds,
+//! changes to facade and linked features in isolation, and a key missing
+//! the linked component. These synthetic cases complement the tests for
+//! transitions between schema generations.
 
 use super::*;
 use crate::analysis::seams::SeamGripClass;
@@ -23,13 +24,28 @@ fn declared_language_features_require_cache_identity_coverage() -> Result<(), St
         .collect();
     assert_eq!(
         languages,
-        BTreeSet::from(["lang-rust", "lang-typescript", "lang-python", "lang-perl"]),
+        BTreeSet::from([
+            "lang-rust",
+            "lang-typescript",
+            "lang-python",
+            "lang-perl",
+            "lang-go"
+        ]),
         "extend build_identity::cache_identity and its feature-set discriminator when adding a language"
     );
     Ok(())
 }
 
-fn other_semantic_builds() -> [String; 3] {
+#[test]
+fn go_parser_feature_is_bound_into_the_cache_identity() {
+    assert_eq!(
+        crate::build_identity::cache_identity().contains("+parser:go"),
+        cfg!(feature = "lang-go"),
+        "the Go parser feature and its cache identity component must agree"
+    );
+}
+
+fn other_semantic_builds() -> Result<[String; 5], String> {
     let current = crate::build_identity::cache_identity();
     let sibling = if cfg!(feature = "lang-perl") {
         current.replace("perl=1", "perl=0")
@@ -40,7 +56,21 @@ fn other_semantic_builds() -> [String; 3] {
         sibling, current,
         "live identity must bind compiled features"
     );
-    [
+    let (source, features) = current
+        .split_once("+linked-languages-v1:")
+        .ok_or("missing linked language availability")?;
+    let (linked, facade) = features
+        .split_once("+languages:")
+        .ok_or("missing facade language features")?;
+    let (rest, perl) = linked
+        .split_at_checked(4)
+        .ok_or("incomplete linked language availability")?;
+    let other_perl = match perl {
+        "0" => "1",
+        "1" => "0",
+        _ => return Err(format!("invalid linked Perl availability {perl:?}")),
+    };
+    Ok([
         format!(
             "{}+1111111111111111111111111111111111111111",
             env!("CARGO_PKG_VERSION")
@@ -50,7 +80,9 @@ fn other_semantic_builds() -> [String; 3] {
             env!("CARGO_PKG_VERSION")
         ),
         sibling,
-    ]
+        format!("{source}+linked-languages-v1:{rest}{other_perl}+languages:{facade}"),
+        format!("{source}+languages:{facade}"),
+    ])
 }
 
 struct Scratch(PathBuf);
@@ -82,7 +114,7 @@ fn same_generation_file_facts_refuse_other_builds_even_at_current_path() -> Resu
     previous.functions.clear();
     let key = RepoFileFactCacheKey::new(file, source.as_bytes());
     let mut previous_keys = Vec::new();
-    for analyzer_version in other_semantic_builds() {
+    for analyzer_version in other_semantic_builds()? {
         let previous_key = key.with_test_analyzer_identity(analyzer_version);
         assert_eq!(previous_key.schema_version, key.schema_version);
         assert_ne!(previous_key.filename(), key.filename());
@@ -123,11 +155,15 @@ fn same_generation_classified_builds_coexist_without_replaying_each_other() -> R
         let count = if sharded { 2 } else { 1 };
         let corrected = vec![corrected; count];
         let mut previous_rows = Vec::new();
-        for (analyzer_version, class) in other_semantic_builds().into_iter().zip([
+        let previous_classes = [
             SeamGripClass::StronglyGripped,
             SeamGripClass::WeaklyGripped,
             SeamGripClass::Ungripped,
-        ]) {
+        ];
+        for (analyzer_version, class) in other_semantic_builds()?
+            .into_iter()
+            .zip(previous_classes.into_iter().cycle())
+        {
             let previous_key = RepoSeamCacheKey {
                 analyzer_version,
                 ..key.clone()

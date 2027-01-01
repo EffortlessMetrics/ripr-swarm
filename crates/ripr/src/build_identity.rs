@@ -3,6 +3,8 @@
 //! `ripr --version` prints it so a candidate binary can be bound to source
 //! without hashing it, and `ripr doctor` reports it next to the binary's path.
 
+use crate::domain::LanguageId;
+
 const COMMIT: &str = env!("RIPR_BUILD_COMMIT");
 const COMMIT_DIRTY: &str = env!("RIPR_BUILD_COMMIT_DIRTY");
 
@@ -33,6 +35,15 @@ fn render_version_line(version: &str, commit: Option<&str>, dirty: bool) -> Stri
 
 const SOURCE_DIGEST: &str = env!("RIPR_BUILD_SOURCE_DIGEST");
 
+// Cargo can enable a feature on ripr-contract without enabling the matching
+// feature on ripr. Encode the linked answers in LanguageId::ALL order, even
+// when the two sets agree. Older keys cannot establish that agreement.
+fn with_linked_languages(mut identity: String, available: [bool; 5]) -> String {
+    identity.push_str("+linked-languages-v1:");
+    identity.extend(available.map(|enabled| if enabled { '1' } else { '0' }));
+    identity
+}
+
 /// The analysis-code identity that persisted caches key on.
 ///
 /// The package version alone is not enough: every build between two
@@ -42,33 +53,48 @@ const SOURCE_DIGEST: &str = env!("RIPR_BUILD_SOURCE_DIGEST");
 /// commit that describes its code, so it is identified by the digest
 /// `build.rs` takes of its sources. Without that digest the identity is
 /// unique to this process and nothing persisted is reused.
-/// Compiled language features are a separate semantic input: two binaries
-/// built from identical sources can expose different analysis producers.
+/// Linked language availability and the facade's compiled language
+/// features are separate semantic inputs. Two binaries built from
+/// identical sources can expose different analysis producers.
 /// They must not share persisted facts even when every schema version agrees.
 pub(crate) fn cache_identity() -> &'static str {
     static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     IDENTITY.get_or_init(|| {
-        let source_identity = render_cache_identity(
+        let mut source_identity = render_cache_identity(
             env!("CARGO_PKG_VERSION"),
             commit(),
             commit_dirty(),
             (!SOURCE_DIGEST.is_empty()).then_some(SOURCE_DIGEST),
         );
+        // #6352: a build that links the Go parser must not share persisted
+        // facts with an identity-only build, even while the parser is dormant.
+        if cfg!(feature = "lang-go") {
+            source_identity.push_str("+parser:go");
+        }
         with_analysis_features(
-            source_identity,
+            with_linked_languages(
+                source_identity,
+                LanguageId::ALL.map(LanguageId::is_available),
+            ),
             [
                 cfg!(feature = "lang-rust"),
                 cfg!(feature = "lang-typescript"),
                 cfg!(feature = "lang-python"),
                 cfg!(feature = "lang-perl"),
             ],
+            cfg!(feature = "go-identity-preview"),
         )
     })
 }
 
-fn with_analysis_features(identity: String, [rust, typescript, python, perl]: [bool; 4]) -> String {
+fn with_analysis_features(
+    identity: String,
+    [rust, typescript, python, perl]: [bool; 4],
+    go_preview: bool,
+) -> String {
+    let preview = if go_preview { "+preview:go" } else { "" };
     format!(
-        "{identity}+languages:rust={},typescript={},python={},perl={}",
+        "{identity}+languages:rust={},typescript={},python={},perl={}{preview}",
         u8::from(rust),
         u8::from(typescript),
         u8::from(python),

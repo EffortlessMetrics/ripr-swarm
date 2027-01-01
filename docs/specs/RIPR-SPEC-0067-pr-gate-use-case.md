@@ -237,8 +237,10 @@ line.
 
 The JSON object is present on every decision. For a policy-eligible candidate,
 all identity, seam location, behavior, discriminator, target, intent, verify,
-receipt, inspection, and boundary fields must be complete. If any required fact is
-absent, `limitation` is:
+receipt, inspection, and boundary fields must be complete. A review card with
+`boundary_read_from: "diff"` (RIPR-SPEC-0068) has no receipt command to carry;
+its route is complete without one. If any other required fact is absent,
+`limitation` is:
 
 ```json
 {
@@ -316,7 +318,9 @@ gap-ledger producer now carries an optional typed `GapRecord.seam_id` and an
 optional exact `repair_route.inspection_command` through the normalized gate
 route. Rows that omit either producer-owned fact remain visibly
 `incomplete_repair_route`; duplicate or conflicting seam identities fail closed
-as a named ledger configuration error. Configured acknowledgeable mode can
+as a named ledger configuration error. Rows that share a canonical gap id but
+each name their own seam at their own line are separate gaps, not a conflict
+(#20367). Configured acknowledgeable mode can
 block a complete route with typed seam identity. A ledger row missing that
 identity stays advisory in baseline-check mode (#1933, #2249).
 

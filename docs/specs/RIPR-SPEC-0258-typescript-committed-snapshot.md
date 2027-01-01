@@ -116,11 +116,11 @@ runner's entry for it can be named and is committed:
   rewrites snapshots no longer fails on a changed value. The walk continues
   above the analysis root, starting from the canonicalized root so a
   symlinked root climbs its real parents, up to the first directory holding
-  a repository marker (at most 16 levels; a submodule's `.git` file, whose
-  pointer identifies the superproject's module directory, does not end the
-  walk, so the reader continues to the superproject's marker), or to the
-  filesystem root when that is within 16 levels and no marker is found (nothing above is a
-  repository, and any config there is still read). When 16 levels pass with
+  a repository marker (at most 16 levels). A submodule pointer or a gitlink
+  recorded by the enclosing index or HEAD makes the walk continue to the
+  superproject's marker. Without a marker the walk continues to the
+  filesystem root when that is within 16 levels, reading any configs
+  along the way. When 16 levels pass with
   neither a marker nor the filesystem root, the repository boundary is
   unknown (an export without `.git` inside a larger tree, or a deep nest) and
   the reader refuses. A symlinked directory inside the root, and a symlinked
@@ -356,11 +356,9 @@ existing rules and limits.
   earlier line (`config. // c` then `projects = ...`), do not hide the
   member write. The AST check also covers this spelling when an earlier
   division expression makes the legacy text scan retain unnormalized text.
-- A `.git` directory nested in a larger repository (a vendored clone) cannot
-  be told from the repository top, so it ends the walk and a config above it
-  is not read. A worktree `gitdir:` pointer and a `.git` file with no
-  readable pointer end the walk the same way; only a submodule pointer (a
-  `gitdir:` target with a `modules` path component) is skipped. A submodule
+- A nested clone with its own `.git` directory ends the walk unless the
+  enclosing repository records it as a gitlink. Old-form submodules retain
+  this directory. An unreadable `.git` pointer ends the walk. A submodule
   may itself be named `worktrees`, and a worktree of a submodule cannot be told
   from a nested submodule path, so an ambiguous `modules` target reads as
   a submodule. A target ending in `.git/worktrees/<id>` identifies a linked
@@ -369,8 +367,9 @@ existing rules and limits.
   backlink and `commondir` record can also identify a linked checkout. A
   linked checkout can itself occupy a submodule path. When an enclosing
   repository may track it, Git checks the checkout’s literal name in the
-  enclosing index. The walk continues for a direct gitlink or an unreadable
-  index. A gitlink beneath the checkout does not establish ownership.
+  enclosing index and checks for a staged removal of a gitlink from HEAD.
+  The walk continues for a direct gitlink or an unreadable index. A gitlink
+  beneath the checkout does not establish ownership.
 - The analysis root itself may be a symlink (it is the user's own checkout
   path and is canonicalized), but every directory below it, and the
   `__snapshots__` directory, must not be; the asymmetry is deliberate.
@@ -387,13 +386,39 @@ existing rules and limits.
   checks are `lstat`-based and a junction may not read as a symlink there.
 - Configs reached through environment variables or `.yarnrc` indirection are
   not seen.
-- Configs above the analysis root are read from the working tree. Within the
-  same Git worktree, a committed-history run withholds credit if such a config
-  differs from `HEAD`, including a deleted config.
+- Configs above the analysis root are looked for in the working tree, but
+  the reader opens files only under the root, so a runner config or
+  `package.json` present above it currently refuses whatever it says
+  (#20847). So a verified superproject can read strong only when no such
+  file exists above the root.
+- Within the same Git worktree, a committed-history run also withholds credit
+  when `git status` reports such a config as differing from `HEAD`, including
+  a deleted config, and when the repository's own index marks a runner config
+  skip-worktree or assume-unchanged so `git status` cannot see a local edit or
+  removal. The probe lists hidden configs in ancestor directories and, below the
+  analysis prefix, in descendant package directories; the superproject check
+  stays ancestor-only.
 - Scripts that call a shell script or Makefile, and configs reached
   through them, are not seen.
-- A parent config across a separate repository boundary has no revision in
-  the analyzed repository’s `HEAD`.
+- When the walk crosses a submodule pointer, a committed-history run
+  checks the superproject’s `HEAD` for a gitlink to the exact child commit
+  and checks the ancestor runner configs against that superproject revision.
+  A missing or mismatched gitlink, a changed config, a config the parent
+  index marks skip-worktree or assume-unchanged (`git status` cannot see
+  it change), or an unresolved superproject keeps the snapshot medium. The
+  same 16-level bound covers the entire walk across nested submodules.
+- Ordinary submodule development, where the child's `HEAD` is ahead of the
+  superproject's gitlink, therefore keeps snapshots medium until the
+  superproject commits the new revision.
+- A `git worktree add` checkout of a submodule always stays medium: Git
+  reports no superproject for it. A submodule analysed with `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE` or `GIT_COMMON_DIR` set (for example from
+  a Git hook) also stays medium.
+- The superproject check goes upward only. A submodule below the analysis
+  root is not checked against its own `HEAD`. Its `.snap`
+  files are absent from the root repository's tracked list, so they stay
+  medium; when that list is unavailable (for example with `GIT_INDEX_FILE`
+  set), a runner config removed there without a commit can read strong.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).
@@ -476,7 +501,12 @@ existing rules and limits.
    `rootDir` option: strong. A package whose `.git` file is a submodule
    pointer (`gitdir: ../../.git/modules/app`) under a superproject whose
    `jest.config.js` sets a `snapshotResolver`: medium; the same package with a
-   worktree pointer (`gitdir: ../.git/worktrees/app`): strong.
+   worktree pointer (`gitdir: ../.git/worktrees/app`): strong. In a
+   committed-history run, removing a superproject resolver locally keeps
+   the child’s snapshot medium, as does removing it behind skip-worktree or
+   assume-unchanged. Committing its removal with the correct child revision,
+   leaving no runner config or `package.json` above the analysis root, reads
+   strong.
 9. Rule 3, effect seam (`queue.push("shipped " + id)` in `enqueue`, or in
    `Outbox.send`): `expect(enqueue([], 7))`, `const r = enqueue([], 7);
    expect(r)` and `const box = new Outbox(); expect(box.send(7))` with a
@@ -543,7 +573,16 @@ existing rules and limits.
 - `crates/ripr/src/analysis/committed_source/tests.rs`:
   `porcelain_parser_records_unrouted_snapshot_inputs` and
   `snapshot_inputs_differ_only_in_their_own_directory` pin the
-  committed-history record example 6 reads.
+  committed-history record example 6 reads;
+  `committed_parent_runner_config_is_checked_for_a_nested_analysis_root`
+  pins the same-worktree parent check;
+  `submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink`
+  and `submodule_snapshot_credit_requires_a_verified_superproject` pin the
+  superproject check of example 8,
+  `nested_submodule_snapshot_is_checked_up_to_the_outermost_superproject`
+  pins it across two submodule levels, and
+  `linked_worktree_snapshot_is_verified_however_the_root_is_spelled` pins its
+  plain linked worktree control.
 - `fixtures/typescript-verdict-corpus` labels each example with runtime
   truth: `jest-spec0234-ex03` (example 1) and
   `jest-spec0258-ex02-describe-title` (example 2) read `credited`;
@@ -590,7 +629,7 @@ existing rules and limits.
 - `crates/ripr/src/analysis/committed_source.rs`: the committed-history
   probe records snapshot inputs that differ from `HEAD`;
   `snapshot_inputs_differ_in` answers for one directory.
-- `crates/ripr/src/analysis/language/router.rs`: `snapshot_input` names
+- `crates/ripr-contract/src/analysis/router.rs`: `snapshot_input` names
   the files.
 - `crates/ripr/src/analysis/language/typescript/mod.rs`: calls the
   promotion once per extracted test file.

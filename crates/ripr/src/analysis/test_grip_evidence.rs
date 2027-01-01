@@ -16,9 +16,11 @@ mod boolean_boundary_pin;
 mod both_diff_versions;
 mod call_budget;
 mod claims_payload_pin;
+mod error_guard_pin;
 mod framework_snapshot;
 pub(in crate::analysis) mod local_operand_alias;
 mod macro_operand_owner_call;
+mod moved_threshold;
 mod owner_result_binding;
 mod panic_outcome;
 mod reach_limit;
@@ -39,11 +41,14 @@ use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREF
 mod value_contradiction;
 mod whole_body_match;
 
+pub(in crate::analysis) use error_guard_pin::VariantSites;
 pub(in crate::analysis) use value_contradiction::fold_integer_payload;
+pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
-pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
+pub(in crate::analysis) use both_diff_versions::{BaselineOwner, test_fails_on_both_diff_versions};
 use local_operand_alias::boundary_local_operand_parameter_index;
+pub(crate) use moved_threshold::ChangedLineReading;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
 use value_contradiction::{
     ExactValueVerdict, boolean_assertion_verdict_for_test, contradiction_summary,
@@ -53,19 +58,29 @@ pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
     ReceiverDiscriminants, ReceiverReadings, SEPARATION_WIDE_GRID,
     asserted_operand_collapses_change, asserted_operand_separates_change,
-    change_is_invisible_at_receiver, change_is_invisible_to_every_assertion,
+    change_is_invisible_at_receiver, change_is_invisible_through_wrapper,
     change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
     return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached,
+    tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
 };
 
+pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
+
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
+pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
+
+pub(in crate::analysis) use value_contradiction::NeutralStateOperand;
 
 pub(in crate::analysis) use value_contradiction::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+};
+
+pub(in crate::analysis) use value_contradiction::{
+    UnseenCondition, call_that_separates_the_edit, condition_agrees_at_every_call,
+    condition_edit_separates_at,
 };
 
 pub(crate) use related_tests::CompactGripContext;
@@ -84,10 +99,11 @@ use super::classify::{
     calls_only_a_module_function, direct_collection_mutation_receiver, free_function_call_text,
     is_ignored, observed_owner_call_rows_on_line, owner_call_text, predicate_line_arms_all_agree,
     predicate_line_bool_guards, qualified_owner_calls_resolve,
-    reach_evidence as classify_reach_evidence, related_tests_reach_owner_indirectly,
-    relation_establishes_reach, test_calls_free_function, test_count_pins_pushed_collection,
-    test_counts_pushed_collection_argument, whole_signature_parameters,
+    related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
+    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    whole_signature_parameters,
 };
+use super::extract::{delimited_contents_at, delimited_range, split_top_level_commas};
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
 use super::resource_cost::{duration_percentiles, latency_trace_enabled, trace_latency_phase};
@@ -391,7 +407,8 @@ std::thread_local! {
 
 /// [`evidence_for_seams`] plus the pass's limitations: the one pass-wide
 /// `producer_failure` when the pass answered with the fail-closed stand-in
-/// because its shared-table warm panicked (#11524), else empty. A caller that
+/// because its shared-table warm panicked (#11524), one when a file it read
+/// changed before it finished (#20747), else empty. A caller that
 /// persists or replays the result must not store it when the list is
 /// non-empty: the stand-in is a transient fault of one run, not a property of
 /// the inputs the cache key names (#13340). An undescribable failure is `Err`.
@@ -414,6 +431,10 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     let pass = EvidencePass::with_shared_context(index, shared_context);
     let mut evidence = pass.evidence_for(seams);
     cancellation::checkpoint()?;
+    #[cfg(test)]
+    if let Some(action) = BEFORE_RECAPTURE.take() {
+        action();
+    }
     if !pass.finalize_filesystem_currentness() {
         EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
     }
@@ -443,6 +464,19 @@ pub(crate) fn is_incomplete_stand_in(evidence: &TestGripEvidence) -> bool {
 /// holding it is never stored or replayed as a later stable run's answer.
 pub(crate) fn is_currentness_withdrawn(evidence: &TestGripEvidence) -> bool {
     evidence.reach.summary == FILESYSTEM_CURRENTNESS_WITHDRAWN
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BEFORE_RECAPTURE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Test-only: run `action` once in the next complete evidence pass on this
+/// thread, after its evidence is built and before its inputs are checked again.
+#[cfg(test)]
+pub(crate) fn on_next_recapture(action: impl FnOnce() + 'static) {
+    BEFORE_RECAPTURE.set(Some(Box::new(action)));
 }
 
 /// Test-only: arm the shared-table warm panic of every [`EvidencePass`] built
@@ -640,10 +674,16 @@ pub(crate) struct EvidencePass<'index> {
     /// The whole-index tables are paid once per pass, not per stage.
     shared_tables_warmed: std::sync::Once,
     pass_filesystem: Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
+    /// The diff a review reads its changed-line seams against (#20561).
+    /// `None` for every head-only pass.
+    changed_lines: Option<Arc<ChangedLineReading>>,
     /// #11524: the shared-table warm panicked, so the memos it fills may be
     /// incomplete. Once set, no seam reads them; every seam gets the fail-closed
     /// stand-in instead.
     warm_failed: std::sync::atomic::AtomicBool,
+    /// Set once the terminal recapture found a changed input (#20747): the
+    /// file that changed, when the recapture could name it.
+    changed_input: std::sync::OnceLock<Option<std::path::PathBuf>>,
     /// Seams and files answered with the stand-in. The failure is
     /// pass-wide (the memos are shared), so this is the scope of the pass's
     /// stand-ins, not the file whose input caused the panic.
@@ -705,7 +745,9 @@ impl<'index> EvidencePass<'index> {
             context,
             shared_tables_warmed: std::sync::Once::new(),
             pass_filesystem,
+            changed_lines: None,
             warm_failed: std::sync::atomic::AtomicBool::new(false),
+            changed_input: std::sync::OnceLock::new(),
             incomplete_scope: std::sync::Mutex::new(IncompleteScope::default()),
             issued_evidence: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -713,6 +755,28 @@ impl<'index> EvidencePass<'index> {
                 THREAD_WARM_PANIC.with(|slot| slot.get()),
             ),
         }
+    }
+
+    /// Read this pass's changed-line seams against a review's diff (#20561).
+    /// The reading is this pass's alone: it is never stored with head-keyed
+    /// evidence.
+    pub(crate) fn read_changed_lines(&mut self, reading: Arc<ChangedLineReading>) {
+        self.changed_lines = Some(reading);
+    }
+
+    /// `seam` as this pass's diff reads it, when that differs from the head
+    /// source: see [`ChangedLineReading`]. `None` without a diff and for
+    /// every seam the diff does not read differently.
+    pub(crate) fn seam_read_against_diff(&self, seam: &RepoSeam) -> Option<RepoSeam> {
+        let reading = self.changed_lines.as_deref()?;
+        let context = self.context.as_ref()?;
+        let owner = context.owner_function(seam.file(), seam.display_line());
+        reading.boundary_seam(seam, owner, context.index, || {
+            find_related_tests_with_context(seam, context)
+                .into_iter()
+                .map(|(indexed, _reason)| indexed.test)
+                .collect()
+        })
     }
 
     /// Whether the shared-table warm panicked, so every seam of this pass was
@@ -731,20 +795,61 @@ impl<'index> EvidencePass<'index> {
         false
     }
 
-    /// This pass's limitations: the one [`Self::pass_failure`] limitation, or
-    /// none for a healthy pass (#13340). A pass whose failure cannot be
-    /// described is an explicit error, never a dropped limitation, so a
-    /// walk cannot read as complete when its evidence pass failed closed.
+    /// This pass's limitations: the [`Self::pass_failure`] limitation, the
+    /// [`Self::changed_input_limitation`], or none for a healthy pass
+    /// (#13340). A pass whose failure cannot be described is an explicit
+    /// error, never a dropped limitation, so a walk cannot read as complete
+    /// when its evidence pass failed closed.
     pub(crate) fn limitations(
         &self,
     ) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
         self.pass_failure()
-            .map(|limitation| limitation.into_iter().collect())
+            .and_then(|failure| {
+                let changed = self.changed_input_limitation()?;
+                Ok(failure.into_iter().chain(changed).collect())
+            })
             .map_err(|error| {
                 format!(
                     "seam evidence pass failure could not be described as a limitation: {error}"
                 )
             })
+    }
+
+    /// The limitation for a pass whose evidence was withdrawn because a file it
+    /// read changed before it finished, or `None` when none did (#20747).
+    /// Without it, the withdrawn seams read as a complete inventory with
+    /// nothing actionable, and a repo badge turns green.
+    fn changed_input_limitation(
+        &self,
+    ) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+        use crate::analysis_outcome::{
+            AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+            AnalysisStage, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
+        };
+        let Some(path) = self.changed_input.get() else {
+            return Ok(None);
+        };
+        // Consumers end the detail themselves.
+        let withdrawn = FILESYSTEM_CURRENTNESS_WITHDRAWN.trim_end_matches('.');
+        let named = path.as_ref().map(|path| {
+            format!(
+                "{withdrawn}; first changed file: {}",
+                path.to_string_lossy().replace('\\', "/")
+            )
+        });
+        let detail = named
+            .filter(|detail| detail.chars().count() <= MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)
+            .unwrap_or_else(|| withdrawn.to_owned());
+        AnalysisLimitation::new(
+            AnalysisLimitationKind::ProducerFailure,
+            AnalysisStage::LanguageAdapter,
+            AnalysisRecovery::new(
+                AnalysisRecoveryKind::Retry,
+                "Run the command again once no file in the workspace is changing.",
+            )?,
+        )
+        .with_detail(detail)
+        .map(Some)
     }
 
     /// The single pass-wide `producer_failure` limitation for a pass whose
@@ -897,6 +1002,7 @@ impl<'index> EvidencePass<'index> {
         };
         let token = cancellation::current_token();
         let overlay = crate::analysis::committed_source::current_overlay();
+        let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
         let direct_calls = PoolDirectCalls::default();
         ordinals
             .par_iter()
@@ -908,18 +1014,23 @@ impl<'index> EvidencePass<'index> {
                 if pool.is_empty() {
                     return false;
                 }
-                cancellation::with_optional_token(token.as_ref(), || {
-                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
-                        cancellation::checkpoint().is_err()
-                            || relates_to_pool_test(
-                                seam,
-                                context,
-                                pool,
-                                counts_relation,
-                                &direct_calls,
-                            )
-                    })
-                })
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || {
+                        cancellation::with_optional_token(token.as_ref(), || {
+                            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                                cancellation::checkpoint().is_err()
+                                    || relates_to_pool_test(
+                                        seam,
+                                        context,
+                                        pool,
+                                        counts_relation,
+                                        &direct_calls,
+                                    )
+                            })
+                        })
+                    },
+                )
             })
             .collect()
     }
@@ -947,7 +1058,12 @@ impl<'index> EvidencePass<'index> {
             return true;
         };
         let terminal_started = Instant::now();
-        let ok = self.pass_filesystem.terminal_generation_matches(authority);
+        let verified = self.pass_filesystem.verify_terminal_generation(authority);
+        let ok = verified.is_ok();
+        if let Err(path) = verified {
+            // A second recapture of the same pass keeps the first answer.
+            let _ = self.changed_input.set(path);
+        }
         if ok {
             trace_latency_phase(
                 "evidence_filesystem_currentness",
@@ -1048,6 +1164,7 @@ impl<'index> EvidencePass<'index> {
         // partial vector exactly as it did for the serial loop.
         let token = cancellation::current_token();
         let overlay = crate::analysis::committed_source::current_overlay();
+        let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
         // Capture the listener on this thread. Rayon workers do not inherit
         // the inventory-progress thread-local, so they must hold the Arc.
         let units_listener = super::inventory_progress::current_listener();
@@ -1084,38 +1201,45 @@ impl<'index> EvidencePass<'index> {
         let mut out: Vec<TestGripEvidence> = ordered_seams
             .par_iter()
             .map_init(crate::analysis::syntax::run_memo::enter, |_scope, &seam| {
-                cancellation::with_optional_token(token.as_ref(), || {
-                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
-                        cancellation::checkpoint().ok()?;
-                        let seam_started = cost_trace.as_ref().map(|_| Instant::now());
-                        let related = find_related_tests_with_context(seam, context);
-                        cancellation::checkpoint().ok()?;
-                        let evidence = evidence_for_seam_with_context(seam, context, related);
-                        cancellation::checkpoint().ok()?;
-                        if let (Some(trace), Some(started)) = (&cost_trace, seam_started) {
-                            trace.record(
-                                seam.id().as_str(),
-                                started.elapsed(),
-                                rayon::current_thread_index(),
-                            );
-                        }
-                        let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
-                        if processed.is_multiple_of(EVIDENCE_PROGRESS_CHUNK)
-                            || processed == seams.len()
-                        {
-                            trace_latency_phase(
-                                "evidence_for_seams_progress",
-                                &format!("processed_{processed}_of_{}", seams.len()),
-                                evidence_started.elapsed(),
-                            );
-                            if let Some(listener) = units_listener.as_ref() {
-                                let completed = u64::try_from(processed).unwrap_or(u64::MAX);
-                                listener(completed, total_units);
-                            }
-                        }
-                        Some(evidence)
-                    })
-                })
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || {
+                        cancellation::with_optional_token(token.as_ref(), || {
+                            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                                cancellation::checkpoint().ok()?;
+                                let seam_started = cost_trace.as_ref().map(|_| Instant::now());
+                                let related = find_related_tests_with_context(seam, context);
+                                cancellation::checkpoint().ok()?;
+                                let evidence =
+                                    evidence_for_seam_with_context(seam, context, related);
+                                cancellation::checkpoint().ok()?;
+                                if let (Some(trace), Some(started)) = (&cost_trace, seam_started) {
+                                    trace.record(
+                                        seam.id().as_str(),
+                                        started.elapsed(),
+                                        rayon::current_thread_index(),
+                                    );
+                                }
+                                let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
+                                if processed.is_multiple_of(EVIDENCE_PROGRESS_CHUNK)
+                                    || processed == seams.len()
+                                {
+                                    trace_latency_phase(
+                                        "evidence_for_seams_progress",
+                                        &format!("processed_{processed}_of_{}", seams.len()),
+                                        evidence_started.elapsed(),
+                                    );
+                                    if let Some(listener) = units_listener.as_ref() {
+                                        let completed =
+                                            u64::try_from(processed).unwrap_or(u64::MAX);
+                                        listener(completed, total_units);
+                                    }
+                                }
+                                Some(evidence)
+                            })
+                        })
+                    },
+                )
             })
             .flatten()
             .collect();
@@ -1206,11 +1330,14 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 
 /// Whether a test that pins another function lends this seam no oracle
 /// (#12060 match arms, #12434 predicate boundaries, #12600/#12671 returned
-/// values). All three kinds read a value another indexed function also
-/// produces, so an assertion on that function says nothing about the owner's
-/// branch.
+/// values, #7894 fields of a returned record, #20497 error variants). Every kind reads a value
+/// another indexed function also produces, so an assertion on that function
+/// says nothing about the owner's branch.
 ///
-/// A predicate boundary or returned value refuses only when some related test
+/// A field counts only when the owner's return value is the record that holds
+/// it: a record the owner stores can be read back through another function.
+///
+/// A predicate boundary, returned value, error variant or returned field refuses only when some related test
 /// is tied to the owner by a relation that establishes reach. With no such
 /// test every
 /// related test is proximity-only, activation stays unknown, and stripping
@@ -1221,13 +1348,21 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 fn refuses_other_function_oracle(
     seam: &RepoSeam,
     relations: impl IntoIterator<Item = RelationReason>,
-    owner_is_function: bool,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
 ) -> bool {
+    let mut reached = relations
+        .into_iter()
+        .map(|reason| reason.establishes_reach(owner_fn.is_some()));
     match seam.kind() {
         SeamKind::MatchArm => true,
-        SeamKind::PredicateBoundary | SeamKind::ReturnValue => relations
-            .into_iter()
-            .any(|reason| reason.establishes_reach(owner_is_function)),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue | SeamKind::ErrorVariant => {
+            reached.any(|reaches| reaches)
+        }
+        SeamKind::FieldConstruction => {
+            reached.any(|reaches| reaches)
+                && WholeValueFieldPin::establish(seam, owner_fn, index).is_some()
+        }
         _ => false,
     }
 }
@@ -1273,7 +1408,8 @@ fn credited_related_tests<'a>(
                                direct_kind: Option<SeamKind>| {
         owner_reach.as_ref().is_some_and(|(_, reach)| {
             context.other_function_pin_decision(owner, test, oracle, direct_kind, || {
-                if let Some(kind) = direct_kind {
+                if let Some(kind) = direct_kind.filter(|kind| *kind != SeamKind::FieldConstruction)
+                {
                     let family = match kind {
                         SeamKind::PredicateBoundary => crate::domain::ProbeFamily::Predicate,
                         SeamKind::ReturnValue => crate::domain::ProbeFamily::ReturnValue,
@@ -1301,6 +1437,8 @@ fn credited_related_tests<'a>(
                     owner,
                 );
                 reach.assertion_pins_other_function(owner, test, oracle, &text)
+                    && (direct_kind != Some(SeamKind::FieldConstruction)
+                        || !reach.asserted_value_may_derive_from_owner(test, oracle))
             })
         })
     };
@@ -1334,7 +1472,9 @@ fn credited_related_tests<'a>(
             let direct = *reason == RelationReason::DirectOwnerCall
                 && matches!(
                     seam_kind,
-                    SeamKind::PredicateBoundary | SeamKind::ReturnValue
+                    SeamKind::PredicateBoundary
+                        | SeamKind::ReturnValue
+                        | SeamKind::FieldConstruction
                 );
             if let Some((owner, _)) = owner_reach.as_ref()
                 && (direct
@@ -1508,7 +1648,8 @@ fn evidence_for_seam_with_context<'a>(
     let refuse = refuses_other_function_oracle(
         seam,
         related_reasons.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -1598,6 +1739,12 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         context.index,
     ) {
+        missing_discriminators.push(fact);
+    }
+    if reach.state == StageState::No
+        && missing_discriminators.is_empty()
+        && let Some(fact) = uncalled_owner_value_discriminator(seam, owner_fn, context.index)
+    {
         missing_discriminators.push(fact);
     }
 
@@ -1713,6 +1860,109 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// arm only for a started repair (`agent_seam_packets`).
 pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
+
+const UNCALLED_OWNER_START_REASON: &str =
+    "nothing in the workspace calls the changed function, so no test asserts this changed value";
+
+/// Words that end the function without a value wherever they stand in a tail.
+/// Matched as whole words, whatever path, macro spelling or block they sit in,
+/// so a tail that only names one (a field called `exit`) loses its start
+/// rather than an unpinnable tail gaining one.
+const NO_VALUE_WORDS: &[&str] = &[
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "unreachable_unchecked",
+    "panic_any",
+    "exit",
+    "abort",
+];
+
+/// Whether the changed return expression hands back a value a new test can
+/// pin. A bare `return`, or a tail that can panic or exit on purpose, may
+/// return none, and a tail that builds an `Err` is an error-variant change,
+/// which `check` refuses for an uncalled function. An enum's own `Err` variant
+/// (`Reply::Err(..)`) is read the same way and withheld too.
+fn returns_a_pinnable_value(expression: &str) -> bool {
+    let mut words = expression
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    if words.peek() == Some(&"return") {
+        words.next();
+    }
+    words.peek().is_some() && words.all(|word| word != "Err" && !NO_VALUE_WORDS.contains(&word))
+}
+
+/// Whether a new test can call `owner` by name and read back a value: written
+/// at item level, with a declared return value.
+fn is_item_level_and_returns_a_value(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    super::rust_index::find_file_facts(index, &owner.file).is_some_and(|facts| {
+        crate::analysis::syntax::item_level_fn_returns_a_value(
+            &facts.source,
+            &owner.body,
+            owner.start_line,
+            &owner.name,
+        )
+    })
+}
+
+/// The value fact for a changed return value of a function nothing in the
+/// workspace names (#20755). No test can call such an owner, so the repair is
+/// a new test that pins the value, the same start a changed boundary of such
+/// an owner already gets. Fail-closed on
+/// [`crate::analysis::classify::owner_unreferenced_in_workspace`]: an owner
+/// something names (a caller, an alias, a doc) or that carries a non-inert
+/// attribute emits nothing, and the caller's reach `No` already excludes a
+/// std trait method the language dispatches. A function in a build script or
+/// under `bin/` is left out, as `check` leaves it out of its unreferenced
+/// reading. Return values only: a match
+/// arm or an error variant of such an owner is refused later for its own
+/// reasons, so a fact for them would claim a start that never comes.
+fn uncalled_owner_value_discriminator(
+    seam: &RepoSeam,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<MissingDiscriminatorFact> {
+    let owner_fn = owner_fn?;
+    let super::seams::RequiredDiscriminator::ReturnValue { description } =
+        seam.required_discriminator()
+    else {
+        return None;
+    };
+    if seam.kind() != SeamKind::ReturnValue
+        || description.trim().is_empty()
+        || !returns_a_pinnable_value(seam.expression())
+        || crate::analysis::classify::file_is_a_program_entry(seam.file())
+        || is_struct_literal_expression(seam.expression())
+        || names_non_plain_drop_type(owner_fn, seam.expression(), index)
+        // A few-file index cannot rule out a caller elsewhere: its caller's
+        // workspace-wide reading must agree.
+        || index.uncalled_owner_vouch == Some(false)
+        || !crate::analysis::classify::owner_unreferenced_in_workspace(owner_fn, index)
+        || !is_item_level_and_returns_a_value(owner_fn, index)
+    {
+        return None;
+    }
+    Some(MissingDiscriminatorFact {
+        value: description.clone(),
+        reason: UNCALLED_OWNER_START_REASON.to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Other,
+        drafted_boundary: None,
+    })
+}
+
+impl TestGripEvidence {
+    /// Whether this seam carries the fact above: over the index it was read
+    /// from, nothing calls the changed function.
+    pub(crate) fn owner_is_uncalled_value(&self) -> bool {
+        self.missing_discriminators
+            .iter()
+            .any(|fact| fact.reason == UNCALLED_OWNER_START_REASON)
+    }
+}
 
 /// The related tests of one seam, aligned by position: each test's grip, its
 /// summary, and whether it passes the changed arm's literal as the matched
@@ -1888,6 +2138,8 @@ fn is_should_panic(test: &TestSummary) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    /// Owner syntax reads for the masked-value check (#13577).
+    static CHAIN_OWNER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Times the masked-source memo was built on this thread (#10701 work pin).
     static MASK_BUILD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Times credited-view owner reach was built on this thread (#12478).
@@ -1895,6 +2147,20 @@ thread_local! {
     /// Times an other-function pin decision was computed rather than read
     /// from the context's memo on this thread (#14011).
     static PIN_DECISIONS_COMPUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every indexed source with comments and strings masked, built once per
+/// index.
+pub(in crate::analysis) fn masked_index_sources(index: &RustIndex) -> &[String] {
+    index.call_identity_memos.masked_sources(|| {
+        #[cfg(test)]
+        MASK_BUILD_COUNT.with(|count| count.set(count.get() + 1));
+        index
+            .files()
+            .iter()
+            .map(|(_, facts)| crate::analysis::extract::mask_comments_and_strings(&facts.source))
+            .collect()
+    })
 }
 
 /// Whether the owner's signature or the changed expression may name a type
@@ -1916,18 +2182,11 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
         return true;
     }
     // Masked once per index, read once per type name.
-    let masked = index.call_identity_memos.masked_sources(|| {
-        #[cfg(test)]
-        MASK_BUILD_COUNT.with(|count| count.set(count.get() + 1));
-        index
-            .files()
-            .iter()
-            .map(|(_, facts)| crate::analysis::extract::mask_comments_and_strings(&facts.source))
-            .collect()
-    });
+    let masked = masked_index_sources(index);
     let uppercase_words = |text: &str| -> Vec<String> {
-        text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .filter(|word| word.starts_with(|ch: char| ch.is_ascii_uppercase()))
+        text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+            // A type name outside ASCII (`Ärger`, `Δ`) is a type name too.
+            .filter(|word| word.starts_with(|ch: char| ch.is_uppercase() || !ch.is_ascii()))
             .map(str::to_string)
             .collect()
     };
@@ -1974,7 +2233,7 @@ fn returns_generic_or_opaque_type(
     signature: &str,
     index: &RustIndex,
 ) -> bool {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let Some(fn_at) = signature.find("fn ") else {
         return false;
     };
@@ -2033,6 +2292,38 @@ fn returns_generic_or_opaque_type(
     })
 }
 
+/// Whether `name` may be a generic parameter in scope at `owner` (#18010): a
+/// generic of the function's own signature or of any `impl`/`trait` header
+/// before it in its file (over-read). Unreadable generics count as shadowing,
+/// so a caller that types a receiver by a bare type name fails closed.
+pub(crate) fn generic_parameter_may_shadow(
+    owner: &FunctionSummary,
+    name: &str,
+    index: &RustIndex,
+) -> bool {
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let masked = crate::analysis::extract::mask_comments_and_strings(&owner.body);
+    let own_fn = format!("fn {}", owner.name);
+    if let Some(fn_at) = masked.find(&own_fn) {
+        let rest = masked[fn_at + own_fn.len()..].trim_start();
+        if rest.starts_with('<') {
+            match generic_parameter_names(rest) {
+                Some((params, _)) if params.iter().any(|param| param == name) => return true,
+                Some(_) => {}
+                None => return true,
+            }
+        }
+    } else if masked
+        .split(|ch: char| !word(ch))
+        .any(|token| token == name)
+    {
+        // The signature is not readable; any mention of the name withholds.
+        return true;
+    }
+    enclosing_header_generics(owner, index)
+        .is_none_or(|names| names.iter().any(|param| param == name))
+}
+
 /// The generic parameter names of every `impl`/`trait` header before the owner
 /// in its file, or `None` when unreadable (withhold). Over-reads: a preceding
 /// header need not enclose the owner.
@@ -2059,7 +2350,8 @@ fn enclosing_header_generics(owner: &FunctionSummary, index: &RustIndex) -> Opti
         before.push('\n');
         before.push_str(upto);
     }
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let mut names = Vec::new();
     for keyword in ["impl", "trait"] {
         for (at, word) in before.match_indices(keyword) {
@@ -2073,7 +2365,8 @@ fn enclosing_header_generics(owner: &FunctionSummary, index: &RustIndex) -> Opti
                 names.extend(generic_parameter_names(header)?.0);
             } else if keyword == "trait" {
                 // `trait Name<T>`: skip the name, then read any generics.
-                let name_end = header.find(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
+                let name_end =
+                    header.find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'));
                 let rest = name_end.map_or("", |end| header[end..].trim_start());
                 if rest.starts_with('<') {
                     names.extend(generic_parameter_names(rest)?.0);
@@ -2098,7 +2391,7 @@ fn generic_type_parameter_names(text: &str) -> Option<(Vec<String>, usize)> {
 }
 
 fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String>, usize)> {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut depth = 0usize;
     let mut params: Vec<&str> = Vec::new();
     let mut start = 1;
@@ -2133,6 +2426,7 @@ fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String
                 return None;
             }
             let param = param.strip_prefix("const ").unwrap_or(param).trim_start();
+            let param = param.strip_prefix("r#").unwrap_or(param);
             if param.starts_with('\'') {
                 return None;
             }
@@ -2148,7 +2442,8 @@ fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String
 
 /// The names `target` is imported as through `use .. Original as target`.
 fn renamed_from(masked: &str, target: &str) -> Vec<String> {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let mut originals = Vec::new();
     for (at, _) in masked.match_indices(target) {
         if part(masked[..at].chars().next_back())
@@ -2206,7 +2501,8 @@ fn renamed_from(masked: &str, target: &str) -> Vec<String> {
 /// closing `}` or `;`), joined. Same-named types in different modules are all
 /// read, since the path that picks one is not resolved.
 fn type_definition_region(masked: &str, name: &str) -> String {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let mut regions = String::new();
     for keyword in ["struct", "enum", "union"] {
         for (at, word) in masked.match_indices(keyword) {
@@ -2217,7 +2513,7 @@ fn type_definition_region(masked: &str, name: &str) -> String {
             let rest = rest.trim_start();
             let ident: String = rest
                 .chars()
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();
             if ident != name {
                 continue;
@@ -2260,7 +2556,7 @@ fn source_declares_type_alias(source: &str, name: &str) -> bool {
 
 /// [`source_declares_type_alias`] over already-masked source text.
 fn source_declares_type_alias_masked(masked: &str, name: &str) -> bool {
-    let part = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let part = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked.match_indices("type").any(|(at, word)| {
         let before = masked[..at].chars().next_back();
         let rest = &masked[at + word.len()..];
@@ -2327,7 +2623,8 @@ fn free_owner_name_is_unique(owner: &FunctionSummary, index: &RustIndex) -> bool
 
 /// How many `<keyword> <name>` item declarations masked source holds.
 fn count_item_declarations(masked: &str, name: &str, keywords: &[&str]) -> usize {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     keywords
         .iter()
         .map(|keyword| {
@@ -2343,7 +2640,7 @@ fn count_item_declarations(masked: &str, name: &str, keywords: &[&str]) -> usize
                     let ident: String = rest
                         .trim_start()
                         .chars()
-                        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                         .collect();
                     ident == *name
                 })
@@ -2509,7 +2806,8 @@ fn arm_owner_call_argument(
 /// visibility like `pub(crate)` is skipped by anchoring on the name.
 fn arm_owner_signature(owner: &FunctionSummary) -> Option<(bool, Vec<String>)> {
     let signature = owner.body.lines().next()?;
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let header = format!("fn {}", owner.name);
     let at = signature
         .match_indices(header.as_str())
@@ -2534,7 +2832,7 @@ fn arm_owner_signature(owner: &FunctionSummary) -> Option<(bool, Vec<String>)> {
         let receiver = name.trim_start_matches('&').trim_start();
         let receiver = match receiver.strip_prefix('\'') {
             Some(lifetime) => lifetime
-                .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+                .trim_start_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
                 .trim_start(),
             None => receiver,
         };
@@ -2555,7 +2853,9 @@ fn arm_owner_signature(owner: &FunctionSummary) -> Option<(bool, Vec<String>)> {
         if !plain_type
             || name.is_empty()
             || name.starts_with(|ch: char| ch.is_ascii_digit())
-            || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+            || !name
+                .chars()
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -2602,7 +2902,8 @@ fn arm_call_argument_in_body(
     parameter: usize,
 ) -> Option<String> {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let mut mentions = masked.match_indices(name).filter(|(at, _)| {
         !part(masked[..*at].chars().next_back()) && !part(masked[at + name.len()..].chars().next())
     });
@@ -2715,7 +3016,11 @@ fn call_statement_admits(masked: &str, start: usize, end: usize, at: usize, clos
         let pattern = &rest[..eq];
         if rest[eq + 1..].starts_with('=')
             || !pattern.chars().all(|ch| {
-                ch.is_alphanumeric() || ch == '_' || ch == ':' || ch == '&' || ch.is_whitespace()
+                crate::analysis::is_name_letter(ch)
+                    || ch == '_'
+                    || ch == ':'
+                    || ch == '&'
+                    || ch.is_whitespace()
             })
         {
             return false;
@@ -2787,7 +3092,7 @@ fn invokes_macro(text: &str) -> bool {
             .trim_end()
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             && text[at + 1..].trim_start().starts_with(['(', '[', '{'])
     })
 }
@@ -2801,82 +3106,9 @@ fn is_simple_call_argument(argument: &str) -> bool {
     let token = token.strip_prefix("mut ").unwrap_or(token).trim();
     is_plain_literal_pattern(token)
         || (token.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
-            && token
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == ':'))
-}
-
-/// The scrutinee and top-level arms (pattern text, 1-based file line) of an
-/// owner whose body is exactly one `match <identifier> { .. }`. Comments,
-/// strings and chars are masked while scanning; any shape it cannot read is
-/// `None`.
-fn whole_body_match_arms(owner: &FunctionSummary) -> Option<(String, Vec<(String, usize)>)> {
-    // The structure is read on masked text, so a quote or bracket inside a
-    // comment or string cannot hide an arm; pattern text is read from the
-    // original at the same offsets (masking keeps the byte layout).
-    let original = owner.body.as_str();
-    let masked = crate::analysis::extract::mask_comments_and_strings(original);
-    let body = masked.as_str();
-    let params_open = body.find('(')?;
-    let body_open = params_open + body[params_open..].find('{')?;
-    let body_close = body.rfind('}')?;
-    if body_close <= body_open {
-        return None;
-    }
-    let inner = &body[body_open + 1..body_close];
-    let lead = inner.len() - inner.trim_start().len();
-    let rest = inner.trim_start().strip_prefix("match ")?;
-    let arms_open_rel = rest.find('{')?;
-    let scrutinee = rest[..arms_open_rel].trim();
-    if scrutinee.is_empty()
-        || !scrutinee
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_')
-    {
-        return None;
-    }
-    // Absolute offset of the arms block's `{` in `body`.
-    let arms_open = body_open + 1 + lead + "match ".len() + arms_open_rel;
-    let arms_close = matching_close(body, arms_open)?;
-    if !body[arms_close + 1..body_close].trim().is_empty() {
-        return None;
-    }
-    // Arm offsets only grow, so the line is counted from the previous arm
-    // instead of from the start of the body: recounting made a long match
-    // cost its length squared.
-    let mut line = owner.start_line;
-    let mut counted_to = 0usize;
-    let mut line_of = |offset: usize| {
-        line += body[counted_to..offset].matches('\n').count();
-        counted_to = offset;
-        line
-    };
-    let mut arms = Vec::new();
-    let mut at = arms_open + 1;
-    loop {
-        // Skip separators only where the original has them too: a masked
-        // string pattern is blank in `body` but is the arm's pattern.
-        let separator = |text: &str| text.starts_with(char::is_whitespace) || text.starts_with(',');
-        while at < arms_close && separator(&body[at..]) && separator(original.get(at..)?) {
-            at += body[at..].chars().next()?.len_utf8();
-        }
-        if at >= arms_close {
-            break;
-        }
-        let arrow = find_top_level(body, at, arms_close, "=>")?;
-        arms.push((original.get(at..arrow)?.to_string(), line_of(at)));
-        let mut end = arrow + 2;
-        while let Some(ch) = body[end..].chars().next().filter(|ch| ch.is_whitespace()) {
-            end += ch.len_utf8();
-        }
-        end = if body[end..].starts_with('{') {
-            matching_close(body, end)? + 1
-        } else {
-            find_top_level(body, end, arms_close, ",").unwrap_or(arms_close)
-        };
-        at = end;
-    }
-    Some((scrutinee.to_string(), arms))
+            && token.chars().all(|ch| {
+                crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.' || ch == ':'
+            }))
 }
 
 /// The offset of the bracket closing the one at `open`, skipping string and
@@ -2972,7 +3204,7 @@ fn is_struct_literal_expression(expression: &str) -> bool {
         && !path.is_empty()
         && path
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
         && name
             .chars()
             .next()
@@ -3095,7 +3327,7 @@ fn owner_result_locals_with(
             && statement[..at]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             continue;
         }
@@ -3115,7 +3347,7 @@ fn owner_result_locals_with(
             })
             .unwrap_or(bytes.len());
         let names: Vec<String> = pattern[..end]
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .filter(|word| {
                 word.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
                     && *word != "_"
@@ -3163,7 +3395,8 @@ fn owner_result_locals_with(
 /// character on either side, so `E::B` is not found in `E::Bad`. A leading
 /// `::` is allowed (`crate::E::B`).
 fn mentions_path(text: &str, path: &str) -> bool {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     !path.is_empty()
         && text.match_indices(path).any(|(at, _)| {
             !part(text[..at].chars().next_back()) && !part(text[at + path.len()..].chars().next())
@@ -3174,7 +3407,8 @@ fn mentions_path(text: &str, path: &str) -> bool {
 /// before it (a path or method receiver is fine) and `(` or a turbofish after
 /// it, so `undbl(` and `dbl_x(` are not calls of `dbl`.
 fn mentions_owner_call(text: &str, name: &str) -> bool {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     !name.is_empty()
         && text.match_indices(name).any(|(at, _)| {
             let after = text[at + name.len()..].trim_start();
@@ -3188,7 +3422,9 @@ fn mentions_identifier(operand: &str, name: &str) -> bool {
     operand.match_indices(name).any(|(at, _)| {
         let before = operand[..at].chars().next_back();
         let after = operand[at + name.len()..].chars().next();
-        let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+        let part = |ch: Option<char>| {
+            ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+        };
         !part(before) && !part(after)
     })
 }
@@ -3244,7 +3480,7 @@ fn comparison_pins_value(text: &str, mentions: &dyn Fn(&str) -> bool) -> bool {
                 !masked[..at]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             }))
         || (masked.contains(">=") && masked.contains("<=") && masked.contains("&&"))
 }
@@ -3347,7 +3583,8 @@ pub(crate) fn compact_evidence_for_seam(
     let refuse = refuses_other_function_oracle(
         seam,
         related_reasons.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -3564,9 +3801,23 @@ fn reach_evidence(
         .iter()
         .any(|(_, reason)| relation_establishes_reach(*reason, owner_fn.is_some()));
     if !reaches {
-        let shared = classify_reach_evidence(related, owner_fn, || {
-            owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner))
-        });
+        // #20861: a literal built-in or listed test macro is transparent
+        // only where the workspace does not rebind it.
+        let rebound =
+            |name: &str| crate::analysis::classify::macro_names_rebound(context.index, &[name]);
+        let shared = crate::analysis::classify::reach_evidence_reading_macros(
+            related,
+            owner_fn,
+            None,
+            crate::analysis::classify::ProximityMacros(&rebound, Some(context.index)),
+            || {
+                owner_fn.is_none_or(|owner| {
+                    context
+                        .unseen_reach_names()
+                        .may_be_entered_unseen(owner, context.index)
+                })
+            },
+        );
         if shared.state != StageState::No {
             return shared;
         }
@@ -3602,6 +3853,24 @@ fn reach_evidence(
     )
 }
 
+/// #21834: whether `test` has assertions and none of them can fail it. Such a
+/// test runs the owner, if at all, without checking anything.
+fn only_unheard_assertions(test: &TestSummary, context: &CompactGripContext<'_>) -> bool {
+    !test.assertions.is_empty()
+        && context
+            .pin_syntax()
+            .unheard_part(test, context.index)
+            .assertions
+            .len()
+            == test.assertions.len()
+}
+
+/// #21834: the lines of `test` whose inputs reach the owner in no run, or in
+/// one whose failure nobody hears.
+fn unheard_lines(test: &TestSummary, context: &CompactGripContext<'_>) -> BTreeSet<usize> {
+    context.pin_syntax().unheard_part(test, context.index).lines
+}
+
 /// Activation evidence.
 ///
 /// Returns `(stage, observed_values, missing_discriminators)`. The
@@ -3630,6 +3899,10 @@ fn activate_evidence(
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
         .collect();
     let withheld_activation_tests = related.len() - activation_credited.len();
+    let activation_credited: Vec<&CompactTest<'_>> = activation_credited
+        .into_iter()
+        .filter(|indexed| !only_unheard_assertions(indexed.test, context))
+        .collect();
     let observed_argument_selection = owner_fn
         .filter(|owner| !owner.name.is_empty())
         .map(|owner| observed_argument_selection(seam, owner));
@@ -3684,6 +3957,15 @@ fn activate_evidence(
     // boundary is unresolved here, as in `check`, never credited from rows
     // that miss a guard and never an actionable missing value.
     let boundary = owner_fn.and_then(|owner_fn| predicate_boundary_operand(seam, owner_fn));
+    // Whether the rows above already stand for the boundary value, so that
+    // no missing value is asked for.
+    let boundary_row_credited = boundary_equality_observed
+        || boundary.as_ref().is_some_and(|boundary| {
+            let value = comparable_value(boundary.local_value().unwrap_or(&boundary.token));
+            observed
+                .iter()
+                .any(|fact| comparable_value(&fact.value) == value)
+        });
     let boundary_guard_unheld = owner_fn.and_then(|owner_fn| {
         guarded_boundary_unheld(
             seam,
@@ -3692,9 +3974,18 @@ fn activate_evidence(
             boundary.as_ref(),
             boundary_constant.as_ref(),
             &activation_credited,
+            boundary_row_credited,
         )
     });
-    let boundary_equality_observed = boundary_equality_observed && boundary_guard_unheld.is_none();
+    // #21839: a clamp gives its limit on both sides there, so a test at the
+    // limit does not check the comparison and none is asked for.
+    let boundary_sides_agree = seam.kind() == SeamKind::PredicateBoundary
+        && !related.is_empty()
+        && owner_fn.is_some_and(|owner_fn| {
+            super::classify::sides_agree_at_the_limit(owner_fn.body.as_str(), seam.expression())
+        });
+    let boundary_equality_observed =
+        boundary_equality_observed && boundary_guard_unheld.is_none() && !boundary_sides_agree;
     // A constant whose value ripr cannot see and whose declaration it
     // cannot pin to the owner's file can never be matched by a test, so
     // it routes to the unresolved-operand limitation instead of an
@@ -3712,6 +4003,7 @@ fn activate_evidence(
     let boundary_activation_operands_unresolved = boundary_constant_unresolved
         || boundary_local_unresolved
         || boundary_guard_unheld.is_some()
+        || boundary_sides_agree
         || observed_argument_selection
             .as_ref()
             .is_some_and(|selection| {
@@ -3784,6 +4076,7 @@ fn activate_evidence(
         || boundary_constant_unresolved
         || boundary_local_unresolved
         || boundary_guard_unheld.is_some()
+        || boundary_sides_agree
     {
         StageState::Unknown
     } else if !observed.is_empty()
@@ -3802,6 +4095,7 @@ fn activate_evidence(
         if !boundary_constant_unresolved
             && !boundary_local_unresolved
             && boundary_guard_unheld.is_none()
+            && !boundary_sides_agree
             && (!observed.is_empty()
                 || direct_value_insensitive_owner_call
                 || helper_value_insensitive_owner_call)
@@ -3826,6 +4120,17 @@ fn activate_evidence(
                     .next()
                     .unwrap_or(seam.expression()),
                 constant.1
+            )
+        } else if boundary_sides_agree {
+            static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);
+            format!(
+                "{}: `{}` {}, so a test there checks nothing; ripr can't judge one past it yet",
+                BOUNDARY_INPUT_LIMIT.as_str(),
+                seam.expression()
+                    .lines()
+                    .next()
+                    .unwrap_or(seam.expression()),
+                super::classify::SIDES_AGREE_AT_THE_LIMIT
             )
         } else if boundary_local_unresolved && !related.is_empty() {
             static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);
@@ -4224,7 +4529,11 @@ fn observed_value_facts_for_test(
     let value_facts = indexed.value_facts(index);
     let env = super::value_resolution::ValueEnv::new(seam, value_facts);
     let mut expanded_lines: Vec<usize> = Vec::new();
+    let unheard = unheard_lines(indexed.test, context);
     for call in indexed.test.body_calls() {
+        if unheard.contains(&call.line) {
+            continue;
+        }
         if expanded_lines.contains(&call.line) {
             continue;
         }
@@ -4327,7 +4636,7 @@ fn observed_value_facts_for_test(
 
 /// The owner-call argument rows one captured call line contributes to the
 /// seam's observed activation values. The line's first owner call keeps its
-/// historic reading. When the line calls a free owner more than once
+/// historic reading. When the line calls the owner more than once
 /// (`assert_eq!(ok(12), true); assert_eq!(ok(11), false);`), each further
 /// call whose result an assertion on that line directly observes adds its
 /// row, the pairing the diff-scoped probe path requires before it credits a
@@ -4355,11 +4664,12 @@ fn owner_call_rows_for_seam(
     let first =
         owner_call_text(&call.text, owner_fn).and_then(|text| call_arguments(text, owner_name))?;
     let mut rows = vec![first];
-    if owner_fn.impl_context != FunctionImplContext::Free
-        || call.text.matches(owner_name).count() < 2
-    {
+    if call.text.matches(owner_name).count() < 2 {
         return Some(rows);
     }
+    // #22962: a method's further calls count on the first one's receiver.
+    let same_receiver = (owner_fn.impl_context != FunctionImplContext::Free)
+        .then(|| super::classify::further_method_call_rows(&call.text, owner_name));
     let same_row = |left: &[String], right: &[String]| {
         left.len() == right.len() && left.iter().zip(right).all(|(l, r)| l.trim() == r.trim())
     };
@@ -4374,6 +4684,11 @@ fn owner_call_rows_for_seam(
             .into_iter()
             .filter(|row| !row.is_empty() && row.iter().all(|arg| is_plain_literal_pattern(arg)))
             .filter(|row| !rows.iter().any(|kept| same_row(kept, row)))
+            .filter(|row| {
+                same_receiver
+                    .as_ref()
+                    .is_none_or(|calls| calls.iter().any(|call| same_row(call, row)))
+            })
             .collect();
     if observed.is_empty()
         || !qualified_owner_calls_resolve(context.index, owner_fn, test, &call.text, call.line)
@@ -4399,7 +4714,7 @@ fn line_admits_extra_owner_rows(line: &str) -> bool {
         return false;
     }
     !masked
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| {
             matches!(
                 word,
@@ -4600,6 +4915,7 @@ pub(in crate::analysis) fn boundary_input_unresolved_for_uncalled_owner(
         boundary.as_ref(),
         constant.as_ref(),
         &[],
+        false,
     )
     .is_some()
     {
@@ -4674,7 +4990,7 @@ fn boundary_operand_root_identifier(operand: &str) -> String {
     let operand = operand.trim().trim_start_matches('&').trim();
     operand
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect()
 }
 
@@ -4733,7 +5049,7 @@ fn boundary_loop_source_is_iterator(source: &str) -> bool {
 
 fn loop_binding_contains_boundary_operand(binding: &str, operand: &str) -> bool {
     binding
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .any(|token| token == operand)
 }
 
@@ -4742,8 +5058,8 @@ fn is_boundary_operand_identifier(operand: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    (first == '_' || first.is_alphabetic())
+        && chars.all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 fn boundary_operand_argument(
@@ -4879,7 +5195,11 @@ fn boundary_equality_overlap_score(
     };
 
     let mut score = 0;
+    let unheard = unheard_lines(indexed.test, context);
     for call in indexed.test.body_calls() {
+        if unheard.contains(&call.line) {
+            continue;
+        }
         let is_alias = call.name != owner_fn.name;
         // The alias names a free function; an associated owner's boundary
         // can only be closed by its own calls (#14508 review).
@@ -4887,6 +5207,15 @@ fn boundary_equality_overlap_score(
             continue;
         }
         if is_alias && !context.is_direct_owner_alias(indexed, &owner_fn.name, &owner_fn.file, call)
+        {
+            continue;
+        }
+        // A same-named free function, called bare or through a module path,
+        // is not the associated owner; its equal arguments say nothing about
+        // the owner's boundary (#20678).
+        if !is_alias
+            && owner_fn.impl_context != FunctionImplContext::Free
+            && super::classify::call_text_only_calls_free_function(&call.text, &owner_fn.name)
         {
             continue;
         }
@@ -5008,6 +5337,7 @@ fn compact_activate_evidence(
         .iter()
         .copied()
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
+        .filter(|indexed| !only_unheard_assertions(indexed.test, context))
         .collect();
     let target_affinity_tokens =
         (!requires_concrete_activation_values(seam)).then(|| assertion_target_tokens(seam));
@@ -5249,7 +5579,14 @@ fn boundary_constant_operand(
     let argument = boundary_operand_argument(owner_fn, &parameters, tested)?;
     let lookup = index.files().get(&owner_fn.file).map_or(
         super::value_resolution::NamedConstant::Undeclared,
-        |facts| super::value_resolution::named_constant(&facts.source, name),
+        |facts| {
+            super::value_resolution::owner_scoped_constant(
+                &facts.source,
+                name,
+                owner_fn.start_line,
+                super::value_resolution::ConstantSpelling::of(name, bound),
+            )
+        },
     );
     Some(BoundaryConstantOperand {
         name: name.to_string(),
@@ -5272,6 +5609,7 @@ fn guarded_boundary_unheld(
     boundary: Option<&PredicateBoundaryOperand>,
     constant: Option<&BoundaryConstantOperand>,
     tests: &[&CompactTest<'_>],
+    boundary_row_credited: bool,
 ) -> Option<String> {
     if seam.kind() != SeamKind::PredicateBoundary {
         return None;
@@ -5279,8 +5617,70 @@ fn guarded_boundary_unheld(
     let line = seam.display_line();
     let source = index.files().get(&owner_fn.file)?;
     let line_text = source.data().source.lines().nth(line.checked_sub(1)?)?;
-    let (guards, rebound) =
-        predicate_line_bool_guards(line_text, seam.expression(), owner_fn, line)?;
+    let Some((guards, rebound)) =
+        predicate_line_bool_guards(line_text, seam.expression(), owner_fn, line)
+    else {
+        // #20231: a comparison joined by `||` to bool parameters is on its
+        // boundary only for a call that makes every other operand false.
+        // Read under the same whole-workspace conditions as `check`, and
+        // like it only in place of a boundary row of the related tests: a
+        // suite with no such row keeps its missing boundary value,
+        // whatever a comment, a string, a helper the rows do not read,
+        // production code or another crate's same-named function passes.
+        if !boundary_row_credited {
+            return None;
+        }
+        let related_arguments = |at: usize| {
+            let spells_plain = |arguments: &[String]| {
+                arguments.iter().all(|argument| {
+                    argument
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || ch == '_' || ch.is_whitespace())
+                })
+            };
+            let is_literal = |text: &str| {
+                let text = text.trim();
+                matches!(text, "true" | "false")
+                    || (text.starts_with(|ch: char| ch.is_ascii_digit())
+                        && text.chars().all(|ch| ch.is_ascii_digit() || ch == '_'))
+            };
+            tests
+                .iter()
+                .flat_map(|indexed| indexed.test.calls.iter().map(move |call| (indexed, call)))
+                .filter_map(|(indexed, call)| {
+                    // The same identity the `&&` reading below asks for.
+                    if call.name != owner_fn.name
+                        || !super::classify::qualified_owner_calls_resolve(
+                            index,
+                            owner_fn,
+                            indexed.test,
+                            &call.text,
+                            call.line,
+                        )
+                    {
+                        return None;
+                    }
+                    let code = crate::analysis::extract::mask_comments_and_strings(&call.text);
+                    let arguments =
+                        call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?;
+                    if !spells_plain(&arguments) {
+                        return arguments.get(at).cloned();
+                    }
+                    let arguments =
+                        with_let_bound_values(indexed.test.body.as_str(), arguments, &is_literal);
+                    arguments.get(at).cloned()
+                })
+                .collect::<Vec<_>>()
+        };
+        return super::classify::seam_boundary_no_call_decides(
+            line_text,
+            seam.expression(),
+            line,
+            owner_fn,
+            index,
+            &related_arguments,
+        );
+    };
     let describe = guards
         .iter()
         .map(|(guard, value)| format!("`{guard} = {value}`"))
@@ -5571,7 +5971,7 @@ fn guarded_boundary_unheld(
 /// owner calls is declined: its call facts share the line text, so which
 /// call a fact's arguments belong to is not known.
 fn single_owner_call<'t>(line: &'t str, name: &str) -> Option<&'t str> {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut opens = line.match_indices(name).filter(|(at, _)| {
         line[..*at]
             .chars()
@@ -5703,7 +6103,7 @@ fn path_or_receiver_only(text: &str, expr: &str) -> bool {
     text.strip_suffix(expr).is_some_and(|prefix| {
         prefix
             .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == ':' || ch == '.')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':' || ch == '.')
     })
 }
 
@@ -5713,7 +6113,7 @@ fn path_or_receiver_only(text: &str, expr: &str) -> bool {
 fn assertion_operands(text: &str) -> Option<Vec<String>> {
     let open = text.find("!(")?;
     let name = text[..open]
-        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .next()?;
     let operands = match name {
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
@@ -5727,7 +6127,7 @@ fn assertion_operands(text: &str) -> Option<Vec<String>> {
 }
 
 fn ident_occurrences<'t>(text: &'t str, name: &'t str) -> impl Iterator<Item = usize> + 't {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).filter_map(move |(at, _)| {
         let before = text[..at]
             .chars()
@@ -5752,8 +6152,10 @@ fn stable_local_values(
     argument: &str,
     call: &CallFact,
 ) -> Vec<String> {
-    let identifier =
-        !argument.is_empty() && argument.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    let identifier = !argument.is_empty()
+        && argument
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     if identifier && !binding_is_stable(indexed.test.body.as_str(), argument) {
         return Vec::new();
     }
@@ -5766,7 +6168,11 @@ fn stable_local_values(
 /// borrow, no assignment, no field or format-string use. Text-level and
 /// deliberately over-cautious: anything unclear is unstable.
 fn binding_is_stable(body: &str, name: &str) -> bool {
-    if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+    {
         return false;
     }
     let mut bindings = 0usize;
@@ -5825,7 +6231,7 @@ fn binding_is_stable(body: &str, name: &str) -> bool {
 /// Whether byte `at` of `body` sits in a `let` pattern: after a `let`
 /// keyword and before that statement's binding `=`, across lines.
 fn in_let_pattern(body: &str, at: usize) -> bool {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     body.match_indices("let").any(|(start, _)| {
         let keyword = body[..start]
             .chars()
@@ -6010,7 +6416,7 @@ fn boundary_identifier_prefix(operand: &str) -> String {
     operand
         .trim()
         .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
         .collect()
 }
 
@@ -6168,11 +6574,13 @@ fn oracles_match_sink(
                         | OracleKind::WholeObjectEquality
                         | OracleKind::Snapshot
                         | OracleKind::RelationalCheck
-                ) || smoke_owner_result::smoke_reads_owner_result(
-                    seam, oracle, owner_fn, test, index,
-                ) || (seam.kind() == SeamKind::ReturnValue
-                    && matches!(oracle.kind, OracleKind::ExactErrorVariant)
-                    && exact_err_return_matches_error_pin(seam, &oracle.text))
+                ) || error_guard_pin::admits(seam, oracle, test, owner_fn, index)
+                    || smoke_owner_result::smoke_reads_owner_result(
+                        seam, oracle, owner_fn, test, index,
+                    )
+                    || (seam.kind() == SeamKind::ReturnValue
+                        && matches!(oracle.kind, OracleKind::ExactErrorVariant)
+                        && exact_err_return_matches_error_pin(seam, &oracle.text))
             }
             ExpectedSink::ErrorChannel => matches!(
                 oracle.kind,
@@ -6264,8 +6672,7 @@ fn discriminate_evidence(
             "No related tests; oracle cannot discriminate",
         );
     }
-    let boolean_pin = BooleanBoundaryPin::establish(seam, owner_fn, index);
-    let whole_value_field_pin = WholeValueFieldPin::establish(seam, owner_fn, index);
+    let pins = SeamOraclePins::establish(seam, owner_fn, index);
     let mut best = OracleStrength::None;
     let mut best_matching = OracleStrength::None;
     // The kind match of the best-ranked oracle, kept apart from whether that
@@ -6293,7 +6700,7 @@ fn discriminate_evidence(
                 owner_fn,
                 oracle,
                 test,
-                boolean_pin.as_ref(),
+                pins.boolean.as_ref(),
                 index,
                 pin_syntax,
             );
@@ -6308,8 +6715,7 @@ fn discriminate_evidence(
             // `best`, so the stage answered `Yes` while the record published
             // `Weak` — the disagreement this PR exists to remove.
             let branch_withheld = branch_gate_withholds(seam, oracle, test, owner_fn, index);
-            let owner_value_masked =
-                owner_value_is_masked(oracle, test, seam, owner_fn, boolean_pin.is_some(), index);
+            let owner_value_masked = owner_value_is_masked(oracle, test, &pins);
             let graded = if (branch_withheld || owner_value_masked)
                 && matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             {
@@ -6319,7 +6725,10 @@ fn discriminate_evidence(
             };
             if graded.rank() > best.rank() {
                 best = graded;
-                best_kind_matches = Some(oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind));
+                best_kind_matches = Some(
+                    oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind)
+                        || error_guard_pin::admits(seam, oracle, test, owner_fn, index),
+                );
                 best_branch_withheld = branch_withheld;
                 best_owner_value_masked = owner_value_masked;
             }
@@ -6334,7 +6743,7 @@ fn discriminate_evidence(
                     owner_fn,
                     index,
                     pin_syntax,
-                    whole_value_field_pin.as_ref(),
+                    pins.field.as_ref(),
                 )
                 && strength.rank() > best_matching.rank()
             {
@@ -6374,7 +6783,7 @@ fn discriminate_evidence(
             related,
             index,
             pin_syntax,
-            boolean_pin.as_ref(),
+            pins.boolean.as_ref(),
         )
     {
         return StageEvidence::new(
@@ -6555,39 +6964,12 @@ pub(in crate::analysis) fn test_has_contradicted_assertion(
     })
 }
 
-/// Whether the whole-test contradiction has an established reading. The
-/// fold's premise is the written assertion's plain macro semantics, so a
-/// row the owner pin's reading refuses (a binding that may rebind the
-/// macro, a guard that may keep it from running) leaves the
-/// baseline-failing claim unestablished and the caller must not withhold
-/// on it (#5431, RIPR-SPEC-0240): the same refusal authority the outcome's
-/// named-limit projection consults, not a second rule. An equality-family
-/// row the pin admits reads established; non-equality rows (the #8610
-/// direct boolean assertions) carry their own fail-closed shape guards in
-/// [`value_contradiction::boolean_assertion_verdict_for_test`].
-pub(in crate::analysis) fn contradicted_assertion_reading_is_established(
-    test: &TestSummary,
-    owner_fn: &FunctionSummary,
-    probe: &crate::domain::Probe,
-    pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
-    index: &RustIndex,
-) -> bool {
-    test.assertions.iter().all(|assertion| {
-        let contradicted = matches!(
-            assertion_verdict_for_test(Some(owner_fn), &assertion.text, test, index),
-            ExactValueVerdict::Contradicted { .. }
-        );
-        !contradicted
-            || pin_syntax
-                .equality_assertion_refusal(probe, Some(owner_fn), test, assertion, index)
-                .is_none()
-    })
-}
-
 /// Returns true when `oracle` is a discriminating match for `seam`.
 ///
 /// For most non-ErrorVariant seams this is identical to
 /// `oracle_kind_matches_seam` (the existing kind-category check).
+/// A `PredicateBoundary` seam also accepts an exact pin of the one error its
+/// guard returns ([`error_guard_pin`], #20645).
 /// `FieldConstruction` additionally requires the oracle to name the exact
 /// constructed field through a member access or record field/pattern. A strong
 /// assertion on a sibling field is not evidence for this field seam.
@@ -6653,9 +7035,16 @@ fn oracle_discriminates_seam_in_test(
         return false;
     }
     if seam.kind() == SeamKind::FieldConstruction
-        && whole_value_field_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax))
+        && let Some(pin) = whole_value_field_pin
     {
-        return true;
+        if pin.admits(test, oracle, index, pin_syntax) {
+            return true;
+        }
+        // #7894: the field token path below reads names, not values, so a
+        // whole-value pin the current owner fails keeps no credit there.
+        if pin.contradicts(test, oracle, index, pin_syntax) {
+            return false;
+        }
     }
     if let Some(receiver) = direct_collection_mutation_receiver(seam.expression()) {
         let Some(owner) = owner else { return false };
@@ -6687,6 +7076,7 @@ fn oracle_discriminates_seam_in_test(
                 ));
     }
     oracle_discriminates_seam(seam, oracle)
+        || error_guard_pin::admits(seam, oracle, test, owner, index)
 }
 
 /// #14496: whether the branch gate withholds credit for this oracle. Shared by
@@ -6717,6 +7107,22 @@ fn branch_gate_withholds(
                     index,
                     false,
                     crate::analysis::classify::UnreadItems::Refuse,
+                )
+            })
+            // #20682: the same call spelled through the package's own library
+            // path (`pkg::owner(..)`), under the authority `check` uses.
+            .or_else(|| {
+                value_contradiction::seam_branch_reached_by_qualified_call(
+                    owner,
+                    seam.expression(),
+                    seam.display_line(),
+                    &oracle.text,
+                    test,
+                    || {
+                        crate::analysis::classify::own_crate_qualified_owner_path(
+                            index, test, owner,
+                        )
+                    },
                 )
             }) == Some(false)
         })
@@ -6795,7 +7201,7 @@ fn pins_success_payload_only(text: &str) -> bool {
     .iter()
     .any(|token| mentions(token))
         || masked
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .any(|word| {
                 matches!(
                     word,
@@ -6861,19 +7267,53 @@ pub(crate) fn related_test_to_follow(evidence: &TestGripEvidence) -> Option<&Rel
 pub(crate) const OWNER_VALUE_MASKED_SEAM_NOTE: &str =
     "the assertion discards or masks the owner's returned value";
 
+/// The seam, owner and index stay fixed while a stage reads all related
+/// tests. A boolean tail bypasses the chain walk. Otherwise ask lazily,
+/// once even when the owner is ineligible (#13577). The value flow still
+/// depends on the individual assertion and its test.
+struct SeamOraclePins<'a> {
+    seam: &'a RepoSeam,
+    owner: Option<&'a FunctionSummary>,
+    index: &'a RustIndex,
+    boolean: Option<BooleanBoundaryPin<'a>>,
+    field: Option<WholeValueFieldPin<'a>>,
+    masking_owner: std::cell::OnceCell<Option<&'a FunctionSummary>>,
+}
+
+impl<'a> SeamOraclePins<'a> {
+    fn establish(
+        seam: &'a RepoSeam,
+        owner: Option<&'a FunctionSummary>,
+        index: &'a RustIndex,
+    ) -> Self {
+        Self {
+            seam,
+            owner,
+            index,
+            boolean: BooleanBoundaryPin::establish(seam, owner, index),
+            field: WholeValueFieldPin::establish(seam, owner, index),
+            masking_owner: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn masking_owner(&self) -> Option<&'a FunctionSummary> {
+        *self.masking_owner.get_or_init(|| {
+            self.owner.filter(|owner| {
+                self.boolean.is_some() || pure_if_chain_condition(self.seam, owner, self.index)
+            })
+        })
+    }
+}
+
 fn owner_value_is_masked(
     oracle: &OracleFact,
     test: &TestSummary,
-    seam: &RepoSeam,
-    owner: Option<&FunctionSummary>,
-    boolean_tail: bool,
-    index: &RustIndex,
+    pins: &SeamOraclePins<'_>,
 ) -> bool {
-    let Some(owner) =
-        owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner, index))
-    else {
+    let Some(owner) = pins.masking_owner() else {
         return false;
     };
+    let index = pins.index;
     crate::analysis::classify::owner_field_value_flow(
         test,
         oracle,
@@ -6915,6 +7355,8 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &Rus
     {
         return false;
     }
+    #[cfg(test)]
+    CHAIN_OWNER_READS.with(|count| count.set(count.get() + 1));
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(&owner.body) else {
         return false;
     };
@@ -7412,7 +7854,7 @@ fn guarded_oracle_scrutinee_callee(oracle_text: &str) -> Option<&str> {
     let path = rest[..open].trim();
     let plain = !path.is_empty()
         && path.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == ':'
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
         })
         && path.split("::").all(|segment| !segment.is_empty());
     if !plain {
@@ -7578,11 +8020,11 @@ fn record_field_name(field_expression: &str) -> Option<&str> {
     (!candidate.is_empty()
         && candidate
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
         && candidate
             .chars()
             .next()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic()))
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic()))
     .then_some(candidate)
 }
 
@@ -7590,14 +8032,14 @@ fn code_contains_member_field(code: &str, field: &str) -> bool {
     let pattern = format!(".{field}");
     code.match_indices(&pattern).any(|(start, _)| {
         let after = code[start + pattern.len()..].chars().next();
-        after.is_none_or(|ch| ch != '_' && !ch.is_ascii_alphanumeric())
+        after.is_none_or(|ch| ch != '_' && !crate::analysis::is_name_letter(ch))
     })
 }
 
 fn code_contains_record_field(code: &str, field: &str) -> bool {
     code.match_indices(field).any(|(start, _)| {
         let before = code[..start].chars().next_back();
-        if before.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric()) {
+        if before.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch)) {
             return false;
         }
         let after = code[start + field.len()..].trim_start();
@@ -7698,9 +8140,13 @@ fn exact_err_return_matches_error_pin(seam: &RepoSeam, oracle_text: &str) -> boo
 /// seam's own expression is the payload source; the oracle must construct
 /// the same constructor path with the same string literals.
 fn tuple_variant_payload_oracle_matches_seam(seam: &RepoSeam, oracle_text: &str) -> bool {
+    error_variant_payload_matches(seam.expression(), oracle_text)
+}
+
+fn error_variant_payload_matches(construction: &str, oracle_text: &str) -> bool {
     use super::classify::error_constructor_payloads;
 
-    let seam_payloads = error_constructor_payloads(seam.expression());
+    let seam_payloads = error_constructor_payloads(construction);
     if !seam_payloads
         .iter()
         .any(|payload| !payload.string_literals.is_empty())
@@ -8218,13 +8664,10 @@ fn test_target_evidence_memo<'a>(
 /// the mutant's asserted value as observed.
 fn best_oracle(
     test: &TestSummary,
-    seam: &RepoSeam,
-    owner_fn: Option<&FunctionSummary>,
-    index: &RustIndex,
+    pins: &SeamOraclePins<'_>,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
-    boolean_pin: Option<&BooleanBoundaryPin<'_>>,
-    whole_value_field_pin: Option<&WholeValueFieldPin<'_>>,
 ) -> (OracleKind, OracleStrength, Option<String>) {
+    let (seam, owner_fn, index) = (pins.seam, pins.owner, pins.index);
     let mut best_kind = OracleKind::Unknown;
     let mut best_strength = OracleStrength::None;
     let mut best_contradiction = None;
@@ -8243,8 +8686,14 @@ fn best_oracle(
         if !success_payload_assertion_can_see_return_arm(seam, oracle) {
             continue;
         }
-        let (strength, contradiction) =
-            effective_oracle_strength(owner_fn, oracle, test, boolean_pin, index, pin_syntax);
+        let (strength, contradiction) = effective_oracle_strength(
+            owner_fn,
+            oracle,
+            test,
+            pins.boolean.as_ref(),
+            index,
+            pin_syntax,
+        );
         // #12836: the classify stage grades a strong or medium oracle weak when
         // it does not pin this error-variant seam's own variant (`kind-match
         // false`). An exact pin on a sibling variant gets the same grade here,
@@ -8270,14 +8719,8 @@ fn best_oracle(
         // agree when the call misses this branch or masks the owner value.
         let strength = if matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             && (branch_gate_withholds(seam, oracle, test, owner_fn, index)
-                || owner_value_is_masked(
-                    oracle,
-                    test,
-                    seam,
-                    owner_fn,
-                    boolean_pin.is_some(),
-                    index,
-                )) {
+                || owner_value_is_masked(oracle, test, pins))
+        {
             OracleStrength::Weak
         } else {
             strength
@@ -8300,7 +8743,7 @@ fn best_oracle(
                 owner_fn,
                 index,
                 pin_syntax,
-                whole_value_field_pin,
+                pins.field.as_ref(),
             )
             && strength.rank() > best_matching_strength.rank()
         {
@@ -8325,15 +8768,13 @@ fn best_oracle(
     }
 }
 
-// --- Argument-extraction helpers, lifted from analysis::classifier and
-// trimmed to the shape this module needs. The classifier originals stay
-// authoritative for diff-scoped findings; copying keeps the seam path
-// from getting tangled in `Probe`-flavored helpers.
-
+// Look up the callee and its delimiters in code only. The shared comma
+// splitter keeps the original arguments for value resolution (#21770).
 fn call_arguments(text: &str, callee: &str) -> Option<Vec<String>> {
-    let start = named_call_open_paren_index(text, callee)?;
-    let inside = delimited_contents_at(text, start)?;
-    Some(split_top_level_commas(&inside))
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let start = named_call_open_paren_index(&masked, callee)?;
+    let inside = delimited_range(&masked, start)?;
+    Some(split_top_level_commas(&text[inside]))
 }
 
 fn named_call_open_paren_index(text: &str, callee: &str) -> Option<usize> {
@@ -8347,89 +8788,13 @@ fn named_call_open_paren_index(text: &str, callee: &str) -> Option<usize> {
 fn named_call_span(text: &str, callee: &str) -> Option<(usize, usize)> {
     text.match_indices(callee).find_map(|(start, _)| {
         let before = text[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return None;
         }
         let after_name = start + callee.len();
         let open = after_name + crate::analysis::extract::turbofish_len(&text[after_name..]);
         text[open..].starts_with('(').then_some((start, open))
     })
-}
-
-fn delimited_contents_at(text: &str, start: usize) -> Option<String> {
-    let bytes = text.as_bytes();
-    let open = *bytes.get(start)?;
-    let close = match open {
-        b'(' => b')',
-        b'[' => b']',
-        b'{' => b'}',
-        _ => return None,
-    };
-    let open = char::from(open);
-    let close = char::from(close);
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut content_start = None;
-    for (offset, ch) in text[start..].char_indices() {
-        let idx = start + offset;
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            c if c == open => {
-                depth += 1;
-                if depth == 1 {
-                    content_start = Some(idx + ch.len_utf8());
-                }
-            }
-            c if c == close => {
-                depth -= 1;
-                if depth == 0 {
-                    let content_start = content_start?;
-                    return text.get(content_start..idx).map(str::to_string);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn split_top_level_commas(input: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut current = String::new();
-    for ch in input.chars() {
-        match ch {
-            '(' | '[' | '{' => {
-                depth += 1;
-                current.push(ch);
-            }
-            ')' | ']' | '}' => {
-                depth -= 1;
-                current.push(ch);
-            }
-            ',' if depth == 0 => {
-                out.push(current.trim().to_string());
-                current.clear();
-            }
-            _ => current.push(ch),
-        }
-    }
-    let trailing = current.trim().to_string();
-    if !trailing.is_empty() {
-        out.push(trailing);
-    }
-    out
 }
 
 /// Extract literal scalar values from a single call argument.
@@ -8469,7 +8834,7 @@ fn scalar_values(arg: &str) -> Vec<String> {
     if trimmed.contains("::")
         && trimmed
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
     {
         return vec![trimmed.to_string()];
     }

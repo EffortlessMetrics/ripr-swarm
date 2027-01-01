@@ -14,6 +14,17 @@ fn changed(path: &str) -> ChangedFile {
     }
 }
 
+/// No test is seen to call the owner: "no test found", or the name of a test
+/// whose code leads to it, with nothing claimed about what it notices (#21293).
+fn finds_no_call(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        || (finding.class == ExposureClass::StaticUnknown
+            && finding.stop_reasons == [crate::domain::StopReason::TransitiveReachUnresolved]
+            && finding.missing.first().is_some_and(|line| {
+                line.ends_with("ripr cannot tell whether that test would notice this change.")
+            }))
+}
+
 fn mock_specifiers(mocks: &Shared<TypeScriptMockRegistration>) -> Vec<String> {
     mocks
         .iter()
@@ -125,6 +136,7 @@ fn smoke_assertion() -> TypeScriptAssertion {
         mock_payload: None,
         error_payload: None,
         observed_start: None,
+        observed_file_len: None,
         observed_expression: None,
         expected_value_or_variant: None,
         has_dynamic_matcher_arg: false,
@@ -134,6 +146,7 @@ fn smoke_assertion() -> TypeScriptAssertion {
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     }
 }
@@ -172,17 +185,22 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
+        screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
         conditional_registration: None,
+        file_body_text: None,
         factory_call_line: None,
+        runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         imports_in_file: Default::default(),
+        masked_file_text: Default::default(),
     }
 }
 
@@ -303,6 +321,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -312,6 +331,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -348,6 +368,7 @@ pub(super) fn direct_test_with_assertion(
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -357,6 +378,7 @@ pub(super) fn direct_test_with_assertion(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -380,6 +402,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -389,6 +412,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -4351,6 +4375,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("parse('Text/HTML')".to_string()),
                 expected_value_or_variant: Some("'text/html'".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -4362,6 +4387,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -4376,6 +4402,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                     kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
                 }),
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("() => parseStrict('')".to_string()),
                 expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -4388,6 +4415,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -4468,6 +4496,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("parse('Text/HTML')".to_string()),
                 expected_value_or_variant: Some("'text/html'".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -4477,6 +4506,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -4491,6 +4521,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                     kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
                 }),
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("bad".to_string()),
                 expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -4500,6 +4531,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -5696,6 +5728,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -5705,6 +5738,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -5784,6 +5818,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -5793,6 +5828,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -7181,6 +7217,106 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     let new = "function f(n: number) { if (n > 100) return n - 21; return 0 }";
     assert!(inline_guard_condition(new).is_some());
     assert_eq!(inline_guard_condition(old), inline_guard_condition(new));
+}
+
+#[test]
+fn inline_guarded_throw_classifies_as_predicate_not_error_path() {
+    use super::probe_shape::classify_probe_shape_detail;
+    use crate::domain::ProbeFamily;
+    for line in [
+        "if (w < 0) throw new RangeError(\"bad\");",
+        "if (w <= 0) throw new RangeError(\"bad\");",
+    ] {
+        assert_eq!(
+            classify_probe_shape_detail(line).family,
+            ProbeFamily::Predicate,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn throw_in_the_guard_condition_is_not_the_guarded_throw_operand() {
+    use super::probe_shape::typescript_missing_discriminator_value;
+    use crate::domain::ProbeFamily;
+    assert_eq!(
+        typescript_missing_discriminator_value(
+            &ProbeFamily::ErrorPath,
+            "if (throwCount < 0) throw new RangeError(\"bad\");",
+        )
+        .as_deref(),
+        Some("throws RangeError matching \"bad\"")
+    );
+}
+
+#[test]
+fn a_one_line_method_is_read_by_its_statement() {
+    use super::probe_shape::{one_line_function_body, one_line_function_first_statement as first};
+    // #21726: a method head must not hide the returned comparison.
+    for (line, statement) in [
+        ("  ok(a: number) { return a >= 1; }", "return a >= 1;"),
+        ("ok(a: number): boolean { return a >= 1 },", "return a >= 1"),
+        (
+            "static async ok<T>(a: T, sep = ')') { return a > 1; }",
+            "return a > 1;",
+        ),
+        ("get #big() { return this.n > 1; }", "return this.n > 1;"),
+        ("functional(a) { return a > 1; }", "return a > 1;"),
+        ("ok(n: number) { return n <= -1; }", "return n <= -1;"),
+        (
+            "ok(a: number, b: number) { return (a <= b); }",
+            "return (a <= b);",
+        ),
+        (
+            "ok(a: number, b: number) { return a <= b; };",
+            "return a <= b;",
+        ),
+        (
+            "ok(a: number): { ok: boolean } { return a <= b; }",
+            "return a <= b;",
+        ),
+        (
+            "ok<T = (x: number) => void>(a: number) { return a > 1; }",
+            "return a > 1;",
+        ),
+        (
+            "@audited ok(a: number) { return a <= b; }",
+            "return a <= b;",
+        ),
+    ] {
+        assert_eq!(first(line), statement, "{line}");
+    }
+    for line in [
+        "if (a > 1) { return 2 }",
+        "if (a > 0) { return a >= 3; }",
+        "while (a > 0) { return a >= 3; }",
+        "} else if (a > 1) { return 2 }",
+        "while (a > 1) { a -= 1 }",
+        "switch (a) { default: return a > 1 }",
+        "return ok(a) { b }",
+        "case ok(a): { return a > 1 }",
+        "ok(a) ? b : { c: a > 1 }",
+        "ok(a) : { c: a > 1 }",
+        "ok(a, () => { return a > 1 })",
+        // Every other body keeps its parsed shape.
+        "ok(a) { this.n += a; return this.n > 1; }",
+        "ok(a) { if (a > 1) { return 2; } return 0; }",
+        "ok(a) { return a > 1 ? 2 : 0; }",
+        "ok(a) { return a === 1; }",
+        "ok(a) { return a > 1; return 2; }",
+        "ok(a) { return a + 1; }",
+        "ok(a) { return a + 1 > 2; }",
+        "ok(a) { return { big: a > 1 }; }",
+        "ok(a) { try { return a > 1 } catch { return false } }",
+        "ok(a) { for (const x of a) this.log.push(x) }",
+        "ok(a) { do { this.n++ } while (this.n < a) }",
+        "ok(a) { a > 1 && this.log.push(a); }",
+        "ok(a) { this.log.push(a); }",
+        "ok(a) {",
+        "ok(a) {}",
+    ] {
+        assert_eq!(one_line_function_body(line), line, "{line}");
+    }
 }
 
 #[test]
@@ -8863,6 +8999,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -8872,6 +9009,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }];
@@ -8964,6 +9102,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -8973,6 +9112,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }];
@@ -9219,6 +9359,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -9228,6 +9369,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9856,7 +9998,8 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -9866,6 +10009,7 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9932,7 +10076,8 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             oracle_strength: OracleStrength::Weak,
             mock_payload: None,
             error_payload: None,
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -9942,6 +10087,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9992,7 +10138,8 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -10002,6 +10149,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10049,7 +10197,8 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("clamp(value, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -10059,6 +10208,7 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10117,6 +10267,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("result".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -10126,6 +10277,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10699,6 +10851,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -10708,6 +10861,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10994,6 +11148,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 error_payload: None,
                 // observed_expression is the return value call — NOT the audit expression
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("applyDiscount(100, 10)".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11003,6 +11158,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -11014,6 +11170,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("applyDiscount(50, 10)".to_string()),
                 expected_value_or_variant: Some("45".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11023,6 +11180,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
         ])
@@ -11119,6 +11277,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             error_payload: None,
             // Owner name is IN the observed_expression — confirms ReturnValue.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11128,6 +11287,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11215,6 +11375,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             error_payload: None,
             // Unrelated expression: no owner name, no changed token (`amount`).
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11224,6 +11385,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11311,6 +11473,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             error_payload: None,
             // Owner name is IN the observed_expression — confirms ReturnValue.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 10)".to_string()),
             expected_value_or_variant: Some("88".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11320,6 +11483,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11405,6 +11569,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             // Bare local — no owner name, no changed token in the expression
             // itself; only the initializer aliases the owner call.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("result".to_string()),
             expected_value_or_variant: Some("88".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11414,6 +11579,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11497,7 +11663,8 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             error_payload: None,
             // Bare local, but the initializer names neither the owner nor a
             // changed token — the aliasing credit must not fire.
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("other".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11507,6 +11674,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11593,6 +11761,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 error_payload: None,
                 // This assertion contains the owner name → owner-return-value pattern.
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("applyDiscount(100, 10)".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11602,6 +11771,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -11614,6 +11784,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 error_payload: None,
                 // This assertion does NOT contain the owner name → could be effect observer.
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("sideEffectLog".to_string()),
                 expected_value_or_variant: Some("true".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11623,6 +11794,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
         ])
@@ -11719,6 +11891,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             // Import-bound callee from another module: not owner, not alias,
             // but bound — never affirmative foreign evidence.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("discount()".to_string()),
             expected_value_or_variant: Some("900".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11728,6 +11901,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11814,6 +11988,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             error_payload: None,
             // Compound: a foreign call AND the channel conjunct.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("formatDate(now) && sideEffectLog".to_string()),
             expected_value_or_variant: Some("true".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11823,6 +11998,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11911,6 +12087,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             error_payload: None,
             // Foreign call: no owner name, no changed token, unbound callee.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11920,6 +12097,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -12008,6 +12186,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             error_payload: None,
             // Contains the owner name — confirms via owner-call observation for value families.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("buildConfig()".to_string()),
             expected_value_or_variant: Some("{ timeout: 5000 }".to_string()),
             has_dynamic_matcher_arg: false,
@@ -12017,6 +12196,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -12103,6 +12283,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             error_payload: None,
             // Unrelated expression: no owner name, no changed token (`timeout`).
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -12112,6 +12293,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -12829,6 +13011,63 @@ fn ts_input_class_dropped_trim_without_padded_input_downgrades() -> Result<(), S
     Ok(())
 }
 
+/// The literal mask writes one space per character, so a multi-byte
+/// character in a string moved every later offset: `日本` on the changed
+/// line stopped the TypeScript analysis or read the wrong operand. The same
+/// change must read the same with either text.
+#[test]
+fn ts_input_class_reads_past_non_ascii_text_on_the_changed_line() -> Result<(), String> {
+    let class = |owner_line: &str, old: &str, new: &str, call: &str| {
+        let owner_src = format!("{owner_line}\n{new}\n}}\n");
+        let test_src = format!(
+            "import {{ f }} from \"./owner\";\ntest(\"t\", () => {{ expect({call}).toBe(\"x\"); }});\n"
+        );
+        let owners = extract_owners(Path::new("owner.ts"), &owner_src);
+        let tests = extract_tests(Path::new("owner.test.ts"), &test_src);
+        classify_change_with_alias_state(
+            Path::new("owner.ts"),
+            2,
+            new,
+            Some(old),
+            &owners,
+            &tests,
+            None,
+            &ReExportIndex::empty(),
+            None,
+            None,
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("expected a finding for {new}"))
+    };
+    for label in ["ab", "日本", "é", "👩‍👧"] {
+        let nullish = class(
+            "export function f(delimiter?: string): string {",
+            &format!("  return join(\"{label}\", delimiter ?? \" \");"),
+            &format!("  return join(\"{label}\", delimiter || \" \");"),
+            "f(\"-\")",
+        )?;
+        assert!(
+            matches!(nullish, ExposureClass::WeaklyExposed),
+            "`??` to `||` after \"{label}\" got {nullish:?}"
+        );
+        let destructured = class(
+            "export function f(options: Options): string {",
+            &format!(
+                "  const {{ mode = \"{label}\", size = 1 }} = options; return show(mode, size);"
+            ),
+            &format!(
+                "  const {{ mode = \"{label}\", size = 2 }} = options; return show(mode, size);"
+            ),
+            "f({ mode: \"m\", size: 5 })",
+        )?;
+        assert!(
+            matches!(destructured, ExposureClass::WeaklyExposed),
+            "a default after \"{label}\" got {destructured:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #15285 control: a padded input discriminates a dropped `.trim()`.
 #[test]
 fn ts_input_class_dropped_trim_with_padded_input_stays_exposed() -> Result<(), String> {
@@ -13488,6 +13727,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -13497,6 +13737,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13584,6 +13825,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("trackLogin(\"login\").includes(payload)".to_string()),
             expected_value_or_variant: Some("true".to_string()),
             has_dynamic_matcher_arg: false,
@@ -13593,6 +13835,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13642,6 +13885,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         mock_payload: None,
         error_payload: None,
         observed_start: None,
+        observed_file_len: None,
         observed_expression: Some("applyDiscount(100, 10)".to_string()),
         expected_value_or_variant: Some("90".to_string()),
         has_dynamic_matcher_arg: false,
@@ -13651,6 +13895,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     }
 }
@@ -14911,6 +15156,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -14920,6 +15166,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -14947,6 +15194,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -14956,6 +15204,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15044,6 +15293,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -15053,6 +15303,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15136,6 +15387,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
                 kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
             }),
             observed_start: None,
+            observed_file_len: None,
             // The live extractor carries the `expect(...)` argument; the
             // payload guard (#18869) reads it to see the owner is the call thrown.
             observed_expression: Some("() => applyDiscount(-1, 'gold')".to_string()),
@@ -15147,6 +15399,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15243,6 +15496,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: None,
                 expected_value_or_variant: None,
                 has_dynamic_matcher_arg: false,
@@ -15252,6 +15506,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             // Assertion 2: return-value observer (family-matching for ReturnValue seam).
@@ -15264,6 +15519,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -15273,6 +15529,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -16317,6 +16574,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("parseLimit('10')".to_string()),
             expected_value_or_variant: Some("10".to_string()),
             has_dynamic_matcher_arg: false,
@@ -16326,6 +16584,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -16420,6 +16679,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some(observed.to_string()),
             expected_value_or_variant: Some(expected.to_string()),
             has_dynamic_matcher_arg: false,
@@ -16429,6 +16689,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -16910,6 +17171,8 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
         "  return;",
         "  foo();",
         "  x = 1;",
+        "  * height;",
+        "  *items() {",
     ] {
         assert!(
             !should_ignore_typescript_changed_line(kept),
@@ -20562,14 +20825,15 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
     Ok(())
 }
 
-/// #4099 end-to-end: a VALID tagged-template `.each` registration (the table
-/// jest itself accepts) parses cleanly, is not extractable by design, and
-/// must surface `typescript_test_extraction_partial` through `analyze_diff`
-/// — not only at the detector level. (The original #4104 fx13 fixture was
+/// #4099 end-to-end: a tagged-template `.each` table that is not one full grid
+/// of cells (here the last row lacks one, #21890 reads the others) parses
+/// cleanly, is not extracted, and must surface
+/// `typescript_test_extraction_partial` through `analyze_diff`, not only at
+/// the detector level. (The original #4104 fx13 fixture was
 /// malformed JavaScript — a stray `}` before the call, rejected by node
 /// itself — so its silence was the parse-error lane, not this disclosure.)
 #[test]
-fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
+fn analyze_diff_discloses_an_unread_tagged_template_each() -> Result<(), String> {
     let root = ts_unique_tempdir("fx13-repro")?;
     ts_write_file(
         &root.join("src/pricing.ts"),
@@ -20577,7 +20841,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     let adapter = TypeScriptAdapter;
     let options = ts_analysis_options(root.clone());
@@ -20596,7 +20860,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
                 .as_deref()
                 .is_some_and(|detail| detail.contains("typescript_test_extraction_partial"))
         }),
-        "a valid tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
+        "an unread tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
         result.limitations
     );
     Ok(())
@@ -20617,7 +20881,7 @@ fn analyze_diff_withholds_extraction_partial_when_no_typescript_owner_changed() 
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     ts_write_file(
         &root.join("src/lib.rs"),
@@ -20803,7 +21067,7 @@ fn detect_partial_flags_tagged_template_each() -> Result<(), String> {
     let extracted = extract_tests(file, source);
     assert!(
         extracted.is_empty(),
-        "tagged-template .each is not extractable by design, got {extracted:?}"
+        "a tagged-template .each without cells is not extracted, got {extracted:?}"
     );
     let gap = detect_partial_test_extraction(file, source, &extracted)
         .ok_or_else(|| "tagged-template .each must be disclosed".to_string())?;
@@ -20894,6 +21158,22 @@ fn changed_with_lines(path: &str, lines: &[(usize, &str)]) -> ChangedFile {
     }
 }
 
+const OLD_TIER_LINE: &str = "  if (1000 < points) {";
+
+/// A comparison edit needs both headers. Treating only the opening line of
+/// a block as an insertion leaves an unmatched closing brace on the old side.
+fn replaced_line(path: &str, before: &str, (line, after): (usize, &str)) -> ChangedFile {
+    let mut change = changed_with_lines(path, &[(line, after)]);
+    change
+        .removed_lines
+        .push(crate::analysis::diff::ChangedLine {
+            line,
+            text: before.to_owned(),
+            new_side_line: line,
+        });
+    change
+}
+
 /// Shared runner: analyze a fixture whose changed line sits inside an
 /// unsupported owner shape and require the typed
 /// `typescript_owner_extraction_partial` limitation naming the shape.
@@ -20932,10 +21212,49 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
     assert_owner_extraction_gap_disclosed(
         "owner-gap-arrow",
         "src/checkout.ts",
-        "export class Checkout {\n  applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
+        "export class Checkout {\n  static applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
         (3, "    if (amount >= 100) {"),
         "arrow-function class field",
     )
+}
+
+/// #20705: a field value runs at construction. The line was dropped without a
+/// finding or a limitation, so the run read complete with nothing to check.
+#[test]
+fn owner_extraction_gap_discloses_class_field_initializer() -> Result<(), String> {
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-field-initializer",
+        "src/history.ts",
+        "export class History {\n  log: number[] = [];\n  readonly limit = this.log.length > 1 ? 10 : 20;\n}\n",
+        (3, "  readonly limit = this.log.length > 1 ? 10 : 20;"),
+        "class field initializer",
+    )?;
+    // A Svelte rune field, changed on a continuation line.
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-rune-field",
+        "src/history.svelte.ts",
+        "export class History {\n  log = $state([]);\n  readonly canUndo = $derived(\n    this.log.length > 1,\n  );\n}\n",
+        (4, "    this.log.length > 1,"),
+        "class field initializer",
+    )
+}
+
+/// The negative side of #20705: a field with no value has no runtime
+/// behavior, and a method beside a valued field keeps its own owner.
+#[test]
+fn no_owner_extraction_gap_for_a_typed_field_or_a_method_beside_one() -> Result<(), String> {
+    let source = "export class History {\n  limit = 20;\n  size?: number;\n  full(n: number): boolean {\n    return n >= this.limit;\n  }\n}\n";
+    for line in [3, 5] {
+        let gap = detect_owner_extraction_gap(
+            Path::new("src/history.ts"),
+            source,
+            &[line],
+            Path::new("."),
+            None,
+        );
+        assert_eq!(gap.map(|gap| gap.shape), None, "line {line}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -22698,19 +23017,24 @@ mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
 mod call_argument_field_tests;
 mod call_lexer_tests;
+mod caller_reach_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;
+mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
+mod class_helper_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
+mod closest_import_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
 mod collection_member_hint_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
+mod commonjs_const_whole_export_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
 mod commonjs_entry_alias_tests;
@@ -22724,10 +23048,12 @@ mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
 mod computed_module_load_tests;
+mod credited_constant_tests;
 mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
+mod default_object_local_write_tests;
 mod default_object_member_tests;
 mod default_parameter_witness_tests;
 mod derived_operand_tests;
@@ -22740,14 +23066,19 @@ mod error_payload_tests;
 mod export_equals_tests;
 mod export_value_alias_tests;
 mod exported_class_entry_tests;
+mod factory_pass_through_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
+mod function_member_entry_tests;
 mod function_reference_callback_tests;
 mod function_replacement_tests;
 mod gap_reach_config_tests;
+mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod handed_object_writes_tests;
+mod hook_import_tests;
 mod hook_require_tests;
 mod implementation_table_tests;
 mod import_equals_runner_tests;
@@ -22759,19 +23090,24 @@ mod instance_factory_tests;
 mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
+mod issue11613_mask_memo_tests;
 mod issue7507_shadow_tests;
+mod jest_patterns_tests;
 mod js_sibling_shadow_tests;
 mod jsx_barrel_render_tests;
 mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod local_boundary_check_tests;
 mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
+mod loop_exit_tests;
 mod loop_scale_tests;
 mod match_object_tests;
+mod method_result_side_channel_tests;
 mod mocha_hook_owner_tests;
 mod mock_call_count_tests;
 mod mock_form_tests;
@@ -22779,23 +23115,29 @@ mod mock_object_argument_tests;
 mod mock_spread_source_tests;
 mod mocked_callee_tests;
 mod module_const_tests;
+mod module_constant_witness_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;
+mod module_value_import_reader_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
+mod object_member_hook_spy_tests;
 mod object_property_entry_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
+mod outside_guard_tests;
 mod overloaded_method_factory_tests;
+mod overwritten_field_tests;
 mod overwritten_method_tests;
 mod passed_closure_tests;
+mod pending_promise_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
@@ -22805,36 +23147,52 @@ mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
 mod registration_table_tests;
+mod rejected_then_handler_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
+mod response_body_guard_tests;
+mod result_reach_tests;
 mod rethrow_catch_tests;
 mod returned_closure_count_tests;
 mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_literal_pin_tests;
+mod returned_method_guard_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
 mod runner_test_include_tests;
+mod runtime_skip_tests;
 mod scope_receiver_tests;
 mod self_name_import_static_unknown_tests;
+mod simple_rejected_error_tests;
+mod size_field_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
 mod string_length_boundary_tests;
 mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
+mod table_each_conditional_tests;
 mod table_loop_tests;
+mod tape_assertion_options_tests;
+mod test_file_helper_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
+mod type_check_files_tests;
 mod typed_loose_equality_tests;
+mod ubq_runner_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
+mod unnamed_default_export_tests;
+mod unrun_callback_tests;
 mod unused_default_tests;
+mod uvu_callback_shadow_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;
+mod wrapped_generic_call_tests;
 
 /// #4769: an unresolved import of a workspace package by name is a package
 /// manifest question. The limitation names that manifest instead of telling
@@ -23416,6 +23774,57 @@ fn describe_run_if_untitled_callback_strict_directive_keeps_block_functions_bloc
     assert_eq!(tests[0].local_name, "x");
 }
 
+/// #22919: one test under a runtime condition, like a suite under one.
+#[test]
+fn a_test_registered_with_skip_if_or_run_if_is_indexed_under_its_condition() -> Result<(), String> {
+    let source = "it.skipIf(process.platform === 'win32')('a', () => { expect(f(1)).toBe(2); });\ntest.concurrent.runIf(ci)('b', async () => { expect(f(2)).toBe(3); });\n";
+    let tests = extract_tests(Path::new("tests/a.test.ts"), source);
+    let guards: Vec<Option<&str>> = tests
+        .iter()
+        .map(|test| test.conditional_registration.as_deref())
+        .collect();
+    assert_eq!(
+        guards,
+        [
+            Some("it.skipIf(process.platform === 'win32')"),
+            Some("test.concurrent.runIf(ci)")
+        ]
+    );
+    assert!(tests.iter().all(|test| test.assertions.is_empty()));
+    assert!(tests.iter().all(|test| test.body_text.contains("f(")));
+    for source in [
+        "it.skipIf(true)('a', () => { expect(f(1)).toBe(2); });\n",
+        "it.runIf(ci)('a', { skip: true }, () => { expect(f(1)).toBe(2); });\n",
+        "it.skip.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+        "runner.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+        "const test = { runIf: () => () => {} };\ntest.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+    ] {
+        let tests = extract_tests(Path::new("tests/a.test.ts"), source);
+        assert!(tests.is_empty(), "{source}: {tests:?}");
+    }
+
+    let root = ts_unique_tempdir("conditional-test")?;
+    ts_write_file(
+        &root.join("src/math.ts"),
+        "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+    )?;
+    ts_write_file(
+        &root.join("tests/math.test.ts"),
+        "import { it, expect } from 'vitest';\nimport { add } from '../src/math';\nit.runIf(!process.env.CI)('adds', () => {\n  expect(add(1, 2)).toBe(3);\n});\n",
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/math.ts", &[(2, "  return a + b;")])],
+    )?;
+    assert!(!result.findings.is_empty());
+    for finding in &result.findings {
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+        assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    }
+    Ok(())
+}
+
 /// The untitled callback-only conditional suite
 /// (`describe.runIf(cond)(() => { ... })`) is indexed under its factory
 /// guard, so it must not fire the `typescript_test_extraction_partial`
@@ -23926,4 +24335,48 @@ fn verify_route_follows_the_package_that_can_run_the_related_test() -> Result<()
         let _ = std::fs::remove_dir_all(&root);
     }
     Ok(())
+}
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn names_are_read_after_a_wide_character() {
+    let space = '\u{3000}';
+    let text = format!("x{space}limit < n");
+    let at = text.find('<').unwrap_or_default();
+    assert_eq!(
+        super::probe_shape::comparison_operand_before(&text, at),
+        Some("limit".to_string())
+    );
+    assert!(super::module_value_reads::is_member_dot("→other."));
+    assert!(!super::module_value_reads::is_member_dot("→1."));
+    assert!(super::effect_target::own_spy_stays_in_assertions(
+        &format!("const spy = make();{space}expect(spy);"),
+        "spy"
+    ));
+    assert!(!super::module_entries::hands_this_out(&format!(
+        "const handler = this[type];{space}handler.call(this)"
+    )));
+}
+
+/// #21281: a message outside ASCII does not hide a one-line guarded throw.
+#[test]
+fn a_guarded_throw_is_read_with_a_message_outside_ascii() {
+    use super::throw_boundary_guard::guarded_throw_operand;
+    for message in ["too big", "größer", "日本"] {
+        let line = format!("  if (n > 5) throw new RangeError(\"{message}\");");
+        assert_eq!(
+            guarded_throw_operand(&line),
+            Some(format!("new RangeError(\"{message}\")")),
+        );
+    }
+}
+
+/// #17514: a source line is cut to its length limit between two characters.
+#[test]
+fn a_long_source_line_is_cut_between_characters() {
+    for pad in 0..4 {
+        let line = format!("{}{}", "a".repeat(pad), "日".repeat(80));
+        let cut = super::bun_bridge::source_line_at_offset(&line, 0);
+        assert!(cut.ends_with("日...") && cut.len() <= 163, "{cut}");
+    }
 }

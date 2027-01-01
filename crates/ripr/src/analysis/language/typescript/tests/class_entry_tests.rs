@@ -86,6 +86,19 @@ fn assert_no_static_path(label: &str, owner_source: &str, test_source: &str) -> 
     Ok(())
 }
 
+/// No entry relates the test, but code the test uses names the helper, so
+/// ripr says it cannot tell (#21371).
+fn assert_undecided(label: &str, owner_source: &str, test_source: &str) -> Result<(), String> {
+    let finding = collect_finding(label, owner_source, test_source)?;
+    assert!(
+        finding.related_tests.is_empty(),
+        "{label}: no method the test calls is known to reach `_collect`, related: {:?}",
+        finding.related_tests
+    );
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+    Ok(())
+}
+
 fn entry_names(owner_source: &str, owner: &str) -> Vec<String> {
     extract_owners(Path::new("src/cmd.ts"), owner_source)
         .into_iter()
@@ -146,7 +159,7 @@ fn the_chain_stops_after_three_hops() -> Result<(), String> {
     let chain = "export class Command {\n  items: string[] = [];\n\n  _collect(value: string, previous: string[]): string[] {\n    previous.push(value);\n    return previous;\n  }\n\n  _a(value: string): string[] {\n    return this._collect(value, this.items);\n  }\n\n  _b(value: string): string[] {\n    return this._a(value);\n  }\n\n  _c(value: string): string[] {\n    return this._b(value);\n  }\n\n  add(value: string): string[] {\n    return this._c(value);\n  }\n}\n";
     // `add` is four calls away from `_collect`.
     assert_eq!(entry_names(chain, "_collect"), ["_a", "_b", "_c"]);
-    assert_no_static_path("four-hops", chain, ADD_TEST)
+    assert_undecided("four-hops", chain, ADD_TEST)
 }
 
 #[test]
@@ -172,7 +185,7 @@ fn a_nested_function_may_rebind_this_and_records_no_edge() -> Result<(), String>
         "    [value].forEach(function (item) {\n      this.items = this._collect(item, this.items);\n    });",
     );
     assert!(entry_names(&source, "_collect").is_empty());
-    assert_no_static_path("nested-function", &source, ADD_TEST)
+    assert_undecided("nested-function", &source, ADD_TEST)
 }
 
 #[test]
@@ -296,7 +309,7 @@ fn deferred_bound_method_reference_does_not_relate() -> Result<(), String> {
         "    this.items = this._collect(value, this.items);",
         "    setTimeout(this._collect.bind(this));",
     );
-    assert_no_static_path("deferred-bind", &source, ADD_TEST)
+    assert_undecided("deferred-bind", &source, ADD_TEST)
 }
 
 #[test]
@@ -411,7 +424,7 @@ fn an_arrow_that_is_created_but_not_passed_to_a_call_records_no_edge() -> Result
         "    const later = () => this._collect(value, this.items);",
     );
     assert!(entry_names(&unused, "_collect").is_empty());
-    assert_no_static_path("unused-arrow", &unused, ADD_TEST)?;
+    assert_undecided("unused-arrow", &unused, ADD_TEST)?;
     // The same arrow handed to a call is read as invoked.
     let passed = COMMAND.replace(
         CALL_LINE,
@@ -843,6 +856,107 @@ fn setup_replacements_withhold_indirect_reach_but_call_through_spies_keep_it() -
         } else {
             assert_entry_related(label, COMMAND, &test)?;
         }
+    }
+    Ok(())
+}
+
+/// `COMMAND` with its helper, its caller or both written as arrow fields.
+fn command_with_fields(helper: bool, caller: bool) -> String {
+    let mut source = COMMAND.to_string();
+    if helper {
+        source = source.replace(
+            "_collect(value: string, previous: string[]): string[] {",
+            "private _collect = (value: string, previous: string[]): string[] => {",
+        );
+    }
+    if caller {
+        source = source.replace(
+            "add(value: string): this {",
+            "add = (value: string): this => {",
+        );
+    }
+    source
+}
+
+#[test]
+fn an_arrow_field_calls_and_is_called_like_a_method() -> Result<(), String> {
+    for (helper, caller) in [(true, false), (false, true), (true, true)] {
+        assert_entry_related(
+            &format!("arrow-field-{helper}-{caller}"),
+            &command_with_fields(helper, caller),
+            ADD_TEST,
+        )?;
+    }
+    // Without a block, the value after the arrow runs.
+    let concise = command_with_fields(true, false).replace(
+        "  add(value: string): this {\n    this.items = this._collect(value, this.items);\n    return this;\n  }",
+        "  add: (value: string) => string[] = (value) => this._collect(value, this.items);",
+    );
+    assert_eq!(entry_names(&concise, "_collect"), ["add"]);
+    Ok(())
+}
+
+#[test]
+fn a_field_that_may_hold_another_function_has_no_callers() {
+    let source = command_with_fields(true, false);
+    for (label, changed) in [
+        (
+            "wrapped",
+            source
+                .replace("(value: string, previous", "wrap((value: string, previous")
+                .replace("    return previous;\n  }", "    return previous;\n  })"),
+        ),
+        (
+            "assigned again",
+            source.replace(
+                "  add(value",
+                "  constructor(f: any) {\n    this._collect = f;\n  }\n\n  add(value",
+            ),
+        ),
+        (
+            "handed on",
+            source.replace(
+                "this.items = this._collect(value, this.items)",
+                "setTimeout(() => this._collect(value, this.items))",
+            ),
+        ),
+    ] {
+        assert_ne!(changed, source, "{label}");
+        assert!(entry_names(&changed, "_collect").is_empty(), "{label}");
+    }
+}
+
+/// A one-line field returns the value after its arrow, as the method does; it
+/// stores no value and `private` in front of it is no condition.
+#[test]
+fn a_one_line_arrow_field_changes_a_returned_value() -> Result<(), String> {
+    for (index, field) in ["add", "private add", "public readonly add"]
+        .iter()
+        .enumerate()
+    {
+        let line = format!("  {field} = (n: number): number => n * 2;");
+        let root = ts_unique_tempdir(&format!("one-line-field-{index}"))?;
+        ts_write_file(
+            &root.join("src/cart.ts"),
+            &format!(
+                "export class Cart {{\n{line}\n  run(n: number): number {{ return this.add(n); }}\n}}\n"
+            ),
+        )?;
+        ts_write_file(
+            &root.join("tests/cart.test.ts"),
+            "import { Cart } from '../src/cart';\n\nit('adds', () => {\n  expect(new Cart().add(2)).toBe(4);\n});\n",
+        )?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines("src/cart.ts", &[(2, line.as_str())])],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        let [finding] = result.findings.as_slice() else {
+            return Err(format!("{field}: {:?}", result.findings));
+        };
+        assert_eq!(finding.probe.family, ProbeFamily::ReturnValue, "{field}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{field}");
     }
     Ok(())
 }

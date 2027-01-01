@@ -36,6 +36,7 @@ fn complete_candidate() -> GateCandidate {
         gap_id: None,
         gap_kind: None,
         canonical_gap_id: Some("gap:shared".to_string()),
+        check_gap_id: None,
         seam_id: Some("seam-a".to_string()),
         gap_state: Some("actionable".to_string()),
         static_class: Some("weakly_gripped".to_string()),
@@ -66,6 +67,7 @@ fn complete_candidate() -> GateCandidate {
             inspection_command: Some(
                 "ripr agent brief --root . --seam-id seam-a --json".to_string(),
             ),
+            read_against_diff: false,
         },
         assertion_shape: Some("assert_eq!(event, Event::Ready)".to_string()),
         candidate_values: Vec::new(),
@@ -76,6 +78,7 @@ fn complete_candidate() -> GateCandidate {
         suppressed: false,
         configured_off: false,
         suppression_reason: None,
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: false,

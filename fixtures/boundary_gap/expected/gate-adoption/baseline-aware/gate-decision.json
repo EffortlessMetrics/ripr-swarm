@@ -23,10 +23,16 @@
     "total_production_files": null,
     "total_rust_files": null
   },
+  "baseline_change": {
+    "detail": "whether this change edited baseline fixtures/boundary_gap/expected/gate-adoption/baseline-aware/baseline.json was not checked: the gate input records no evaluated base revision (regenerate it with `--base <revision>`). The file was used as given; review its diff against the base branch before relying on this decision",
+    "entries_not_honored": [],
+    "status": "not_checked"
+  },
   "config_errors": [],
   "decisions": [
     {
       "canonical_gap_id": "gap:dedf923a13a00573",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::discounted_total:predicate_boundary:predicate:amount==discount_threshold",
       "decision": "advisory",
       "evidence": {
         "assertion_shape": "assert_eq!(discounted_total(/* boundary input where amount == discount_threshold */), /* expected */)",

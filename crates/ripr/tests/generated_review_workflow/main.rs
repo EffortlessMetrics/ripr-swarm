@@ -893,11 +893,12 @@ fn doctor_packet_refresh_and_first_check_preserve_physical_root_identity()
                 .lines()
                 .find_map(|line| line.strip_prefix("- Recommended first command: "))
                 .ok_or("doctor emitted no recommended check")?;
-            // The fixture's only remote branch is `origin/trunk`, so no
-            // default base resolves and the check names an explicit one.
+            // The fixture's branches are `trunk` and `origin/trunk`, so no
+            // default base resolves and the check names `trunk`, the branch
+            // `ripr check`'s own refusal offers.
             assert_eq!(
                 recommended,
-                format!("ripr check --root '{}' --base REF", selected.display())
+                format!("ripr check --root '{}' --base trunk", selected.display())
             );
             let after = paths.iter().map(fs::read).collect::<Result<Vec<_>, _>>()?;
             assert_eq!(
@@ -1054,7 +1055,7 @@ fn doctor_packet_refresh_uses_lossless_alias_for_non_utf8_physical_root()
         );
         assert_eq!(
             check,
-            format!("ripr check --root '{}' --base REF", absolute.display())
+            format!("ripr check --root '{}' --base trunk", absolute.display())
         );
         assert!(!refresh.contains('\u{fffd}') && !check.contains('\u{fffd}'));
     }
@@ -2040,13 +2041,13 @@ fn explain_failed_sarif_upload_condition_follows_the_upload_outcomes() -> Result
     Ok(())
 }
 
-#[cfg(unix)]
-mod replay {
-    use std::collections::BTreeMap;
+/// The pull-request fixture repository, on every platform: a test that only
+/// needs `git` and `ripr` runs on Windows too. `replay` adds the Bash half.
+mod pr_fixture {
     use std::error::Error;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Output, Stdio};
+    use std::process::{Command, Stdio};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     type TestResult<T> = Result<T, Box<dyn Error>>;
@@ -2075,36 +2076,6 @@ fn far_above_threshold_discounts() {
 }
 ";
 
-    /// Phrases that mark a printed command as a step for after the test edit
-    /// or the repair, rather than one to run on the checkout as it is.
-    const AFTER_EDIT_MARKERS: &[&str] = &[
-        "after the test edit",
-        "after the focused test edit",
-        "after adding one focused test",
-        "after verify",
-        "without a repair attempt",
-        "after the repair's after phase",
-    ];
-
-    #[derive(Debug, Default)]
-    pub(super) struct Step {
-        pub(super) name: String,
-        pub(super) condition: Option<String>,
-        pub(super) run: Option<String>,
-        env: Vec<(String, String)>,
-    }
-
-    pub(super) struct StepRun {
-        pub(super) name: String,
-        pub(super) exit_code: Option<i32>,
-        pub(super) output: String,
-    }
-
-    pub(super) struct PrintedCommand {
-        pub(super) text: String,
-        pub(super) after_edit: bool,
-    }
-
     pub(super) fn tool_available(tool: &str) -> bool {
         Command::new(tool)
             .arg("--version")
@@ -2129,15 +2100,30 @@ fn far_above_threshold_discounts() {
     /// the tests never exercise at the boundary: a repair-ready gap. The PR
     /// targets `trunk`, not `main`, so a step that falls back to a
     /// hardcoded `origin/main` fails here instead of passing by accident.
+    #[cfg(unix)]
     pub(super) fn write_pr_fixture(root: &Path) -> TestResult<()> {
+        write_pr_fixture_with(root, "", "")
+    }
+
+    /// [`write_pr_fixture`] with extra source and tests already in the base
+    /// commit, so the pull request does not change them.
+    pub(super) fn write_pr_fixture_with(
+        root: &Path,
+        more_lib: &str,
+        more_tests: &str,
+    ) -> TestResult<()> {
+        let lib = format!("{LIB_BASE}{more_lib}");
         fs::create_dir_all(root.join("src"))?;
         fs::create_dir_all(root.join("tests"))?;
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n",
         )?;
-        fs::write(root.join("src/lib.rs"), LIB_BASE)?;
-        fs::write(root.join("tests/pricing.rs"), TESTS)?;
+        fs::write(root.join("src/lib.rs"), &lib)?;
+        fs::write(
+            root.join("tests/pricing.rs"),
+            format!("{TESTS}{more_tests}"),
+        )?;
         // Printed repair commands require the adopter's whole Cargo build
         // directory to be effectively ignored before the transaction starts.
         fs::write(root.join(".gitignore"), "/target/\n")?;
@@ -2148,7 +2134,7 @@ fn far_above_threshold_discounts() {
         git(root, &["checkout", "-q", "-b", "feature"])?;
         fs::write(
             root.join("src/lib.rs"),
-            LIB_BASE.replace(
+            lib.replace(
                 "amount > DISCOUNT_THRESHOLD",
                 "amount >= DISCOUNT_THRESHOLD",
             ),
@@ -2186,6 +2172,49 @@ fn far_above_threshold_discounts() {
             .into())
         }
     }
+}
+
+#[cfg(unix)]
+mod replay {
+    use std::collections::BTreeMap;
+    use std::error::Error;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output, Stdio};
+
+    pub(super) use super::pr_fixture::{git, tool_available, unique_temp_dir, write_pr_fixture};
+
+    type TestResult<T> = Result<T, Box<dyn Error>>;
+
+    /// Phrases that mark a printed command as a step for after the test edit
+    /// or the repair, rather than one to run on the checkout as it is.
+    const AFTER_EDIT_MARKERS: &[&str] = &[
+        "after the test edit",
+        "after the focused test edit",
+        "after adding one focused test",
+        "after verify",
+        "without a repair attempt",
+        "after the repair's after phase",
+    ];
+
+    #[derive(Debug, Default)]
+    pub(super) struct Step {
+        pub(super) name: String,
+        pub(super) condition: Option<String>,
+        pub(super) run: Option<String>,
+        env: Vec<(String, String)>,
+    }
+
+    pub(super) struct StepRun {
+        pub(super) name: String,
+        pub(super) exit_code: Option<i32>,
+        pub(super) output: String,
+    }
+
+    pub(super) struct PrintedCommand {
+        pub(super) text: String,
+        pub(super) after_edit: bool,
+    }
 
     pub(super) fn ripr(dir: &Path, args: &[&str]) -> TestResult<Output> {
         ripr_with_env(dir, args, &[], &[])
@@ -2200,7 +2229,11 @@ fn far_above_threshold_discounts() {
         set: &[(&str, &str)],
     ) -> TestResult<Output> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
-        command.args(args).current_dir(dir).stdin(Stdio::null());
+        command
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .env_remove("RIPR_SUPPRESSION_POLICY");
         for name in removed {
             command.env_remove(name);
         }
@@ -2228,6 +2261,7 @@ fn far_above_threshold_discounts() {
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", script])
             .current_dir(dir)
             .env("PATH", path_with_ripr()?)
+            .env_remove("RIPR_SUPPRESSION_POLICY")
             .stdin(Stdio::null());
         for (key, value) in env {
             command.env(key, value);
@@ -3814,21 +3848,51 @@ fn comment_push(
 #[test]
 fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
 -> Result<(), Box<dyn Error>> {
-    if !replay::tool_available("git") {
+    if !pr_fixture::tool_available("git") {
         if std::env::var_os("GITHUB_ACTIONS").is_some() {
             return Err("`git` is not on PATH under GitHub Actions".into());
         }
         eprintln!("SKIPPED a_real_run_rewrites_the_inline_comment: `git` is not on PATH");
         return Ok(());
     }
-    let base = replay::unique_temp_dir("fixed-gap-real")?;
-    let ran = real_fixed_gap_run(&base.join("repo"));
+    let base = pr_fixture::unique_temp_dir("fixed-gap-real")?;
+    let ran = real_fixed_gap_run(&base.join("repo"), None);
     let _ = fs::remove_dir_all(&base);
     ran
 }
 
-fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
-    replay::write_pr_fixture(root)?;
+/// #20321: a function the pull request never touched has a value no test
+/// reaches (`7`), which ripr cannot judge. It sits in the same changed file,
+/// so the run counts it in `static_limited_omitted_seams`, and that count
+/// alone kept the answered comment open.
+#[test]
+fn a_real_run_rewrites_the_inline_comment_beside_an_unjudged_unchanged_function()
+-> Result<(), Box<dyn Error>> {
+    if !pr_fixture::tool_available("git") {
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err("`git` is not on PATH under GitHub Actions".into());
+        }
+        eprintln!("SKIPPED a_real_run_rewrites_beside_unjudged: `git` is not on PATH");
+        return Ok(());
+    }
+    let base = pr_fixture::unique_temp_dir("fixed-gap-unjudged")?;
+    let ran = real_fixed_gap_run(
+        &base.join("repo"),
+        Some((
+            "\npub fn shipping(total: u32) -> u32 {\n    if total > 50 {\n        0\n    } else {\n        7\n    }\n}\n",
+            "\nuse pricing::shipping;\n\n#[test]\nfn shipping_big() {\n    assert_eq!(shipping(80), 0);\n}\n",
+        )),
+    );
+    let _ = fs::remove_dir_all(&base);
+    ran
+}
+
+fn real_fixed_gap_run(
+    root: &std::path::Path,
+    unjudged: Option<(&str, &str)>,
+) -> Result<(), Box<dyn Error>> {
+    let (more_lib, more_tests) = unjudged.unwrap_or_default();
+    pr_fixture::write_pr_fixture_with(root, more_lib, more_tests)?;
     let review = |root: &std::path::Path| -> Result<serde_json::Value, Box<dyn Error>> {
         fs::create_dir_all(root.join("target/ripr/review"))?;
         let output = run_ripr_in(
@@ -3882,7 +3946,7 @@ fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
             "{tests}\n#[test]\nfn at_threshold_discounts() {{\n    assert_eq!(discounted_total(10_000), 9_000);\n}}\n"
         ),
     )?;
-    replay::git(root, &["commit", "-q", "-a", "-m", "test the threshold"])?;
+    pr_fixture::git(root, &["commit", "-q", "-a", "-m", "test the threshold"])?;
     let second_guidance = review(root)?;
     // Precondition: the real run no longer lists the gap.
     assert_eq!(
@@ -3897,6 +3961,12 @@ fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
         second_guidance["analysis_scope"]["omitted_by_policy"]
             .as_u64()
             .is_some_and(|omitted| omitted > 0),
+        "{second_guidance}"
+    );
+    // Precondition for the unjudged case: the count is there to refuse on.
+    assert_eq!(
+        second_guidance["analysis_scope"]["static_limited_omitted_seams"].is_u64(),
+        unjudged.is_some(),
         "{second_guidance}"
     );
     let second = comment_push(root, Some((path, line, card)))?;
@@ -5971,11 +6041,12 @@ fn ci_packet_replays_child_stderr_inside_a_stop_commands_window() -> Result<(), 
 }
 
 /// A pull request can name a file `a<newline>::error ...`, and a child's
-/// report quotes that path, so the path's second line starts a job-log line
+/// report quotes that path, so a raw line break would start a job-log line
 /// with a workflow command. The real `reports ci-packet` pilot step prints the
-/// line (the fixture is live) with its leading `:` spelled `\u{3a}` (#17467),
-/// so the line stays visible and the runner reads none of it: the only
-/// commands outside a window are the step's own group markers.
+/// path (the fixture is live) on one line, its line breaks spelled `\n`, so it
+/// stays visible and the runner reads none of it: the only commands outside a
+/// window are the step's own group markers. `workflow_command_lines_17467`
+/// covers the escape of a line that does start with a command.
 #[cfg(unix)]
 #[test]
 fn ci_packet_child_report_cannot_issue_workflow_commands() -> Result<(), Box<dyn Error>> {
@@ -6007,10 +6078,10 @@ fn ci_packet_child_report_cannot_issue_workflow_commands() -> Result<(), Box<dyn
         let stdout = String::from_utf8(output.stdout)?;
         let stderr = String::from_utf8(output.stderr)?;
         assert!(output.status.success(), "{stdout}\n--\n{stderr}");
-        let escaped = format!("\\u{{3a}}{}", &forged[1..]);
+        let shown = format!("src/a\\n{forged}\\n/mod.rs");
         assert!(
-            stdout.lines().any(|line| line == escaped),
-            "the pilot report must print the forged line, escaped: {stdout}\n--\n{stderr}"
+            stdout.lines().any(|line| line.contains(&shown)),
+            "the pilot report must print the path on one line: {stdout}\n--\n{stderr}"
         );
         assert!(
             !stdout
@@ -6547,3 +6618,6 @@ fn a_manual_run_summary_says_there_is_no_pull_request() -> Result<(), Box<dyn Er
 
 #[cfg(all(unix, feature = "lang-python"))]
 mod python_summary;
+
+#[cfg(all(unix, feature = "lang-typescript"))]
+mod typescript_summary;
