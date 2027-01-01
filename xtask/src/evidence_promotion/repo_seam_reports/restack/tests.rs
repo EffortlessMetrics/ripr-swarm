@@ -167,25 +167,28 @@ fn batch_selects_stale_inline_and_sidecar_reports_once() -> Result<(), Box<dyn s
 
 #[test]
 fn a_schema_refresh_cannot_change_sources_inputs_or_judgments() -> Result<(), String> {
-    let target = Target {
+    let mut target = Target {
         path: "a.json".into(),
         subject: "fixtures/a".into(),
         original: String::new(),
         report: report("1.9"),
     };
     let fresh = report("1.10");
-    check_fresh_capture(&target, &fresh, "1.10")?;
-    let wrong = Target {
-        path: "a.json".into(),
-        subject: "fixtures/b".into(),
-        original: String::new(),
-        report: report("1.9"),
-    };
-    assert!(
-        check_fresh_capture(&wrong, &fresh, "1.10")
-            .is_err_and(|e| e.contains("wrong report_subject"))
-    );
-    for (pointer, wrong) in [
+    for root in [
+        "fixtures/b",
+        "D:subject",
+        r"\subject",
+        r"\\host",
+        r"\\host\\bad",
+    ] {
+        target.report["artifact"]["repository"]["root"] = json!(root);
+        assert!(
+            check_fresh_capture(&target, &fresh, "1.10")
+                .is_err_and(|e| e.contains("wrong report_subject")),
+            "{root}"
+        );
+    }
+    let changes = [
         ("/run_status", "partial"),
         ("/source_subject/corpus/cache_schema_version", "1.9"),
         (
@@ -200,13 +203,25 @@ fn a_schema_refresh_cannot_change_sources_inputs_or_judgments() -> Result<(), St
             "/seams/0/evidence_record/evidence_path/observe/summary",
             "changed",
         ),
+    ];
+    for root in [
+        "fixtures/a",
+        "/tmp/subject",
+        r"D:\scratch\subject",
+        "d:/scratch/subject",
+        r"\\host\share\subject",
     ] {
-        let mut other = fresh.clone();
-        *other.pointer_mut(pointer).ok_or(pointer)? = json!(wrong);
-        assert!(
-            check_fresh_capture(&target, &other, "1.10").is_err(),
-            "{pointer}"
-        );
+        target.report["artifact"]["repository"]["root"] = json!(root);
+        check_fresh_capture(&target, &fresh, "1.10")?;
+        // A legacy absolute root never waives the other checks.
+        for (pointer, wrong) in changes {
+            let mut other = fresh.clone();
+            *other.pointer_mut(pointer).ok_or(pointer)? = json!(wrong);
+            assert!(
+                check_fresh_capture(&target, &other, "1.10").is_err(),
+                "{root} {pointer}"
+            );
+        }
     }
     Ok(())
 }

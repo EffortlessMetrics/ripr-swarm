@@ -204,6 +204,19 @@ fn plan(corpus: &Value, pins: &Pins, current: &str) -> Result<Vec<Target>, Strin
     Ok(targets)
 }
 
+// The recorded scratch root belongs to the producer's OS. Never open it or
+// interpret it relative to this host. A UNC root needs both server and share.
+fn legacy_absolute_root(root: &str) -> bool {
+    root.starts_with('/')
+        || crate::has_windows_drive_prefix(&repo_policy::normalize_slashes(root))
+        || root
+            .strip_prefix(r"\\")
+            .and_then(|unc| unc.split_once(['\\', '/']))
+            .is_some_and(|(server, tail)| {
+                !server.is_empty() && !tail.is_empty() && !tail.starts_with(['\\', '/'])
+            })
+}
+
 fn check_fresh_capture(target: &Target, fresh: &Value, current: &str) -> Result<(), String> {
     let path = &target.path;
     if fresh["run_status"] != "complete"
@@ -227,7 +240,7 @@ fn check_fresh_capture(target: &Target, fresh: &Value, current: &str) -> Result<
     let mut expected = old["source_subject"].clone();
     expected["corpus"]["cache_schema_version"] = current.into();
     let identity = "/artifact/analysis/input_identity";
-    if (!Path::new(root).has_root() && root != target.subject)
+    if (root != target.subject && !legacy_absolute_root(root))
         || expected != fresh["source_subject"]
         || old.pointer(identity).and_then(Value::as_str).is_none()
         || old.pointer(identity) != fresh.pointer(identity)
