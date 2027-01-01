@@ -177,6 +177,11 @@ pub(super) fn apply_collection_config(
         {
             test.constant_rebinding.read_unrun_functions_again();
         }
+        // An alternate INI reading may only withhold wildcard credit. Keep
+        // warning_may_fail unchanged for identity swaps (#20843).
+        if test.constant_rebinding.plain_wildcard_scope && may_block_wildcard(chain, test) {
+            test.constant_rebinding.plain_wildcard_scope = false;
+        }
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain.iter().find_map(|(dir, rules)| {
                 let apply_ini = nearest_config.is_some_and(|(nearest, _)| nearest == dir);
@@ -700,6 +705,40 @@ fn read_source(root: &Path, relative: &Path) -> Source {
     }
 }
 
+/// Extra INI information for wildcard admission only. The first matching
+/// section supplies the selectors. Warning filters remain conservative on
+/// the whole chain, as in the ordinary reading.
+#[derive(Default)]
+struct WildcardIni {
+    first: Option<IniRules>,
+    warning_filter: bool,
+}
+
+fn may_block_wildcard(chain: &[(PathBuf, Arc<DirRules>)], test: &PythonTest) -> bool {
+    if chain.iter().any(|(_, rules)| {
+        rules.wildcard_rules.warning_filter
+            || rules
+                .configs
+                .iter()
+                .any(|rule| rule.wildcard_warning_filter)
+    }) {
+        return true;
+    }
+    // A section hidden by its comment in tox.ini or setup.cfg can be
+    // nearer than the ordinary reading. An empty pytest.ini also wins.
+    chain
+        .iter()
+        .find(|(_, rules)| rules.has_inifile || rules.wildcard_rules.first.is_some())
+        .is_some_and(|(dir, rules)| {
+            rules.wildcard_rules.first.as_ref().is_some_and(|rule| {
+                rule.test_exclusion(test).is_some()
+                    || rule
+                        .file_exclusion(&relative_to(test.collected_file(), dir))
+                        .is_some()
+            })
+        })
+}
+
 /// The collection rules one directory contributes.
 #[derive(Default)]
 struct DirRules {
@@ -708,6 +747,7 @@ struct DirRules {
     /// Whether pytest would read an inifile in this directory, including an
     /// empty `pytest.ini` that sets no options (#21908 review).
     has_inifile: bool,
+    wildcard_rules: WildcardIni,
 }
 
 impl DirRules {
@@ -717,16 +757,18 @@ impl DirRules {
             Source::Unreadable => Some(ConftestRules::unevaluated()),
             Source::Text(text) => Some(ConftestRules::parse(&text)),
         };
-        let (has_inifile, configs) = directory_inifile(root, dir);
+        let (has_inifile, configs, wildcard_rules) = directory_inifile(root, dir);
         Self {
             conftest,
             configs,
             has_inifile,
+            wildcard_rules,
         }
     }
 
     fn is_empty(&self) -> bool {
         !self.has_inifile
+            && self.wildcard_rules.first.is_none()
             && self.configs.is_empty()
             && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
     }
@@ -1170,31 +1212,102 @@ fn inifile_matches_by_presence(name: &str) -> bool {
     )
 }
 
-fn directory_inifile(root: &Path, dir: &Path) -> (bool, Vec<IniRules>) {
-    match select_directory_inifile(root, dir) {
+/// Python's iniconfig strips section comments before matching a header
+/// and splits lines at more separators than Rust does. A selector such as
+/// testpaths can then exclude the test, even if no warning filter is set.
+/// Reuse the collection rules only to withhold a wildcard reading (#21970).
+fn hidden_wildcard_rule(format: ConfigFormat, text: &str) -> Option<IniRules> {
+    // `lines` already consumes LF and CRLF. Include the other boundaries
+    // recognized by Python's `str.splitlines`, including a bare CR.
+    const EXTRA: [char; 9] = [
+        '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    if text.starts_with('\u{feff}')
+        || text
+            .lines()
+            .any(|line| line.starts_with(char::is_whitespace) && !line.starts_with([' ', '\t']))
+    {
+        return Some(IniRules::unevaluated());
+    }
+    if !text.lines().any(|line| {
+        line.contains(EXTRA)
+            || line.contains('\x1f')
+            || (line.starts_with('[') && line.contains(['#', ';']))
+    }) {
+        return None;
+    }
+    let mut normalized = String::with_capacity(text.len());
+    for line in text.lines().flat_map(|line| line.split(EXTRA)) {
+        // A newly split continuation can start with any Python whitespace.
+        // Make its indentation visible to the space-or-tab INI reader.
+        if line.starts_with(char::is_whitespace) {
+            normalized.push(' ');
+        }
+        let content = match line.split_once(['#', ';']) {
+            Some((section, _)) if line.starts_with('[') => section,
+            _ => line,
+        };
+        // Python treats U+001F as whitespace in indentation and around
+        // keys and values. U+001C through U+001E already split lines above.
+        normalized.extend(
+            content
+                .chars()
+                .map(|ch| if ch == '\x1f' { ' ' } else { ch }),
+        );
+        normalized.push('\n');
+    }
+    format.rules(&normalized).into_iter().next()
+}
+
+fn directory_inifile(root: &Path, dir: &Path) -> (bool, Vec<IniRules>, WildcardIni) {
+    let mut wildcard_rules = WildcardIni::default();
+    let selected = select_directory_inifile_with(root, dir, |format, text| {
+        if let Some(rule) = hidden_wildcard_rule(format, text) {
+            // An unsupported selector alone cannot hide a warning action.
+            wildcard_rules.warning_filter |= rule.wildcard_warning_filter
+                || (rule.warning_may_fail()
+                    && (text.contains("filterwarnings") || text.contains("addopts")));
+            wildcard_rules.first.get_or_insert(rule);
+        }
+    });
+    let (has_inifile, configs) = match selected {
         ConfigCandidate::Absent => (false, Vec::new()),
         ConfigCandidate::Unsure => (true, union_directory_configs(root, dir)),
         ConfigCandidate::Selected(configs) => (true, configs),
-    }
+    };
+    (has_inifile, configs, wildcard_rules)
 }
 
 /// The first matching pytest config supplies pythonpath entries relative to
 /// its directory. Keep the empty inifile distinct from no inifile because the
 /// former stops the search for a parent config.
 fn select_directory_inifile(root: &Path, dir: &Path) -> ConfigCandidate {
+    select_directory_inifile_with(root, dir, |_, _| {})
+}
+
+fn select_directory_inifile_with(
+    root: &Path,
+    dir: &Path,
+    mut inspect_ini: impl FnMut(ConfigFormat, &str),
+) -> ConfigCandidate {
     for (name, format) in CONFIG_FILES {
         match read_source(root, &dir.join(name)) {
             Source::Missing => {}
             Source::Unreadable => return ConfigCandidate::Unsure,
-            Source::Text(text) => match format.consider(name, &text) {
-                ConfigCandidate::Absent => {}
-                ConfigCandidate::Selected(rules)
-                    if rules.iter().any(IniRules::rewrites_config_file) =>
-                {
-                    return ConfigCandidate::Unsure;
+            Source::Text(text) => {
+                if matches!(format, ConfigFormat::Ini(_)) {
+                    inspect_ini(format, &text);
                 }
-                result => return result,
-            },
+                match format.consider(name, &text) {
+                    ConfigCandidate::Absent => {}
+                    ConfigCandidate::Selected(rules)
+                        if rules.iter().any(IniRules::rewrites_config_file) =>
+                    {
+                        return ConfigCandidate::Unsure;
+                    }
+                    result => return result,
+                }
+            }
         }
     }
     ConfigCandidate::Absent
@@ -1448,6 +1561,8 @@ struct IniRules {
     norecursedirs: Option<Vec<String>>,
     /// `filterwarnings` holds an `error` entry, or `addopts` a `-W`.
     warnings_filtered: bool,
+    /// A `filterwarnings` action may stop collection before a wildcard assertion.
+    wildcard_warning_filter: bool,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     /// The last `-m` expression of `addopts` (pytest keeps the last one).
@@ -1517,6 +1632,17 @@ impl IniRules {
                 "python_files" => &mut rules.python_files,
                 "python_classes" => &mut rules.python_classes,
                 "filterwarnings" => {
+                    // Pytest accepts prefixes of "error". Read each line even
+                    // when apostrophes in two filter messages made split_args
+                    // group the intervening action into one word (#21970).
+                    rules.wildcard_warning_filter = words.as_ref().is_some_and(|words| {
+                        words.iter().flat_map(|word| word.lines()).any(|line| {
+                            matches!(
+                                line.split(':').next().map(str::trim),
+                                Some("e" | "er" | "err" | "erro" | "error")
+                            )
+                        })
+                    });
                     rules.warnings_filtered |= words.is_none_or(|words| {
                         words
                             .iter()

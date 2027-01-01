@@ -1194,7 +1194,10 @@ fn extract_source_facts_with(
     // Module-wide reach facts are read only through the tests, so a file
     // without tests skips the whole-module passes (#19567 review).
     if !snapshot.tests.is_empty() {
-        let setup_reach = super::admission::module_setup_reach(source, &module.body, &imports);
+        let setup = super::admission::module_setup_reach(source, &module.body, &imports);
+        let plain_wildcard_scope = (!setup.present || setup.literal_assignments_only)
+            && snapshot.tests.iter().any(super::wildcard_shape::candidate)
+            && super::wildcard_shape::test_scope(source, &module.body, &imports);
         let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
         let outside_test_names =
             super::constant_arithmetic::names_outside_tests(source, &module.body)
@@ -1221,8 +1224,9 @@ fn extract_source_facts_with(
             test.constant_rebinding.module_route_clients = route_clients.clone();
             test.constant_rebinding.helper_names = helper_names.clone();
             test.constant_rebinding.helpers_wired |= helpers_wired;
-            test.constant_rebinding.implicit_reach |= setup_reach;
-            test.constant_rebinding.setup_reach |= setup_reach;
+            test.constant_rebinding.implicit_reach |= setup.present;
+            test.constant_rebinding.setup_reach |= setup.present;
+            test.constant_rebinding.plain_wildcard_scope = plain_wildcard_scope;
             test.constant_rebinding.header_reach |= header_reach;
             test.constant_rebinding.outside_test_names = outside_test_names.clone();
             if names_outside_read_helpers.is_some() {

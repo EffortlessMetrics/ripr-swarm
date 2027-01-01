@@ -1712,6 +1712,7 @@ pub(super) fn mark_implicit_reach_by_conftest(
         }) {
             test.constant_rebinding.implicit_reach = true;
             test.constant_rebinding.setup_reach = true;
+            test.constant_rebinding.plain_wildcard_scope = false;
         }
     }
 }

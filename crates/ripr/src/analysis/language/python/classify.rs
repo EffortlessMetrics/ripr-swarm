@@ -261,6 +261,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
     pub(super) pytest_import_unshadowed: bool,
+    /// The standard mock is unshadowed and source package encodings are known.
+    pub(super) wildcard_imports_unshadowed: bool,
     /// The changed line edits one literal of a `raise HTTPException(...)` in a
     /// route handler, and the workspace scan found a value only that raise can
     /// answer (`raised_response::raised_literal_edit`, #20407).
@@ -1055,12 +1057,40 @@ fn classify_change_for_owner_inner<'a>(
             candidate.relation = PythonRelationKind::UnreadCallArguments;
         }
     }
+    // A display of wildcards can distinguish the two return shapes only
+    // for this edit. Keep the file-level assertion weak for every other use.
+    let shapes = if no_behavior.sole_line_replacement
+        && no_behavior.module_import_unshadowed
+        && no_behavior.wildcard_imports_unshadowed
+        && related_candidates
+            .iter()
+            .any(|candidate| super::wildcard_shape::candidate(candidate.test))
+    {
+        owner_source.and_then(|new_source| {
+            super::wildcard_shape::Change::read(
+                &ModuleEdit {
+                    file,
+                    line,
+                    line_text,
+                    old_line_text,
+                    new_source,
+                },
+                owner,
+                owners,
+            )
+        })
+    } else {
+        None
+    };
     // `f(g(x)) == g(x)` pins `f` but not `g` (#9814): the exact reading is
     // per finding, so a test with such an assertion is replaced by its
     // owner-resolved copy for this finding only.
     let owner_exact: Vec<Option<PythonTest>> = related_candidates
         .iter()
-        .map(|candidate| super::owner_exact::owner_exact_test(candidate.test, owner))
+        .map(|candidate| {
+            super::owner_exact::owner_exact_test(candidate.test, owner)
+                .or_else(|| shapes.as_ref()?.resolve(candidate, owner))
+        })
         .collect();
     let mut related_candidates: Vec<PythonRelatedCandidate<'_>> = related_candidates
         .into_iter()
@@ -3672,6 +3702,11 @@ fn classify_change_for_owner_inner<'a>(
                     owner.name,
                     indefinite_article(strongest_kind.as_str()),
                     strongest_kind.as_str()
+                )
+            } else if strongest_kind == OracleKind::WholeObjectEquality {
+                format!(
+                    "Related Python test compares the result of `{}` with a wildcard display. Exactly one return shape matches. The wildcard leaves the contents unchecked.",
+                    owner.name,
                 )
             } else {
                 format!(

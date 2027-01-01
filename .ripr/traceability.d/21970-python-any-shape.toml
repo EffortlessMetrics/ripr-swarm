@@ -1,0 +1,24 @@
+# RIPR-SPEC-0238 rule 1. A wildcard display can pin a return shape.
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/oracles/wildcard.rs",
+  "crates/ripr/src/analysis/language/python/wildcard_shape.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::repeated_imports_preserve_the_wildcard_only_in_the_scope_that_reads_it",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_equality_can_tell_exactly_one_return_shape",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_equality_needs_a_known_shape_and_a_deciding_assertion",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::an_assertion_helper_preserves_execution_and_local_bindings",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_wildcard_shape_needs_the_real_import_and_no_replacing_setup",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::shape_credit_requires_the_same_owner_and_an_executable_test",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_warning_that_can_stop_collection_withholds_wildcard_shape_credit",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_shape_requires_unambiguous_source_packages",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_shape_requires_inert_test_packages",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_shape_requires_an_inert_conftest",
+]
+fixtures = [
+  "fixtures/python_any_changed_key",
+  "fixtures/python_any_conftest_import",
+  "fixtures/python_any_repeated_import",
+]

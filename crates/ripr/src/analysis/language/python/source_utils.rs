@@ -45,6 +45,9 @@ pub(super) struct WildcardBindings {
     /// Receivers bound to the mock module inside one function, scoped the
     /// same way as `scoped_names`.
     pub(super) scoped_receivers: Vec<(String, TextRange)>,
+    /// A function's own binding shadows the module import only inside that
+    /// function. The local binding may itself be an equivalent import.
+    pub(super) shadowed: Vec<(String, TextRange)>,
     pub(super) matcher_classes: Vec<String>,
     pub(super) matcher_names: Vec<String>,
 }

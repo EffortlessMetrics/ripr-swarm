@@ -8,7 +8,7 @@ use super::module_value::{self, ForeignWrites};
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
 use crate::analysis::committed_source::{
-    EntryKind, committed_bytes_at, committed_text_at, entry_kind_at, read_dir_at,
+    EntryKind, committed_bytes_at, committed_text_at, entry_kind_at, is_file_at, read_dir_at,
 };
 use crate::analysis::disk_spelling::entry_kind_exactly;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
@@ -431,6 +431,33 @@ fn source_initializer(root: &Path, directory: &Path) -> Option<bool> {
         }
     }
     Some(source)
+}
+
+/// Pytest loads the containing packages and conftests before the assertion.
+/// Even a bare import that re-exports no fixture can fail during collection.
+pub(super) fn inert_test_directory(
+    root: &Path,
+    directory: &Path,
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
+    if !regular_path(root, directory, false) {
+        return false;
+    }
+    let inert = |path: &Path| {
+        sources
+            .get(path)
+            .is_some_and(|text| !module_value::names_may_differ(text))
+            && inert_initializer(root, path, sources)
+    };
+    let conftest = directory.join("conftest.py");
+    if is_file_at(&root.join(&conftest)) && !inert(&conftest) {
+        return false;
+    }
+    match source_initializer(root, directory) {
+        Some(false) => true,
+        Some(true) => inert(&directory.join("__init__.py")),
+        None => false,
+    }
 }
 
 fn inert_initializer(root: &Path, file: &Path, sources: &HashMap<PathBuf, String>) -> bool {

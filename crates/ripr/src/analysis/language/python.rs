@@ -523,6 +523,7 @@ mod table_reads;
 mod table_rows;
 mod uncredited_membership;
 mod value_helpers;
+mod wildcard_shape;
 #[cfg(test)]
 use discriminators::{
     first_python_keyword_argument, is_literal_python_model_field_value,
@@ -2688,6 +2689,16 @@ impl PythonAdapter {
                 extension_names.as_ref(),
                 Path::new("pytest.py"),
             );
+        // Only an unshadowed standard-library mock can establish the
+        // equality semantics of a wildcard in a structural assertion.
+        let unittest_import_unshadowed = import_path_admission.admitted()
+            && all_tests.iter().any(wildcard_shape::candidate)
+            && import_identity::external_module_unshadowed(
+                &options.root,
+                &import_roots,
+                extension_names.as_ref(),
+                Path::new("unittest.py"),
+            );
         let import_shadow_for = |file: &Path| {
             shadowed_import
                 || module_value::extension_beside(&options.root, file)
@@ -2890,7 +2901,22 @@ impl PythonAdapter {
                 .map(|changed| changed.path.clone())
                 .collect(),
         );
+        let mut inert_test_directories = BTreeMap::new();
         for test in &mut all_tests {
+            if test.constant_rebinding.plain_wildcard_scope {
+                test.constant_rebinding.plain_wildcard_scope = unittest_import_unshadowed
+                    && test.file.ancestors().skip(1).all(|directory| {
+                        *inert_test_directories
+                            .entry(directory.to_owned())
+                            .or_insert_with(|| {
+                                import_identity::inert_test_directory(
+                                    &options.root,
+                                    directory,
+                                    &workspace_read.sources,
+                                )
+                            })
+                    });
+            }
             // A doctest example's file is where its prompt is written (a
             // docstring prompt sits in the changed module itself), not an
             // edited test, so it never takes the edited-test path.
@@ -3026,6 +3052,9 @@ impl PythonAdapter {
                 continue;
             }
             any_non_evidence_file = true;
+            let wildcard_imports_unshadowed = unittest_import_unshadowed
+                && unshadowed_modules.contains(&changed.path)
+                && wildcard_shape::plain_package_sources(&changed.path, &workspace_read.sources);
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -3642,6 +3671,7 @@ impl PythonAdapter {
                     }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    wildcard_imports_unshadowed,
                     annotation_readers: annotation_readers.map_or(&[], Vec::as_slice),
                     entry_test_indices: entry
                         .filter(|(lines, _)| lines.contains(&added.line))

@@ -257,33 +257,81 @@ one changed raise only (#12952); the general class-only table row stays weak.
    discriminate a change to the code both sides run. This mirrors
    RIPR-SPEC-0231 step 3. In an all-`==` chain only a chain whose every
    link is such a pair is weak: `fee(10) == fee(10) == 30` still pins the
-   result through its last link. A side made only of `ANY` reads the same
-   way (#17967): `unittest.mock.ANY` equals everything, so `f(2) == ANY`,
-   `assertEqual(f(2), mock.ANY)`, `f(2) == [ANY]` and
-   `f(2) == {"size": ANY}` (a non-empty list, tuple or dict display whose
-   every element or value is `ANY`) fix a shape and dict keys but no value.
-   The reading follows the binding, not the spelling: a bare name counts
+   result through its last link. A side made only of `unittest.mock.ANY`
+   also reads weak by default (#17967). A bare wildcard in `f(2) == ANY`
+   or `assertEqual(f(2), mock.ANY)` imposes no shape. A nonempty display
+   such as `[ANY]`, `(ANY,)` or `{"size": ANY}` still checks the container
+   kind and the sequence length or dictionary key set (#21970).
+
+   For the changed return only, a direct pytest equality against such a
+   display reads `whole_object_equality` / strong when exactly one of the
+   old and new shapes matches. The sole edit must replace the single return
+   of an unshadowed, undecorated module function on its own line. The
+   argument-free synchronous test must import that function at module
+   scope by its full project path and the standard mock module or wildcard
+   directly, call the function with positional scalar literals and make
+   one unconditional assertion. Its optional failure message must be a literal.
+   A same-file assertion helper can supply this assertion only after the
+   rewrite in RIPR-SPEC-0028 preserves the message, if present.
+   The function and the test may each start with one string literal as a
+   docstring. The return must still occupy its own line.
+   Either return may be `None`. A display needs distinct literal string or
+   integer keys and scalar contents established at those arguments.
+   Reordered keys, changed wildcard contents and two mismatches cannot earn
+   this credit. Neither can unpacking, dynamic keys, nested displays,
+   arbitrary equality, an alias assignment or uncertain import identity.
+   The proof requires simple function headers, UTF-8 source and ASCII
+   identifiers. It declines relative imports, unrelated imports, bindings
+   that can install hooks, executable module statements and decoded keys
+   containing U+FFFD, which can hide a lone escaped surrogate.
+   If the pytest configuration may turn warnings into errors, the assertion
+   stays weak. A warning while importing either module or a containing
+   package can stop collection, even in a function the test never calls.
+   This includes filters following an INI section comment or a Python
+   line separator. Python whitespace, including U+001F, can indent a
+   continuation or surround the option name or value.
+   If this INI reading also reveals a collection setting such as
+   `testpaths` or `python_functions` that excludes the test, withhold
+   shape credit. A nearer pytest config, even an empty `pytest.ini`,
+   prevents a parent path setting from excluding the test. Among
+   revealed sections in the same directory, the first matching file
+   supplies the selectors, so a matching `tox.ini` wins over `setup.cfg`.
+   A source package initializer must also have a known
+   UTF-8 interpretation before its contents can count as inert.
+   Possible setup effects also withhold this credit. The test directory
+   and its ancestors may omit `__init__.py` and `conftest.py`. Either file,
+   if present, must be known inert. Even a plain import in a conftest can
+   fail before the assertion. A literal assignment to a class local alone leaves a
+   sibling test's module import intact.
+
+   The reading follows the binding. A bare name counts
    only when a module-level `from unittest.mock import ANY [as X]` binds it,
    and `<r>.ANY` only when `<r>` is bound to `unittest.mock` by a
    module-level import (`from unittest import mock [as r]`,
-   `import unittest.mock [as r]`). An import inside a module-level `try`
+   `import unittest.mock [as r]`). A qualified `u.mock.ANY` through
+   `import unittest as u` also reads weak. The package import alone leaves
+   the availability of the submodule uncertain. Repeated imports count if
+   they account for every binding of the same name to the same wildcard or
+   receiver in that scope. An import inside a module-level `try`
    or `if` suite binds the same module global and counts the same way,
    and an import inside a function counts for expected sides inside that
-   function only, while that function binds the name once and no nested
-   scope in it binds the same name. A module-level assignment aliasing one
+   function only, while no nested scope in it binds the same name. Ordinary
+   local bindings in one function leave the module import visible in a
+   sibling. Uncertain source spelling and possible namespace writes can
+   prevent combining repeated imports.
+   A module-level assignment aliasing one
    of the module's bindings, or a wildcard-only display of them
    (`anything = mock.ANY`), binds the same wildcard under the alias name,
-   under the same bound-once and no-nested-binding conditions. They apply to
-   every name on the way, so an alias of a rebound `mock`, `ANY` or alias
+   provided the alias is bound once and no nested scope binds it. Every
+   link must be stable, so an alias of a rebound `mock`, `ANY` or alias
    keeps the exact reading. A list or dict display counts only while the
    file does nothing with its name but compare it: `anything[0] = 8`,
    `anything.update(k=8)` or passing it to a call may put a pinned value in
    it. A top-level `mock` (`from mock import
    ANY`, `import mock`) keeps the exact reading: it may be the backport or a
    project module of that name, such as `tests/mock.py` on pytest's rootdir
-   path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
-   no rebinding, no function or class body binding the same name and no
-   assignment to an `ANY` attribute. An enum member or project constant named
+   path, and the file alone cannot tell them apart. An assignment to an
+   `ANY` attribute rules out a receiver read. An enum member or project constant named
    `ANY`, a conditional import whose other branch binds the name, an import
    local to a different function and a display that mixes `ANY` with pinned
    values keep the exact reading. A hand-written matcher

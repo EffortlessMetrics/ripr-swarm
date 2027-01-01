@@ -517,6 +517,22 @@ fn read_helper(
     })
 }
 
+fn unsupported_in_helper(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Lambda(_)
+            | Expr::ListComp(_)
+            | Expr::SetComp(_)
+            | Expr::DictComp(_)
+            | Expr::GeneratorExp(_)
+            | Expr::JoinedStr(_)
+            | Expr::NamedExpr(_)
+            | Expr::Await(_)
+            | Expr::Yield(_)
+            | Expr::YieldFrom(_)
+    )
+}
+
 /// `name = value`, with or without an annotation.
 fn binding(stmt: &Stmt) -> Option<(&str, &Expr)> {
     let (target, value) = match stmt {
@@ -524,7 +540,11 @@ fn binding(stmt: &Stmt) -> Option<(&str, &Expr)> {
             [target] => (target, &*assign.value),
             _ => return None,
         },
-        Stmt::AnnAssign(assign) => (&*assign.target, assign.value.as_deref()?),
+        // Even an unevaluated annotation can affect the enclosing function.
+        // For example, `result: (yield n) = f(n)` makes it a generator.
+        Stmt::AnnAssign(assign) if !any_expr(&assign.annotation, unsupported_in_helper) => {
+            (&*assign.target, assign.value.as_deref()?)
+        }
         _ => return None,
     };
     match target {
@@ -665,12 +685,13 @@ impl Reader<'_> {
             Stmt::Assert(assertion) => {
                 let mut pieces = vec![Piece::Text("assert ".to_string())];
                 pieces.extend(self.pieces(&assertion.test)?);
-                // The message is built for a failed assert only, and has no
-                // say in whether it fails.
-                if let Some(message) = assertion.msg.as_deref()
-                    && matches!(message, Expr::Name(_) | Expr::Constant(_))
-                    && let Some(mut message) = self.pieces(message)
-                {
+                // Even a message built only on failure can make the helper a
+                // generator (yield) or bind a local (:=). Never drop it.
+                if let Some(message) = assertion.msg.as_deref() {
+                    if !matches!(message, Expr::Name(_) | Expr::Constant(_)) {
+                        return None;
+                    }
+                    let mut message = self.pieces(message)?;
                     for piece in &mut message {
                         if let Piece::Parameter { message, .. } = piece {
                             *message = true;
@@ -731,19 +752,7 @@ impl Reader<'_> {
                     uses.push((at, Piece::Local(id.to_string())));
                 }
             }
-            matches!(
-                inner,
-                Expr::Lambda(_)
-                    | Expr::ListComp(_)
-                    | Expr::SetComp(_)
-                    | Expr::DictComp(_)
-                    | Expr::GeneratorExp(_)
-                    | Expr::JoinedStr(_)
-                    | Expr::NamedExpr(_)
-                    | Expr::Await(_)
-                    | Expr::Yield(_)
-                    | Expr::YieldFrom(_)
-            )
+            unsupported_in_helper(inner)
         });
         if unread {
             return None;
