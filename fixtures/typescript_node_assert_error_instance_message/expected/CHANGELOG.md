@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_node_assert_error_instance_message (3)
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`cargo xtask goldens bless typescript_node_assert_error_instance_message --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

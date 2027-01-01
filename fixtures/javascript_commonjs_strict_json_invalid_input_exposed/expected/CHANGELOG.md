@@ -23,3 +23,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_commonjs_strict_json_invalid_input_exposed (3)
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`cargo xtask goldens bless javascript_commonjs_strict_json_invalid_input_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
