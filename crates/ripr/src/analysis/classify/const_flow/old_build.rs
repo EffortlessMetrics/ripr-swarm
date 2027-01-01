@@ -90,7 +90,7 @@ struct OldProject {
     /// Taken by the one build.
     inputs: Mutex<Option<OldInputs>>,
     context: BuildContext,
-    /// `Err` when the build panicked or had no thread to run on.
+    /// `Err` when the build panicked or had no thread or pool to run on.
     built: OnceLock<Result<Option<(RustIndex, OwnerPinSyntax)>, String>>,
 }
 
