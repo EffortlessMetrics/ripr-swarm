@@ -138,7 +138,8 @@ related test row pins the exact label per arm.
   For the `matches!` form the reading the assertion had is kept, and
   nothing is withheld, when: the pattern has an `if` guard (a guard is
   code and may check another call); the scrutinee binding is declared
-  `mut` or bound again by a `for`; the test declares the owner's name
+  `mut` or bound again by a `for` (a closure parameter that shadows it
+  is not seen, so such a pin is read as the outer `let`); the test declares the owner's name
   itself (a `let` or `for` pattern, a nested `fn`, a `use .. as` alias;
   a closure parameter of that name is not read, and a test function
   named like the owner does not count by itself); the `matches!` is
