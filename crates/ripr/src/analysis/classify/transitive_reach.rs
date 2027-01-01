@@ -3131,6 +3131,68 @@ impl<'a> TransitiveReachIndex<'a> {
         depth: usize,
     ) -> Vec<&'a FunctionSummary> {
         let graph = self.graph();
+        let mut functions = Vec::new();
+        for id in self.name_ids_reached_from(calls, depth) {
+            if let Some(named) = self.functions_named(graph, id) {
+                functions.extend_from_slice(named);
+            }
+        }
+        functions
+    }
+
+    /// [`Self::functions_reached_from`] one name at a time, in the same
+    /// order: `visit` gets the production functions of one name, and returns
+    /// whether the caller has nothing more to learn from that name. A name
+    /// it settled is not visited again by a later walk that passes the same
+    /// `settled` set, though the walk still follows its calls. The set is
+    /// indexed by this index's name ids, so it is only good for this index. A
+    /// caller that records each function once (the trait-dispatch rounds)
+    /// then pays for a name only until all its functions are recorded,
+    /// instead of listing every reachable function from every root (#23804).
+    pub(in crate::analysis) fn for_each_unsettled_name_reached_from<'c>(
+        &self,
+        calls: impl IntoIterator<Item = &'c CallFact>,
+        depth: usize,
+        settled: &mut Vec<bool>,
+        mut visit: impl FnMut(&[&'a FunctionSummary]) -> bool,
+    ) {
+        let graph = self.graph();
+        for id in self.name_ids_reached_from(calls, depth) {
+            let slot = id as usize;
+            if settled.get(slot).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(named) = self.functions_named(graph, id) else {
+                continue;
+            };
+            if visit(named) {
+                if settled.len() <= slot {
+                    settled.resize(slot + 1, false);
+                }
+                if let Some(entry) = settled.get_mut(slot) {
+                    *entry = true;
+                }
+            }
+        }
+    }
+
+    fn functions_named<'g>(
+        &self,
+        graph: &'g ReachGraph<'a>,
+        id: u32,
+    ) -> Option<&'g [&'a FunctionSummary]> {
+        let names = graph.name_graph.get()?;
+        let name = names.names.get(id as usize)?;
+        graph.by_name.get(name).map(Vec::as_slice)
+    }
+
+    /// Ids of the names `calls` may run within `depth` hops, ascending.
+    fn name_ids_reached_from<'c>(
+        &self,
+        calls: impl IntoIterator<Item = &'c CallFact>,
+        depth: usize,
+    ) -> Vec<u32> {
+        let graph = self.graph();
         let names = graph
             .name_graph
             .get_or_init(|| NameGraph::build(&graph.by_name));
@@ -3169,10 +3231,6 @@ impl<'a> TransitiveReachIndex<'a> {
         }
         reached.sort_unstable();
         reached
-            .into_iter()
-            .filter_map(|id| names.names.get(id as usize))
-            .flat_map(|name| graph.by_name.get(name).into_iter().flatten().copied())
-            .collect()
     }
 
     /// The walk [`Self::functions_reached_from`] replaced, over names
