@@ -221,7 +221,7 @@ bind:
   `value = lookup(word, table)` binds only `value`, so the guard below it is
   still read against the call-time argument. A name followed by a comma is
   let go only when the parentheses of a call opened on the same line hold it
-  (`lookup(word, key=1)`, `d[g(word, 1)] = 2`, `rows[0](word, 1)`), and only
+  (`lookup(word, key=1)`, `d[g(word, 1)] = 2`, `make()(word, 1)`), and only
   in a source with no line that starts with `case`: a class pattern
   (`case Point(x=word, y=1):`, over one line or several) captures inside what
   reads as a call, and one line cannot tell the two apart. Every other such

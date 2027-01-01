@@ -886,6 +886,8 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
     // target: a class pattern captures inside what reads as a call.
     let matched = "def quote(total):\n    value = lookup(total, {})\n    match value:\n        case 1:\n            pass\n    if total > 1000:\n        return 42\n";
     assert!(parameter_rebound_before(matched, 1, 5, "total"));
+    let carriage = "def quote(total):\n    match value():\r        case Point(x=total, y=1):\n            pass\n    if total > 1000:\n        return 42\n";
+    assert!(parameter_rebound_before(carriage, 1, 3, "total"));
     // A `case` pattern split over lines keeps its capture, whatever its
     // lines hold (review on #23716).
     let split = "def quote(total):\n    match rows():\n        case {\n            \"a\": 1,\n            \"b\": Point(x=total, y=1),\n        }:\n            pass\n    if total > 1000:\n        return 42\n";

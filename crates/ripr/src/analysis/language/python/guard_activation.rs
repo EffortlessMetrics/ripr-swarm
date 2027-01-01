@@ -1747,9 +1747,12 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
 /// source with such a line keeps a call argument followed by a comma as a
 /// possible target (review on #23716).
 fn has_case_line(lines: &[&str]) -> bool {
-    lines
-        .iter()
-        .any(|line| case_header_opens(line.trim_start()))
+    // Python also ends a line at a bare carriage return, which `str::lines`
+    // does not.
+    lines.iter().any(|line| {
+        line.split('\r')
+            .any(|part| case_header_opens(part.trim_start()))
+    })
 }
 
 /// [`line_rebinds_parameter`], with `calls_let_go` saying whether a name
