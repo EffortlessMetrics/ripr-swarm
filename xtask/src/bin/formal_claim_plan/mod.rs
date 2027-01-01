@@ -111,7 +111,6 @@ struct ClaimIndexEntry {
     source_closure: Vec<String>,
     authority_paths: Vec<String>,
     subjects: Vec<String>,
-    #[serde(default)]
     limitations: Vec<String>,
 }
 
@@ -119,7 +118,6 @@ struct ClaimIndexEntry {
 #[serde(deny_unknown_fields)]
 struct ClaimIndex {
     generation: String,
-    #[serde(default)]
     global_authority_paths: Vec<String>,
     claims: Vec<ClaimIndexEntry>,
 }
@@ -129,7 +127,6 @@ struct ClaimIndex {
 struct ChangedPath {
     path: String,
     impact: ImpactClass,
-    #[serde(default)]
     semantic_subjects: Vec<String>,
 }
 
@@ -145,7 +142,6 @@ struct ChangeSet {
     proof_profile: String,
     classification_complete: bool,
     changes: Vec<ChangedPath>,
-    #[serde(default)]
     limitations: Vec<String>,
 }
 

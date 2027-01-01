@@ -466,26 +466,52 @@ fn encodings_the_input_schema_rejects_are_refused() -> PlanResult<()> {
         |value: &serde_json::Value| serde_json::to_vec(value).map_err(|error| error.to_string());
     parse_input(&encode(&valid)?)?;
     let member_head = "3".repeat(40);
-    for (pointer, replacement) in [
+    for (pointer, replacement, expected) in [
         (
             "/change_set/members/0",
             serde_json::json!([10, member_head]),
+            "expected JSON object, found array",
         ),
         (
             "/claim_index/claims/0/criticality",
             serde_json::json!({"critical": null}),
+            "expected JSON string, found object",
         ),
         (
             "/change_set/changes/0/impact",
             serde_json::json!({"non_semantic": null}),
+            "expected JSON string, found object",
         ),
     ] {
         let mut value = valid.clone();
         *value.pointer_mut(pointer).ok_or("missing fixture value")? = replacement;
+        assert_eq!(
+            rejection(parse_input(&encode(&value)?))?,
+            format!("{pointer}: {expected}")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn omitted_schema_required_lists_are_refused() -> PlanResult<()> {
+    let valid = serde_json::to_value(fixture()).map_err(|error| error.to_string())?;
+    for (parent, field) in [
+        ("/claim_index", "global_authority_paths"),
+        ("/claim_index/claims/0", "limitations"),
+        ("/change_set", "limitations"),
+        ("/change_set/changes/0", "semantic_subjects"),
+    ] {
+        let mut value = valid.clone();
+        value
+            .pointer_mut(parent)
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|object| object.remove(field))
+            .ok_or("missing fixture field")?;
+        let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
         assert!(
-            rejection(parse_input(&encode(&value)?))?
-                .contains("encoding the selection-input schema does not allow"),
-            "{pointer}"
+            rejection(parse_input(&bytes))?.contains(&format!("missing field `{field}`")),
+            "{parent}/{field}"
         );
     }
     Ok(())
