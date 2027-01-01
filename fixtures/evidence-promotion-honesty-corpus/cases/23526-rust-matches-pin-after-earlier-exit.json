@@ -1,0 +1,20 @@
+{
+  "id": "rust_matches_pin_after_earlier_exit_error_path",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_matches_pin_after_earlier_exit",
+  "vector": "a_matches_pin_whose_call_takes_an_earlier_return_cannot_confirm_a_later_changed_error_variant",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
