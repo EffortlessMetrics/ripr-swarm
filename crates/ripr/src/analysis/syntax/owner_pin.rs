@@ -15,6 +15,7 @@ pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
 mod local_runner;
+mod never_runs;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -105,6 +106,12 @@ struct FunctionAssertions {
     /// The line of the first root statement that unconditionally ends the
     /// test run (#19595).
     unconditional_exit_line: Option<usize>,
+    /// #21834: the assertions of this test that never run, or whose failure
+    /// the test throws away ([`never_runs::unheard_part`]).
+    silent: BTreeSet<AssertionKey>,
+    /// #21834: the lines of the parts those assertions sit in. A line that a
+    /// call the test does run starts on is not one.
+    silent_lines: BTreeSet<usize>,
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
     /// of this test, judged apart from every other assertion.
     tolerance: Option<ToleranceFacts>,
@@ -326,6 +333,63 @@ impl OwnerPinAssertions {
             .get(&(function.0, function.1, function.2.to_string()))?
             .refusal
             .as_ref()
+    }
+
+    /// #21834: whether the test holds an assertion that never runs or whose
+    /// failure it throws away.
+    pub(crate) fn holds_silent_assertion(&self, function: (usize, usize, &str)) -> bool {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .is_some_and(|facts| !facts.silent.is_empty())
+    }
+
+    /// #21834: whether every spelling of `assertion` on its line never runs
+    /// or fails unheard, when the scan read the same function text.
+    pub(crate) fn assertion_is_silent(
+        &self,
+        function: (usize, usize, &str),
+        body: &str,
+        assertion: (usize, &str),
+    ) -> bool {
+        let Some(facts) = self
+            .functions
+            .get(&(function.0, function.1, function.2.to_string()))
+        else {
+            return false;
+        };
+        let fingerprint = BodyFingerprint::of(body);
+        let written = (assertion.0, assertion.1.to_string());
+        if facts.body == fingerprint {
+            return facts.silent.contains(&written);
+        }
+        facts
+            .aliased
+            .as_ref()
+            .filter(|form| form.body == fingerprint)
+            .is_some_and(|form| {
+                facts
+                    .silent
+                    .contains(form.keys.get(&written).unwrap_or(&written))
+            })
+    }
+
+    /// #21834: the lines of this test no assertion failure can be heard from,
+    /// when the scan read the same function text.
+    pub(crate) fn silent_lines(
+        &self,
+        function: (usize, usize, &str),
+        body: &str,
+    ) -> Option<&BTreeSet<usize>> {
+        let facts = self
+            .functions
+            .get(&(function.0, function.1, function.2.to_string()))?;
+        let fingerprint = BodyFingerprint::of(body);
+        (facts.body == fingerprint
+            || facts
+                .aliased
+                .as_ref()
+                .is_some_and(|form| form.body == fingerprint))
+        .then_some(&facts.silent_lines)
     }
 
     /// #19595: the line of the first root statement of this test that
@@ -5725,6 +5789,28 @@ fn owner_pin_assertions_with_matches(
         }
         let macros = invoked_macro_names(function.syntax());
         let first_return = first_execution_exit(&body, &function, &process_names);
+        let exit_start = unconditional_exit_start(&function, &process_names);
+        let mut silent = BTreeSet::new();
+        let mut silent_lines = BTreeSet::new();
+        for (key, calls) in &candidates {
+            let parts: Vec<_> = calls
+                .iter()
+                .map(|call| never_runs::unheard_part(call, &function, exit_start))
+                .collect();
+            if parts.iter().all(Option::is_some) {
+                silent.insert(key.clone());
+            }
+            for part in parts.into_iter().flatten() {
+                let first = lines.line(part.start());
+                let line_start = source
+                    .get(..usize::from(part.start()))
+                    .and_then(|before| before.rfind('\n'))
+                    .and_then(|at| TextSize::try_from(at + 1).ok())
+                    .unwrap_or_default();
+                let shared = never_runs::shares_its_first_line(part, &function, line_start);
+                silent_lines.extend(first + usize::from(shared)..=lines.line(part.end()));
+            }
+        }
         let mut assertions = admitted_assertions(candidates, &function, first_return);
         // RIPR-SPEC-0231 harness-compared return: a clean `#[test_case(..
         // => literal)]` function has no assertion macro, so the oracle the
@@ -5797,8 +5883,9 @@ fn owner_pin_assertions_with_matches(
                 helper_assertions,
                 helper_refusals,
                 aliased,
-                unconditional_exit_line: unconditional_exit_start(&function, &process_names)
-                    .map(|start| lines.line(start)),
+                unconditional_exit_line: exit_start.map(|start| lines.line(start)),
+                silent,
+                silent_lines,
                 tolerance,
                 branch_held,
             },

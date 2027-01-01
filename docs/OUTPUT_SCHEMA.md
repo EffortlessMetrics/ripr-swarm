@@ -13516,6 +13516,19 @@ Field contract:
 - `inputs.gap_ledger` - optional explicit gap decision ledger input. When
   supplied, gate candidates come from GapRecord gate-candidate projection
   targets instead of raw PR guidance candidates.
+- `baseline_change` - additive (#21193), present only when there is something to
+  say about the `--baseline` file. `status` is `entries_not_honored` (items
+  whose canonical gap id, or every identity, is not in the base revision's copy;
+  those identities were ignored, also listed in
+  `warnings`; `base` is that commit and `entries_not_honored` the ignored gap ids, or another
+  identity of an item without one),
+  `entries_removed_on_base` (nothing was ignored, but some entries were honored
+  only because the merge base still carries them) or `not_checked` (the baseline waived a candidate but could not be compared
+  with the base revision; `entries_not_honored` is empty). `detail` is the
+  sentence printed on stderr and under `Baseline change` in Markdown.
+  `entries_removed_on_base`, present only when not empty under either compared
+  status, lists identities honored from the merge base that the base revision
+  no longer carries; it adds no warning and changes no verdict.
 - `analysis_scope` - additive (#9301). The candidate source's `analysis_scope`
   copied verbatim: from the `--pr-guidance` review-comments document, or the
   `gap_ledger_artifact` scope for `--gap-ledger`, or `rust_workspace_complete`
@@ -13563,7 +13576,11 @@ Field contract:
   missing from the working tree the review read: sparse checkout, local delete,
   symlink or an unread patch side prefix; present only when non-empty) follows
   the same rule, warning and `calibrated-gate` block, because nothing was read
-  from those files (#17231). Two more optional lists say what `ripr.toml` did
+  from those files (#17231). A non-empty or malformed `excluded_languages`
+  (changed files in a language ripr has no adapter for) adds a warning too, so
+  the status is never `pass`, but it blocks in no mode: the author cannot make
+  such a file readable, so a block would stop every change to it (#21218).
+  Two more optional lists say what `ripr.toml` did
   to the run (#21216): `config_excluded_files` (changed Rust files that
   `[languages.rust] generated_file_patterns` left out) and
   `config_changed_files` (the `ripr.toml` files that apply to the root and that

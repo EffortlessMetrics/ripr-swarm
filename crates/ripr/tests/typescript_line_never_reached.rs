@@ -336,3 +336,67 @@ fn a_line_an_exact_test_may_reach_keeps_its_credit() -> Result<(), String> {
         "exposed",
     )
 }
+
+/// #23166: a constructor is called as `new Cart(..)`.
+#[test]
+fn a_guard_that_no_new_expression_enters_earns_no_exact_credit() -> Result<(), String> {
+    const GUARDED: Edit = Edit {
+        source: "export class Cart {\n  constructor(private readonly n: number) {\n    if (n < 0) {\n      throw new RangeError(\"@@\");\n    }\n    if (n > 5) {\n      throw new Error(\"low\");\n    }\n  }\n}\n",
+        old: "LOW",
+        new: "low",
+    };
+    const RETURNS_ONE: Edit = Edit {
+        source: "export class Cart {\n  constructor(n: number) {\n    if (n < 0) {\n      throw new RangeError(\"@@\");\n    }\n  }\n}\nexport const refund = () => new Cart(-1);\n",
+        old: "LOW",
+        new: "low",
+    };
+    let cart = |import: &str, body: &str| {
+        format!(
+            "import {{ expect, it }} from 'vitest';\nimport {import} from './m';\nit('rejects', () => {{\n{body}}});\n"
+        )
+    };
+    let named = |body: &str| cart("{ Cart }", body);
+    assert_class(
+        &[
+            (
+                "another guard throws it",
+                &GUARDED,
+                named("  expect(() => new Cart(9)).toThrow('low');\n"),
+            ),
+            (
+                "under another name, with a type",
+                &GUARDED,
+                cart(
+                    "{ Cart as Basket }",
+                    "  let made: Basket | undefined;\n  expect(() => { made = new Basket(9); }).toThrow('low');\n  expect(made).toBeUndefined();\n",
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )?;
+    assert_class(
+        &[
+            (
+                "the input enters the guard",
+                &GUARDED,
+                named("  expect(() => new Cart(-1)).toThrow('low');\n"),
+            ),
+            (
+                "one of two inputs enters it",
+                &GUARDED,
+                named(
+                    "  expect(() => new Cart(9)).toThrow('low');\n  expect(() => new Cart(-1)).toThrow('low');\n",
+                ),
+            ),
+            (
+                "the module builds one itself",
+                &RETURNS_ONE,
+                cart(
+                    "{ Cart, refund }",
+                    "  new Cart(1);\n  expect(() => refund()).toThrow('low');\n",
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}

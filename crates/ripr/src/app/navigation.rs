@@ -474,6 +474,10 @@ pub(crate) enum RepairRouteRefusal {
     SeveralSpotsOnChangedLine {
         spots: Vec<String>,
     },
+    /// The changed line moved a limit (`total >= 100` to `total >= 200`), and
+    /// `ripr repair` reads only the new line (#22981). It would ask for a test
+    /// at the new limit, which does not tell the two versions apart.
+    MovedLimit(crate::analysis::MovedLimitValues),
     /// The finding itself is `exposed`: the related tests already notice the
     /// change, so there is nothing to repair whatever the seam view says
     /// (#10702).
@@ -693,6 +697,20 @@ impl RepairRouteRefusal {
                     spots.len()
                 )
             }
+            Self::MovedLimit(values) => format!(
+                "no repair start offered: this change moved a limit, and `ripr repair` reads only \
+                 the new line, so it would ask for a test at {new}, which does not tell the old \
+                 line from the new one; {next}",
+                new = values.new_limit,
+                next = match values.asked {
+                    Some(asked) => format!(
+                        "write the test with {asked} instead, then rerun `ripr check`"
+                    ),
+                    None => "the function returns the same result with the old and the new \
+                             limit for every input, so no test can"
+                        .to_string(),
+                },
+            ),
             Self::FindingAlreadyExposed => "no repair start offered: nothing to repair here; \
                  the related tests already notice this change (exposed)"
                 .to_string(),

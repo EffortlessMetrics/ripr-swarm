@@ -264,6 +264,8 @@ pub(super) struct PythonRepairPlacement {
 #[derive(Default)]
 pub(super) struct RelatedCandidateMemo<'a> {
     by_owner: HashMap<OwnerKey, Vec<PythonRelatedCandidate<'a>>>,
+    /// The analysis root, to tell the projects of a monorepo apart.
+    root: Option<PathBuf>,
     membership: HashMap<PathBuf, Rc<super::membership_activation::MembershipSites>>,
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
     dunder_index: Option<Rc<DunderOwnerIndex>>,
@@ -293,6 +295,21 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// Names the analysis root, so tests of other projects can be told apart.
+    pub(super) fn tell_projects_apart_below(&mut self, root: &Path) {
+        self.root = Some(root.to_path_buf());
+    }
+
+    /// Whether `owner_file` lies in the Python project of `test_file` (#23116).
+    /// Tests at the root cover every project below it. Without a root nothing
+    /// tells projects apart.
+    pub(super) fn tested_project_holds(&self, test_file: &Path, owner_file: &Path) -> bool {
+        self.root.as_deref().is_none_or(|root| {
+            super::verify_interpreter::nested_project_dir(root, &normalized_path(test_file))
+                .is_none_or(|project| owner_file.starts_with(project))
+        })
+    }
+
     /// The run's table-reader memo (#16975).
     pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
         &mut self.table_readers
@@ -6484,6 +6501,43 @@ pub(super) fn owner_class_locals(
             if !test_rebinds_import_alias(test, &import.alias) && !locals.contains(&qualified) {
                 locals.push(qualified);
             }
+        }
+    }
+    locals
+}
+
+/// Local names of `class`, another top-level class of the owner's file, in
+/// `test` (#23094): those of [`owner_class_locals`], and the class through a
+/// package that re-exports the owner's class (`from click import FileError`,
+/// `click.FileError`), which is where it hands on the rest of that file.
+pub(super) fn sibling_class_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+) -> Vec<String> {
+    let mut locals = owner_class_locals(test, owner, class);
+    let rebinding = &test.constant_rebinding;
+    if rebinding.may_replace_class(class) {
+        return locals;
+    }
+    for import in &test.imports {
+        if another_import_binds(test, import)
+            || rebinding.may_replace_class(&import.alias)
+            || test_rebinds_import_alias(test, &import.alias)
+        {
+            continue;
+        }
+        if import.imported == class
+            && !import.alias.is_empty()
+            && owner.class_reexport_modules.contains(&import.source_module)
+            && module_name_identifies_owner_for(owner, &import.source_module, &test.file)
+        {
+            locals.push(import.alias.clone());
+        }
+        if let Some(receiver) =
+            class_reexport_receiver(import, owner, &owner.class_path, &test.file)
+        {
+            locals.push(format!("{receiver}.{class}"));
         }
     }
     locals

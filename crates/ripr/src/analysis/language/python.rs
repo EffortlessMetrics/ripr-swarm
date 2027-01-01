@@ -846,6 +846,11 @@ struct PythonOwner {
     /// file it does not read (`owner_calls_all_read`, #21846).
     #[serde(default)]
     used_beyond_raises: bool,
+    /// A test file that may run this top-level function through other code of
+    /// that file (`other_uses/test_files.rs`,
+    /// #23080). Only filled for a function with a changed line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_file_reach: Option<other_uses::test_files::TestFileReach>,
     /// Module-scope literal constants visible in a function/method owner
     /// (not shadowed locally). Empty for class and module owners. Used only
     /// to resolve named predicate boundary operands (`boundary.rs`, #4227).
@@ -2304,6 +2309,15 @@ impl PythonAdapter {
             &options.root,
         );
         plain_case_bases::mark_unrun_case_bodies(&mut all_tests, &workspace_read.sources);
+        // A function nothing in its test file runs is read again when
+        // something outside the file may run it (#22204).
+        helper_inline::read_again_when_named_elsewhere(
+            &mut all_tests,
+            &workspace_read.sources,
+            refused_files > 0
+                || !workspace_read.limits.is_empty()
+                || !workspace_read.io_failures.is_empty(),
+        );
         test_activation::apply_imported_marks(&mut all_tests, &workspace_read.sources);
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
@@ -2786,6 +2800,12 @@ impl PythonAdapter {
                 owner.foreign_writes = foreign.clone();
             }
         }
+        other_uses::test_files::mark_test_file_reach(
+            &mut all_owners,
+            &python_changed_files,
+            &workspace_read.sources,
+            &all_tests,
+        );
         other_uses::mark_other_uses(
             &mut all_owners,
             python_changed_files.iter().copied(),
@@ -2938,6 +2958,7 @@ impl PythonAdapter {
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut benchmark_files: usize = 0;
+        related_memo.tell_projects_apart_below(&options.root);
         let mut example_files: usize = 0;
         let mut examples = example_files::ExampleFiles::new(&options.root, &workspace_read.sources);
         let every_source_read = refused_files == 0
@@ -4107,6 +4128,8 @@ mod constant_arithmetic_tests;
 mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
+#[cfg(test)]
+mod equal_sides_tests;
 #[cfg(test)]
 mod forwarded_param_tests;
 #[cfg(test)]

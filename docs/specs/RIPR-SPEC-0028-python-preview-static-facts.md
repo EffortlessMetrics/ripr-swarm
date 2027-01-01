@@ -1378,6 +1378,8 @@ package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
 class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
+A test of another project in the repository, one whose nearest directory with a
+project file does not hold the changed file, is not named (#23116).
 
 A changed module-level statement with no related test reads `static_unknown`
 with `missing_import_graph`, not `no_static_path`, when a test that runs uses
@@ -3015,6 +3017,19 @@ finding keeps the limitation the same condition over a scalar has, and names no
 missing input. A length copied into a local first (`n = len(items)`) is not
 covered and keeps the existing reading.
 
+Such a call is a witness all the same when the function certainly gives
+different results for it with the old and the new condition (#21980). ripr then
+follows the function on the written arguments, once with each condition. It
+reads `if`, `for`, plain assignments, `append`, `return` and `raise` over
+integers, booleans, strings, `None` and lists of them, with the operators and
+`len`, `sum`, `min`, `max` and `abs`. `evens([1, 2, 3]) == [2]` therefore
+credits `item % 2 == 0` changed to `== 1`, and a list on which both conditions
+end alike does not. The test must be able to pass on one of the two versions:
+an assertion that fails on both, or another one of the same test that fails on
+the version the first passes on, gives no witness. A named flag added beside a
+length comparison keeps the reading of #22359. Anything else in the function gives no witness, and the
+finding keeps the limitation above.
+
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an
 observed boundary (#16974). A direct pytest row must supply exactly one
@@ -3890,7 +3905,26 @@ observes its own call only.
 The arithmetic rule needs every input the tests pass, and stands down when code
 outside the test functions names the changed function (#16973). A helper whose
 every call was replaced is not such code: its calls are read in the tests
-(#22204). It still is when nothing in the file called it, when a call of its
+(#22204). Neither is a function that nothing can run: one `def` or `async def`
+at module level with no decorator, a name that pytest and unittest do not run
+by themselves (not `test...`, `setup...`, `teardown...`, `pytest_...`,
+`load_tests` or a name that starts with two underscores), and no other spelling
+anywhere in the file, comments and strings included. A file that reads its own
+names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
+`sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
+`f_globals`, `__globals__`, `run_path`, `run_module`, a `.module` attribute, a
+star import, a module `__getattr__`, a `setattr` whose target is not read) has
+no such function. Its body is read again when a pytest setting in a folder
+above the file names `python_functions` or cannot be evaluated, since the
+function may be a test there, and when something outside the file may run it:
+another Python file of the run spells the test file's name, in an import, a
+string or anywhere else; the test file's name is not one word, which no such
+search finds; any file of the run reaches test modules without naming them
+(`.module`, `session.items`, `run_path`, `run_module`, `__globals__`); or a
+file of the run was refused or could not be read. A caller in a file the run
+never lists (a doctest text file, a folder the walk skips, an installed
+plugin) is not seen. A method that nothing
+calls is still such code. A helper is still such code when a call of its
 simplest shape was read beside one that stayed, or when another test file may
 call it: an import statement of that file, at any depth, names this file or a
 folder of its path that has `test` in its name. A helper handed on another way,
@@ -4629,6 +4663,26 @@ inputs, zero steps, rebinding, other loop bodies and unavailable owner source
 remain unresolved. This does not add a repair-packet producer or change the
 packet validator. The Rust range-bound producer in RIPR-SPEC-0370 remains a
 separate proposed contract.
+
+## Both Sides Agree at the Limit Amendment (#21910)
+
+A clamp gives the same result on both sides at its limit: with
+`if n > top: return top` followed by `return n`, a call with `n == top`
+returns the same number with the guard, without it and with the limit moved
+by one. Such a call does not check the comparison. The finding stays
+`weakly_exposed`, names no missing discriminator and offers no repair, so a
+receipt cannot call the gap closed for that input. The reading needs an `if`
+or conditional expression whose whole condition is one ordering of two plain
+operands, and whose two sides return, or bind to one name, values that read
+the same once the operands stand for each other. `n = top` with no `else` is
+the same clamp. Any other shape keeps its reading, and so does an owner that
+spells the comparison anywhere else (`over = n > top`).
+
+When the edit moved a literal limit (`n > 10` to `n > 20`), the input between
+the two limits still tells the versions apart (#18250): a call there keeps its
+credit, a call at the new limit earns none, and a missing input is asked for
+beside the new limit. Otherwise ripr does not yet read an input past the
+limit, and says so.
 
 ## Calls Back Into the Owner Amendment (#19548)
 

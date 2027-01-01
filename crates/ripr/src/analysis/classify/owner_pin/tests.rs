@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 mod json_construction;
 mod module_local_glob;
+mod namesake_field_getter;
 mod retention_parity;
 /// #16400: only a plain module path before `name(` is stripped for the
 /// closed "neither version returns this" reading.

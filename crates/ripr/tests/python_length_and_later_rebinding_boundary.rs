@@ -578,17 +578,9 @@ fn a_filled_in_value_that_may_raise_or_be_returned_is_no_witness() -> Result<(),
 fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), String> {
     for (name, setup) in [
         ("not None", &["if xs is not None:", "    xs = []"][..]),
-        (
-            "an empty list is replaced",
-            &["if not xs:", "    xs = [1]"][..],
-        ),
         ("or with an item", &["xs = xs or [1]"][..]),
         ("and", &["xs = xs and []"][..]),
         ("another test", &["if ready is None:", "    xs = []"][..]),
-        (
-            "a second statement",
-            &["if xs is None:", "    xs = []", "    xs.append(1)"][..],
-        ),
         (
             "an else that cuts",
             &["if xs is None:", "    xs = []", "else:", "    xs = xs[1:]"][..],
@@ -597,13 +589,28 @@ fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), Str
             "a later cut",
             &["if xs is None:", "    xs = []", "xs = xs[1:]"][..],
         ),
+    ] {
+        let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    // None of these touches the five items, and running the function on them
+    // shows it: the edit changes this call's result (#21980).
+    for (name, setup) in [
         (
-            "an unread value",
+            "an empty list is replaced",
+            &["if not xs:", "    xs = [1]"][..],
+        ),
+        (
+            "a missing list is filled in two steps",
+            &["if xs is None:", "    xs = []", "    xs.append(1)"][..],
+        ),
+        (
+            "a missing list is filled by a call",
             &["if xs is None:", "    xs = defaults()"][..],
         ),
     ] {
         let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
-        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        assert_eq!(class(&found), "exposed", "{name}");
     }
     Ok(())
 }

@@ -76,10 +76,7 @@ pub(in super::super) fn mark_unrun_case_bodies(
     if files.is_empty() {
         return;
     }
-    let mut modules = Modules {
-        sources,
-        parsed: BTreeMap::new(),
-    };
+    let mut modules = Modules::with_parsed(sources, &files);
     let candidates: Vec<Candidate> = files
         .iter()
         .flat_map(|file| candidates(file, &mut modules))

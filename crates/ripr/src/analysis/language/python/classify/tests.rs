@@ -4922,12 +4922,14 @@ fn reversing_flip_with_unequal_inputs_is_not_a_boundary_gap() -> Result<(), Stri
 // requirement even with unequal inputs.
 #[test]
 fn adjacent_flip_with_unequal_inputs_stays_a_boundary_gap() -> Result<(), String> {
+    // The two sides differ at the limit: for `a if a >= b else b` they agree
+    // there, and no test is asked for (#21910).
     let finding = classify_edit_case(
-        "def biggest(a, b):\n    return a if a >= b else b\n",
-        "from src.subject import biggest\n\ndef test_biggest():\n    assert biggest(2, 9) == 9\n",
+        "def biggest(a, b):\n    return a if a >= b else 0\n",
+        "from src.subject import biggest\n\ndef test_biggest():\n    assert biggest(2, 9) == 0\n",
         2,
-        "    return a if a > b else b",
-        "    return a if a >= b else b",
+        "    return a if a > b else 0",
+        "    return a if a >= b else 0",
     )?;
     assert_owner(&finding, "biggest");
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
@@ -5074,8 +5076,8 @@ fn message_only_change_stays_exposed_when_a_pattern_rejects_the_old_message() ->
 #[test]
 fn message_only_change_fails_open_on_unreadable_patterns_and_assertions() -> Result<(), String> {
     for tests in [
-        // Regex syntax is not evaluated.
-        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"negative.*value\"):\n        check(-1)\n",
+        // Syntax the pattern reader does not evaluate.
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=r'\\bnegative'):\n        check(-1)\n",
         // A non-literal pattern.
         "import pytest\nfrom src.subject import check\n\nPATTERN = build()\n\ndef test_negative():\n    with pytest.raises(ValueError, match=PATTERN):\n        check(-1)\n",
         // A comparison of the whole message is read by other rules.
@@ -5854,7 +5856,7 @@ fn local_message_change_stays_exposed_when_a_pattern_rejects_the_old_message() -
 #[test]
 fn local_message_change_fails_open_on_unreadable_patterns() -> Result<(), String> {
     for tests in [
-        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"negative.*value\"):\n        check(-1)\n",
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=r'\\bnegative'):\n        check(-1)\n",
         "import pytest\nfrom src.subject import check\n\nPATTERN = build()\n\ndef test_negative():\n    with pytest.raises(ValueError, match=PATTERN):\n        check(-1)\n",
         "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError) as exc:\n        check(-1)\n    assert str(exc.value) == \"negative value: must be at most zero\"\n",
     ] {

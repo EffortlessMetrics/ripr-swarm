@@ -310,13 +310,58 @@ pub fn enablement_tip_nested_cargo(root: &Path) -> bool {
 
 /// Whether an enablement tip's `[languages] enabled` list must name `rust`:
 /// the root has Rust markers ([`rust_markers_at`]), or a Cargo manifest sits
-/// one or two directories below it ([`enablement_tip_nested_cargo`]). The
-/// second form is the mixed-language repository whose root holds no Rust marker
-/// but whose Rust files `ripr check` analyzes all the same; following a list
-/// without `rust` switches that analysis off. Presence-only, and not adapter
-/// routing.
+/// below it (`backend/Cargo.toml`, `apps/desktop/src-tauri/Cargo.toml`, #21979),
+/// at most eight directories down. The second form is the mixed-language
+/// repository whose root holds no Rust marker but whose Rust files `ripr
+/// check` analyzes all the same; following a list without `rust` switches
+/// that analysis off. Hidden directories and `target`, `node_modules` and
+/// `vendor` trees are not searched, nor, past the second level, directories
+/// that hold sample projects (`tests`, `fixtures`, `examples`). Presence-only,
+/// and not adapter routing.
 pub fn enablement_tip_keeps_rust(root: &Path) -> bool {
-    rust_markers_at(root) || enablement_tip_nested_cargo(root)
+    if rust_markers_at(root) {
+        return true;
+    }
+    // Level by level, so the usual shallow crate ends the walk early.
+    let mut level = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    for depth in 1..=NESTED_CRATE_MAX_DEPTH {
+        let children: Vec<_> = level
+            .iter()
+            .flat_map(|dir| searchable_child_dirs(dir))
+            // Past the second level, a sample project is not the repository's own.
+            .filter(|child| depth <= 2 || !is_in_samples(root, child))
+            .collect();
+        if children
+            .iter()
+            .any(|child| child.join("Cargo.toml").is_file())
+        {
+            return true;
+        }
+        visited += children.len();
+        if children.is_empty() || (depth >= 2 && visited > NESTED_CRATE_MAX_DIRS) {
+            return false;
+        }
+        level = children;
+    }
+    false
+}
+
+/// How far below the root a crate still counts, and how many directories the
+/// search may see before it stops going deeper: doctor's own limits for its
+/// nested `Cargo.toml` check are of the same order.
+const NESTED_CRATE_MAX_DEPTH: usize = 8;
+const NESTED_CRATE_MAX_DIRS: usize = 5_000;
+
+fn is_in_samples(root: &Path, dir: &Path) -> bool {
+    let samples = [
+        "tests", "test", "testdata", "fixtures", "examples", "samples",
+    ];
+    dir.strip_prefix(root).is_ok_and(|below| {
+        below
+            .iter()
+            .any(|name| samples.iter().any(|sample| name == *sample))
+    })
 }
 
 fn searchable_child_dirs(dir: &Path) -> Vec<std::path::PathBuf> {
