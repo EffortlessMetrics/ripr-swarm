@@ -143,6 +143,8 @@ class QualificationResultTests(unittest.TestCase):
     def test_green_gates_and_evidence_cannot_stand_in_for_the_perl_job(self):
         # #20606: the Perl library tests have their own job, read by name, and
         # owe their step on every Rust plan.
+        self.assertEqual(reader["STEPS"]["rust.lang_perl"],
+                         (PERL, "Perl adapter library tests (lang-perl)"))
         plan, frame, env = packet()
         raw = encoded(plan, env)
         frame["jobs"] = [job for job in frame["jobs"] if job["name"] != PERL]
