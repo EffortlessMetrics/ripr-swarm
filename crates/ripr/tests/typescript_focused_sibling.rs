@@ -260,6 +260,58 @@ fn a_runner_name_that_is_imported_or_a_parameter_focuses_the_file() -> Result<()
 }
 
 #[test]
+fn a_root_handed_out_by_a_function_that_may_hold_a_runner_focuses_the_file() -> Result<(), String> {
+    let used = "const context = get();\ncontext.only('o', () => {});";
+    for get in [
+        "const get = () => (globalThis as any).describe;",
+        "function get() { return (globalThis as any).describe; }",
+        "const get = () => globalThis!.describe;",
+        "const get = () => (globalThis satisfies any).describe;",
+        "const get = () => { const g: any = globalThis; return g.describe; };",
+        "const get = () => Reflect.get(globalThis, 'describe');",
+        "function get() { return require('@jest/globals').describe; }",
+        "const name = 'vitest';\nfunction get() { return require(name).describe; }",
+        "function get() { return later(); }\nfunction later() { return (globalThis as any).describe; }",
+        "import { mine } from '../src/h';\nfunction get() { return a(); }\nfunction a() { return b(); }\nfunction b() { return mine; }",
+        "import { mine } from '../src/h';\nlet get;\nget = () => mine;",
+        "import { mine } from '../src/h';\nconst h = {};\nh.d = mine;\nconst get = () => h.d;",
+    ] {
+        assert_every_owner(&format!("{get}\n{used}"), false)?;
+    }
+    for get in [
+        "const get = () => ({ only: (_n, f) => f });",
+        "function get() { return make(); }\nfunction make() { return { only: (_n, f) => f }; }",
+    ] {
+        assert_every_owner(&format!("{get}\n{used}"), true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_suite_level_const_result_is_still_observed() -> Result<(), String> {
+    let test = "test('t', () => { expect(out).toStrictEqual(['xx']); });";
+    let called = "test('r', () => { expect(build('y')).toBeDefined(); });";
+    let read = classification(
+        PUSHED,
+        &format!("{called}\nconst out = build('x');\n{test}"),
+    )?;
+    assert_eq!(read, "exposed");
+    // Another binding of the name, or a call of something else, is not it.
+    for tests in [
+        format!(
+            "describe('a', () => {{ const out = build('x'); }});\ndescribe('b', () => {{ const out = ['xx']; {test} }});"
+        ),
+        format!("const out = build('x');\ndescribe('b', () => {{ const out = ['xx']; {test} }});"),
+        format!("const out = ((_b) => ['xx'])(build);\n{test}"),
+        format!("let out = build('x');\nout = ['xx'];\n{test}"),
+    ] {
+        let read = classification(PUSHED, &format!("{called}\n{tests}"))?;
+        assert_ne!(read, "exposed", "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
 fn only_and_fit_on_other_things_focus_nothing() -> Result<(), String> {
     for other in [
         "import { route } from '../src/h';\nroute.only('/x', () => {});",

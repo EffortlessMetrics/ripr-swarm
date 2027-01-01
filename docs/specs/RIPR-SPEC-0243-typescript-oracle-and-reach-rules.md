@@ -516,6 +516,10 @@ Amended 2026-12-31 (#23031, other spellings of a focus): a runner name
 from a runner-module import or from one of those) is a root however it is
 bound, including an import from a local module and a callback parameter,
 unless the file builds the value itself from expressions that hold no runner.
+An expression holds one when it names a runner, reads the global object in any
+wrapper, loads a runner module with `require` or `import()` (or loads a module
+named only at run time), or names a local value, function or class that does,
+also one declared further down the file.
 On such a root a file holds a focused registration when it (a) calls `.only`
 with any arguments; (b) reads `.only`, `["only"]` or a literal template key
 off it (`const o = test.only`, `test["only"](..)`, `(test.only)(..)`,
@@ -6292,8 +6296,9 @@ Required, all together:
   `await import` of one module: no declaration, parameter or destructuring of
   that name is in scope there, and no assignment in the file replaces the
   module-wide binding. A binding in another test or helper does not count. An
-  observed local declared anywhere but directly in the test body grants
-  nothing (#23031);
+  observed local is declared directly in the test body, or is the innermost
+  `const` of that name in an enclosing suite or the module, whose value is a
+  call through the owner's local name; any other grants nothing (#23031);
 - every argument and the expected value are literals (ASCII strings, numbers,
   booleans, `null`, arrays of these);
 - both bodies evaluate completely in the bounded evaluator, which reads

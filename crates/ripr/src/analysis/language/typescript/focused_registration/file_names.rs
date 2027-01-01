@@ -552,7 +552,8 @@ impl<'a> Visit<'a> for Scan {
             if matches!(member.property.name.as_str(), "mock" | "doMock" | "unmock" | "doUnmock"));
         if let Some(first) = call.arguments.first().and_then(|a| a.as_expression()) {
             let runner_module = names_runner_module(first);
-            let require = matches!(&call.callee, Expression::Identifier(id) if id.name == "require");
+            let require =
+                matches!(&call.callee, Expression::Identifier(id) if id.name == "require");
             if !mocks && (require || runner_module == Some(true)) {
                 self.load(call.span.start, runner_module);
             }

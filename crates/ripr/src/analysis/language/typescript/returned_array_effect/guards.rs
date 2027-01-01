@@ -418,7 +418,11 @@ impl Names {
             .filter(|binding| binding.covers(at))
             .map(|binding| binding.scope)
             .min_by_key(|scope| scope.end - scope.start)?;
-        let mut there = self.made.get(name)?.iter().filter(|made| made.scope == scope);
+        let mut there = self
+            .made
+            .get(name)?
+            .iter()
+            .filter(|made| made.scope == scope);
         let made = there.next()?;
         let calls_one = callees
             .iter()
