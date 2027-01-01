@@ -1166,7 +1166,10 @@ and omit any donor that still carries it.
 The preview runs the actual recaptures. For older unpinned reports, the command
 builds `ripr` once and uses a fresh copy of each Cargo subject from the inline
 or separate cases. Stale subject identities, changed judgments, a dirty producer
-or an invalid capture stop the batch before writing. Review analyzer changes
+or an invalid capture stop the batch before writing. Input identity includes
+the package version, so a version bump can require manual review too.
+Keep the working tree stable throughout. The command rechecks copied subject
+files before publication but does not lock the tree. Review analyzer changes
 separately before using `cargo xtask honesty-report-recapture <case-id>` for
 one intentional update. Inspect the diff after `--write`. Files are replaced
 individually, so rerun after an interrupted write. Only the pin order is

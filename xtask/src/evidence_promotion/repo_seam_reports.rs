@@ -918,7 +918,7 @@ pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
     }
     require_cargo_subject(&subject_path)?;
     let binary = build_producer()?;
-    let portable = capture(&report_path, Path::new(&subject_path), &binary)?;
+    let (portable, _) = capture(&report_path, Path::new(&subject_path), &binary)?;
     std::fs::write(&report_path, portable)
         .map_err(|error| format!("failed to write {report_path}: {error}"))?;
     println!("recaptured {report_path} from {subject_path}");
@@ -967,7 +967,11 @@ fn build_producer() -> Result<PathBuf, String> {
 /// Use an isolated copy even when temp lives inside this checkout's target/.
 /// Stop Git discovery at the scratch directory so no checkout state leaks
 /// into the capture. portable_capture independently refuses a visible HEAD.
-fn capture(report_path: &str, subject: &Path, binary: &Path) -> Result<String, String> {
+fn capture(
+    report_path: &str,
+    subject: &Path,
+    binary: &Path,
+) -> Result<(String, SubjectFiles), String> {
     let scratch = std::env::temp_dir().join(format!(
         "ripr-honesty-recapture-{}-{}",
         std::process::id(),
@@ -979,7 +983,7 @@ fn capture(report_path: &str, subject: &Path, binary: &Path) -> Result<String, S
     std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let copy = scratch.join("subject");
     let ceiling = scratch.to_string_lossy().into_owned();
-    let captured = copy_subject(subject, &copy).and_then(|()| {
+    let captured = subject_files(subject, Some(&copy)).and_then(|files| {
         let text = regenerate_text(
             &copy,
             binary,
@@ -997,7 +1001,10 @@ fn capture(report_path: &str, subject: &Path, binary: &Path) -> Result<String, S
                 "{report_path}: producer analyzed the wrong root {root}"
             ));
         }
-        portable_capture(report_path, &text, &normalize_path(subject))
+        Ok((
+            portable_capture(report_path, &text, &normalize_path(subject))?,
+            files,
+        ))
     });
     let _ = std::fs::remove_dir_all(&scratch);
     captured
@@ -1015,22 +1022,34 @@ fn pinned_refusal(corpus: &Value, report_path: &str) -> Option<String> {
     })
 }
 
-/// Copy a corpus subject, skipping build output.
-fn copy_subject(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+type SubjectFiles = BTreeMap<PathBuf, [u8; 32]>;
+
+/// Hash the actual copied inputs, or recheck the same inventory at source
+/// before a batch write. In both passes skip only build output.
+fn subject_files(from: &Path, to: Option<&Path>) -> Result<SubjectFiles, String> {
+    let mut files = SubjectFiles::new();
+    if let Some(to) = to {
+        std::fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+    }
     let entries =
         std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
-        let target = to.join(entry.file_name());
+        let target = to.map(|dir| dir.join(entry.file_name()));
         let kind = entry.file_type().map_err(|error| error.to_string())?;
         if kind.is_dir() {
             if entry.file_name() != "target" {
-                copy_subject(&entry.path(), &target)?;
+                files.extend(subject_files(&entry.path(), target.as_deref())?);
             }
         } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)
-                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+            let source = entry.path();
+            if let Some(target) = &target {
+                std::fs::copy(&source, target)
+                    .map_err(|error| format!("{}: {error}", source.display()))?;
+            }
+            let input = target.as_ref().unwrap_or(&source);
+            let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+            files.insert(source, Sha256::digest(bytes).into());
         } else {
             return Err(format!(
                 "{}: a subject may hold only files and directories",
@@ -1038,7 +1057,7 @@ fn copy_subject(from: &Path, to: &Path) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 /// Regenerate each repo-seam report from its subject with the current binary

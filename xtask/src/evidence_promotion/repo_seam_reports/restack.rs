@@ -253,7 +253,15 @@ struct Edit {
     next: String,
 }
 
-fn publish(edits: &[Edit]) -> Result<(), String> {
+fn publish(edits: &[Edit], inputs: &[(String, SubjectFiles)]) -> Result<(), String> {
+    for (subject, files) in inputs {
+        require_fixture_path(subject)?;
+        if &subject_files(Path::new(subject), None)? != files {
+            return Err(format!(
+                "{subject} changed during recapture, rerun the restack"
+            ));
+        }
+    }
     for edit in edits {
         require_fixture_path(&edit.path)?;
         if fs::read(&edit.path).map_err(|e| format!("{}: {e}", edit.path))?
@@ -304,13 +312,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let current = schema::current_generation()?;
     let targets = plan(&corpus, &pins, &current)?;
     let mut edits = Vec::new();
+    let mut inputs = Vec::new();
     if !targets.is_empty() {
         let binary = build_producer()?;
         for target in targets {
             println!("checking {} from {}", target.path, target.subject);
-            let next = capture(&target.path, Path::new(&target.subject), &binary)?;
+            let (next, files) = capture(&target.path, Path::new(&target.subject), &binary)?;
             let fresh = parse_json_rejecting_duplicate_keys(&next)?;
             check_fresh_capture(&target, &fresh, &current)?;
+            inputs.push((target.subject, files));
             edits.push(Edit {
                 path: target.path,
                 original: target.original,
@@ -330,7 +340,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         if !edits.is_empty() && read_evidence_promotion_corpus(Path::new(path))? != corpus {
             return Err("corpus changed during recapture, rerun the restack".into());
         }
-        publish(&edits)?;
+        publish(&edits, &inputs)?;
     } else {
         println!(
             "dry run: {} files would change, pass --write to apply",

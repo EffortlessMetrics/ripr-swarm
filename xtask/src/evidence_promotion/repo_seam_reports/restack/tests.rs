@@ -249,3 +249,40 @@ fn preview_then_apply_a_donor_pin_without_recapturing_it() -> Result<(), Box<dyn
         },
     )
 }
+
+#[test]
+fn recheck_binds_copied_subject_bytes_and_file_set() -> Result<(), Box<dyn std::error::Error>> {
+    crate::tests::with_temp_cwd(
+        "recapture-inputs",
+        |_| -> Result<(), Box<dyn std::error::Error>> {
+            let root = Path::new("fixtures/subject");
+            let copy = Path::new("copy");
+            let file = root.join("src/lib.rs");
+            fs::create_dir_all(root.join("src"))?;
+            fs::create_dir_all(root.join("target"))?;
+            fs::write(&file, "before")?;
+            let inputs = [(normalize_path(root), subject_files(root, Some(copy))?)];
+            let output = "fixtures/report.json";
+            fs::write(output, "old")?;
+            let edits = [Edit {
+                path: output.into(),
+                original: "old".into(),
+                next: "new".into(),
+            }];
+            fs::write(&file, "after!")?;
+            assert_eq!(fs::read_to_string(copy.join("src/lib.rs"))?, "before");
+            assert!(
+                publish(&edits, &inputs).is_err_and(|e| e.contains("changed during recapture"))
+            );
+            assert_eq!(fs::read_to_string(output)?, "old");
+            fs::write(&file, "before")?;
+            fs::write(root.join("Cargo.toml"), "")?;
+            assert!(publish(&edits, &inputs).is_err());
+            assert_eq!(fs::read_to_string(output)?, "old");
+            fs::rename(root.join("Cargo.toml"), root.join("target/ignored"))?;
+            publish(&edits, &inputs)?;
+            assert_eq!(fs::read_to_string(output)?, "new");
+            Ok(())
+        },
+    )
+}
