@@ -1199,6 +1199,25 @@ fn production_roots(
     production_roots_with_legacy(workspace_root, manifest, package_dir, |_, _| {})
 }
 
+/// A declared library replaces the inferred one. Its path defaults to
+/// src/lib.rs even with autolib disabled (#15877). A disabled binary
+/// sharing this file cannot disable the implicit library (#23710).
+fn uses_default_library_path(manifest: &toml::Value) -> bool {
+    match manifest.get("lib") {
+        Some(lib) => lib
+            .get("path")
+            .and_then(toml::Value::as_str)
+            .is_none_or(|path| path.trim().is_empty()),
+        None => {
+            manifest
+                .get("package")
+                .and_then(|package| package.get("autolib"))
+                .and_then(toml::Value::as_bool)
+                != Some(false)
+        }
+    }
+}
+
 /// An edition-2015 binary can resolve to a path whose stem is not its
 /// target name. Keep that name for callers that need the target's flags.
 fn production_roots_with_legacy(
@@ -1217,24 +1236,8 @@ fn production_roots_with_legacy(
         );
     }
     let src = package_dir.join("src");
-    // A package has one library: a declared `[lib] path` replaces
-    // `src/lib.rs` as the root. A `path` that is not a string keeps the
-    // default, so an unreadable declaration never drops a real root.
-    let custom_lib_path = manifest
-        .get("lib")
-        .and_then(|lib| lib.get("path"))
-        .and_then(toml::Value::as_str)
-        .is_some_and(|path| !path.trim().is_empty());
-    // `autolib = false` drops the inferred library unless a `[lib]` table
-    // still declares one, whose path then defaults to `src/lib.rs` (#15877).
     let package = manifest.get("package");
-    let discovers = |key: &str| {
-        package
-            .and_then(|package| package.get(key))
-            .and_then(toml::Value::as_bool)
-            != Some(false)
-    };
-    if !custom_lib_path && (discovers("autolib") || manifest.get("lib").is_some()) {
+    if uses_default_library_path(manifest) {
         roots.insert(src.join("lib.rs"));
     }
     if discovers_targets(
@@ -1737,10 +1740,7 @@ fn root_declares_no_main(workspace_root: &Path, file: &Path) -> bool {
     let SourceRead::Text(source) = read_source(workspace_root, file) else {
         return false;
     };
-    declares_no_main(&source)
-}
-
-fn declares_no_main(mut rest: &str) -> bool {
+    let mut rest = source.as_str();
     loop {
         rest = rest.trim_start();
         if let Some(after) = rest.strip_prefix("//") {
@@ -2711,7 +2711,9 @@ fn declared_modules(
     directory: Option<&Path>,
     build: crate::analysis::syntax::ModuleBuild,
 ) -> BTreeSet<PathBuf> {
-    use crate::analysis::syntax::{LibraryFile, LibraryModulePath, library_module_paths};
+    use crate::analysis::syntax::{
+        LibraryFile, LibraryModulePath, ModuleBuild, library_module_paths,
+    };
     let mut reached = BTreeSet::new();
     let Some(package) = lib.parent() else {
         return reached;
@@ -2719,6 +2721,13 @@ fn declared_modules(
     let mut visited = BTreeSet::new();
     let mut pending = VecDeque::from([(lib.to_path_buf(), ChildAnchor::Directory)]);
     while !pending.is_empty() {
+        // Only the first wave consists of the crate root. Its inner
+        // attributes decide whether libtest supplies an entry point.
+        let wave = if visited.is_empty() && matches!(build, ModuleBuild::Test) {
+            ModuleBuild::TestRoot
+        } else {
+            build
+        };
         // Files are chosen and read here; only their parses, most of a walk's
         // time, go to the workers.
         let (mut names, mut files) = (Vec::new(), Vec::new());
@@ -2735,12 +2744,6 @@ fn declared_modules(
             let SourceRead::Text(source) = read_source(workspace_root, &file) else {
                 continue;
             };
-            if file == lib
-                && matches!(build, crate::analysis::syntax::ModuleBuild::Test)
-                && declares_no_main(&source)
-            {
-                continue;
-            }
             // Keep the leaf for the normal generated-source policy (including
             // an exact handwritten override), but never let a generated file
             // grant a directory exception to its own children.
@@ -2761,7 +2764,7 @@ fn declared_modules(
             });
             names.push((file, descend));
         }
-        for ((file, descend), paths) in names.into_iter().zip(library_module_paths(&files, build)) {
+        for ((file, descend), paths) in names.into_iter().zip(library_module_paths(&files, wave)) {
             let Some(paths) = paths else {
                 continue;
             };

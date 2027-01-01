@@ -252,6 +252,7 @@ fn ready_without_changed_rust_indexes_nothing() {
         true,
         &dependents,
         &["crates/other/".to_string()],
+        &SourceRoleContext::empty(),
     );
     assert!(
         with_dependents.is_empty(),
@@ -447,6 +448,7 @@ fn dependent_packages_enter_draft_and_fast_selection() {
             true,
             &dependents,
             &prefixes,
+            &SourceRoleContext::empty(),
         );
         assert_eq!(
             selected,
@@ -474,6 +476,7 @@ fn empty_dependent_roots_reproduce_the_unchanged_selection() {
         true,
         &std::collections::BTreeSet::new(),
         &[],
+        &SourceRoleContext::empty(),
     );
     assert_eq!(selected, files(&["a/src/lib.rs"]));
 }
@@ -507,6 +510,7 @@ fn dependent_custom_target_files_enter_selection_by_root_prefix() {
         true,
         &dependents,
         &prefixes,
+        &SourceRoleContext::empty(),
     );
     assert_eq!(
         selected,
@@ -545,6 +549,7 @@ fn nested_crate_inside_dependent_stays_out_unless_itself_dependent() {
         true,
         &dependents,
         &prefixes,
+        &SourceRoleContext::empty(),
     );
     assert_eq!(
         selected,
@@ -577,7 +582,8 @@ fn dependent_packages_narrow_selection_without_heuristic_changed_roots() {
             AnalysisMode::Draft,
             true,
             &dependents,
-            &prefixes
+            &prefixes,
+            &SourceRoleContext::empty(),
         ),
         files(&["t/lib/core.rs", "u/src/lib.rs", "u/tests/u.rs"]),
         "the attributed dependents enter scope although no changed file has a heuristic root"
@@ -589,7 +595,8 @@ fn dependent_packages_narrow_selection_without_heuristic_changed_roots() {
             AnalysisMode::Draft,
             true,
             &std::collections::BTreeSet::new(),
-            &prefixes
+            &prefixes,
+            &SourceRoleContext::empty(),
         ),
         files(&["t/lib/core.rs"]),
         "without dependents only the changed file's own package t enters"
@@ -620,7 +627,8 @@ fn dependent_roots_do_not_change_non_narrowing_selections() {
             AnalysisMode::Instant,
             true,
             &dependents,
-            &prefixes
+            &prefixes,
+            &SourceRoleContext::empty(),
         ),
         files(&["a/src/lib.rs"]),
         "Instant must stay changed-files-only"
@@ -633,7 +641,8 @@ fn dependent_roots_do_not_change_non_narrowing_selections() {
                 mode,
                 true,
                 &dependents,
-                &prefixes
+                &prefixes,
+                &SourceRoleContext::empty(),
             ),
             files(&["a/src/lib.rs", "b/src/lib.rs", "b/tests/b.rs"]),
             "{mode:?} already spans the workspace"
@@ -653,7 +662,8 @@ fn dependent_roots_do_not_change_non_narrowing_selections() {
                 mode,
                 false,
                 &dependents,
-                &prefixes
+                &prefixes,
+                &SourceRoleContext::empty(),
             ),
             files(&["a/src/lib.rs"]),
             "{mode:?} with include_unchanged_tests=false must stay changed-files-only"
@@ -784,6 +794,7 @@ fn custom_target_change_keeps_its_manifest_package_together() {
             true,
             &dependents.iter().map(|root| root.to_string()).collect(),
             &prefixes,
+            &SourceRoleContext::empty(),
         )
     };
 

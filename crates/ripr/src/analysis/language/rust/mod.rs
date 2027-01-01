@@ -4072,6 +4072,20 @@ impl RustAdapter {
             .into_iter()
             .filter(|path| !generated_sources.contains(path))
             .collect::<Vec<_>>();
+        // Authoritative source-role context (#3283): declared Cargo
+        // test/bench targets confirm evidence role outside the default
+        // layouts, and the repository opt-in restores production-like
+        // analysis for selected targets.
+        let mut source_role_context = workspace::context_for_files(
+            &options.root,
+            analyzable_rust_files.iter().map(|path| path.as_path()),
+        );
+        // A changed file in a build directory is not among the indexed files.
+        source_role_context.record_directory_layouts(
+            &options.root,
+            changed_rust_paths.iter().map(|path| path.as_path()),
+        );
+        source_role_context.production_like_targets = options.production_like_targets.clone();
         // #10894 review: a whole-diff retry indexes at least every file the
         // mode selects for all changed Rust files, before any dependent
         // package joins. When that floor is over the index guard the retry
@@ -4091,25 +4105,12 @@ impl RustAdapter {
                 options.include_unchanged_tests,
                 &BTreeSet::new(),
                 &[],
+                &source_role_context,
             );
             if floor.len() > diff_index_file_limit()? {
                 scope.whole_diff_budgets = None;
             }
         }
-        // Authoritative source-role context (#3283): declared Cargo
-        // test/bench targets confirm evidence role outside the default
-        // layouts, and the repository opt-in restores production-like
-        // analysis for selected targets.
-        let mut source_role_context = workspace::context_for_files(
-            &options.root,
-            analyzable_rust_files.iter().map(|path| path.as_path()),
-        );
-        // A changed file in a build directory is not among the indexed files.
-        source_role_context.record_directory_layouts(
-            &options.root,
-            changed_rust_paths.iter().map(|path| path.as_path()),
-        );
-        source_role_context.production_like_targets = options.production_like_targets.clone();
         // Cargo-validated file-wide harness evidence (#3608): only
         // registrations whose manifest declares `harness = false` keep
         // the grant.
@@ -4153,7 +4154,10 @@ impl RustAdapter {
                     .iter()
                     .flat_map(|path| match external_module_packages.get(path) {
                         Some(prefixes) => prefixes.iter().cloned().collect::<Vec<_>>(),
-                        None => workspace::package_root(path).into_iter().collect(),
+                        None => source_role_context
+                            .selection_package(path)
+                            .into_iter()
+                            .collect(),
                     })
                     .collect::<std::collections::BTreeSet<_>>();
                 // Files the layout heuristics cannot place (custom Cargo
@@ -4164,7 +4168,7 @@ impl RustAdapter {
                     .iter()
                     .filter(|path| {
                         !external_module_packages.contains_key(*path)
-                            && workspace::package_root(path).is_none()
+                            && source_role_context.selection_package(path).is_none()
                     })
                     .map(|path| workspace::normalize_path(path))
                     .collect::<std::collections::BTreeSet<_>>();
@@ -4197,6 +4201,7 @@ impl RustAdapter {
             options.include_unchanged_tests,
             &dependent_package_roots,
             &manifest_dir_prefixes,
+            &source_role_context,
         );
         // #5320: when the whole reverse closure would exceed the index limit
         // (or the scope mode says so), dependent packages enter the index by
@@ -4255,6 +4260,7 @@ impl RustAdapter {
                     options.include_unchanged_tests,
                     &core_roots,
                     &manifest_dir_prefixes,
+                    &source_role_context,
                 );
                 // Narrowing keeps the changed packages whole, so a core over
                 // the hard limit is refused before its index is built.

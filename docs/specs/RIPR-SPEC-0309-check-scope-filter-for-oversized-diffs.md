@@ -146,9 +146,16 @@ still refused (#14307).
    Test-only routes supply evidence. A production-only route cannot supply
    a test or receive a new unit-test proposal. The test route must come from
    an enabled target with a test harness, including the target's required
-   features. A shadowed target or a root declaring `#![no_main]` cannot
-   supply that route. Declared target roles, generated filenames, generator
-   headers, configured patterns and vendor markers still apply.
+   features. A disabled binary does not disable a library sharing its file.
+   A shadowed target or a root declaring `#![no_main]`, including through an
+   active `cfg_attr`, cannot supply that route. Declared target roles, generated
+   filenames, generator headers, configured patterns and vendor markers still
+   apply.
+
+   When Draft or Fast narrows the index to the changed packages, a declared
+   module name alone cannot create a package boundary. For example, a running
+   `[[test]]` at `qa/it.rs` can declare `qa/examples/mod.rs` in its own package.
+   A nested package keeps its own files.
 7. A scoped `ripr check` prints its `--path`/`--exclude` flags (shell-quoted)
    on the explain, context, and `check --json` drill-in commands. `ripr explain`
    and `ripr context` accept the same flags and apply the same intake filter,

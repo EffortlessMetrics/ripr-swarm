@@ -26,6 +26,7 @@ pub(crate) enum ModuleBuild {
     ManifestLibrary,
     Production,
     Test,
+    TestRoot,
 }
 
 /// One library file and the directories its declarations resolve from.
@@ -80,6 +81,14 @@ fn read_library_module_paths(
     #[cfg(test)]
     FILES_READ_HERE.with(|count| count.set(count.get() + 1));
     let file = parse_clean_source_file(source)?.tree();
+    let build = if matches!(build, ModuleBuild::TestRoot) {
+        if file.attrs().any(disables_libtest) {
+            return None;
+        }
+        ModuleBuild::Test
+    } else {
+        build
+    };
     active_attributes(file.attrs(), build)?;
     let mut paths = Vec::new();
     collect(
@@ -90,6 +99,21 @@ fn read_library_module_paths(
         &mut paths,
     );
     Some(paths)
+}
+
+/// A crate with its own entry point need not run any of its tests. Use
+/// parsed attributes so strings and comments cannot move that boundary.
+fn disables_libtest(attr: ast::Attr) -> bool {
+    match super::module_ancestors::attribute_name(&attr).as_str() {
+        "no_main" => true,
+        "cfg_attr" => attr.meta().is_none_or(|meta| {
+            crate::analysis::facts::cfg_predicates::attribute_may_introduce(
+                &format!("#[{}]", meta.syntax().text()),
+                "no_main",
+            )
+        }),
+        _ => false,
+    }
 }
 
 fn active_attributes(

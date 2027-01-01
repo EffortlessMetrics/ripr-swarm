@@ -52,6 +52,10 @@ impl Fixture {
     }
 
     fn check(&self, file: &str) -> Result<Value, String> {
+        self.check_in(file, Mode::Ready)
+    }
+
+    fn check_in(&self, file: &str, mode: Mode) -> Result<Value, String> {
         let source =
             std::fs::read_to_string(self.dir.path().join(file)).map_err(|e| e.to_string())?;
         let line = source
@@ -67,7 +71,7 @@ impl Fixture {
             CheckInput {
                 root: self.dir.path().to_path_buf(),
                 diff_file: Some(self.dir.path().join("edit.diff")),
-                mode: Mode::Ready,
+                mode,
                 format: OutputFormat::Json,
                 include_unchanged_tests: true,
                 ..CheckInput::default()
@@ -232,6 +236,47 @@ fn declared_integration_modules_contribute_only_their_own_tests() -> Result<(), 
             f.write(&evidence, &test("demo::rate"))?;
             f.related("src/lib.rs", &evidence, class)?;
             assert_eq!(f.inventory()?, json!(["src/lib.rs"]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn package_narrowing_keeps_declared_tests_under_custom_roots() -> Result<(), String> {
+    for name in ["goal", "examples", "benches"] {
+        for tree in ["qa", "my_src"] {
+            let f = Fixture::new()?;
+            let (change, expected, call) = if tree == "qa" {
+                f.write(
+                    "Cargo.toml",
+                    &format!("{MANIFEST}[[test]]\nname=\"it\"\npath=\"qa/it.rs\"\n"),
+                )?;
+                f.write("src/lib.rs", AFTER)?;
+                f.write("qa/it.rs", &format!("pub mod {name};\n"))?;
+                ("src/lib.rs", "weakly_exposed", "demo::rate")
+            } else {
+                f.write(
+                    "Cargo.toml",
+                    &format!("{MANIFEST}[lib]\npath=\"my_src/lib.rs\"\n"),
+                )?;
+                f.write(
+                    "my_src/lib.rs",
+                    &format!("{AFTER}\n#[cfg(test)]\nmod {name};\n"),
+                )?;
+                ("my_src/lib.rs", "exposed", "crate::rate")
+            };
+            let file = format!("{tree}/{name}/mod.rs");
+            f.write(&file, &test(call))?;
+            f.related(change, &file, expected)?;
+            let ready = f.check(change)?;
+            for mode in [Mode::Draft, Mode::Fast] {
+                let report = f.check_in(change, mode)?;
+                assert_eq!(report["findings"][0]["classification"], expected, "{file}");
+                assert_eq!(
+                    report["findings"][0]["related_tests"], ready["findings"][0]["related_tests"],
+                    "{file}"
+                );
+            }
         }
     }
     Ok(())
@@ -512,45 +557,92 @@ fn a_custom_main_does_not_run_the_modules_tests() -> Result<(), String> {
         ),
         ("src/main.rs", "src/fixtures/mod.rs", ""),
     ] {
-        let f = Fixture::new()?;
-        f.write("Cargo.toml", &format!("{MANIFEST}{declaration}\n"))?;
-        f.write("src/lib.rs", AFTER)?;
-        f.write(
-            entry,
-            "#![no_main]\nmod fixtures;\n#[no_mangle] pub extern \"C\" fn main() -> i32 { 0 }\n",
-        )?;
-        f.write(file, &test("demo::rate"))?;
-        let report = f.check("src/lib.rs")?;
-        assert_eq!(report["findings"][0]["related_tests"], json!([]), "{file}");
-        assert_eq!(
-            f.inventory()?
-                .as_array()
-                .ok_or("missing inventory")?
-                .contains(&json!(file)),
-            entry == "src/main.rs"
-        );
+        for header in [
+            "#![no_main]",
+            "#![cfg_attr(test, no_main)]",
+            "#![doc = \"[link]\"]\n#![no_main]",
+        ] {
+            let f = Fixture::new()?;
+            f.write("Cargo.toml", &format!("{MANIFEST}{declaration}\n"))?;
+            f.write("src/lib.rs", AFTER)?;
+            f.write(
+                entry,
+                &format!("{header}\nmod fixtures;\n#[no_mangle] pub extern \"C\" fn main() -> i32 {{ 0 }}\n"),
+            )?;
+            f.write(file, &test("demo::rate"))?;
+            let report = f.check("src/lib.rs")?;
+            let findings = report["findings"].as_array().ok_or("missing findings")?;
+            assert_eq!(findings.len(), 1, "{entry} {header}");
+            assert_eq!(findings[0]["related_tests"], json!([]), "{file} {header}");
+            assert_eq!(
+                f.inventory()?
+                    .as_array()
+                    .ok_or("missing inventory")?
+                    .contains(&json!(file)),
+                entry == "src/main.rs"
+            );
+        }
     }
     Ok(())
 }
 
 #[test]
-fn a_custom_library_keeps_existing_routes_outside_src() -> Result<(), String> {
-    for name in ["goal", "out", "generated", "gen"] {
+fn a_tool_directory_keeps_existing_routes_outside_its_exclusion() -> Result<(), String> {
+    for (dir, name) in [
+        ("my_src", "goal"),
+        ("my_src", "out"),
+        ("my_src", "generated"),
+        ("my_src", "gen"),
+        ("src", "examples"),
+        ("src", "benches"),
+    ] {
         let f = Fixture::new()?;
+        let root = format!("{dir}/lib.rs");
         f.write(
             "Cargo.toml",
-            &format!("{MANIFEST}[lib]\npath = \"my_src/lib.rs\"\n"),
+            &format!("{MANIFEST}[lib]\npath = \"{root}\"\n"),
         )?;
-        let file = format!("my_src/{name}/mod.rs");
-        f.write("my_src/lib.rs", &format!(
-            "{AFTER}\n#[cfg(not(test))]\npub mod {name};\n#[cfg(test)]\n#[path=\"{name}/mod.rs\"]\nmod {name};\n"
+        let module = if dir == "src" {
+            f.write(&format!("{dir}/{name}.rs"), "pub mod checks;\n")?;
+            format!("{name}/checks/mod.rs")
+        } else {
+            format!("{name}/mod.rs")
+        };
+        let file = format!("{dir}/{module}");
+        f.write(&root, &format!(
+            "{AFTER}\n#[cfg(not(test))]\npub mod {name};\n#[cfg(test)]\n#[path=\"{module}\"]\nmod checks;\n"
         ))?;
         f.write(&file, &test("crate::rate"))?;
-        let report = f.check("my_src/lib.rs")?;
+        let report = f.check(&root)?;
         let finding = &report["findings"][0];
-        assert_eq!(finding["classification"], "infection_unknown");
+        assert_eq!(finding["classification"], "infection_unknown", "{file}");
         assert_eq!(finding["related_tests"][0]["file"], file);
         assert_eq!(finding["related_tests"][0]["name"], "pins");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_disabled_binary_cannot_hide_the_library_that_shares_its_file() -> Result<(), String> {
+    for auto in [true, false] {
+        let f = Fixture::new()?;
+        let manifest = MANIFEST.replace("[workspace]", &format!("autolib = {auto}\n[workspace]"));
+        f.write("Cargo.toml", &format!("{manifest}[features]\noff=[]\n[[bin]]\nname=\"extra\"\npath=\"src/lib.rs\"\nrequired-features=[\"off\"]\n"))?;
+        f.write("src/main.rs", "fn main() {}\n")?;
+        f.write(
+            "src/lib.rs",
+            &format!(
+                "pub mod fixtures;\n#[cfg(test)]\nmod tests {{\n{}}}\nfn main() {{}}\n",
+                test("crate::fixtures::rate")
+            ),
+        )?;
+        let file = "src/fixtures/mod.rs";
+        f.write(file, AFTER)?;
+        if auto {
+            f.exposed(file, "src/lib.rs")?;
+        } else {
+            assert_eq!(f.check(file)?["findings"], json!([]));
+        }
     }
     Ok(())
 }

@@ -210,6 +210,20 @@ impl SourceRoleContext {
         }
     }
 
+    /// A declared qa/examples/mod.rs does not imply a package named qa.
+    /// When only the module name supplied a layout root, use the nearest
+    /// manifest, just as for the same module named goal (#23710). Never
+    /// return a synthetic layout prefix as a package identity.
+    pub(crate) fn selection_package(&self, file: &Path) -> Option<String> {
+        let package = super::classify::package_root(file)?;
+        if let Some(Some(layout)) = self.directory_layouts.get(file)
+            && super::classify::package_root(layout).is_none()
+        {
+            return None;
+        }
+        Some(package)
+    }
+
     fn layout_path(&self, path: &Path) -> Option<PathBuf> {
         self.directory_layouts
             .get(path)

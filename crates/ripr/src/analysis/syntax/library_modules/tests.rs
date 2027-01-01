@@ -88,3 +88,29 @@ fn many_library_files_are_parsed_on_the_workers_in_order() {
         assert_eq!(*paths, expected);
     }
 }
+
+#[test]
+fn only_the_test_root_can_replace_the_harness() {
+    let _scope = run_memo::enter();
+    let paths = [Some(vec![LibraryModulePath::Default(PathBuf::from(
+        "src/fixtures",
+    ))])];
+    for (header, runs) in [
+        ("#![no_main]", false),
+        ("#![ /* entry */ no_main ]", false),
+        ("#![doc = \"[reference]\"]\n#![no_main]", false),
+        ("#![cfg_attr(test, no_main)]", false),
+        ("#![cfg_attr(all(), cfg_attr(test, no_main))]", false),
+        ("#![cfg_attr(not(test), no_main)]", true),
+        ("#![doc = \"no_main\"]", true),
+    ] {
+        let files = [file(&format!("{header}\nmod fixtures;"), "src")];
+        assert_eq!(library_module_paths(&files, ModuleBuild::Production), paths);
+        assert_eq!(library_module_paths(&files, ModuleBuild::Test), paths);
+        assert_eq!(
+            library_module_paths(&files, ModuleBuild::TestRoot),
+            if runs { paths.clone() } else { [None] },
+            "{header}"
+        );
+    }
+}

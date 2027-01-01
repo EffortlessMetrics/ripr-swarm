@@ -33,9 +33,21 @@ pub(in crate::analysis::workspace) fn is_directory_layout(dir: &Path) -> bool {
 /// recommend putting a test there without a route in the test build.
 pub(crate) fn module_excluded_from_tests(root: &Path, file: &Path) -> bool {
     file.ancestors().skip(1).any(|dir| {
-        is_directory_layout(dir)
-            && (!dir.ends_with("target")
-                || crate::analysis::workspace::walk_skips_build_dir(root, &root.join(dir)))
+        let excluded = match dir.file_name().and_then(|name| name.to_str()) {
+            Some("target") => {
+                crate::analysis::workspace::walk_skips_build_dir(root, &root.join(dir))
+            }
+            // Deeper paths already participate as ordinary source. Keep
+            // their existing routes, including an explicit test-only path.
+            Some(name @ ("examples" | "benches")) => {
+                super::super::source_role::cargo_discoverable_under(
+                    &file.components().collect::<Vec<_>>(),
+                    name,
+                )
+            }
+            _ => is_directory_layout(dir),
+        };
+        excluded
             && directory_modules(root, dir)
                 .get(file)
                 .is_some_and(|member| !member.in_test)
@@ -107,6 +119,12 @@ fn active_root(
     legacy_names: Option<&BTreeSet<String>>,
 ) -> Option<Root> {
     let src = package.join("src");
+    if entry == src.join("lib.rs")
+        && manifest.get("lib").is_none()
+        && super::uses_default_library_path(manifest)
+    {
+        return Some(Root::WithUnitTests);
+    }
     let bin_dir = src.join("bin");
     let bin_name = if entry == src.join("main.rs") {
         manifest
@@ -226,16 +244,21 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
         .iter()
         .map(|path| lexical(path))
         .collect::<BTreeSet<_>>();
-    // Root candidates and the workspace floor must use the same lexical
-    // spelling, including when ripr check runs with the default root ".".
+    // Ask about target presence with the overlay's original workspace
+    // root. Its lexical spelling can be empty for a check run from ".".
+    let Ok(local_package) = package.strip_prefix(&floor) else {
+        return files;
+    };
     let mut legacy = BTreeMap::<PathBuf, BTreeSet<String>>::new();
-    let roots = production_roots_with_legacy(&floor, &manifest, &package, |file, name| {
-        legacy
-            .entry(file.to_owned())
-            .or_default()
-            .insert(name.to_owned());
-    });
+    let roots =
+        production_roots_with_legacy(root, &manifest, &root.join(local_package), |file, name| {
+            legacy
+                .entry(lexical(file))
+                .or_default()
+                .insert(name.to_owned());
+        });
     for entry in roots {
+        let entry = lexical(&entry);
         if !entry.parent().is_some_and(|base| dir.starts_with(base)) {
             continue;
         }

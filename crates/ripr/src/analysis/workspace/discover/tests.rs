@@ -523,6 +523,31 @@ fn a_local_file_replacing_a_directory_does_not_hide_committed_modules()
 }
 
 #[test]
+fn legacy_binary_presence_uses_the_default_roots_committed_view() {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let root = Path::new(".");
+    for alternate in [false, true] {
+        let overlay = CommittedSourceOverlay::from_entries(root, [
+            ("Cargo.toml", Some(b"[package]\nname='demo'\nversion='0.1.0'\nautobins=false\n[[bin]]\nname='extra'\n".as_slice())),
+            ("src/Cargo.toml", None),
+            ("src/lib.rs", None),
+            ("src/main.rs", Some(b"pub mod fixtures; fn main() {}".as_slice())),
+            ("src/bin/extra.rs", alternate.then_some(b"fn main() {}".as_slice())),
+            ("src/bin/extra/main.rs", None),
+            ("src/extra.rs", None),
+            ("src/fixtures.rs", None),
+            ("src/fixtures/mod.rs", Some(b"pub fn rate() {}".as_slice())),
+        ]);
+        with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            assert_eq!(
+                walk_enters(root, Path::new("src/fixtures/mod.rs")),
+                !alternate
+            );
+        });
+    }
+}
+
+#[test]
 fn discover_rust_files_is_callable() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!(
         "ripr-discover-test-{:?}",

@@ -9,9 +9,12 @@ tests = [
   "crates/ripr/tests/module_directory.rs::conventional_outputs_and_unmounted_lookalikes_are_not_source",
   "crates/ripr/tests/module_directory.rs::a_binary_requires_its_default_features_to_grant_a_module",
   "crates/ripr/tests/module_directory.rs::the_legacy_binary_fallback_keeps_the_declared_target_flags",
+  "crates/ripr/tests/module_directory.rs::a_disabled_binary_cannot_hide_the_library_that_shares_its_file",
+  "crates/ripr/tests/module_directory.rs::package_narrowing_keeps_declared_tests_under_custom_roots",
 ]
 code = [
   "crates/ripr/src/analysis/workspace/discover.rs",
+  "crates/ripr/src/analysis/workspace/select.rs",
   "crates/ripr/src/analysis/workspace/module_graph/directory_modules.rs",
   "crates/ripr/src/analysis/syntax/library_modules.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
@@ -23,6 +26,8 @@ tests = [
   "crates/ripr/tests/module_directory.rs::test_only_modules_are_evidence_and_generated_copies_are_not",
   "crates/ripr/tests/module_directory.rs::declared_integration_modules_contribute_only_their_own_tests",
   "crates/ripr/tests/module_directory.rs::a_custom_main_does_not_run_the_modules_tests",
+  "crates/ripr/src/analysis/syntax/library_modules/tests.rs::only_the_test_root_can_replace_the_harness",
+  "crates/ripr/tests/module_directory.rs::a_tool_directory_keeps_existing_routes_outside_its_exclusion",
   "crates/ripr/tests/module_directory.rs::a_production_only_module_cannot_supply_or_host_a_test",
 ]
 code = [
