@@ -386,9 +386,26 @@ class MainQualificationTests(unittest.TestCase):
                      lambda steps: steps[0].update(status="in_progress")):
             facts = fixture(failure_stops=True)
             edit(job(facts, PERL)["steps"])
-            self.unknown(facts)
+            self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
+        for steps in (None, "absent"):
+            facts = fixture(failure_stops=True)
+            if steps is None:
+                job(facts, PERL)["steps"] = None
+            else:
+                del job(facts, PERL)["steps"]
+            self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
         facts = fixture(failure_stops=True)
         job(facts, second)["steps"] = [unused]
+        self.assertEqual("mixed_perl_generation", self.observe(facts)["reason"])
+        # A retired-route run never had the job: one that shows it is mixed.
+        facts = fixture(legacy=True)
+        self.assertEqual("green", self.observe(facts)["verdict"])
+        extra = copy.deepcopy(job(facts, f"{PREFIX} / Rust tests shard 1 of 2"))
+        extra.update(id=1999, name=PERL, steps=[ran],
+                     check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/1999",
+                     html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/1999")
+        facts[JOBS]["jobs"].append(extra)
+        facts[JOBS]["total_count"] += 1
         self.assertEqual("mixed_perl_generation", self.observe(facts)["reason"])
         # The docs route owes no Perl job.
         docs = fixture(docs=True, failure_stops=True)
