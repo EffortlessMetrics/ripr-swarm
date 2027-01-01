@@ -307,8 +307,8 @@ mod tests {
                 "base snapshot not run: 6900 selected Rust files exceed the cold inventory limit of 5000"
             )
         );
-        // The resource receipt and latency lines that tracing writes after the
-        // refusal do not hide it.
+        // The producer writes its refusal last today. A trace line after it
+        // would still not hide it.
         let traced = format!(
             "ripr_repo_exposure_latency phase=index status=ok duration_ms=1\n{refusal}\nripr_resource_cost_receipt token=t {{}}\n"
         );

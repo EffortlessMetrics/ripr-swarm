@@ -141,6 +141,7 @@ fn is_relayed_trace_line(line: &str) -> bool {
 fn is_analyzer_trace_line(line: &str) -> bool {
     is_relayed_trace_line(line)
         || line.starts_with("ripr_work_counts ")
+        || line.starts_with("ripr_private_memory ")
         || line
             .split_once(' ')
             .is_some_and(|(kind, _)| kind.starts_with("ripr_") && kind.ends_with("_receipt"))
@@ -3130,6 +3131,7 @@ mod tests {
             "ripr_cache_family_store_receipt token=t {}",
             "ripr_work_counts token=t {}",
             "ripr_resource_cost_receipt token=t {}",
+            "ripr_private_memory {}",
         ] {
             stderr.push_str(trace);
             stderr.push('\n');
