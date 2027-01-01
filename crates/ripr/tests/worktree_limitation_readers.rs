@@ -607,12 +607,12 @@ fn gate_check(root: &Path) -> Result<(Option<i32>, String, Value), String> {
     ))
 }
 
-/// #20354: a source file Git does not track is read as evidence like any
+/// #20354: a Rust source file Git does not track is read as evidence like any
 /// other file on disk, so a tree that holds one is not the head commit even
 /// when every tracked file matches. Before, the comparison looked at tracked
 /// files only and an untracked test could turn a blocked commit into `pass`
-/// with no warning. A gitignored source file is read the same way. A file no
-/// language adapter reads (notes, data) changes nothing.
+/// with no warning. A gitignored source file is read the same way. A file that
+/// is not Rust source (notes, data, a Python script) changes nothing.
 #[test]
 fn an_untracked_source_file_is_not_the_head_commit() -> Result<(), String> {
     let fixture = build_changed_repo("untracked-source")?;
@@ -756,5 +756,20 @@ fn an_untracked_source_file_is_not_the_head_commit() -> Result<(), String> {
     require(
         says_differs(&decision) && stderr.contains("`helper/tests/extra.rs`"),
         || format!("untracked member checkout: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+
+    // A configuration that leaves Rust out of `[languages]` does not stop
+    // review guidance reading Rust evidence, so the files are still named.
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"python\"]\n",
+    )
+    .map_err(|error| format!("write ripr.toml: {error}"))?;
+    fixture_git_ok(root, &["add", "ripr.toml"]).map_err(|error| format!("git add: {error}"))?;
+    commit(root, "python only")?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision) && stderr.contains("`helper/tests/extra.rs`"),
+        || format!("Rust not enabled: exit {exit:?}\n{stderr}\n{decision:#}"),
     )
 }

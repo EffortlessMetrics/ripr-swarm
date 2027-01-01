@@ -3718,7 +3718,7 @@ pub(crate) enum WorktreeCommitMatch {
     /// Every tracked path under `root` has the commit's content.
     Matches,
     /// Every tracked path has the commit's content, but the tree also holds
-    /// untracked or gitignored source files that no commit holds and that the
+    /// untracked or gitignored Rust source files that no commit holds and that the
     /// analysis reads as evidence (#20354). Sorted, at most
     /// [`UNTRACKED_EVIDENCE_FILES_NAMED`] paths, then the total count.
     UntrackedEvidence { files: Vec<String>, total: usize },
@@ -3735,7 +3735,7 @@ pub(crate) enum WorktreeCommitMatch {
 /// on disk uses this to say when the two are not the same subject. One
 /// `git diff --quiet <commit> -- .` answers for both an uncommitted tracked
 /// edit and a checkout that is not at `commit`. When the tracked files match,
-/// a second call lists untracked and gitignored source files: each is
+/// a second call lists untracked and gitignored Rust source files: each is
 /// evidence the commit does not hold, so the tree is not that commit either
 /// (#20354). `commit` must be a
 /// resolved object id; anything else is `Unverified` without spawning git, so
@@ -3749,7 +3749,6 @@ pub(crate) fn worktree_tracked_content_matches_commit(
     root: &Path,
     commit: &str,
     deadline: Option<Duration>,
-    languages: &crate::config::LanguagesConfig,
 ) -> WorktreeCommitMatch {
     let started = std::time::Instant::now();
     let is_object_id =
@@ -3789,7 +3788,6 @@ pub(crate) fn worktree_tracked_content_matches_commit(
             Some(0) => untracked_evidence_files(
                 root,
                 deadline.map(|left| left.saturating_sub(started.elapsed())),
-                languages,
             ),
             // `--quiet` prints nothing for a real difference. Outside a
             // repository git falls back to its no-index mode and also exits
@@ -3819,7 +3817,7 @@ pub(crate) const UNTRACKED_EVIDENCE_FILES_NAMED: usize = 5;
 /// The second half of [`worktree_tracked_content_matches_commit`]: tracked
 /// content matches, so ask for the source files this run reads that no commit
 /// holds (#20354). The candidates come from the run's own walk
-/// ([`discover_enabled_rust_source_files`]), so a file is named only when the
+/// ([`discover_rust_evidence_files`]), so a file is named only when the
 /// Rust analysis reads it; Git then says which of them are untracked.
 /// `--others` without an exclude flag lists gitignored files too, because an
 /// ignore rule for a single file does not stop the walk reading it. Git
@@ -3829,14 +3827,10 @@ pub(crate) const UNTRACKED_EVIDENCE_FILES_NAMED: usize = 5;
 /// that is not UTF-8 is still found. A listing that did not answer is
 /// `Unverified`, never a match.
 ///
-/// [`discover_enabled_rust_source_files`]: crate::analysis::workspace::discover_enabled_rust_source_files
-fn untracked_evidence_files(
-    root: &Path,
-    deadline: Option<Duration>,
-    languages: &crate::config::LanguagesConfig,
-) -> WorktreeCommitMatch {
+/// [`discover_rust_evidence_files`]: crate::analysis::workspace::discover_rust_evidence_files
+fn untracked_evidence_files(root: &Path, deadline: Option<Duration>) -> WorktreeCommitMatch {
     let read_by_run: std::collections::BTreeSet<Vec<u8>> =
-        crate::analysis::workspace::discover_enabled_rust_source_files(root, languages)
+        crate::analysis::workspace::discover_rust_evidence_files(root)
             .iter()
             .map(|relative| {
                 let mut bytes = relative.as_os_str().as_encoded_bytes().to_vec();

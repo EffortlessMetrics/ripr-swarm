@@ -478,18 +478,13 @@ pub(crate) fn discover_routed_language_files(root: &Path) -> Vec<(LanguageId, Pa
 /// The Rust source files a run reads from the working tree, as paths relative
 /// to `root` (#20354). It is the same walk as
 /// [`discover_routed_language_files`], so a directory the walk never enters
-/// (build output, a gitignored tree) contributes nothing. Nothing is listed
-/// when the run did not enable Rust. Files in the preview languages are not
+/// (build output, a gitignored tree) contributes nothing. The enabled
+/// language set does not narrow it: review guidance reads Rust evidence
+/// whatever `[languages]` lists. Files in the preview languages are not
 /// listed: the guidance that reaches the gate is projected from Rust evidence
 /// alone, and a changed preview file already keeps the decision from `pass`.
 /// A link is not listed: the walk reads regular files only.
-pub(crate) fn discover_enabled_rust_source_files(
-    root: &Path,
-    languages: &crate::config::LanguagesConfig,
-) -> Vec<PathBuf> {
-    if !languages.enabled().contains(&LanguageId::Rust) {
-        return Vec::new();
-    }
+pub(crate) fn discover_rust_evidence_files(root: &Path) -> Vec<PathBuf> {
     discover_routed_language_files(root)
         .into_iter()
         .filter(|(language, _)| *language == LanguageId::Rust)

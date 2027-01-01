@@ -217,9 +217,8 @@ repair route that names the files (at most five, then a count), and stderr
 names them too (#20354). Other files are not listed: notes and data, a link,
 a Python or TypeScript file (this guidance is projected from Rust evidence,
 and a changed file in those languages already keeps the gate from `pass`),
-any file when the run did not enable Rust, and anything under a directory the
-walk skips, such as build output or a gitignored directory no Cargo target or
-module declaration points into. Git does not report files added inside a
+and anything under a directory the walk skips, such as build output or a
+gitignored directory no Cargo target or module declaration points into. Git does not report files added inside a
 submodule, so those are not listed either. The tracked
 comparison is
 git's own: paths git was told to skip

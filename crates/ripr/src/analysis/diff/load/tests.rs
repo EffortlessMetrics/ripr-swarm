@@ -4579,8 +4579,8 @@ fn tracked_change_detector_detects_tracked_edit() -> std::io::Result<()> {
 
 /// #19023: one probe says whether the tracked files on disk are the content
 /// of a named commit. An uncommitted edit (unstaged or staged) and a checkout
-/// of another commit both differ; a restored edit and an untracked file no
-/// language adapter reads do not; an untracked source file is named
+/// of another commit both differ; a restored edit and an untracked file that
+/// is not Rust source do not; an untracked Rust source file is named
 /// (#20354); a revision that is not a resolved id is never read as a match.
 #[test]
 fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
@@ -4598,18 +4598,14 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     fs::write(dir.join("README"), "second\n")?;
     run_git_checked(&dir, &["commit", "-am", "second"])?;
     let second = rev("HEAD")?;
-    let every = languages_enabling(&[LanguageId::Rust, LanguageId::TypeScript, LanguageId::Python]);
-    let rust = languages_enabling(&[LanguageId::Rust]);
-    let probe = |commit: &str| worktree_tracked_content_matches_commit(&dir, commit, None, &every);
-    let rust_only =
-        |commit: &str| worktree_tracked_content_matches_commit(&dir, commit, None, &rust);
+    let probe = |commit: &str| worktree_tracked_content_matches_commit(&dir, commit, None);
 
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
     // The checkout is at `second`, so it is not the content of `first`.
     assert_eq!(probe(&first), WorktreeCommitMatch::Differs);
 
-    // #20354: an untracked source file is evidence the commit does not hold.
-    // A file no language adapter reads is not.
+    // #20354: an untracked Rust source file is evidence the commit does not
+    // hold. Any other untracked file is not.
     fs::write(dir.join("scratch.txt"), "scratch\n")?;
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
     fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
@@ -4637,13 +4633,6 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
                 .to_vec(),
             total: 6
         }
-    );
-    assert_eq!(probe(&second), rust_only(&second));
-    // A run that did not enable Rust reads none of them.
-    let python = languages_enabling(&[LanguageId::Python]);
-    assert_eq!(
-        worktree_tracked_content_matches_commit(&dir, &second, None, &python),
-        WorktreeCommitMatch::Matches
     );
     for extra in ["a.rs", "b.rs", "e.rs", "f.rs", "g.rs", "scratch.rs"] {
         fs::remove_file(dir.join(extra))?;
@@ -4692,8 +4681,7 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     // on the same clean tree that matched just above and matches again with
     // time in hand.
     let spawns = crate::git::test_process_spawns();
-    let out_of_time =
-        worktree_tracked_content_matches_commit(&dir, &second, Some(Duration::ZERO), &every);
+    let out_of_time = worktree_tracked_content_matches_commit(&dir, &second, Some(Duration::ZERO));
     assert!(
         matches!(
             &out_of_time,
@@ -4703,12 +4691,7 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     );
     assert_eq!(crate::git::test_process_spawns(), spawns);
     assert_eq!(
-        worktree_tracked_content_matches_commit(
-            &dir,
-            &second,
-            Some(Duration::from_mins(1)),
-            &every
-        ),
+        worktree_tracked_content_matches_commit(&dir, &second, Some(Duration::from_mins(1))),
         WorktreeCommitMatch::Matches
     );
 
@@ -4724,7 +4707,7 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     ignore_remove_dir_all(&outside);
     fs::create_dir_all(&outside)?;
     assert!(matches!(
-        worktree_tracked_content_matches_commit(&outside, &second, None, &every),
+        worktree_tracked_content_matches_commit(&outside, &second, None),
         WorktreeCommitMatch::Unverified(_)
     ));
 
@@ -4749,14 +4732,7 @@ fn worktree_commit_match_reads_through_autocrlf_conversion_warnings() -> std::io
         std::io::Error::new(std::io::ErrorKind::NotFound, "HEAD was not resolved")
     })?;
     let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let probe = || {
-        worktree_tracked_content_matches_commit(
-            &dir,
-            &head,
-            None,
-            &languages_enabling(&[LanguageId::Rust]),
-        )
-    };
+    let probe = || worktree_tracked_content_matches_commit(&dir, &head, None);
 
     fs::write(dir.join("README"), "edited\n")?;
     // The fixture reaches the warning path: plain git reports it on stderr.
