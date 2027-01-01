@@ -4084,3 +4084,51 @@ fn a_test_file_without_a_rival_is_answered_before_the_key_is_built() {
         "{keyed:?}"
     );
 }
+
+/// #23711: the "this test file declares its own function of that name"
+/// answer is kept per test file and owner name. Two test files and two
+/// owners in one index must each keep their own answer, asked in any order
+/// and more than once.
+#[test]
+fn the_file_root_rival_answer_is_kept_per_test_file_and_owner_name() {
+    let prod = "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n\npub fn other_total(a: i32) -> i32 { a + 1 }\n";
+    let rival_file = |rival: &str, test: &str| {
+        format!(
+            "fn {rival}(_a: i32, _t: i32) -> i32 {{ 777 }}\n\n#[test]\nfn {test}() {{\n    use discount_lib::*;\n    assert_eq!(discounted_total(100, 100), 90);\n    assert_eq!(other_total(1, 1), 2);\n}}\n"
+        )
+    };
+    let mut index = index(&[
+        ("src/lib.rs", prod),
+        ("tests/a.rs", &rival_file("discounted_total", "in_a")),
+        ("tests/b.rs", &rival_file("other_total", "in_b")),
+    ]);
+    // The tests name the owner's crate `discount_lib`, as its manifest would.
+    index.package_names.insert("discount_lib".to_string());
+    let overrides = |owner: &str, test: &str| {
+        let owner = index
+            .functions()
+            .iter()
+            .find(|function| function.file == Path::new("src/lib.rs") && function.name == owner);
+        let test = index
+            .tests()
+            .iter()
+            .find(|candidate| candidate.name == test);
+        owner
+            .zip(test)
+            .map(|(owner, test)| test_body_glob_overrides_file_root_fn_rival(&index, owner, test))
+    };
+    for _ in 0..2 {
+        assert_eq!(overrides("discounted_total", "in_a"), Some(true));
+        assert_eq!(
+            overrides("discounted_total", "in_b"),
+            Some(false),
+            "tests/b.rs declares no function of that name"
+        );
+        assert_eq!(
+            overrides("other_total", "in_a"),
+            Some(false),
+            "tests/a.rs declares no function of that name"
+        );
+        assert_eq!(overrides("other_total", "in_b"), Some(true));
+    }
+}

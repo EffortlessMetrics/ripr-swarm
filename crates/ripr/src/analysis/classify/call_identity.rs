@@ -7132,15 +7132,20 @@ pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
     if test.file == owner.file || owner.item.container != FunctionContainer::Free {
         return false;
     }
-    // Asked for every related test of every verdict, over every function of
-    // the workspace: the name is compared first, since a path comparison
-    // walks both paths' components and nearly every function fails the name.
+    // Asked for every related test of every verdict, and answered by a scan
+    // of every function of the workspace, so each (test file, owner name)
+    // pair is scanned once per index. The name is compared first, since a
+    // path comparison walks both paths' components and nearly every function
+    // fails the name.
     let owner_name = unraw_identifier(&owner.name);
-    if !index.functions().iter().any(|function| {
-        unraw_identifier(&function.name) == owner_name
-            && function.item.container == FunctionContainer::Free
-            && function.item.has_body
-            && function.file == test.file
+    let key = format!("file-root-fn-rival:{:?}:{owner_name}", test.file);
+    if !index.call_identity_memos.workspace_import_fact(&key, || {
+        index.functions().iter().any(|function| {
+            unraw_identifier(&function.name) == owner_name
+                && function.item.container == FunctionContainer::Free
+                && function.item.has_body
+                && function.file == test.file
+        })
     }) {
         return false;
     }
