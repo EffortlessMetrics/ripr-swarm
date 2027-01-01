@@ -349,7 +349,10 @@ asked only where the first finds nothing, so a finding the first reading
 settles is the same with or without lookups in the workspace. It answers
 only where the way from the test to the changed method has a step that such a
 lookup alone makes; a way without one, which the first reading stopped short
-of at a bound, keeps `no_static_path`. It is skipped where no file spells
+of at a bound, keeps `no_static_path`. Where it reads a method apart from its
+class (#21884), it takes the eight nearest methods behind a lookup among the
+64 nearest passed, so the helpers of a looked-up method are not crowded out by
+nearer methods the first reading already answered for. It is skipped where no file spells
 `getattr(`.
 
 Known limits: `self` is read by name, so a nested function, a lambda or a

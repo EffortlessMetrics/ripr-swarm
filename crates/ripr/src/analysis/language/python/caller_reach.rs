@@ -51,6 +51,9 @@ const MAX_APART_PLACES: usize = 12_000;
 const MAX_METHOD_CALLERS: usize = 24;
 /// How many methods on the way to an owner are read apart from their class.
 const MAX_APART_METHODS: usize = 8;
+/// The methods passed that the second reading looks through for those behind a
+/// lookup (#23809).
+const MAX_LOOKUP_METHODS: usize = 64;
 
 /// The test file and the name it uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -312,6 +315,17 @@ impl<'a> CallerReachIndex<'a> {
             by_text: Cell::new(false),
             any_lookup: sources.values().any(|source| source.contains("getattr(")),
             by_name: RefCell::default(),
+        }
+    }
+
+    /// How many of the methods passed on the way are kept for the reading
+    /// apart: the nearest, and for the second reading the nearest of those
+    /// behind a lookup.
+    fn near(&self) -> usize {
+        if self.by_text.get() {
+            MAX_LOOKUP_METHODS
+        } else {
+            MAX_APART_METHODS
         }
     }
 
@@ -630,8 +644,7 @@ impl<'a> CallerReachIndex<'a> {
             if let Some(known) = known {
                 // Only the nearest methods are read, and only so much is
                 // passed over in one run.
-                if passed.len() >= MAX_APART_METHODS
-                    || self.lane().passed_over.get() >= MAX_APART_PLACES
+                if passed.len() >= self.near() || self.lane().passed_over.get() >= MAX_APART_PLACES
                 {
                     continue;
                 }
@@ -727,7 +740,10 @@ impl<'a> CallerReachIndex<'a> {
                 });
             }
         }
-        methods.extend(passed.iter().take(MAX_APART_METHODS).map(|place| {
+        // The second reading answers only for a method behind a lookup, so
+        // the nearest of those are the ones it reads apart.
+        let by_text = self.by_text.get();
+        let read = passed.iter().take(self.near()).map(|place| {
             let mut own: BTreeSet<String> = place.member.iter().cloned().collect();
             let mut at = seen.get(place).and_then(Option::as_ref);
             while let Some((from, true)) = at {
@@ -745,7 +761,11 @@ impl<'a> CallerReachIndex<'a> {
                 own,
                 way,
             }
-        }));
+        });
+        methods.extend(
+            read.filter(|passed| !by_text || self.through_lookup(&passed.way))
+                .take(MAX_APART_METHODS),
+        );
         if settled {
             let mut dead_ends = self.lane().dead_ends.borrow_mut();
             for place in seen.into_keys().filter(|place| !place.owner) {
