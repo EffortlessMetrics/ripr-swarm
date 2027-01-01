@@ -23,7 +23,9 @@ Then
 
 - a check of the message earns no credit when both messages match it alike, as
   with `constructor(id) { super("too low") }`. That holds for a string, for an
-  anchored regex and for the object form of `toThrow`;
+  anchored regex and for the object form of `toThrow`, which in a test file
+  that imports from `vitest` earns nothing for a followed class whatever the
+  messages are (#23033);
 - a one-line guarded throw of such a class keeps `exposed` under the conditions
   that hold for a built-in class. The test file must not mock a module, which
   can replace the class. The object form of `toThrow` (Vitest never matches it
