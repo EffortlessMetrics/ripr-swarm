@@ -1,0 +1,15 @@
+# An edit that only reorders the result, read through `sorted` or `set` (#23231), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/coarse_projection/order_edit_tests.rs::sorting_the_result_or_making_it_a_set_hides_an_edit_of_the_order",
+  "crates/ripr/src/analysis/language/python/coarse_projection/order_edit_tests.rs::an_edit_or_a_check_that_may_show_the_order_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_order_only_edit_sorted_by_test",
+  "fixtures/python_order_only_edit_other_use_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_order_only_edit_sorted_by_test"]

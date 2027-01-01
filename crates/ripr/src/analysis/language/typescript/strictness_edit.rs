@@ -40,6 +40,9 @@ pub(crate) struct StrictnessEdit {
     /// What a call must meet to reach the comparison; `None` when it is not
     /// known, and then no call is credited.
     path: Option<Vec<GuardCondition>>,
+    /// Each inner vector is one guarded `return` / `throw` above the line; the
+    /// call must rule out every path, not merely falsify the outer `if`.
+    exit_paths: Vec<Vec<GuardCondition>>,
     /// Per parameter, the text of its default, when the signature is read.
     defaults: Option<Vec<Option<String>>>,
     /// See [`ValueEdit::field`].
@@ -87,27 +90,42 @@ impl StrictnessEdit {
                 && (!write.member || subject.contains('.'))
                 && (write.wrapped || (!write.member && write.at < above))
         });
-        let mut edit = Self {
-            path: source
-                .filter(|_| !subject_written)
-                .and_then(|_| {
-                    path_to_comparison(owner, line, line_text, boundary_text, place, &subject)
-                })
-                // `(e as any) = 5` anywhere may change what a condition on the
-                // way or another clause of the line reads.
-                .filter(|path| {
-                    let read = |name: &str| {
-                        path.iter()
-                            .map(|condition| condition.text.as_str())
-                            .chain([line_text, clauses.as_deref().unwrap_or_default()])
-                            .any(|text| !identifier_offsets(text, name).is_empty())
-                    };
-                    writes.as_ref().is_some_and(|writes| {
-                        !writes
+        let read =
+            |name: &str, conditions: &[GuardCondition], exit_paths: &[Vec<GuardCondition>]| {
+                conditions
+                    .iter()
+                    .map(|condition| condition.text.as_str())
+                    .chain([line_text, clauses.as_deref().unwrap_or_default()])
+                    .chain(
+                        exit_paths
                             .iter()
-                            .any(|write| write.wrapped && write.name != base && read(&write.name))
+                            .flat_map(|path| path.iter().map(|condition| condition.text.as_str())),
+                    )
+                    .any(|text| !identifier_offsets(text, name).is_empty())
+            };
+        let comparison_path = source
+            .filter(|_| !subject_written)
+            .and_then(|_| {
+                path_to_comparison(owner, line, line_text, boundary_text, place, &subject)
+            })
+            // `(e as any) = 5` anywhere may change what a condition on the
+            // way or another clause of the line reads.
+            .filter(|(conditions, exit_paths)| {
+                writes.as_ref().is_some_and(|writes| {
+                    !writes.iter().any(|write| {
+                        write.wrapped
+                            && write.name != base
+                            && read(&write.name, conditions, exit_paths)
                     })
-                }),
+                })
+            });
+        let mut edit = Self {
+            path: comparison_path
+                .as_ref()
+                .map(|(conditions, _)| conditions.clone()),
+            exit_paths: comparison_path
+                .map(|(_, exit_paths)| exit_paths)
+                .unwrap_or_default(),
             defaults: source.and_then(|source| parameter_default_texts(source, &owner.params)),
             subject,
             left,
@@ -188,25 +206,29 @@ impl StrictnessEdit {
             None => Some(value.to_string()),
             Some((_, field)) => field_value(value, field),
         };
+        let inputs = self.call_inputs(source, owner, &values, test_file);
         passed.is_some_and(|passed| {
             let passed = passed.trim();
             self.inputs
                 .iter()
                 .any(|input| argument_stands_alone_as_literal(passed, input, true))
-        }) && path.iter().all(|condition| {
-            call_meets_all(
-                &self.call_inputs(source, owner, &values, test_file),
-                std::slice::from_ref(condition),
-            ) || condition_value(&condition.text, &values, &owner.params, source)
-                == Some(condition.want)
-        }) && super::clause_witness::other_clauses_permit_inputs(
-            &self.line_text,
-            &self.left,
-            &self.right,
-            &values,
-            &owner.params,
-            Some(source),
-        )
+        }) && self
+            .exit_paths
+            .iter()
+            .all(|exit| call_excludes_arm(&inputs, exit))
+            && path.iter().all(|condition| {
+                call_meets_all(&inputs, std::slice::from_ref(condition))
+                    || condition_value(&condition.text, &values, &owner.params, source)
+                        == Some(condition.want)
+            })
+            && super::clause_witness::other_clauses_permit_inputs(
+                &self.line_text,
+                &self.left,
+                &self.right,
+                &values,
+                &owner.params,
+                Some(source),
+            )
     }
 
     /// The value each parameter has when the body starts: the argument,
@@ -277,13 +299,18 @@ impl StrictnessEdit {
             }
             values[index] = input.to_string();
         }
+        let call_inputs = self.call_inputs(source, owner, &values, &owner.file);
         let excluded = self.path.as_ref().is_some_and(|path| {
-            call_excludes_arm(&self.call_inputs(source, owner, &values, &owner.file), path)
+            call_excludes_arm(&call_inputs, path)
                 || path.iter().any(|condition| {
                     condition_value(&condition.text, &values, &owner.params, source)
                         == Some(!condition.want)
                 })
-        });
+        }) || (values.iter().all(|value| value.as_str() != UNKNOWN)
+            && self
+                .exit_paths
+                .iter()
+                .any(|exit| !call_excludes_arm(&call_inputs, exit)));
         !excluded
             && !super::clause_witness::another_clause_decides(
                 &self.line_text,
@@ -1018,7 +1045,7 @@ fn path_to_comparison(
     boundary_text: &str,
     place: Option<usize>,
     subject: &str,
-) -> Option<Vec<GuardCondition>> {
+) -> Option<ComparisonReach> {
     let source = owner.source_text.as_deref()?.to_string();
     let index = line.checked_sub(owner.source_start_line())?;
     let line_start = line_start_in(&source, index);
@@ -1288,20 +1315,26 @@ impl<'a> Visit<'a> for SkippedArms<'_> {
     }
 }
 
+type ComparisonReach = (Vec<GuardCondition>, Vec<Vec<GuardCondition>>);
+
 struct PathReader<'s> {
     source: &'s str,
     at: u32,
     /// Whether the edit is one of a value ([`ValueEdit`]), not of a condition.
     value: bool,
     /// Set by the first function body that holds the comparison.
-    read: Option<Option<Vec<GuardCondition>>>,
+    read: Option<Option<ComparisonReach>>,
 }
 
 impl<'a> Visit<'a> for PathReader<'_> {
     fn visit_function_body(&mut self, body: &oxc_ast::ast::FunctionBody<'a>) {
         if self.read.is_none() && holds(body.span, self.at) {
             let mut needed = Vec::new();
-            self.read = Some(self.reach(&body.statements, &mut needed).map(|()| needed));
+            let mut exit_paths = Vec::new();
+            self.read = Some(
+                self.reach(&body.statements, &mut needed, &mut exit_paths)
+                    .map(|()| (needed, exit_paths)),
+            );
         }
     }
 }
@@ -1317,20 +1350,30 @@ impl PathReader<'_> {
 
     /// Collect what must hold to get from the start of `statements` to the
     /// comparison.
-    fn reach(&self, statements: &[Statement<'_>], needed: &mut Vec<GuardCondition>) -> Option<()> {
+    fn reach(
+        &self,
+        statements: &[Statement<'_>],
+        needed: &mut Vec<GuardCondition>,
+        exit_paths: &mut Vec<Vec<GuardCondition>>,
+    ) -> Option<()> {
         for statement in statements {
             if holds(statement.span(), self.at) {
-                return self.enter(statement, needed);
+                return self.enter(statement, needed, exit_paths);
             }
-            self.pass(statement, needed)?;
+            self.pass(statement, needed, exit_paths)?;
         }
         None
     }
 
     /// The statement that holds the comparison. [`SkippedArms`] reads where in it.
-    fn enter(&self, statement: &Statement<'_>, needed: &mut Vec<GuardCondition>) -> Option<()> {
+    fn enter(
+        &self,
+        statement: &Statement<'_>,
+        needed: &mut Vec<GuardCondition>,
+        exit_paths: &mut Vec<Vec<GuardCondition>>,
+    ) -> Option<()> {
         match statement {
-            Statement::BlockStatement(block) => self.reach(&block.body, needed),
+            Statement::BlockStatement(block) => self.reach(&block.body, needed, exit_paths),
             Statement::IfStatement(branch) => {
                 if holds(branch.test.span(), self.at) {
                     return Some(());
@@ -1338,9 +1381,9 @@ impl PathReader<'_> {
                 let taken = holds(branch.consequent.span(), self.at);
                 needed.push(GuardCondition::needed(self.text(branch.test.span()), taken));
                 if taken {
-                    self.enter(&branch.consequent, needed)
+                    self.enter(&branch.consequent, needed, exit_paths)
                 } else {
-                    self.enter(branch.alternate.as_ref()?, needed)
+                    self.enter(branch.alternate.as_ref()?, needed, exit_paths)
                 }
             }
             Statement::ReturnStatement(_)
@@ -1360,9 +1403,25 @@ impl PathReader<'_> {
         }
     }
 
+    /// The true arm of an outer guard nests another guard that may exit before
+    /// the comparison (for example `if (enabled) { if (skip) return 9; }`).
+    fn consequent_nests_guarded_exit(&self, arm: &Statement<'_>) -> bool {
+        match arm {
+            Statement::IfStatement(_) => true,
+            Statement::BlockStatement(block) => block.body.iter().any(|statement| {
+                matches!(statement, Statement::IfStatement(_)) && self.may_exit(statement)
+            }),
+            _ => false,
+        }
+    }
     /// A statement above the comparison: it must not leave the owner, unless
     /// it is an `if` whose test says when it does.
-    fn pass(&self, statement: &Statement<'_>, needed: &mut Vec<GuardCondition>) -> Option<()> {
+    fn pass(
+        &self,
+        statement: &Statement<'_>,
+        needed: &mut Vec<GuardCondition>,
+        exit_paths: &mut Vec<Vec<GuardCondition>>,
+    ) -> Option<()> {
         if !self.may_exit(statement) {
             return Some(());
         }
@@ -1372,18 +1431,238 @@ impl PathReader<'_> {
                 return block
                     .body
                     .iter()
-                    .try_for_each(|statement| self.pass(statement, needed));
+                    .try_for_each(|statement| self.pass(statement, needed, exit_paths));
             }
             _ => return None,
         };
         let test = self.text(branch.test.span());
         let otherwise = branch.alternate.as_ref();
+        if !self.guard_test_is_readable(&test) {
+            return None;
+        }
         if !self.may_exit(&branch.consequent) {
             needed.push(GuardCondition::needed(test, true));
             return Some(());
         }
-        needed.push(GuardCondition::needed(test, false));
-        otherwise.map_or(Some(()), |otherwise| self.pass(otherwise, needed))
+        if !self.consequent_nests_guarded_exit(&branch.consequent) {
+            needed.push(GuardCondition::needed(test, false));
+            return otherwise.map_or(Some(()), |otherwise| {
+                self.pass(otherwise, needed, exit_paths)
+            });
+        }
+        let when_true = [GuardCondition::needed(test.clone(), true)];
+        match self.exit_paths_in_arm(&branch.consequent, &when_true) {
+            Some(mut paths) => {
+                if let Some(alternate) = otherwise {
+                    let when_false = [GuardCondition::needed(test.clone(), false)];
+                    paths.extend(self.exit_paths_in_arm(alternate, &when_false)?);
+                }
+                exit_paths.extend(paths);
+                Some(())
+            }
+            None => {
+                needed.push(GuardCondition::needed(test, false));
+                otherwise.map_or(Some(()), |otherwise| {
+                    self.pass(otherwise, needed, exit_paths)
+                })
+            }
+        }
+    }
+
+    /// Whether the test of a guard can be ruled out or confirmed for a call.
+    fn guard_test_is_readable(&self, test: &str) -> bool {
+        if !test.is_ascii() {
+            return false;
+        }
+        let masked = ts_mask_literals_and_comments(test);
+        if exit_call_count(&masked) > 0 || implicit_throw_call(&masked) {
+            return false;
+        }
+        !masked.contains("=>") && identifier_offsets(&masked, "function").is_empty()
+    }
+
+    /// Each path is the conditions that must hold for one early `return` /
+    /// `throw` inside `arm`, prefixed by `when_entered`.
+    fn exit_paths_in_arm(
+        &self,
+        arm: &Statement<'_>,
+        when_entered: &[GuardCondition],
+    ) -> Option<Vec<Vec<GuardCondition>>> {
+        match arm {
+            Statement::BlockStatement(block) => self.exit_paths_in_block(&block.body, when_entered),
+            _ => self.exit_paths_from_statement(arm, when_entered),
+        }
+    }
+
+    fn exit_paths_in_block(
+        &self,
+        statements: &[Statement<'_>],
+        when_entered: &[GuardCondition],
+    ) -> Option<Vec<Vec<GuardCondition>>> {
+        let mut paths = Vec::new();
+        for (index, statement) in statements.iter().enumerate() {
+            if self.rewrites_guard_before(statements, index)? {
+                return None;
+            }
+            paths.extend(self.exit_paths_from_statement(statement, when_entered)?);
+            if !self.statement_can_fall_through(statement) {
+                break;
+            }
+        }
+        Some(paths)
+    }
+
+    fn exit_paths_from_statement(
+        &self,
+        statement: &Statement<'_>,
+        when_entered: &[GuardCondition],
+    ) -> Option<Vec<Vec<GuardCondition>>> {
+        match statement {
+            Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => {
+                Some(vec![when_entered.to_vec()])
+            }
+            Statement::IfStatement(branch) => {
+                let test = self.text(branch.test.span());
+                if !self.guard_test_is_readable(&test) {
+                    return None;
+                }
+                let mut paths = Vec::new();
+                let mut when_true = when_entered.to_vec();
+                when_true.push(GuardCondition::needed(test.clone(), true));
+                paths.extend(self.exit_paths_in_arm(&branch.consequent, &when_true)?);
+                if let Some(alternate) = &branch.alternate {
+                    let mut when_false = when_entered.to_vec();
+                    when_false.push(GuardCondition::needed(test, false));
+                    paths.extend(self.exit_paths_in_arm(alternate, &when_false)?);
+                }
+                Some(paths)
+            }
+            Statement::BlockStatement(block) => self.exit_paths_in_block(&block.body, when_entered),
+            Statement::ExpressionStatement(expression) => {
+                if self.expression_exits(&expression.expression)? {
+                    Some(vec![when_entered.to_vec()])
+                } else {
+                    Some(Vec::new())
+                }
+            }
+            Statement::WhileStatement(_)
+            | Statement::DoWhileStatement(_)
+            | Statement::ForStatement(_)
+            | Statement::ForInStatement(_)
+            | Statement::ForOfStatement(_)
+            | Statement::SwitchStatement(_)
+            | Statement::TryStatement(_)
+            | Statement::WithStatement(_) => None,
+            other if self.may_exit(other) => None,
+            _ => Some(Vec::new()),
+        }
+    }
+
+    /// Whether `statement` may end in a `return` / `throw` at its own level.
+    fn expression_exits(&self, expression: &Expression<'_>) -> Option<bool> {
+        match expression {
+            Expression::SequenceExpression(sequence) => sequence
+                .expressions
+                .last()
+                .map(|last| self.expression_exits(last).unwrap_or(false))
+                .or(Some(false)),
+            Expression::ParenthesizedExpression(inner) => self.expression_exits(&inner.expression),
+            other => {
+                let code = ts_mask_literals_and_comments(other.span().source_text(self.source));
+                Some(exit_call_count(&code) > 0 || implicit_throw_call(&code))
+            }
+        }
+    }
+
+    /// A statement may be followed by another in the same block.
+    fn statement_can_fall_through(&self, statement: &Statement<'_>) -> bool {
+        match statement {
+            Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => false,
+            Statement::IfStatement(branch) => {
+                let consequent_falls = self.arm_can_fall_through(&branch.consequent);
+                match &branch.alternate {
+                    None => true,
+                    Some(alternate) => consequent_falls || self.arm_can_fall_through(alternate),
+                }
+            }
+            Statement::BlockStatement(block) => self.block_can_fall_through(&block.body),
+            Statement::ExpressionStatement(expression) => !self
+                .expression_exits(&expression.expression)
+                .unwrap_or(false),
+            other => !self.may_exit(other),
+        }
+    }
+
+    fn block_can_fall_through(&self, statements: &[Statement<'_>]) -> bool {
+        for statement in statements {
+            if self.statement_can_fall_through(statement) {
+                return true;
+            }
+            if self.may_exit(statement) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn arm_can_fall_through(&self, arm: &Statement<'_>) -> bool {
+        match arm {
+            Statement::BlockStatement(block) => self.block_can_fall_through(&block.body),
+            other => self.statement_can_fall_through(other),
+        }
+    }
+
+    /// Whether a statement before `index` writes a parameter a later guard reads.
+    fn rewrites_guard_before(&self, statements: &[Statement<'_>], index: usize) -> Option<bool> {
+        let later = statements.get(index)?;
+        let guard_names = self.guard_parameter_names(later)?;
+        if guard_names.is_empty() {
+            return Some(false);
+        }
+        for statement in &statements[..index] {
+            if self.statement_writes_parameter(statement, &guard_names)? {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    fn guard_parameter_names(&self, statement: &Statement<'_>) -> Option<Vec<String>> {
+        let Statement::IfStatement(branch) = statement else {
+            return Some(Vec::new());
+        };
+        let test = self.text(branch.test.span());
+        if !self.guard_test_is_readable(&test) {
+            return None;
+        }
+        Some(
+            test.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+                .filter(|word| {
+                    !word.is_empty()
+                        && word
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '$'))
+                })
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+
+    fn statement_writes_parameter(
+        &self,
+        statement: &Statement<'_>,
+        names: &[String],
+    ) -> Option<bool> {
+        let mut writes = WriteReader {
+            source: self.source,
+            owner_start: 0,
+            params: names,
+            comments: Vec::new(),
+            found: Vec::new(),
+        };
+        writes.visit_statement(statement);
+        Some(!writes.found.is_empty())
     }
 
     /// Whether running `statement` may leave the owner or the block around the
@@ -1428,3 +1707,7 @@ impl PathReader<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "strictness_edit_tests.rs"]
+mod tests;

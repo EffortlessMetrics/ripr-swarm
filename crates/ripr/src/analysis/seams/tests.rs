@@ -716,3 +716,34 @@ fn seam_span_strictly_encloses_proper_subsets_only() {
     assert!(!outer.strictly_encloses(&disjoint));
     assert!(!disjoint.strictly_encloses(&outer));
 }
+
+// #20561: a boundary worded apart from its expression is still a head-source
+// reading; only `read_at_boundary` marks one read against a diff.
+#[test]
+fn only_a_diff_reading_marks_the_boundary() -> Result<(), String> {
+    let head = RepoSeam::new(
+        "src/pricing.rs",
+        "pricing::discount",
+        SeamKind::PredicateBoundary,
+        10,
+        2,
+        "amount >= threshold",
+        RequiredDiscriminator::BoundaryValue {
+            description: "amount == threshold".to_string(),
+        },
+        ExpectedSink::ReturnValue,
+    );
+    assert!(!head.boundary_read_against_diff());
+
+    let read = head
+        .read_at_boundary("amount >= 100".to_string())
+        .spelled_as(&head);
+    assert!(read.boundary_read_against_diff());
+    assert_eq!(read.expression(), head.expression());
+    assert_eq!(read.id(), head.id());
+
+    let json = serde_json::to_string(&read).map_err(|error| error.to_string())?;
+    let stored: RepoSeam = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    assert!(!stored.boundary_read_against_diff());
+    Ok(())
+}

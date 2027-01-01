@@ -19,7 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// One base-side finding per removed behavior line that no added line pairs
 /// with. `counterparts` is the file's one pairing
-/// (`ChangedFile::aligned_counterparts`); `new_source` is the candidate file
+/// (`ChangedFile::aligned_counterparts`); `erased_types` holds the removed
+/// lines whose edit touched only type syntax; `new_source` is the candidate file
 /// when it was read; `findings` holds the findings so far so a repeated
 /// probe id gets an ordinal suffix. `classify` classifies a line, given by its
 /// new-side and old-side numbers, at a resolved owner. The work is linear in the diff: each removed run is read
@@ -27,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn deleted_line_findings(
     changed: &ChangedFile,
     counterparts: &BTreeMap<usize, &ChangedLine>,
+    erased_types: &BTreeSet<usize>,
     new_source: Option<&str>,
     owners: &[TypeScriptOwner],
     findings: &[Finding],
@@ -83,6 +85,7 @@ pub(super) fn deleted_line_findings(
     for removed in &changed.removed_lines {
         let code = code_by_line.get(&removed.line).copied().unwrap_or_default();
         if paired.contains(&removed.line)
+            || erased_types.contains(&removed.line)
             || headers.group_of.contains_key(&removed.line)
             || !is_removed_behavior_line(code)
         {
@@ -160,6 +163,7 @@ pub(super) fn recorded_removed_lines(
     deleted_line_findings(
         changed,
         counterparts,
+        &BTreeSet::new(),
         new_source,
         owners,
         &[],
@@ -645,7 +649,7 @@ fn slash_starts_regex_literal(code: &str) -> bool {
     if "(,=:[!&|?{};+-*%<>~^".contains(prev) {
         return true;
     }
-    if !(prev.is_alphanumeric() || prev == '_' || prev == '$') {
+    if !(crate::analysis::is_name_letter(prev) || prev == '_' || prev == '$') {
         return false;
     }
     matches!(
@@ -658,7 +662,7 @@ fn trailing_word(text: &str) -> &str {
     let start = text
         .char_indices()
         .rev()
-        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+        .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$'))
         .map(|(index, ch)| index + ch.len_utf8())
         .unwrap_or(0);
     &text[start..]
@@ -720,11 +724,11 @@ fn type_angle_delta(code: &str, incoming: isize) -> isize {
     depth - incoming
 }
 
-fn is_type_open_angle(bytes: &[u8], at: usize) -> bool {
+pub(super) fn is_type_open_angle(bytes: &[u8], at: usize) -> bool {
     let Some(prev) = at.checked_sub(1).and_then(|i| bytes.get(i).copied()) else {
         return false;
     };
-    prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'$' | b')' | b']' | b'>')
+    super::is_js_name_byte_at(bytes, at - 1) || matches!(prev, b')' | b']' | b'>')
 }
 
 /// A `{` that closes `=>` is a callback body, not a destructured parameter
@@ -764,8 +768,10 @@ const MODIFIERS: &[&str] = &[
 
 /// Length of the identifier that opens `text`.
 fn identifier_len(text: &str) -> usize {
-    text.find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '#'))
-        .unwrap_or(text.len())
+    text.find(|ch: char| {
+        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '#')
+    })
+    .unwrap_or(text.len())
 }
 
 /// Whether a line opens a function, method, class or named arrow function:

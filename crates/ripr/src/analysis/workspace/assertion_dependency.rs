@@ -7,7 +7,6 @@ pub(crate) use provider_pass::ProviderPass;
 mod registry;
 #[cfg(test)]
 use registry::eligible_json_root;
-pub(crate) use registry::locked_audited_version;
 #[cfg(test)]
 pub(crate) use registry::verified_bolero_identity;
 #[cfg(all(test, unix))]
@@ -17,6 +16,7 @@ use registry::{JSON_MEMBER_BUDGET, json_manifest_digests};
 use registry::{
     JsonRootDeclaration, json_member_declares, json_member_manifests, json_root_declaration,
 };
+pub(crate) use registry::{locked_audited_version, locked_audited_versions};
 
 #[cfg(test)]
 pub(crate) use registry::{locked_at_audited_version, verified_proptest_identity};

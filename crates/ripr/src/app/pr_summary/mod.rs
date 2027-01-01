@@ -15,7 +15,7 @@ mod model;
 mod render;
 mod util;
 
-use io::load_json;
+use io::{load_json, load_saved_report};
 pub use json::{build_pr_evidence_summary, render_pr_evidence_summary_json};
 pub use model::PrEvidenceSummaryJson;
 use model::{InputState, JsonInput};
@@ -101,8 +101,8 @@ pub(crate) fn execute_pr_summary(options: SummaryOptions) -> Result<(), String> 
 }
 
 fn write_evidence_summary_pair(repo: &Path, options: &SummaryOptions) -> Result<(), String> {
-    let start_here = load_json(repo, START_HERE_JSON);
-    let mut gap_ledger = load_json(repo, GAP_DECISION_LEDGER_JSON);
+    let start_here = load_saved_report(repo, START_HERE_JSON);
+    let mut gap_ledger = load_saved_report(repo, GAP_DECISION_LEDGER_JSON);
     // #16512: an unsupported stamped ledger schema is invalid input, so its
     // records and status are never projected into numeric evidence.
     if let Some(Err(message)) = gap_ledger
@@ -115,9 +115,9 @@ fn write_evidence_summary_pair(repo: &Path, options: &SummaryOptions) -> Result<
             value: None,
         };
     }
-    let repo_exposure = load_json(repo, REPO_EXPOSURE_JSON);
-    let diff_report = load_json(repo, DIFF_REPORT_JSON);
-    let attempt_ledger = load_json(repo, ATTEMPT_LEDGER_JSON);
+    let repo_exposure = load_saved_report(repo, REPO_EXPOSURE_JSON);
+    let diff_report = load_saved_report(repo, DIFF_REPORT_JSON);
+    let attempt_ledger = load_saved_report(repo, ATTEMPT_LEDGER_JSON);
     let baseline_loaded;
     let baseline_value = if let Some(path) = options.baseline.as_deref() {
         baseline_loaded = load_json(repo, path);
@@ -149,9 +149,9 @@ fn write_evidence_summary_pair(repo: &Path, options: &SummaryOptions) -> Result<
 }
 
 fn summary_text(repo: &Path) -> String {
-    let pr_evidence = load_json(repo, PR_EVIDENCE_JSON);
-    let review_comments = load_json(repo, REVIEW_COMMENTS_JSON);
-    let start_here = load_json(repo, START_HERE_JSON);
+    let pr_evidence = load_saved_report(repo, PR_EVIDENCE_JSON);
+    let review_comments = load_saved_report(repo, REVIEW_COMMENTS_JSON);
+    let start_here = load_saved_report(repo, START_HERE_JSON);
     render_pr_evidence_summary(&SummaryRenderInput {
         repo,
         pr_evidence_json: PR_EVIDENCE_JSON,

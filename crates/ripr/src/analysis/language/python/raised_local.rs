@@ -29,8 +29,10 @@
 
 use super::module_parse::parse_module_shared;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
+use crate::analysis::language::python::rustpython_substrate::{
+    Mode, Parse, StringKind, Tok, lexer::lex, parse,
+};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::{Mode, Parse, StringKind, Tok, lexer::lex, parse};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -83,19 +85,19 @@ pub(super) fn feeds_only_a_raise(source: &str, line: usize, old_line: Option<&st
 }
 
 /// What the function's tokens say about names, strings and comments apart.
-struct Words {
+pub(super) struct Words {
     /// Every place the name stands: as a word of code (an attribute or keyword
     /// of the same name counts too), or inside a field of an f-string.
-    mentions: usize,
+    pub(super) mentions: usize,
     /// A module or enclosing name, or a function made here, may carry a value
     /// past the raise.
-    escapes: bool,
+    pub(super) escapes: bool,
     /// The function may read a local by a name no token shows.
-    dynamic: bool,
+    pub(super) dynamic: bool,
 }
 
 impl Words {
-    fn of(function: &str, name: &str) -> Option<Self> {
+    pub(super) fn of(function: &str, name: &str) -> Option<Self> {
         let mut words = Self {
             mentions: 0,
             escapes: false,
@@ -262,7 +264,7 @@ fn handler_body(handler: &ast::ExceptHandler) -> &[Stmt] {
 }
 
 /// `NAME = VALUE` or `NAME: T = VALUE`.
-fn plain_assignment(stmt: &Stmt) -> Option<(&str, &Expr)> {
+pub(super) fn plain_assignment(stmt: &Stmt) -> Option<(&str, &Expr)> {
     let (target, value) = match stmt {
         Stmt::Assign(assign) => {
             let [target] = assign.targets.as_slice() else {
@@ -396,7 +398,7 @@ fn all_names<'a>(parts: impl IntoIterator<Item = &'a Expr>) -> Option<Vec<&'a st
 /// The names `expr` reads, or `None` when evaluating it may leave something
 /// behind that a test could read. Accepted are names, literals, operators,
 /// formatting, and a few pure builtins.
-fn inert_names(expr: &Expr) -> Option<Vec<&str>> {
+pub(super) fn inert_names(expr: &Expr) -> Option<Vec<&str>> {
     match expr {
         Expr::Constant(_) => Some(Vec::new()),
         Expr::Name(name) => Some(vec![name.id.as_str()]),
@@ -481,7 +483,7 @@ fn holds(source: &SourceText<'_>, stmt: &Stmt, line: usize) -> bool {
         .contains(&line)
 }
 
-fn text_of<'a>(source: &'a str, stmt: &Stmt) -> &'a str {
+pub(super) fn text_of<'a>(source: &'a str, stmt: &Stmt) -> &'a str {
     source
         .get(stmt.start().to_usize()..stmt.end().to_usize())
         .unwrap_or_default()

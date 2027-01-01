@@ -73,10 +73,9 @@ fn membership_is_tested(source: &str, name: &str) -> bool {
     [".has(", ".includes("].iter().any(|method| {
         let needle = format!("{name}{method}");
         source.match_indices(&needle).any(|(at, _)| {
-            !source[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.'))
+            !source[..at].chars().next_back().is_some_and(|ch| {
+                crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$' | '.')
+            })
         })
     })
 }
@@ -97,7 +96,7 @@ fn opens_a_literal_collection(first_row: &str, name: &str) -> bool {
     if rest
         .chars()
         .next()
-        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+        .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$'))
     {
         return false;
     }

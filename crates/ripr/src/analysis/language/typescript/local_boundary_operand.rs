@@ -3,7 +3,10 @@
 //! `if (word.length === 0)` where `let word = ""` is filled by a loop has no
 //! call argument that equals the boundary, so asking for one sends the reader
 //! after a test ripr can never read. The advice then names the local and says
-//! what ripr does not follow. Wording only: no class or stage changes.
+//! what ripr does not follow. Wording only: no class or stage changes. A
+//! parameter of a function inside the owner reads the same way (#23009).
+
+mod inner_parameter;
 
 use super::mock_payload_guard::owner_body_from_mask;
 use super::probe_shape::{
@@ -21,7 +24,13 @@ use super::{TypeScriptOwner, ts_mask_literals_and_comments};
 pub(crate) struct LocalComparison {
     local: String,
     boundary: Option<String>,
+    /// `local` is a parameter of a function inside the owner.
+    inner_parameter: bool,
 }
+
+/// The changed line's number and text, and the old line that may hold the
+/// comparison instead.
+type ComparisonSite<'a> = (usize, &'a str, Option<(usize, &'a str)>);
 
 impl LocalComparison {
     /// The comparison the selected `boundary_text` names, or, when the edit
@@ -35,43 +44,64 @@ impl LocalComparison {
         comparison_line: usize,
     ) -> Option<Self> {
         let alternate = comparison_alternate_site(owner, comparison_line, old_line);
+        let at = (comparison_line, line, alternate);
         if let Some(boundary) = typescript_boundary_discriminator(boundary_text) {
-            let local =
-                boundary_local(&boundary, owner, comparison_line, line, alternate)?.to_string();
-            return Some(Self {
-                local,
-                boundary: Some(boundary),
-            });
+            return Self::of(boundary.clone(), Some(boundary), owner, at);
         }
         let compared = sole_compared_operand(old_line?, line)?;
-        let local = boundary_local(
-            &format!("{compared} == 0"),
-            owner,
-            comparison_line,
-            line,
-            alternate,
-        )?
+        Self::of(format!("{compared} == 0"), None, owner, at)
+    }
+
+    fn of(
+        operands: String,
+        boundary: Option<String>,
+        owner: &TypeScriptOwner,
+        (line, text, alternate): ComparisonSite<'_>,
+    ) -> Option<Self> {
+        let computed = boundary_local(&operands, owner, line, text, alternate);
+        let inner_parameter = computed.is_none();
+        let local = match computed {
+            Some(local) => local,
+            None => boundary_inner_parameter(&operands, owner, line, text, alternate)?,
+        }
         .to_string();
         Some(Self {
             local,
-            boundary: None,
+            boundary,
+            inner_parameter,
         })
+    }
+
+    /// Whether the owner computes the value itself, so that an input of the
+    /// owner may lead to it.
+    pub(crate) fn is_computed_local(&self) -> bool {
+        !self.inner_parameter
     }
 
     /// The fact the repair-packet projection reads.
     pub(crate) fn evidence_line(&self) -> String {
-        format!("typescript_boundary_local: {}", self.local)
+        let fact = if self.inner_parameter {
+            "typescript_boundary_inner_parameter"
+        } else {
+            "typescript_boundary_local"
+        };
+        format!("{fact}: {}", self.local)
     }
 
     /// The missing line.
     pub(crate) fn limitation(&self, owner_name: &str) -> String {
         let local = &self.local;
+        let origin = if self.inner_parameter {
+            format!("a parameter of a function inside `{owner_name}`")
+        } else {
+            format!("which `{owner_name}` sets itself")
+        };
         match &self.boundary {
             Some(boundary) => format!(
-                "Related tests reach `{owner_name}` with a strong oracle, but the changed predicate boundary `{boundary}` reads `{local}`, which `{owner_name}` sets itself; ripr does not follow it back to a call argument, so it cannot say whether a test reaches that boundary."
+                "Related tests reach `{owner_name}` with a strong oracle, but the changed predicate boundary `{boundary}` reads `{local}`, {origin}; ripr does not follow it back to a call argument, so it cannot say whether a test reaches that boundary."
             ),
             None => format!(
-                "Related tests reach `{owner_name}` with a strong oracle, but the changed comparison reads `{local}`, which `{owner_name}` sets itself; ripr does not follow it back to a call argument, so it cannot say whether a test takes a different branch."
+                "Related tests reach `{owner_name}` with a strong oracle, but the changed comparison reads `{local}`, {origin}; ripr does not follow it back to a call argument, so it cannot say whether a test takes a different branch."
             ),
         }
     }
@@ -85,8 +115,13 @@ impl LocalComparison {
                 format!("gives `{local}` a value the old and the new comparison treat differently")
             }
         };
+        let origin = if self.inner_parameter {
+            format!("`{local}` is a parameter of a function inside `{owner_name}`")
+        } else {
+            format!("`{owner_name}` sets `{local}` itself")
+        };
         format!(
-            "TypeScript preview advisory: `{owner_name}` sets `{local}` itself, so ripr cannot tell which input {input}. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted."
+            "TypeScript preview advisory: {origin}, so ripr cannot tell which input {input}. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted."
         )
     }
 }
@@ -219,6 +254,45 @@ pub(crate) fn boundary_local<'a>(
                 .is_some_and(|use_offset| {
                     declared_as_computed_local(source, name, &params, use_offset)
                 })
+        })
+}
+
+/// The parameter of a function inside `owner` that an operand of `boundary`
+/// reads (`kind` in `function make() { function match(kind) { ... } }`). No
+/// call argument of the owner is that parameter (#23009).
+fn boundary_inner_parameter<'a>(
+    boundary: &'a str,
+    owner: &TypeScriptOwner,
+    comparison_line: usize,
+    comparison_line_text: &str,
+    alternate_comparison: Option<(usize, &str)>,
+) -> Option<&'a str> {
+    if boundary.starts_with("typeof ") {
+        return None;
+    }
+    let source = owner.source_text.as_deref()?;
+    let body = owner_body_from_mask(source)?;
+    let body_start = source.len().saturating_sub(body.len());
+    let (left, right) = boundary.split_once(" == ")?;
+    [left, right]
+        .into_iter()
+        .filter_map(leading_identifier)
+        .find(|name| {
+            comparison_local_use_offset(
+                owner,
+                comparison_line,
+                comparison_line_text,
+                alternate_comparison,
+                name,
+            )
+            .is_some_and(|offset| {
+                inner_parameter::reads_inner_parameter(
+                    &owner.file,
+                    source,
+                    name,
+                    body_start + offset,
+                )
+            })
         })
 }
 

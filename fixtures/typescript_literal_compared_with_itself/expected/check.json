@@ -45,33 +45,23 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 3 related test(s) found for owner `plural`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return `${n} item${n <= 1 ? \"\" : \"s\"}`; (line 2)", "related test test/plural.test.ts:4 one item uses strong exact value oracle: expect(...).toBe(...)", "related test test/plural.test.ts:8 three items uses strong exact value oracle: expect(...).toBe(...)", "related test test/plural.test.ts:12 zero items uses strong exact value oracle: expect(...).toEqual(...)", "missing discriminator return value == `${n} item${n <= 1 ? \"\" : \"s\"}`: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 3 related test(s) found for owner `plural`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return `${n} item${n <= 1 ? \"\" : \"s\"}`; (line 2)", "related test test/plural.test.ts:4 one item uses strong exact value oracle: expect(...).toBe(...)", "related test test/plural.test.ts:8 three items uses strong exact value oracle: expect(...).toBe(...)", "related test test/plural.test.ts:12 zero items uses strong exact value oracle: expect(...).toEqual(...)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return `${n} item${n <= 1 ? \"\" : \"s\"}`;","line":2}
       ],
-      "evidence": ["owner: plural", "missing_discriminator: return value == `${n} item${n <= 1 ? \"\" : \"s\"}`", "typescript_oracle_observed: \"0 items\"", "typescript_oracle_expected: \"0 items\"", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/plural.test.ts:14", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/plural.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_plural.ts:typescript_preview:a77492d4;owner=plural", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/plural.test.ts"],
-      "missing": ["Every related assertion calls `plural` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "evidence": ["owner: plural", "typescript_oracle_observed: \"0 items\"", "typescript_oracle_expected: \"0 items\"", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/plural.test.ts:14", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/plural.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_plural.ts:typescript_preview:a77492d4;owner=plural", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/plural.test.ts"],
+      "missing": ["Every related assertion calls `plural` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
-          {
-            "value": "return value == `${n} item${n <= 1 ? \"\" : \"s\"}`",
-            "reason": "changed TypeScript returned-value at line 2 lacks a concrete preview discriminator",
-            "flow_sink": {"kind":"return_value","text":"return `${n} item${n <= 1 ? \"\" : \"s\"}`;","line":2}
-          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
-        {
-          "value": "return value == `${n} item${n <= 1 ? \"\" : \"s\"}`",
-          "reason": "changed TypeScript returned-value at line 2 lacks a concrete preview discriminator",
-          "flow_sink": {"kind":"return_value","text":"return `${n} item${n <= 1 ? \"\" : \"s\"}`;","line":2}
-        }
       ],
       "related_tests_total": 3,
       "related_tests": [
@@ -120,7 +110,7 @@
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
-        "missing_discriminator": "return value == `${n} item${n <= 1 ? \"\" : \"s\"}`",
+        "missing_discriminator": null,
         "oracle_kind": "exact_value",
         "oracle_strength": "strong",
         "owner": "plural",
@@ -132,25 +122,23 @@
           "name": "one item"
         },
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "suggested_assertion_shape": "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.",
         "verify": {
           "command": "npx --no-install vitest run test/plural.test.ts"
         },
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "preview_actionability": {
-        "actionability_category": "incomplete_repair_packet",
+        "actionability_category": "missing_target_shape",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "evidence_needed_to_promote": "safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries",
         "gap_state": "unknown",
         "missing_actionability_fields": [
-          "canonical_gap_id",
           "repair_kind",
           "target_test_shape",
-          "related_test_or_observer",
           "receipt_command",
           "must_not_change",
           "allowed_edit_surface",
@@ -170,15 +158,15 @@
           }
         ],
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "unlock_condition": null,
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == `${n} item${n <= 1 ? \"\" : \"s\"}``; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == `${n} item${n <= 1 ? \"\" : \"s\"}``; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "recommended_next_step": "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.",
+      "suggested_next_action": "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",

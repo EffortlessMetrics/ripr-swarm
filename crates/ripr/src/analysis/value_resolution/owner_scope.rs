@@ -13,19 +13,22 @@
 //! - an item of the module that holds the owner: a named import of the same
 //!   name beside it does not compile (E0255), and a glob is shadowed by it;
 //! - an item of the owner's own body block;
-//! - an item of an inline module `m` beside the owner, when the owner's
-//!   module holds exactly one named import of the name and it is spelled
-//!   `use m::NAME;` (or `self::m::NAME`, also inside a `{..}` group), or an
-//!   item of the module around the owner's, imported as `use super::NAME;`. With
-//!   no named import, `use m::*;` and `use super::*;` do the same.
+//! - an item of another module of the file that the owner imports: by the
+//!   one named import of the name (`use m::NAME;`, `use super::NAME;`,
+//!   `use crate::m::NAME;`, also inside a `{..}` group), or with no named import by a
+//!   glob of that module. `crate` is read in the file that is the crate's
+//!   root only.
+//!
+//! A `use` among the owner's own statements counts before the module's. One in
+//! an inner block, or a glob there that does not reach the declaration, may
+//! rebind the name, so the owner then reads nothing.
 //!
 //! `Self::NAME` is a name of its own: only an associated constant answers to
 //! it, in the owner's own `impl` or in an inherent `impl` of the same type in
 //! the same module. A `trait` item is a default that an `impl` may replace, so
 //! it is not read.
 //!
-//! An owner whose body holds a `use` of its own may rebind the name, so it
-//! reads nothing. Everything else (another module, another function's body,
+//! Everything else (another module, another function's body,
 //! an `impl` item under its bare name, a file that does not parse) answers
 //! [`NamedConstant::OtherModule`], which every consumer treats like an
 //! unreadable constant.
@@ -36,6 +39,7 @@ use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, TextSize,
     ast::{self, HasName, HasVisibility},
 };
+use std::path::Path;
 
 /// How the owner spells the constant it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +74,7 @@ impl ConstantSpelling {
 /// (1-based) of `file_source`: the file's single declaration of `name`
 /// counts only where that owner sees it.
 pub(crate) fn owner_scoped_constant(
+    file: &Path,
     file_source: &str,
     name: &str,
     owner_start_line: usize,
@@ -79,7 +84,9 @@ pub(crate) fn owner_scoped_constant(
     if !lookup.is_declared_once() {
         return lookup;
     }
-    if declaration_is_in_owner_scope(file_source, name, owner_start_line, spelling) == Some(true) {
+    if declaration_is_in_owner_scope(file, file_source, name, owner_start_line, spelling)
+        == Some(true)
+    {
         lookup
     } else {
         NamedConstant::OtherModule
@@ -88,6 +95,7 @@ pub(crate) fn owner_scoped_constant(
 
 /// `None` when the file, the owner or the declaration cannot be placed.
 fn declaration_is_in_owner_scope(
+    file: &Path,
     file_source: &str,
     name: &str,
     owner_start_line: usize,
@@ -109,20 +117,16 @@ fn declaration_is_in_owner_scope(
     if spelling == ConstantSpelling::ThroughSelf {
         return Some(is_associated_with_owner(&declaration, &owner));
     }
-    // A `use` inside the owner may rebind the name for the body.
-    if owner
-        .descendants()
-        .any(|node| ast::Use::can_cast(node.kind()))
-    {
-        return Some(false);
-    }
     // An item of the owner's body block itself, which the whole body sees.
     // One in an inner block is visible in that block only.
     let holder = declaration.parent()?;
     let owner_body = ast::Fn::cast(owner.clone())
         .and_then(|function| function.body())
         .and_then(|body| body.stmt_list());
-    if owner_body.is_some_and(|body| body.syntax() == &holder) {
+    if owner_body
+        .as_ref()
+        .is_some_and(|body| body.syntax() == &holder)
+    {
         return Some(true);
     }
     // Otherwise an item of a module: the owner's, or one it imports from.
@@ -138,15 +142,38 @@ fn declaration_is_in_owner_scope(
     }
     let declaring_module = enclosing_module(&declaration)?;
     let owner_module = enclosing_module(&owner)?;
+    let reach = Reach {
+        module: &owner_module,
+        declaring: &declaring_module,
+        // A module sees every item of a module around it, and of another only
+        // what that one lets out.
+        glob_brings_it: is_public(&declaration)
+            || owner_module
+                .ancestors()
+                .any(|around| around == declaring_module),
+        is_crate_root: is_crate_root(file),
+    };
+    let uses: Vec<_> = owner.descendants().filter_map(ast::Use::cast).collect();
+    if !uses.is_empty() {
+        let own = |item: &ast::Use| {
+            item.syntax().parent().as_ref() == owner_body.as_ref().map(|body| body.syntax())
+        };
+        let imports = Imports::of(&uses, name);
+        if !uses.iter().all(own) {
+            return Some(false);
+        }
+        if !imports.named.is_empty() || !imports.globs.is_empty() {
+            return Some(reach.is_reached_by(&imports));
+        }
+    }
     if declaring_module == owner_module {
         return Some(true);
     }
-    let imported_from_parent = enclosing_module(&owner_module).as_ref() == Some(&declaring_module)
-        && imported_by_path(&owner_module, name, &["super"], true);
-    Some(
-        imported_from_parent
-            || imported_from_child_module(&owner_module, &declaring_module, &declaration, name),
-    )
+    let uses: Vec<_> = module_items(&owner_module)
+        .into_iter()
+        .filter_map(ast::Use::cast)
+        .collect();
+    Some(reach.is_reached_by(&Imports::of(&uses, name)))
 }
 
 /// Whether `Self::NAME` in `owner` is `declaration`: an item of the owner's
@@ -171,63 +198,79 @@ fn is_associated_with_owner(declaration: &SyntaxNode, owner: &SyntaxNode) -> boo
         && enclosing_module(declaring.syntax()) == enclosing_module(owning.syntax())
 }
 
-/// Whether `owner_module` binds `name` by exactly one named import, spelled
-/// `use m::NAME` or `use self::m::NAME`, where `m` is `declaring_module`, the
-/// only inline module of that name among `owner_module`'s own items.
-fn imported_from_child_module(
-    owner_module: &SyntaxNode,
-    declaring_module: &SyntaxNode,
-    declaration: &SyntaxNode,
-    name: &str,
-) -> bool {
-    let Some(child) = ast::Module::cast(declaring_module.clone()) else {
-        return false;
-    };
-    let Some(child_name) = child.name().map(|module| module.text().to_string()) else {
-        return false;
-    };
-    let items = module_items(owner_module);
-    if enclosing_module(declaring_module).as_ref() != Some(owner_module)
-        || items
-            .iter()
-            .filter(|item| {
-                ast::Module::cast((*item).clone())
-                    .and_then(|module| module.name())
-                    .is_some_and(|module| module.text() == child_name)
-            })
-            .count()
-            != 1
-    {
-        return false;
-    }
-    // A glob brings in only what the child lets out.
-    let is_public = ast::Const::cast(declaration.clone())
+/// `lib.rs` or `main.rs` directly in `src`: the file whose top is `crate`.
+fn is_crate_root(file: &Path) -> bool {
+    file.ends_with("src/lib.rs") || file.ends_with("src/main.rs")
+}
+
+/// Whether another module may read the constant or static `declaration`.
+fn is_public(declaration: &SyntaxNode) -> bool {
+    ast::Const::cast(declaration.clone())
         .and_then(|item| item.visibility())
         .or_else(|| ast::Static::cast(declaration.clone()).and_then(|item| item.visibility()))
-        .is_some_and(|visibility| visibility.syntax().text() != "pub(self)");
-    imported_by_path(owner_module, name, &[&child_name], is_public)
-        || imported_by_path(owner_module, name, &["self", &child_name], is_public)
+        .is_some_and(|visibility| visibility.syntax().text() != "pub(self)")
 }
 
-/// Whether `module` binds `name` to the item of the module at `path`: by
-/// exactly one named import, `use path::NAME`, or with `glob_reaches` and no
-/// named import by `use path::*`. A second glob that brings in another item of
-/// the name leaves it ambiguous, which does not compile (E0659).
-fn imported_by_path(module: &SyntaxNode, name: &str, path: &[&str], glob_reaches: bool) -> bool {
-    let mut imports = Imports::default();
-    for item in module_items(module) {
-        if let Some(tree) = ast::Use::cast(item).and_then(|item| item.use_tree()) {
-            named_imports(&tree, &mut Vec::new(), name, &mut imports);
+/// The module an owner stands in, and the one that declares the constant.
+struct Reach<'a> {
+    module: &'a SyntaxNode,
+    declaring: &'a SyntaxNode,
+    glob_brings_it: bool,
+    is_crate_root: bool,
+}
+
+impl Reach<'_> {
+    /// Whether `imports` bind the name to the declaration: by exactly one
+    /// named import, or with none by a glob of its module. A second glob that
+    /// brings in another item of the name leaves it ambiguous, which does not
+    /// compile (E0659).
+    fn is_reached_by(&self, imports: &Imports) -> bool {
+        match imports.named.as_slice() {
+            [Some(named)] => named
+                .split_last()
+                .is_some_and(|(_, path)| self.leads_there(path)),
+            [] => self.glob_brings_it && imports.globs.iter().any(|path| self.leads_there(path)),
+            _ => false,
         }
     }
-    match imports.named.as_slice() {
-        [Some(named)] => named.split_last().is_some_and(|(_, module)| module == path),
-        [] => glob_reaches && imports.globs.iter().any(|module| module == path),
-        _ => false,
+
+    /// Whether `path`, written in the owner's module, names the declaring one.
+    fn leads_there(&self, path: &[String]) -> bool {
+        let mut at = self.module.clone();
+        for (position, segment) in path.iter().enumerate() {
+            let next = match segment.as_str() {
+                "self" if position == 0 => Some(at),
+                "super" => enclosing_module(&at),
+                "crate" if position == 0 => at
+                    .ancestors()
+                    .last()
+                    .filter(|top| self.is_crate_root && top.kind() == SyntaxKind::SOURCE_FILE),
+                child => only_child_module(&at, child),
+            };
+            let Some(next) = next else {
+                return false;
+            };
+            at = next;
+        }
+        !path.is_empty() && at == *self.declaring
     }
 }
 
-/// What the `use` items of one module say about one name.
+/// The inline module `name` among the items of `module`, when no other item
+/// there declares a module of that name.
+fn only_child_module(module: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
+    let mut named = module_items(module).into_iter().filter(|item| {
+        ast::Module::cast(item.clone())
+            .and_then(|module| module.name())
+            .is_some_and(|module| module.text() == name)
+    });
+    match (named.next(), named.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    }
+}
+
+/// What the `use` items of one module or body say about one name.
 #[derive(Default)]
 struct Imports {
     /// The path of each named import of it, or `None` when the leaf cannot be
@@ -235,6 +278,16 @@ struct Imports {
     named: Vec<Option<Vec<String>>>,
     /// The module of each glob import.
     globs: Vec<Vec<String>>,
+}
+
+impl Imports {
+    fn of(uses: &[ast::Use], name: &str) -> Self {
+        let mut imports = Self::default();
+        for tree in uses.iter().filter_map(|item| item.use_tree()) {
+            named_imports(&tree, &mut Vec::new(), name, &mut imports);
+        }
+        imports
+    }
 }
 
 /// The direct items of a module or of the file.

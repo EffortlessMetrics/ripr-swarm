@@ -28,7 +28,8 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 }
 
 /// The JSON report for a one-line edit (`from` to `to`) of the owner file
-/// `src/label.ts`, with `files` as the rest of the project.
+/// `src/label.ts`, with `files` as the rest of the project. An empty
+/// `package.json` in `files` leaves the root without one.
 fn report(files: &[(&str, &str)], label: &str, from: &str, to: &str) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let at = label
@@ -53,6 +54,9 @@ fn report(files: &[(&str, &str)], label: &str, from: &str, to: &str) -> Result<V
     )?;
     for (path, contents) in files {
         write_file(root, path, contents)?;
+    }
+    if files.contains(&("package.json", "")) {
+        fs::remove_file(root.join("package.json")).map_err(|error| error.to_string())?;
     }
     write_file(
         root,
@@ -280,5 +284,175 @@ fn a_directly_tested_owner_keeps_its_verdict() -> Result<(), String> {
         "count >= 1",
     )?;
     assert_class_on_a_complete_run(&report, "exposed");
+    Ok(())
+}
+
+const CACHE: &str =
+    "export class Cache {\n  canRun(count: number): boolean {\n    return count > 0;\n  }\n}\n";
+const CLIENT: &str = "import { Cache } from './label';\nexport const makeClient = () => {\n  const parts = { cache: new Cache() };\n  return (count: number) => Object.values(parts).map((part) => part['can' + 'Run'](count));\n};\n";
+const CLIENT_TEST: &str = "import { expect, it } from 'vitest';\nimport { makeClient } from '../src/client';\nit('runs', () => {\n  expect(makeClient()(1)).toEqual([true]);\n});\n";
+
+const TYPE_ONLY_TEST: &str = "import type { Cache } from '../src/label';\nimport { expect, it } from 'vitest';\nit('adds', () => {\n  const none: Cache | undefined = undefined;\n  expect(none).toBeUndefined();\n});\n";
+
+/// A monorepo: `src/label.ts` is in the root package, and `packages/vue`
+/// mounts a component that uses it.
+fn with_an_adapter_package<'a>(own: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut files = vec![
+        ("src/client.ts", CLIENT),
+        ("packages/vue/package.json", r#"{"name":"vue-adapter"}"#),
+        (
+            "packages/vue/Badge.vue",
+            "<script setup lang=\"ts\">\nimport { makeClient } from '../../src/client'\nconst run = makeClient()\n</script>\n<template><p>{{ run(1) }}</p></template>\n",
+        ),
+        (
+            "packages/vue/Badge.test.ts",
+            "import { mount } from '@vue/test-utils';\nimport { expect, it } from 'vitest';\nimport Badge from './Badge.vue';\nit('shows', () => {\n  expect(mount(Badge).text()).toBe('true');\n});\n",
+        ),
+    ];
+    files.extend_from_slice(own);
+    files
+}
+
+/// TanStack Query: a change in `query-core` was answered with a test of
+/// `svelte-query` (#22896).
+#[test]
+fn a_test_of_the_owners_package_is_named_before_another_packages_component() -> Result<(), String> {
+    for (own, named) in [
+        (
+            &[("test/label.test.ts", CLIENT_TEST)][..],
+            "test/label.test.ts",
+        ),
+        (
+            &[("test/client.test.ts", CLIENT_TEST)],
+            "test/client.test.ts",
+        ),
+        (
+            &[
+                ("test/client.test.ts", CLIENT_TEST),
+                ("test/label.adapter.test.ts", CLIENT_TEST),
+                ("test/label.test-d.ts", CLIENT_TEST),
+                ("test/label.test.ts", CLIENT_TEST),
+            ],
+            "test/label.test.ts",
+        ),
+        // Only a file that runs the import counts, whatever its name.
+        (
+            &[
+                ("test/client.test.ts", CLIENT_TEST),
+                ("test/label.test.ts", TYPE_ONLY_TEST),
+            ],
+            "test/client.test.ts",
+        ),
+        (
+            &[(
+                "test/other.test.ts",
+                "import '../src/label';\nimport { expect, it } from 'vitest';\nit('adds', () => {\n  expect(1 + 1).toBe(2);\n});\n",
+            )],
+            "test/other.test.ts",
+        ),
+    ] {
+        let report = report(&with_an_adapter_package(own), CACHE, "> 0", ">= 0")?;
+        let finding = &report["findings"][0];
+        // The component on the other route is still unread.
+        assert_unknown_through(&report, "packages/vue/Badge.vue");
+        assert!(
+            finding["missing"][0]
+                .to_string()
+                .contains(&format!("`{named}` loads `src/label.ts`")),
+            "{finding}"
+        );
+        assert!(
+            finding["recommended_next_step"]
+                .to_string()
+                .contains(&format!("`{named}` is a test of this package")),
+            "{finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_component_is_named_when_no_own_test_loads_the_file() -> Result<(), String> {
+    let adds =
+        "import { expect, it } from 'vitest';\nit('adds', () => {\n  expect(1 + 1).toBe(2);\n});\n";
+    let inline_type = TYPE_ONLY_TEST.replace("import type { Cache }", "import { type Cache }");
+    let commented = format!("// import {{ Cache }} from '../src/label';\n{adds}");
+    let quoted = adds.replace(
+        "expect(1 + 1).toBe(2)",
+        "expect('../src/label').toBeTruthy()",
+    );
+    let mocks_the_file =
+        format!("vi.mock('../src/label', () => ({{ Cache: class {{}} }}));\n{CLIENT_TEST}");
+    let mocks_on_the_way = format!(
+        "vi.mock('../src/client', () => ({{ makeClient: () => () => [true] }}));\n{CLIENT_TEST}"
+    );
+    for (path, own) in [
+        ("test/label.test.ts", adds),
+        // A mocked module does not run, nor does what only it loads.
+        ("test/label.test.ts", &mocks_the_file),
+        ("test/label.test.ts", &mocks_on_the_way),
+        ("test/label.test.ts", TYPE_ONLY_TEST),
+        ("test/label.test.ts", &inline_type),
+        ("test/label.test.ts", &commented),
+        ("test/label.test.ts", &quoted),
+        ("test/label.test-d.ts", CLIENT_TEST),
+    ] {
+        let report = report(
+            &with_an_adapter_package(&[(path, own)]),
+            CACHE,
+            "> 0",
+            ">= 0",
+        )?;
+        assert_unknown_through(&report, "packages/vue/Badge.vue");
+        let finding = &report["findings"][0];
+        assert!(
+            finding["missing"][0]
+                .to_string()
+                .contains("`packages/vue/Badge.test.ts` loads `packages/vue/Badge.vue`"),
+            "{finding}"
+        );
+        assert!(!finding.to_string().contains(path), "{finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_outside_every_package_is_no_test_of_this_package() -> Result<(), String> {
+    let own = [
+        ("package.json", ""),
+        ("src/package.json", r#"{"name":"core"}"#),
+        ("test/label.test.ts", CLIENT_TEST),
+    ];
+    let report = report(&with_an_adapter_package(&own), CACHE, "> 0", ">= 0")?;
+    assert_unknown_through(&report, "packages/vue/Badge.vue");
+    let finding = &report["findings"][0];
+    assert!(
+        finding["missing"][0]
+            .to_string()
+            .contains("`packages/vue/Badge.test.ts` loads `packages/vue/Badge.vue`"),
+        "{finding}"
+    );
+    assert!(
+        !finding.to_string().contains("test/label.test.ts"),
+        "{finding}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_test_with_a_mock_is_named_when_it_still_runs_the_file() -> Result<(), String> {
+    let elsewhere = format!("vi.mock('../src/other', () => ({{}}));\n{CLIENT_TEST}");
+    let own = [
+        ("src/other.ts", "export const other = 1;\n"),
+        ("test/label.test.ts", elsewhere.as_str()),
+    ];
+    let report = report(&with_an_adapter_package(&own), CACHE, "> 0", ">= 0")?;
+    let finding = &report["findings"][0];
+    assert!(
+        finding["missing"][0]
+            .to_string()
+            .contains("`test/label.test.ts` loads `src/label.ts`"),
+        "{finding}"
+    );
     Ok(())
 }

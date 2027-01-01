@@ -1,0 +1,163 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_unrun_function_names_owner/input",
+  "config_path": "<cwd>/fixtures/python_unrun_function_names_owner/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:8492cf5ad09ebdae4cd6e18c3e8e3f281d7126b797192f914c56e54684a27fc6","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_calc.py:python_preview:d8c08e76",
+      "canonical_gap_id": "gap:python:src/calc.py:total:return_value:return_value:size%4",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/calc.py:total:return_value:return_value:size%4",
+        "language": "python",
+        "file": "src/calc.py",
+        "owner": "total",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "size%4"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_calc.py:python_preview:d8c08e76",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/calc.py",
+        "line": 2,
+        "expression": "    return size % 4",
+        "owner": "python:src/calc.py::total"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `total`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed call, but no strong related test call is seen to pass `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`, so whether `size % 3` and `size % 4` return different values there is not established."},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `total`", "infection weak: Related tests reach the changed call, but no strong related test call is seen to pass `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`, so whether `size % 3` and `size % 4` return different values there is not established.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return size % 4 (line 2)", "related test tests/test_calc.py:8 test_total uses strong exact value oracle: assert total(2) == 2", "missing discriminator call `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`: the change at line 2 only changes `size % 3` to `size % 4`, and no related call is seen to pass `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`; whether the current tests would notice the change is not established"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return size % 4","line":2}
+      ],
+      "evidence": ["owner: total", "owner_kind: function", "missing_discriminator: call `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_calc.py", "suggested_test_name: test_total", "suggested_test_node_id: tests/test_calc.py::test_total", "suggested_verify_command: python -m pytest tests/test_calc.py::test_total", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_total)", "test_verify_command: python -m pytest tests/test_calc.py::test_total (test_total)", "related_test_relation: syntactic_call (test_total)", "test_oracle: exact_value strong (test_total)"],
+      "missing": ["A strong Python oracle reaches `total`, but the edit only changes `size % 3` to `size % 4`, and no strong related call is seen to pass `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`; whether these tests would notice the change is not established, so static evidence cannot confirm the change is discriminated. Add a test that calls `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "call `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`",
+            "reason": "the change at line 2 only changes `size % 3` to `size % 4`, and no related call is seen to pass `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`; whether the current tests would notice the change is not established",
+            "flow_sink": {"kind":"return_value","text":"return size % 4","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "call `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`",
+          "reason": "the change at line 2 only changes `size % 3` to `size % 4`, and no related call is seen to pass `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`; whether the current tests would notice the change is not established",
+          "flow_sink": {"kind":"return_value","text":"return size % 4","line":2}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_total",
+          "file": "tests/test_calc.py",
+          "line": 8,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert total(2) == 2"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_calc.py",
+        "suggested_test_name": "test_total",
+        "suggested_test_node_id": "tests/test_calc.py::test_total",
+        "verify_command": "python -m pytest tests/test_calc.py::test_total",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/calc.py:total:return_value:return_value:size%4",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "total",
+        "changed_behavior": "return_value changed at src/calc.py:2: `return size % 4`",
+        "current_test_evidence": "tests/test_calc.py:8 test_total currently has oracle_strength=strong, oracle_kind=exact_value: assert total(2) == 2",
+        "missing_discriminator": "call `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3`",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `call `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3``.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_calc.py",
+          "test_name": "test_total",
+          "pytest_node_id": "tests/test_calc.py::test_total"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_calc.py::test_total",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3``.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `total` with `size` with a value that `size % 3` and `size % 4` evaluate differently, such as `3``.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "size",
+      "observed_sink": "assert total(2) == 2",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/calc.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/calc.py","digest":"sha256:f757c0a5a168120f56407578ba9ff68355cd389fcbddb7d42f0da8f728d74f80"},{"path":"tests/test_calc.py","digest":"sha256:6f6082e1fa81ac1398b8ca0d43c94fa20455a98ba5a475c1916db15d025422b9"}]}
+}

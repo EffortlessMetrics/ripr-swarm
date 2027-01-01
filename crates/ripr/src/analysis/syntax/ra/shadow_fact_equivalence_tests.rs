@@ -512,6 +512,7 @@ fn field_assignment_path_reads_single_line_plain_self_field_writes() {
         ("self.child.count = 0;", "child.count"),
         ("self.state = State::Done;", "state"),
         ("self.total <<= 1;", "total"),
+        ("self.z\u{e4}hler = 1;", "z\u{e4}hler"),
         // A trailing comment is trivia outside the assignment node.
         ("self.total += 1 /* c */;", "total"),
     ] {
@@ -520,7 +521,6 @@ fn field_assignment_path_reads_single_line_plain_self_field_writes() {
     for statement in [
         "self.0 = 1;",
         "self.r#type = 1;",
-        "self.z\u{e4}hler = 1;",
         "self.count =\n    self.count + 1;",
         "self.label = compute(2);",
         "self.count = self.count + compute(2);",
@@ -624,6 +624,37 @@ fn a_pattern_name_its_scope_does_not_call_is_not_recorded() -> Result<(), String
             let_bindings.iter().all(|binding| binding.name != "score"),
             "{source}: {let_bindings:?}"
         );
+    }
+    Ok(())
+}
+
+/// maturin gives an rstest case a block value (#23064). Its `let` stands
+/// before the function's `fn`, so it has no offset in the body.
+#[test]
+fn a_binding_in_an_attribute_is_not_the_functions_own() -> Result<(), String> {
+    for attribute in [
+        "#[case::sub_dir({\n    let score = make();\n    if cfg!(unix) { score.zig() } else { score }\n})]",
+        "#[case({ let score = 1; score })]",
+        "#[doc = pick!(|score| score(1))]",
+        "#[doc = pick!(match make() { score => score(1) })]",
+    ] {
+        let source = format!("{attribute}\nfn t(n: u32) {{\n let kept = n;\n score(kept);\n}}");
+        let parse = SourceFile::parse(&source, Edition::CURRENT);
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)
+            .ok_or_else(|| format!("no function: {source}"))?;
+        let line_index = LineIndex::new(&source);
+        let line_of = |offset| line_index.line(offset);
+        // The oracle reader counts lines from the attributes on.
+        let (_, let_bindings) = collect_body_shadow_facts(&function, &line_of, 1);
+        let names: Vec<&str> = let_bindings
+            .iter()
+            .map(|bound| bound.name.as_str())
+            .collect();
+        assert_eq!(names, ["kept"], "{source}");
     }
     Ok(())
 }

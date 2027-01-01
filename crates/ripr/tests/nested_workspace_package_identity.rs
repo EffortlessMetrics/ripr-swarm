@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MEMBERS: &str = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n";
-const OWNER: &str = "pub fn clamp_score(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
-const TEST: &str = "#[test]\nfn clamps_at_limit() {\n    assert_eq!(alpha::clamp_score(100), 100);\n    assert_eq!(alpha::clamp_score(101), 100);\n}\n";
+const OWNER: &str = "pub fn clamp_score(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+const TEST: &str = "#[test]\nfn clamps_at_limit() {\n    assert_eq!(alpha::clamp_score(100), 0);\n    assert_eq!(alpha::clamp_score(101), 0);\n}\n";
 
 struct TempRepo {
     root: PathBuf,
@@ -69,7 +69,7 @@ fn finding(files: &[(String, String)], changed: &str) -> Result<Finding, String>
         write(path, text)?;
     }
     let diff = format!(
-        "diff --git a/{changed} b/{changed}\nindex 0000000..1111111 100644\n--- a/{changed}\n+++ b/{changed}\n@@ -1,3 +1,3 @@\n pub fn clamp_score(x: i32) -> i32 {{\n-    if x > 100 {{ 100 }} else {{ x }}\n+    if x >= 100 {{ 100 }} else {{ x }}\n }}\n"
+        "diff --git a/{changed} b/{changed}\nindex 0000000..1111111 100644\n--- a/{changed}\n+++ b/{changed}\n@@ -1,3 +1,3 @@\n pub fn clamp_score(x: i32) -> i32 {{\n-    if x > 100 {{ 0 }} else {{ x }}\n+    if x >= 100 {{ 0 }} else {{ x }}\n }}\n"
     );
     write("diff.patch", &diff)?;
     let output = check_workspace(CheckInput {

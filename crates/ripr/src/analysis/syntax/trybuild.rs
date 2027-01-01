@@ -5,8 +5,9 @@
 //! globs written in a real integration-test runner that constructs
 //! `trybuild::TestCases`.
 
-use super::parse_clean_source_file;
 use super::ra::{LineIndex, parse_rust_string_literal};
+use super::{attribute_ignores_test, parse_clean_source_file};
+use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
 use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use std::collections::BTreeSet;
@@ -31,6 +32,9 @@ pub(crate) struct TrybuildSelection {
 
 /// Trybuild fixture selections inside `#[test]` functions that construct
 /// `trybuild::TestCases::new()` and call `.pass` / `.compile_fail` on that binding.
+/// A function that is `#[ignore]`d or compiled out of every test build selects
+/// nothing (#6979). Other ways a call never runs, such as a rebound receiver,
+/// are not read.
 pub(crate) fn trybuild_selections(source: &str) -> Vec<TrybuildSelection> {
     let Some(parsed) = parse_clean_source_file(source) else {
         return Vec::new();
@@ -45,7 +49,11 @@ pub(crate) fn trybuild_selections(source: &str) -> Vec<TrybuildSelection> {
         .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
-        .filter(|function| has_test_attribute(function) && function_qualifies(function))
+        .filter(|function| {
+            has_test_attribute(function)
+                && !is_left_out_of_a_default_run(function)
+                && function_qualifies(function)
+        })
     {
         let Some(body) = function.body() else {
             continue;
@@ -158,6 +166,21 @@ fn has_test_attribute(function: &ast::Fn) -> bool {
                 .replace([' ', '\n', '\t'], "")
                 .starts_with("#[test")
     })
+}
+
+/// `#[ignore]` on the function, or a `cfg` false in a test build on it or on
+/// an enclosing inline module.
+fn is_left_out_of_a_default_run(function: &ast::Fn) -> bool {
+    let compiled_out = |text: &str| attribute_test_build_availability(text) == Some(false);
+    function.attrs().any(|attr| {
+        let text = attr.syntax().text().to_string();
+        attribute_ignores_test(&text) || compiled_out(&text)
+    }) || function
+        .syntax()
+        .ancestors()
+        .filter_map(ast::Module::cast)
+        .flat_map(|module| module.attrs())
+        .any(|attr| compiled_out(&attr.syntax().text().to_string()))
 }
 
 fn function_qualifies(function: &ast::Fn) -> bool {

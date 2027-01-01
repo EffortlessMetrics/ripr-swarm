@@ -305,7 +305,7 @@ fn operand(text: &str, props: &Props, owner: &Owner<'_>) -> Option<JsValue> {
     if let Some(value) = JsValue::literal(text) {
         return Some(value);
     }
-    let is_ident = text.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+    let is_ident = text.starts_with(|ch: char| ch.is_alphabetic() || ch == '_' || ch == '$')
         && text.chars().all(is_ident);
     if !is_ident || !owner.params.contains(&text) || reassigned(owner.source, text) {
         return None;

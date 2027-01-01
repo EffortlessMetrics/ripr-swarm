@@ -225,6 +225,9 @@ pub struct RustIndex {
     /// look at files the index does not hold (#20863). `None` for an index
     /// assembled without that pass.
     pub(crate) workspace_root: Option<PathBuf>,
+    /// The answers of [`Self::has_relative_imports`], each read from disk
+    /// once. Cleared by the composition pass.
+    pub(crate) relative_imports_memo: std::sync::Arc<std::sync::Mutex<BTreeMap<PathBuf, bool>>>,
     /// The text of the Rust files on disk that this index does not hold
     /// ([`super::skipped_sources::skipped_rust_sources`]), read on first
     /// use. `None` inside is doubt. Cleared on any membership change.
@@ -282,6 +285,9 @@ pub struct RustIndex {
     /// Named trybuild pass-selection limits (#6646). Rebuilt on every pass
     /// registration; never serialized.
     pub(crate) trybuild_pass_limitations: Vec<super::trybuild_pass::TrybuildPassLimitation>,
+    /// Each pass file registered as trybuild test evidence, with the runner
+    /// files that select it (#6979). Rebuilt on every pass registration.
+    pub(crate) trybuild_pass_runners: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub(super) proptest_receipts:
         BTreeMap<(PathBuf, usize, String), super::proptest::ProptestReceipt>,
     /// Analysis-local failed verification, never part of raw FileFacts or a
@@ -612,6 +618,21 @@ impl serde::Serialize for IndexFiles<'_> {
 const SLACK_CHECKPOINT_STRIDE: usize = 4096;
 
 impl RustIndex {
+    /// Whether `file`'s package is known to be on edition 2018 or later, where
+    /// a `use` path may start at a name in scope (#21740). `false` when that
+    /// is not established.
+    pub(crate) fn has_relative_imports(&self, file: &std::path::Path) -> bool {
+        let Some(root) = self.workspace_root.as_deref() else {
+            return false;
+        };
+        let Ok(mut memo) = self.relative_imports_memo.lock() else {
+            return false;
+        };
+        *memo.entry(file.to_path_buf()).or_insert_with(|| {
+            crate::analysis::test_stub::owning_package_is_2018_or_later(root, file)
+        })
+    }
+
     /// Registration provenance survives later policy changes to a generated
     /// fact. It is not interpretation authority: consumers must separately
     /// require the exact receipt before crediting that property.

@@ -34,7 +34,9 @@ use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionSummary, SourceText};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::run_memo::{self, Product};
-use crate::analysis::syntax::{parse_clean_expression, parse_clean_source_file};
+use crate::analysis::syntax::{
+    parse_clean_expression, parse_clean_source_file, parse_clean_source_file_memoized,
+};
 use ra_ap_syntax::{
     AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasGenericParams,
     ast::HasName, ast::RangeItem,
@@ -235,7 +237,7 @@ fn integer_literal_in_type(text: &str, ty: &str) -> Option<i128> {
 /// No arithmetic, overloadable operand, pointer-sized type or hidden statement
 /// can obtain the new boolean credit from the fold's integer approximation.
 fn fold_boolean_owner_call(owner: &FunctionSummary, arguments: &[String]) -> Option<bool> {
-    let parse = parse_clean_source_file(owner.body.as_str())?;
+    let parse = parse_clean_source_file_memoized(owner.body.as_str())?;
     let function = parse
         .tree()
         .syntax()
@@ -613,6 +615,20 @@ impl PointerReturnChange {
         }
     }
 
+    /// #22022: a new absolute-import reading needs positive evidence at
+    /// this call. The expected integer must match exactly one version.
+    pub(in crate::analysis) fn literal_pin_separates(&self, call: &str, expected: &str) -> bool {
+        let comparison = owner_comparison_integer_suffix(self.current.as_ref());
+        if expected_integer_literal_fits_its_spelling(expected, comparison) != Some(true) {
+            return false;
+        }
+        let Some(value) = fold_expression(expected, &BTreeMap::new()) else {
+            return false;
+        };
+        self.versions_at_call(call, None)
+            .is_some_and(|(after, before)| (value == after) != (value == before))
+    }
+
     /// #19662 review: whether `expected` is an integer the fold reads that
     /// neither version returns at `call` (`assert_eq!(delay_ms(6), 999)`
     /// against 6400 and 5000). Such an assertion fails on the code before
@@ -644,6 +660,12 @@ impl PointerReturnChange {
             return false;
         };
         expected_value != changed && expected_value != unchanged
+    }
+
+    /// #21004: whether both versions are evaluated at `call` and return
+    /// different values there.
+    pub(in crate::analysis) fn versions_differ_at_call(&self, call: &str) -> bool {
+        self.versions_agree_at_call(call, None) == Some(false)
     }
 
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
@@ -1566,12 +1588,15 @@ fn folded_versions(
     // The rebuilt `-> bool` names no integer width, so the peeled payload's
     // intermediates are held to the parameters' one shared declared width;
     // without one the peeled boolean stays unread like a bare one.
-    let bool_operand_range = peeled
-        .as_ref()
-        .and_then(|(current_payload, baseline_payload)| {
-            let range = bool_payload_operand_range(current_payload)?;
-            (bool_payload_operand_range(baseline_payload) == Some(range)).then_some(range)
-        });
+    // #21148: an unwrapped `-> bool` owner is read the same way, under the
+    // same guard: its parameters' one shared declared integer width.
+    let (bool_current, bool_baseline) = peeled.as_ref().map_or(
+        (current, baseline),
+        |(current_payload, baseline_payload)| (current_payload.as_str(), baseline_payload.as_str()),
+    );
+    let bool_operand_range = bool_payload_operand_range(bool_current).and_then(|range| {
+        (bool_payload_operand_range(bool_baseline) == Some(range)).then_some(range)
+    });
     let peeled_payload = peeled.is_some();
     let (current_value, baseline_value) =
         peeled.unwrap_or_else(|| (current.to_string(), baseline.to_string()));
@@ -2838,7 +2863,7 @@ fn shared_constructor_payloads(current: &str, baseline: &str) -> Option<(String,
 /// width, or parameters of two widths is `None`: no single width then bounds
 /// the arithmetic, and the peeled boolean stays unread.
 fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
-    let parse = parse_clean_source_file(function_text)?;
+    let parse = parse_clean_source_file_memoized(function_text)?;
     let function = parse
         .tree()
         .syntax()
@@ -2863,7 +2888,7 @@ fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
 /// see [`shared_constructor_payloads`]. `method` admits a `self` parameter,
 /// which the rewrite keeps; only [`item_receiver_change`] reads one.
 fn constructor_payload_function(body: &str, method: bool) -> Option<(String, String)> {
-    let parse = parse_clean_source_file(body)?;
+    let parse = parse_clean_source_file_memoized(body)?;
     let function = parse
         .tree()
         .syntax()
@@ -3154,6 +3179,11 @@ pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
 /// [`separation_grid`], fixed values and the ones either version spells. More
 /// than [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
+    versions_differ_from(current, baseline, i128::MIN)
+}
+
+/// [`versions_differ_on_small_inputs`] at arguments of `least` and more.
+fn versions_differ_from(current: &OwnerFold, baseline: &OwnerFold, least: i128) -> bool {
     const SEPARATION_MAX_PARAMETERS: usize = 4;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
@@ -3176,7 +3206,8 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
     {
         return false;
     }
-    let grid = separation_grid::separation_grid(parameters, current, baseline);
+    let mut grid = separation_grid::separation_grid(parameters, current, baseline);
+    grid.retain(|value| *value >= least);
     let mut arguments = vec![grid[0]; parameters];
     let mut counters = vec![0usize; parameters];
     loop {
@@ -3930,7 +3961,7 @@ impl FoldPlan {
     fn read(body: &str) -> Option<Self> {
         #[cfg(test)]
         FOLD_PLAN_READS.with(|reads| reads.set(reads.get() + 1));
-        let parse = parse_clean_source_file(body)?;
+        let parse = parse_clean_source_file_memoized(body)?;
         let function = parse
             .tree()
             .syntax()
@@ -4096,10 +4127,20 @@ impl FoldPlan {
     }
 }
 
+mod arm_value;
+pub(in crate::analysis) use arm_value::ReturnedValueChange;
+mod variant_exit;
+pub(in crate::analysis) use variant_exit::SoleVariantExit;
 mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
+mod changed_condition;
+mod char_literal;
+pub(in crate::analysis) use changed_condition::{
+    UnseenCondition, call_that_separates_the_edit, condition_agrees_at_every_call,
+    condition_edit_separates_at,
+};
 mod composite_tail;
 mod const_argument;
 mod constructor_receiver;
@@ -4122,6 +4163,7 @@ pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,
 };
 mod module_const_inline;
+mod neutral_operand;
 mod operand_change;
 mod owner_fold;
 mod recursive_owner;
@@ -4133,18 +4175,13 @@ mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 use composite_tail::{CompositeTail, Step, split_projection};
+pub(in crate::analysis) use neutral_operand::NeutralStateOperand;
 pub(in crate::analysis) use operand_change::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;
-
-mod changed_condition;
-mod char_literal;
-pub(in crate::analysis) use changed_condition::{
-    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
-};
 
 #[cfg(test)]
 mod fold_plan;
@@ -4219,7 +4256,7 @@ struct LiteralCount {
 
 impl LiteralCount {
     fn read(body: &str) -> Option<Self> {
-        let parse = parse_clean_source_file(body)?;
+        let parse = parse_clean_source_file_memoized(body)?;
         let function = parse
             .tree()
             .syntax()
@@ -5678,8 +5715,7 @@ impl<'a> Parser<'a> {
         Some(*value)
     }
 
-    /// `.pow(n)`, `.min(n)` or `.max(n)` on an integer value: the only
-    /// methods the fold evaluates. Their receivers are integers by
+    /// The std integer methods that the fold evaluates, on an integer value. Their receivers are integers by
     /// construction (every bound name and literal is one), so the std
     /// integer methods are the ones that run.
     fn parse_integer_method(&mut self, receiver: Value) -> Option<Value> {
@@ -5697,6 +5733,19 @@ impl<'a> Parser<'a> {
             } else {
                 receiver < 0
             }));
+        }
+        // #21394: `abs` of the minimum overflows, so it needs the receiver's
+        // own range, as the saturating forms below do.
+        if matches!(name.as_str(), "abs" | "signum") {
+            self.expect_symbol(")")?;
+            let value = if name == "abs" {
+                let (low, high) = self.uniform?;
+                let value = receiver.checked_abs()?;
+                (low..=high).contains(&value).then_some(value)?
+            } else {
+                receiver.signum()
+            };
+            return Some(Value::Int(self.check_range(value)?));
         }
         let Value::Int(argument) = self.parse_expression()? else {
             return None;
@@ -5717,6 +5766,9 @@ impl<'a> Parser<'a> {
             "pow" => receiver.checked_pow(u32::try_from(argument).ok()?)?,
             "min" => receiver.min(argument),
             "max" => receiver.max(argument),
+            "abs_diff" => receiver.checked_sub(argument)?.checked_abs()?,
+            // A zero divisor panics, and `-1` overflows at the minimum.
+            "rem_euclid" if argument > 0 => receiver.checked_rem_euclid(argument)?,
             // `clamp` panics when the bounds are inverted.
             "clamp" => {
                 let upper = upper?;
@@ -6616,6 +6668,9 @@ enum SeamTail<'a> {
     IfBranch(&'a str),
     /// The tuple that ends the body.
     Tuple(&'a str),
+    /// One closed value wherever the owner returns it: the body's tail, the
+    /// tail of an `if` branch there, or the `return` of a guard (#20467).
+    Value(&'a str),
 }
 
 /// Whether `text` is a value the test writes out itself.
@@ -6667,6 +6722,19 @@ fn tail_reach(
             return None;
         }
     }
+    call_reaches_tail(owner, seam, seam_line, &call_arguments, constant)
+}
+
+/// Whether a call of the owner with `call_arguments` statically runs it into
+/// `seam` on `seam_line`. `None` when any part of the way there does not
+/// fold.
+fn call_reaches_tail(
+    owner: &FunctionSummary,
+    seam: SeamTail<'_>,
+    seam_line: usize,
+    call_arguments: &[String],
+    constant: &dyn Fn(&str) -> Option<(String, String)>,
+) -> Option<bool> {
     let parse = parse_clean_source_file(owner.body.as_str())?;
     let function = parse
         .tree()
@@ -6718,10 +6786,18 @@ fn tail_reach(
     // A type alias (`type Byte = u8;`) or any other named type could hide a
     // narrower width the scan above cannot see, so every type the owner
     // spells must be a primitive.
+    // A closed value is judged at the declared return type by its own reader.
+    let judged_return = matches!(seam, SeamTail::Value(_))
+        .then(|| function.ret_type())
+        .flatten()
+        .map(|ret| ret.syntax().text_range());
     if function
         .syntax()
         .descendants()
         .filter_map(ast::PathType::cast)
+        .filter(|path| {
+            !judged_return.is_some_and(|range| range.contains_range(path.syntax().text_range()))
+        })
         .any(|path| {
             !matches!(
                 path.syntax().text().to_string().trim(),
@@ -6731,7 +6807,7 @@ fn tail_reach(
     {
         return None;
     }
-    for ((name, ty), argument) in names.into_iter().zip(&types).zip(&call_arguments) {
+    for ((name, ty), argument) in names.into_iter().zip(&types).zip(call_arguments) {
         match (ty.trim(), argument.trim()) {
             ("bool", "true") => {
                 bools.insert(name, true);
@@ -6757,7 +6833,7 @@ fn tail_reach(
     // The seam is the body's own tuple tail, or the tail of one branch of the
     // `if` chain that is itself the body's tail expression.
     let (target, tail_if) = match (seam, block.tail_expr()?) {
-        (SeamTail::IfBranch(text), ast::Expr::IfExpr(tail_if)) => {
+        (SeamTail::IfBranch(text) | SeamTail::Value(text), ast::Expr::IfExpr(tail_if)) => {
             (normalized_expression(text), Some(tail_if))
         }
         (SeamTail::Tuple(text), tail_expr) => {
@@ -6783,8 +6859,16 @@ fn tail_reach(
             }
             (target, None)
         }
+        (SeamTail::Value(text), _) => (normalized_expression(text), None),
         _ => return None,
     };
+    let returns_value = matches!(seam, SeamTail::Value(_));
+    let value_on_seam = |value: &ast::Expr| {
+        normalized_expression(&value.syntax().text().to_string()) == target
+            && line_of_offset(body, usize::from(value.syntax().text_range().start()))
+                == seam_body_line
+    };
+    let value_is_tail = returns_value && block.tail_expr().is_some_and(|tail| value_on_seam(&tail));
     let mut chain = Vec::new();
     let mut current = tail_if;
     while let Some(if_expr) = current.take() {
@@ -6818,7 +6902,7 @@ fn tail_reach(
             return None;
         }
     }
-    if seam_branch.is_none() && !chain.is_empty() {
+    if seam_branch.is_none() && !chain.is_empty() && !returns_value {
         return None;
     }
     // Statements before the tail: folded in order, each binding what it lets.
@@ -6856,14 +6940,17 @@ fn tail_reach(
                 }
                 let condition = guard.condition()?.syntax().text().to_string();
                 if bool_value(fold(&condition, &ints, &bools)?)? {
-                    return None;
+                    return returns_value.then(|| {
+                        arm_value::sole_returned_value(&guard)
+                            .is_some_and(|value| value_on_seam(&value))
+                    });
                 }
             }
             ast::Stmt::Item(_) => return None,
         }
     }
     let Some((seam_position, through_then)) = seam_branch else {
-        return Some(true);
+        return Some(!returns_value || value_is_tail);
     };
     // The chain's conditions before the seam's branch are not taken; its own
     // is taken (`then`) or not taken (the final `else`).

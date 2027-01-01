@@ -3935,12 +3935,12 @@ fn repair_same_line_candidates_are_told_apart_in_plain_words() -> Result<(), Str
     std::fs::write(root.join("Cargo.toml"), FIXTURE_CARGO_TOML).map_err(|e| e.to_string())?;
     std::fs::write(
         root.join("src/lib.rs"),
-        "pub fn is_adult(age: u32) -> bool {\n    age >= 18\n}\n",
+        "pub fn turned_adult(age: u32) -> bool {\n    age == 18\n}\n",
     )
     .map_err(|e| e.to_string())?;
     std::fs::write(
         root.join("tests/t.rs"),
-        "use boundary_gap_fixture::is_adult;\n\n#[test]\nfn adult_far_above() {\n    assert!(is_adult(40));\n}\n",
+        "use boundary_gap_fixture::turned_adult;\n\n#[test]\nfn turned_adult_long_ago() {\n    assert!(!turned_adult(40));\n}\n",
     )
     .map_err(|e| e.to_string())?;
     init_repo(root)?;
@@ -3956,12 +3956,12 @@ fn repair_same_line_candidates_are_told_apart_in_plain_words() -> Result<(), Str
     let stderr = stderr_text(&repair);
     assert!(
         stderr.contains(
-            "ripr can start a repair for the change at src/lib.rs:2 `age >= 18` in 2 ways"
+            "ripr can start a repair for the change at src/lib.rs:2 `age == 18` in 2 ways"
         ),
         "must name the one change once:\n{stderr}"
     );
     assert_eq!(
-        stderr.matches("`age >= 18`").count(),
+        stderr.matches("`age == 18`").count(),
         1,
         "the shared change must not repeat per choice:\n{stderr}"
     );
