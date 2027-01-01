@@ -139,3 +139,5 @@ evals/**/Cargo.toml|rust_package_manifest|evals|Tier 2 excluded evals workspace 
 fixtures/python_builtin_call_not_module_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
 fixtures/python_builtin_named_function_imported_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
 fixtures/python_nested_in_method_not_module_function_test/input/pyproject.toml|fixture_input|analysis-fixtures|Python nested-def-in-method honesty fixture needs a dependency-free project marker as analyzed input (#19074).
+benchmarks/agent_ab/**/Cargo.toml|fixture_input|agentic-benchmarks|First-party task crate manifests for the agent A/B eval (#12912).
+benchmarks/agent_ab/**/Cargo.lock|fixture_input|agentic-benchmarks|Dependency-free lockfiles for the first-party agent A/B task crates so --locked runs reproduce (#12912).
