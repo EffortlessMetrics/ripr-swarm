@@ -28,9 +28,12 @@ GitHub's server-side merge ignores `.gitattributes` merge drivers, so
   ([#19099](https://github.com/EffortlessMetrics/ripr-swarm/issues/19099)).
   A module that several siblings import through the root's re-exports still
   gets a root list line.
-- In a spec, give a new rule its own paragraph or subsection. Extending an
-  existing sentence re-wraps the paragraph, and every other pull request that
-  edits that paragraph then conflicts on all of its lines.
+- In a spec, a case added to an existing rule, or a narrowing of one, goes in
+  an addendum file (see the table below), not in the rule's own sentence.
+  Extending the sentence re-wraps the paragraph, and every other pull request
+  that edits that paragraph then conflicts on all of its lines. A change that
+  replaces a rule, and every acceptance example, still edits the spec; give a
+  new rule its own paragraph or subsection there.
 - Before adding a parameter to a function that many open pull requests call
   or extend, look for the argument struct it already takes and add a field
   there. Each pull request that appends a positional argument to the same
@@ -45,6 +48,7 @@ Write each of these as a new file. Do not add to the shared file beside it.
 | reason for a golden bless | written by `cargo xtask goldens bless` to `fixtures/<name>/expected/bless-log/` | `fixtures/<name>/expected/CHANGELOG.md` |
 | changelog entry | `changelog.d/<pr-or-issue>-<slug>.md`, with a slug no other pull request for that issue uses | `CHANGELOG.md` |
 | honesty-corpus case | `fixtures/evidence-promotion-honesty-corpus/cases/<issue>-<slug>.json` | the `cases` array of `corpus.json` |
+| case added to a spec rule | `docs/specs/RIPR-SPEC-NNNN.d/<pr-or-issue>-<slug>.md`, first line `# RIPR-SPEC-NNNN addendum: <what changes>` ([format](../SPEC_FORMAT.md#addenda)) | the rule's paragraph in `docs/specs/RIPR-SPEC-NNNN-*.md` |
 | traceability entry | `.ripr/traceability.d/` | `.ripr/traceability.toml` |
 | process-spawn allowance | `policy/process_allowlist.d/` | `policy/process_allowlist.txt` |
 | Python repair-card pin | `fixtures/<name>/repair_cards.toml` | none |
