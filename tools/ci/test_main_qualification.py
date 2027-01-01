@@ -1091,8 +1091,6 @@ class PackedObserverTests(unittest.TestCase):
         # them. #20606: they run in their own job, or earlier in the evidence job.
         for perl, producer in (("job", PERL), ("evidence", EVIDENCE)):
             self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(packed_fixture(perl)))["verdict"], "green")
-            if perl == "job":
-                continue
             for edit in (
                 lambda steps: steps.pop(),
                 lambda steps: steps.append(copy.deepcopy(steps[-1])),

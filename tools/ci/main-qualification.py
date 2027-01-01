@@ -312,14 +312,18 @@ def judge(run, jobs, result):
         # The Perl library tests have their own job. A run without it is an
         # earlier generation only if one producer shows the green step: the
         # evidence job (#20418) or, before that, test shard 1. A retired-route
-        # layout predates both rules.
-        inline = [(name, step.get("conclusion")) for name in (EVIDENCE, *sorted(SHARDS))
-                  for step in jobs.get(name, {}).get("steps") or [] if step.get("name") == PERL_STEP]
+        # layout predates both rules. A run from before the step existed
+        # (#17207) shows it nowhere and reads unknown by design.
+        perl_steps = [(name, step.get("conclusion")) for name in (EVIDENCE, *sorted(SHARDS))
+                      for step in jobs.get(name, {}).get("steps") or [] if step.get("name") == PERL_STEP]
         if PERL in jobs:
-            require(not legacy and not inline, "mixed_perl_generation")
+            require(not legacy and not perl_steps, "mixed_perl_generation")
+            # A green job whose test step was skipped, absent or repeated is
+            # not evidence that the tests ran.
+            require_ordered_steps(jobs[PERL], (PERL_STEP,))
             required.add(PERL)
         elif not legacy:
-            require([conclusion for _, conclusion in inline] == ["success"],
+            require([conclusion for _, conclusion in perl_steps] == ["success"],
                     "missing_or_failed_perl_library_tests")
     # The routed workflow added both failure stops together. Green runs from
     # that generation include both skipped rows; earlier runs have neither.

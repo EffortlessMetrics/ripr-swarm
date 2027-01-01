@@ -1019,7 +1019,8 @@ jobs:
           mode: release
 
       # An advisory record, only after hosted gates completed. The terminal Result
-      # still requires the PR evidence job, shards, verifier, review and eligibility.
+      # still requires the PR evidence job, the Perl library tests job, shards,
+      # verifier, review and eligibility.
       - name: Record hosted group checkout
         id: group_receipt
         if: success() && github.event_name == 'merge_group' && inputs.group-members != ''
@@ -1479,7 +1480,9 @@ jobs:
       # The feature needs its own library test build whatever job runs it. It
       # does not depend on the event, so a manual run executes it too.
       # The guard reads the groups ahead (#17438): this is the last point at
-      # which the job can stop before the 10 to 18 minute build and test run.
+      # which the job can stop before the build and test run (10 to 18 minutes
+      # measured beside a warm evidence build; longer when this job compiles the
+      # dependencies itself, which the 30-minute step limit allows for).
       - name: Check native queue group before Perl library tests
         uses: ./.github/actions/queue-group-current
         with:

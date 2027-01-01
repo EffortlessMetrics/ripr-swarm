@@ -1072,7 +1072,7 @@ jobs:
   # #17438: a queue edit (an ejection, removal or reorder ahead) rebuilds every
   # later composition under new native refs, but the old runs keep their Rust
   # runners until their next exact-ref guard step (#17183): 3 to 20 minutes of
-  # four hosted jobs per superseded run. Each new queue run cancels the other
+  # five hosted jobs per superseded run. Each new queue run cancels the other
   # in-progress queue runs of this workflow whose exact native ref is now
   # absent or names a different commit; that is the guard's own `superseded`
   # fact, read once from a ref collection that must also show this run's own
