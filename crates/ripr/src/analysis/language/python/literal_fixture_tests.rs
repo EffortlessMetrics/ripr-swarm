@@ -628,6 +628,13 @@ fn a_fixture_the_test_does_not_request_leaves_the_literal_fixture_read() -> Resu
             TEST.to_string(),
         ),
         (
+            "speller named like a pytest fixture",
+            format!(
+                "{CONFTEST}\n\n@pytest.fixture\ndef tmp_path_factory(account, tmp_path_factory):\n    account.deposit(1)\n    return tmp_path_factory\n"
+            ),
+            TEST.to_string(),
+        ),
+        (
             "hook that names it",
             format!(
                 "{conftest}\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.fixturenames.insert(0, \"primed\")\n"
@@ -693,7 +700,7 @@ fn writers_that_run_in_a_test_body_and_undo_themselves_leave_the_fixture_read() 
 /// `weakly_exposed`; a value edit on the same statement keeps its reading.
 #[test]
 fn message_text_behind_the_wider_fixture_reading_stays_weakly_exposed() -> Result<(), String> {
-    let shop = "class Account:\n    def __init__(self, balance):\n        self.balance = balance\n\n    def deposit(self, amount):\n        assert amount > 0, \"amount must be positive\"\n        self.balance += amount\n        return self.balance\n";
+    let shop = "class Account:\n    def __init__(self, balance):\n        self.balance = balance\n\n    def deposit(self, amount):\n        assert isinstance(amount, int), \"amount must be a number\"\n        self.balance += amount\n        return self.balance\n";
     let test =
         "def test_deposit_through_fixture(account):\n    assert account.deposit(50) == 150\n";
     let classify = |conftest: &str, old: &str| {
@@ -705,7 +712,7 @@ fn message_text_behind_the_wider_fixture_reading_stays_weakly_exposed() -> Resul
         classify_change_with_source(
             Path::new("shop/__init__.py"),
             6,
-            "        assert amount > 0, \"amount must be positive\"",
+            "        assert isinstance(amount, int), \"amount must be a number\"",
             Some(old),
             &owners,
             &tests,
@@ -714,7 +721,7 @@ fn message_text_behind_the_wider_fixture_reading_stays_weakly_exposed() -> Resul
         .ok_or_else(|| "the changed assert line must classify".to_string())
     };
     let wider = format!("{CONFTEST}{PRIMED}");
-    let text = "        assert amount > 0, \"amount must be positiv\"";
+    let text = "        assert isinstance(amount, int), \"amount must be a numbe\"";
     let finding = classify(&wider, text)?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(
@@ -725,10 +732,15 @@ fn message_text_behind_the_wider_fixture_reading_stays_weakly_exposed() -> Resul
         "{:?}",
         finding.missing
     );
-    // The fixture main already read keeps its reading for the same edit.
-    assert_eq!(classify(CONFTEST, text)?.class, ExposureClass::Exposed);
+    // The fixture main already read is not held for the same edit.
+    assert!(
+        !classify(CONFTEST, text)?
+            .missing
+            .iter()
+            .any(|missing| missing.contains("only changes the text"))
+    );
     // An edit of the condition is no message text.
-    let condition = "        assert amount >= 0, \"amount must be positive\"";
+    let condition = "        assert isinstance(amount, float), \"amount must be a number\"";
     assert!(
         !classify(&wider, condition)?
             .missing

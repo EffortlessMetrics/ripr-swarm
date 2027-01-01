@@ -1436,22 +1436,34 @@ This order is the existing behavior and is normative:
   The fixture parameter then counts as a receiver bound to the owner class.
   Two of these refusals are narrowed (#23798). Another fixture that spells
   the fixture name does not keep the limit when it runs only on request: it
-  is not `autouse`, carries no other decorator and no `name=`, is not
-  spelled in the literal fixture's own body, in another fixture's body or
-  in the module-level text of a scope file, and the test (module-level,
-  undecorated) does not spell it. The `usefixtures` setting of an ini file
-  is not read. A test module that names a dynamic namespace writer does not
-  keep the limit for a fixture of another file when every such writer sits
-  in the body of a top-level `def` the file spells once, and each is either
-  a `monkeypatch.setattr`, `delattr`, `setitem` or `delitem` call on the
-  function's own `monkeypatch` parameter (pytest undoes it at teardown) or
-  a membership read `in name.__dict__`. Under either narrowed reading, an
-  edit that only changes literal text inside the arguments of a `raise` or
-  the message of an `assert` (no quote, backslash, `%`, brace or f-string
-  field is touched) reads at most `weakly_exposed`: tests rarely check
-  message text (#23803), and the readings that decide whether one does are
-  not yet sound for receivers that arrive through a fixture. A test that
-  builds the receiver in its own body keeps the reading it had.
+  is not `autouse`, carries no other decorator and no `name=`, does not
+  bear the name of a fixture pytest provides (`tmp_path_factory`,
+  `monkeypatch`, ...), is not spelled in the fixture's own body, in another
+  fixture's body in any file of the workspace or in the module-level text
+  of a scope file, and the test (module-level, undecorated) does not spell
+  it. Every other scope rule still holds, and a pytest inifile at or above
+  the test that spells `usefixtures` keeps the limit. This applies to each
+  fixture shape this limit resolves. A test module that names a dynamic
+  namespace writer does not keep the limit for a literal owner fixture of
+  another file when the file, with the following two forms blanked, names
+  no writer at all, and each blanked form sits in the body of a top-level
+  `def` the file spells once: a `monkeypatch.setattr`, `delattr`,
+  `setitem` or `delitem` call on the function's own `monkeypatch` parameter
+  where no workspace fixture or scope binding is named `monkeypatch`
+  (pytest undoes it at teardown), and the statement
+  `assert "name" in dotted.name.__dict__` (or `not in`). A patched object
+  whose own setter writes elsewhere is not read. Under either narrowed
+  reading, an edit where the old and the new line differ only in the
+  content of string literals (an f-string counts whole) reads at most
+  `weakly_exposed` when the line belongs to the arguments of a `raise`, to
+  the message of an `assert`, or to an assignment whose name the owner
+  reads only in those places, and no related test spells a literal that
+  one version of the text contains and the other does not, a literal that
+  holds one version and not the other, or a `match=` pattern that reads the
+  two versions differently. Tests rarely check message text (#23803), and
+  the readings that decide whether one does are not yet sound for receivers
+  that arrive through a fixture. A triple-quoted or backslash-continued
+  literal on the changed line is not held.
   A fixture is also resolved when its literal `params=` rows reach the
   test through `request.param` (#9619, `py-fixtures-fee-boundary`): its
   only decorator is the fixture decorator with keyword `params=` (a list

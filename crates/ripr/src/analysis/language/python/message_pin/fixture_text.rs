@@ -52,8 +52,10 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
     let tells_apart = |literal: &str| {
         !literal.is_empty()
             && edit.texts.iter().any(|(before, after)| {
+                let (before, after) = (before.trim(), after.trim());
                 before.contains(literal) != after.contains(literal)
-                    || (before.trim().chars().count() >= 4 && literal.contains(before.trim()))
+                    || (before.chars().count() >= 4
+                        && literal.contains(before) != literal.contains(after))
             })
     };
     let read = candidates().any(|candidate| {
