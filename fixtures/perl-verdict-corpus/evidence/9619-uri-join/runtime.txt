@@ -36,12 +36,15 @@ The original Test::More file imports uri_join and uri_split on line 6. All
 17 Test::More::is assertions are untitled. TAP n is t/split.t line 8 + 2*n, for n=1..17.
 Numbers 1-5 call uri_split. Numbers 6-17 call uri_join. No skips or TODOs.
 The full tree and excerpt agree. In table order, prove -l t/split.t
-exited 0, 1, 0 and perl -Ilib t/split.t exited 0, 3, 0. Only these failed:
+exited 0, 1, 0 and perl -Ilib t/split.t exited 0, 3, 0. Only omit-marker failed.
 
-  TAP   line   fragment   expected                              got (omit-marker)
-    6     20   f          s://a/p?q#f                           s://a/p?qf
-    7     22   f          s://a/p?q#f                           s://a/p?qf
-   15     38   :/?#       s://:%2F%3F%23/:/%3F%23?:/?%23#:/?#   s://:%2F%3F%23/:/%3F%23?:/?%23:/?#
+Each expected and actual URI starts with the scheme "s" and a colon.
+The last two columns give the exact remainder following that colon.
+
+  TAP   line   fragment   expected remainder                  actual remainder
+    6     20   f          //a/p?q#f                           //a/p?qf
+    7     22   f          //a/p?q#f                           //a/p?qf
+   15     38   :/?#       //:%2F%3F%23/:/%3F%23?:/?%23#:/?#   //:%2F%3F%23/:/%3F%23?:/?%23:/?#
 
 Full prove -l t ran 51 files on each input, with 828 top-level results.
 823 ordinary results differed only at the three positions above. Five TODOs
