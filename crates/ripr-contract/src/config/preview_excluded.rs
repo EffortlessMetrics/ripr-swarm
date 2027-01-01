@@ -31,7 +31,7 @@ const FIXTURE_DIRECTORY_MARKERS: &[&str] = &[
 
 /// Whether `path` lies under a directory component that usually denotes
 /// fixture or checked-in data rather than authored production code.
-pub(crate) fn is_probable_fixture_or_data_path(path: &Path) -> bool {
+pub fn is_probable_fixture_or_data_path(path: &Path) -> bool {
     path.components().any(|component| {
         let std::path::Component::Normal(name) = component else {
             return false;
@@ -45,7 +45,7 @@ pub(crate) fn is_probable_fixture_or_data_path(path: &Path) -> bool {
 
 /// Whether a repository-relative `path` matches any configured preview
 /// exclusion glob (same dialect as Rust `generated_file_patterns`).
-pub(crate) fn path_matches_preview_excluded_patterns(patterns: &[String], path: &Path) -> bool {
+pub fn path_matches_preview_excluded_patterns(patterns: &[String], path: &Path) -> bool {
     if patterns.is_empty() {
         return false;
     }
