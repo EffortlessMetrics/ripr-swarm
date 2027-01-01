@@ -892,7 +892,7 @@ impl AliasSearch<'_> {
         }
     }
 
-    /// Whether `module`'s export `name` is proven to be another value than a
+    /// Whether `module`'s export `name` is shown to be another value than a
     /// candidate's: the module it resolves to declares it and imports nothing.
     fn declared_apart(&self, module: &str, name: &str) -> bool {
         let ExportResolution::Found(module, binding) = self.index.resolve_export_binding(
