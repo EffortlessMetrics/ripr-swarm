@@ -2298,7 +2298,7 @@ fn seam_class_help(class: &SeamGripClass) -> (&'static str, &'static str) {
         ),
         SeamGripClass::Opaque => (
             "The seam sits behind an opaque helper or boundary that static analysis cannot see through.",
-            "Static limitation disclosure, not a coverage verdict. Next step: make the boundary transparent to tests or assert across it.",
+            "Static limitation disclosure, not a coverage verdict. Next step: make the boundary transparent to tests.",
         ),
         SeamGripClass::Intentional => (
             "This seam is intentionally left without a discriminating test, recorded as such by the project.",

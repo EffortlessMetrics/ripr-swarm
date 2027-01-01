@@ -2767,7 +2767,9 @@ fn push_packet_json(
 
     // #11551: advisory proof obligation. Computed after `task_for` and the
     // recommended test, and read by neither: it cannot change actionability.
-    if let Some(obligation) = crate::analysis::test_stub::proof_obligation_for(seam) {
+    if let Some(obligation) = crate::analysis::test_stub::proof_obligation_for(seam)
+        && !evidence.harness_rebound_withheld()
+    {
         out.push_str(&format!(
             "      \"proof_obligation\": {},\n",
             proof_obligation_json(&obligation)
@@ -2972,11 +2974,16 @@ fn push_packet_json(
 
     out.push_str(&format!(
         "      \"missing_oracle_shape\": \"{}\",\n",
-        json_escape(&missing_oracle_shape_for(
-            seam.kind(),
-            seam.expected_sink(),
-            crate::analysis::field_write_read(seam),
-        ))
+        json_escape(&if evidence.harness_rebound_withheld() {
+            // #5040: no assertion shape is missing from a test ripr cannot read.
+            "not_established".to_string()
+        } else {
+            missing_oracle_shape_for(
+                seam.kind(),
+                seam.expected_sink(),
+                crate::analysis::field_write_read(seam),
+            )
+        })
     ));
 
     let assertion_shape_json = if is_safe_for_repair_packet(entry) {
@@ -3021,8 +3028,11 @@ fn push_packet_json(
             ));
             // #2674: emit a strengthening recipe so consumers know how to
             // upgrade a weak oracle. The recipe mirrors missing_oracle_shape_for.
-            let recipe =
-                oracle_strength_recipe(grip.oracle_kind.as_str(), grip.oracle_strength.as_str());
+            let recipe = if evidence.harness_rebound_withheld() || grip.harness_refused() {
+                "none: ripr cannot tell what this test runs".to_string()
+            } else {
+                oracle_strength_recipe(grip.oracle_kind.as_str(), grip.oracle_strength.as_str())
+            };
             out.push_str(&format!(
                 "\"oracle_strength_recipe\": \"{}\", ",
                 json_escape(&recipe)
@@ -4045,10 +4055,14 @@ fn patterns_to_imitate_for(evidence: &TestGripEvidence) -> Vec<ImitationPattern<
 }
 
 fn patterns_to_avoid_for(entry: &ClassifiedSeam) -> Vec<AvoidPattern> {
+    if entry.evidence.harness_rebound_withheld() {
+        return Vec::new();
+    }
     let mut out: Vec<AvoidPattern> = entry
         .evidence
         .related_tests
         .iter()
+        .filter(|test| !test.harness_refused())
         .filter(|test| {
             matches!(
                 test.oracle_strength,

@@ -26,6 +26,9 @@ mod literal_json_output;
 #[path = "owner_pin_execution/operand_callee_identity.rs"]
 mod operand_callee_identity;
 
+#[path = "owner_pin_execution/rebound_harness_repair.rs"]
+mod rebound_harness_repair;
+
 #[path = "owner_pin_execution/always_failing_statement.rs"]
 mod always_failing_statement;
 
@@ -2075,6 +2078,331 @@ fn tokio_test_regains_the_exact_oracle_but_not_the_boundary() -> Result<(), Stri
             !matches!(class, ExposureClass::Exposed | ExposureClass::WeaklyExposed),
             "{label}: no oracle credit, got {class:?}"
         );
+    }
+    Ok(())
+}
+
+/// #5040: the dependency behind the harness's crate name is part of the
+/// admission. The input here sits on the boundary, so a real harness reads
+/// `exposed`; the same source under a manifest that gives the name to another
+/// package earns no credit, and the finding says why.
+#[test]
+fn async_harness_credit_needs_the_manifest_to_keep_the_crate_name() -> Result<(), String> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rust_async_fn_owner");
+    let source = std::fs::read_to_string(fixture.join("input/src/lib.rs"))
+        .map_err(|error| error.to_string())?
+        .replace("fetch_limit(100, 50)", "fetch_limit(50, 50)")
+        .replace("assert_eq!(result, 90)", "assert_eq!(result, 50)");
+    assert!(source.contains("fetch_limit(50, 50)") && source.contains("#[tokio::test]"));
+    let package = "[package]\nname = \"async_fn_owner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    for (label, harness, dependencies, credited) in [
+        ("string", "tokio", "[dependencies]\ntokio = \"1\"\n", true),
+        (
+            "features",
+            "tokio",
+            "[dependencies]\ntokio = { version = \"1\", features = [\"macros\", \"rt\"] }\n",
+            true,
+        ),
+        (
+            "dev-dependencies",
+            "tokio",
+            "[dev-dependencies]\ntokio = \"1\"\n",
+            true,
+        ),
+        (
+            "target dev-dependencies",
+            "tokio",
+            "[target.'cfg(unix)'.dev-dependencies]\ntokio = \"1\"\n",
+            true,
+        ),
+        (
+            "workspace inherited",
+            "tokio",
+            "[dependencies]\ntokio.workspace = true\n[workspace.dependencies]\ntokio = \"1\"\n[workspace]\n",
+            true,
+        ),
+        (
+            "renamed tokio",
+            "tokio",
+            "[dependencies]\ntokio = { package = \"faketokio\", path = \"vendor/faketokio\" }\n",
+            false,
+        ),
+        (
+            "workspace renamed tokio",
+            "tokio",
+            "[dependencies]\ntokio.workspace = true\n[workspace.dependencies]\ntokio = { package = \"faketokio\", version = \"1\" }\n[workspace]\n",
+            false,
+        ),
+        (
+            "renamed async-std",
+            "async_std",
+            "[dev-dependencies]\nasync-std = { package = \"faketokio\", version = \"1\" }\n",
+            false,
+        ),
+        (
+            "renamed actix-rt",
+            "actix_rt",
+            "[dev-dependencies]\nactix-rt = { package = \"faketokio\", version = \"1\" }\n",
+            false,
+        ),
+        (
+            "renamed actix-web",
+            "actix_web",
+            "[dev-dependencies]\nactix-web = { package = \"faketokio\", version = \"1\" }\n",
+            false,
+        ),
+    ] {
+        let scratch = Scratch::create()?;
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            scratch.0.join("Cargo.toml"),
+            format!("{package}{dependencies}"),
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(
+            scratch.0.join("src/lib.rs"),
+            source.replace("tokio::test", &format!("{harness}::test")),
+        )
+        .map_err(|error| error.to_string())?;
+        let report = check_workspace(CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(fixture.join("diff.patch")),
+            mode: Mode::Fast,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        assert_eq!(report.findings.len(), 1, "{label}: retain the async owner");
+        let class = report.findings[0].class.clone();
+        let rendered = render_check(&report, &OutputFormat::Json)?;
+        if credited {
+            assert_eq!(class, ExposureClass::Exposed, "{label}: {rendered}");
+        } else {
+            assert_eq!(class, ExposureClass::StaticUnknown, "{label}: {rendered}");
+            assert!(
+                rendered.contains(&format!("binds `{harness}` to the package `faketokio`")),
+                "{label}: the refusal names the rename: {rendered}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #5040: a changed or added match arm reads its equality through its own
+/// macro-identity rule, and some shapes skip the family gate. Both still have
+/// to ask what the manifest binds the harness name to.
+#[test]
+fn renamed_async_harness_withholds_match_arm_credit() -> Result<(), String> {
+    let package = "[package]\nname = \"owner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let real = "[dependencies]\ntokio = \"1\"\n";
+    let renamed = "[dependencies]\ntokio = { package = \"faketokio\", version = \"1\" }\n";
+    let changed = (
+        "        K::A => 2,\n",
+        "@@ -3,3 +3,3 @@\n     match k {\n-        K::A => 1,\n+        K::A => 2,\n         K::B => 3,\n",
+    );
+    let added = (
+        "        K::A => 2,\n",
+        "@@ -3,2 +3,3 @@\n     match k {\n+        K::A => 2,\n         K::B => 3,\n",
+    );
+    for (label, (arm, hunk), assertion, expected) in [
+        (
+            "changed arm",
+            changed,
+            "assert_eq!(f(K::A), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "added arm",
+            added,
+            "assert_eq!(f(K::A), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "qualified assertion",
+            changed,
+            "std::assert_eq!(f(K::A), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ungated shape",
+            changed,
+            "assert_matches!(f(K::A), 2);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        for (dependencies, expected) in [
+            (real, expected.clone()),
+            (renamed, ExposureClass::StaticUnknown),
+        ] {
+            let scratch = Scratch::create()?;
+            std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+            std::fs::write(
+                scratch.0.join("Cargo.toml"),
+                format!("{package}{dependencies}"),
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::write(
+                scratch.0.join("src/lib.rs"),
+                format!(
+                    "pub enum K {{ A, B, C }}\npub fn f(k: K) -> i32 {{\n    match k {{\n{arm}        K::B => 3,\n        _ => 4,\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[tokio::test]\n    async fn arm() {{\n        {assertion}\n    }}\n}}\n"
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            let diff = scratch.0.join("diff.patch");
+            std::fs::write(&diff, format!("--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunk}"))
+                .map_err(|error| error.to_string())?;
+            let report = check_workspace(CheckInput {
+                root: scratch.0.clone(),
+                diff_file: Some(diff),
+                mode: Mode::Fast,
+                format: OutputFormat::Json,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            })?;
+            let rendered = render_check(&report, &OutputFormat::Json)?;
+            assert!(!report.findings.is_empty(), "{label}: {rendered}");
+            for finding in &report.findings {
+                assert_eq!(finding.probe.family, ProbeFamily::MatchArm, "{label}");
+                assert_eq!(finding.class, expected, "{label}: {rendered}");
+            }
+            assert_eq!(
+                rendered.contains("binds `tokio` to the package `faketokio`"),
+                dependencies == renamed,
+                "{label}: {rendered}"
+            );
+        }
+    }
+    // `#[ignore]` holds whatever runs the body, so it is the reason named
+    // even when the harness is renamed too.
+    let scratch = Scratch::create()?;
+    std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("Cargo.toml"), format!("{package}{renamed}"))
+        .map_err(|error| error.to_string())?;
+    std::fs::write(
+        scratch.0.join("src/lib.rs"),
+        "pub enum K { A, B, C }\npub fn f(k: K) -> i32 {\n    match k {\n        K::A => 2,\n        K::B => 3,\n        _ => 4,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[ignore]\n    #[tokio::test]\n    async fn arm() {\n        assert_eq!(f(K::A), 2);\n    }\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let diff = scratch.0.join("diff.patch");
+    std::fs::write(
+        &diff,
+        format!("--- a/src/lib.rs\n+++ b/src/lib.rs\n{}", changed.1),
+    )
+    .map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let rendered = render_check(&report, &OutputFormat::Json)?;
+    assert!(!report.findings.is_empty(), "{rendered}");
+    for finding in &report.findings {
+        assert_ne!(finding.class, ExposureClass::Exposed, "{rendered}");
+    }
+    assert!(rendered.contains("`#[ignore]`"), "{rendered}");
+    assert!(
+        !rendered.contains("binds `tokio` to the package"),
+        "{rendered}"
+    );
+    Ok(())
+}
+
+/// #5040: the repo-exposure grip asks the manifest the same question. A seam
+/// whose only exact test sits under a rebound harness is `opaque`, not a gap,
+/// the related-test row says why, `#[ignore]` is named first as `check` names
+/// it, and a plain `#[test]` beside the same rename keeps its grip.
+#[test]
+fn renamed_async_harness_withholds_repo_grip() -> Result<(), String> {
+    let package = "[package]\nname = \"owner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let real = "[dependencies]\ntokio = \"1\"\n";
+    let renamed = "[dependencies]\ntokio = { package = \"faketokio\", version = \"1\" }\n";
+    let unread = "[dependencies\n";
+    let lib = |signature: &str, attribute: &str, call: &str| {
+        format!(
+            "pub {signature}(capacity: i32, threshold: i32) -> i32 {{\n    if capacity > threshold {{ capacity - 10 }} else {{ capacity }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    {attribute}\n    {signature_of_test}() {{\n        assert_eq!({call}, 50);\n    }}\n}}\n",
+            signature_of_test = if attribute == "#[test]" {
+                "fn at_threshold"
+            } else {
+                "async fn at_threshold"
+            },
+        )
+    };
+    let harnessed = lib(
+        "async fn fetch_limit",
+        "#[tokio::test]",
+        "fetch_limit(50, 50).await",
+    );
+    let plain = lib("fn fetch_limit", "#[test]", "fetch_limit(50, 50)");
+    let ignored = harnessed.replace("#[tokio::test]", "#[ignore]\n    #[tokio::test]");
+    assert_ne!(ignored, harnessed);
+    for (label, dependencies, source, refusal) in [
+        ("real tokio", real, &harnessed, None),
+        (
+            "ignored beside a rename",
+            renamed,
+            &ignored,
+            Some("`#[ignore]`"),
+        ),
+        (
+            "renamed tokio",
+            renamed,
+            &harnessed,
+            Some("binds `tokio` to the package `faketokio`"),
+        ),
+        (
+            "unread manifest",
+            unread,
+            &harnessed,
+            Some("could not read a Cargo.toml above it"),
+        ),
+        ("plain test beside a rename", renamed, &plain, None),
+    ] {
+        let scratch = Scratch::create()?;
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            scratch.0.join("Cargo.toml"),
+            format!("{package}{dependencies}"),
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
+        let output = ripr::app::repo_seam_inventory_input(CheckInput {
+            root: scratch.0.clone(),
+            format: OutputFormat::RepoExposureJson,
+            ..CheckInput::default()
+        });
+        let rendered = render_check(&output, &OutputFormat::RepoExposureJson)?;
+        let report: serde_json::Value =
+            serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+        let seam = report["seams"]
+            .as_array()
+            .and_then(|seams| {
+                seams
+                    .iter()
+                    .find(|seam| seam["kind"] == "predicate_boundary")
+            })
+            .ok_or_else(|| format!("{label}: no boundary seam: {rendered}"))?;
+        let row = &seam["related_tests"][0];
+        match refusal {
+            None => {
+                assert_eq!(seam["grip_class"], "strongly_gripped", "{label}: {seam}");
+                assert_eq!(row["oracle_strength"], "strong", "{label}: {seam}");
+            }
+            Some(reason) => {
+                // An ignored test never runs, so the seam is a plain gap.
+                let class = if source == &ignored {
+                    "reachable_unrevealed"
+                } else {
+                    "opaque"
+                };
+                assert_eq!(seam["grip_class"], class, "{label}: {seam}");
+                assert_eq!(row["oracle_strength"], "none", "{label}: {seam}");
+                let summary = row["evidence_summary"].as_str().unwrap_or_default();
+                assert!(summary.contains(reason), "{label}: {seam}");
+            }
+        }
     }
     Ok(())
 }

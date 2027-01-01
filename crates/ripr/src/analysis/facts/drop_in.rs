@@ -287,7 +287,10 @@ pub(crate) struct DropInManifests {
     json_verdicts: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     verdicts: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
     standard_roots: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
+    harness_rebindings: Arc<Mutex<HarnessRebindingVerdicts>>,
 }
+
+type HarnessRebindingVerdicts = BTreeMap<(PathBuf, String), Option<HarnessRebinding>>;
 
 impl DropInManifests {
     /// The workspace root the manifests are read under, `None` for an index
@@ -307,6 +310,7 @@ impl DropInManifests {
             json_verdicts: Arc::default(),
             verdicts: Arc::default(),
             standard_roots: Arc::default(),
+            harness_rebindings: Arc::default(),
         }
     }
 
@@ -399,6 +403,30 @@ impl DropInManifests {
             .is_some_and(|requirements| audited_version_locked(directory, krate, &requirements));
         if let Ok(mut verdicts) = self.verdicts.lock() {
             verdicts.insert(key, verdict);
+        }
+        verdict
+    }
+
+    /// [`harness_rebinding`] for the manifests above `file`; `None` for an
+    /// index assembled without a workspace root, which has no manifests.
+    /// Kept per directory like [`Self::verified`]: every assertion of a
+    /// harness test asks, and each answer reads the whole manifest chain.
+    pub(crate) fn harness_rebinding(&self, file: &Path, krate: &str) -> Option<HarnessRebinding> {
+        let root = self.root()?;
+        let file = root.join(file);
+        let directory = file.parent()?;
+        let key = (directory.to_path_buf(), krate.to_string());
+        if let Some(verdict) = self
+            .harness_rebindings
+            .lock()
+            .ok()
+            .and_then(|verdicts| verdicts.get(&key).cloned())
+        {
+            return verdict;
+        }
+        let verdict = harness_rebinding(root, directory, krate);
+        if let Ok(mut verdicts) = self.harness_rebindings.lock() {
+            verdicts.insert(key, verdict.clone());
         }
         verdict
     }
@@ -552,6 +580,19 @@ fn standard_manifest_shape(manifest: &toml::Table) -> bool {
 }
 
 fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Table>> {
+    if directory
+        .ancestors()
+        .take_while(|candidate| candidate.starts_with(root))
+        .any(|dir| config_mentions(dir, krate))
+    {
+        return None;
+    }
+    read_manifests(root, directory)
+}
+
+/// Every `Cargo.toml` from `directory` up to `root`, nearest first; `None` for
+/// a directory outside the root or a manifest that cannot be read and parsed.
+fn read_manifests(root: &Path, directory: &Path) -> Option<Vec<toml::Table>> {
     // The directories from the file's own up to the root, inclusive. A file
     // outside the root has no readable crate manifest.
     let directories: Vec<&Path> = directory
@@ -563,9 +604,6 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
     }
     let mut manifests = Vec::new();
     for dir in &directories {
-        if config_mentions(dir, krate) {
-            return None;
-        }
         match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")) {
             Ok(text) => match text.parse::<toml::Table>() {
                 Ok(manifest) => manifests.push(manifest),
@@ -576,6 +614,49 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
         }
     }
     Some(manifests)
+}
+
+/// What the manifests above a test say about the name of its async harness
+/// crate, when they do not leave it to that crate (#5040).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HarnessRebinding {
+    /// `krate = { package = "..", .. }`: the name is this other package.
+    OtherPackage(String),
+    /// A manifest on the chain could not be read and parsed.
+    UnreadManifest,
+}
+
+/// Whether a manifest binds the extern name `krate` to another package. Unlike
+/// [`verify`] this asks only for positive evidence of a rename: a path, git or
+/// patched source keeps the package name, and an undeclared name or an
+/// inherited entry whose workspace is above the root is left as it was.
+fn harness_rebinding(root: &Path, directory: &Path, krate: &str) -> Option<HarnessRebinding> {
+    let Some(manifests) = read_manifests(root, directory) else {
+        return Some(HarnessRebinding::UnreadManifest);
+    };
+    let own = manifests.first()?;
+    let inherited = manifests
+        .iter()
+        .find_map(|manifest| manifest.get("workspace")?.get("dependencies")?.as_table());
+    // Build dependencies never reach a test. Every `[target.*]` table counts:
+    // ripr does not know which platform runs the tests.
+    dependency_scopes(own)
+        .flat_map(|scope| {
+            ["dependencies", "dev-dependencies", "dev_dependencies"]
+                .iter()
+                .filter_map(|name| scope.get(*name)?.as_table())
+        })
+        .flatten()
+        .filter(|(key, _)| normalized(key) == krate)
+        .filter_map(|(key, spec)| {
+            let spec = match spec.get("workspace").and_then(toml::Value::as_bool) {
+                Some(true) => inherited?.get(key)?,
+                _ => spec,
+            };
+            spec.get("package")?.as_str()
+        })
+        .find(|package| normalized(package) != krate)
+        .map(|package| HarnessRebinding::OtherPackage(package.to_string()))
 }
 
 /// The version requirements of every declaration of `krate` when each is a

@@ -24,6 +24,7 @@ mod moved_threshold;
 mod owner_result_binding;
 mod panic_outcome;
 mod reach_limit;
+mod rebound_harness;
 mod related_tests;
 pub(crate) mod shared_grips;
 mod smoke_owner_result;
@@ -211,6 +212,13 @@ impl TestGripEvidence {
                 |kind| kind == limit,
             )
         })
+    }
+
+    /// #5040: every test that reaches this seam sits under a rebound async
+    /// harness, so no output may advise on what those tests assert.
+    pub(crate) fn harness_rebound_withheld(&self) -> bool {
+        self.discriminate.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::RustAssertionContextUnresolved)
     }
 
     /// #11402: whether the changed push is followed only to a local the
@@ -1655,9 +1663,12 @@ fn evidence_for_seam_with_context<'a>(
         unresolved_reach_limit_for_owner(reach.state.clone(), owner_fn, context, &reach.summary);
     let (mut activate, observed_values, mut missing_discriminators) =
         activate_evidence(seam, &related_indexed, context, owner_fn);
+    // #5040: a rebound test selects no arm and enters no branch here.
+    let readable =
+        rebound_harness::readable(&related, |test| test, context.index, context.pin_syntax());
     weaken_unselected_arm(
         seam,
-        &related,
+        &readable,
         owner_fn,
         context,
         &mut activate,
@@ -1666,7 +1677,7 @@ fn evidence_for_seam_with_context<'a>(
     let before_arm = BeforeArmActivation::snapshot(&activate, &missing_discriminators);
     weaken_seam_in_unselected_arm(
         seam,
-        &related,
+        &readable,
         owner_fn,
         context,
         &mut activate,
@@ -1674,7 +1685,7 @@ fn evidence_for_seam_with_context<'a>(
     );
     weaken_seam_in_unentered_if(
         seam,
-        &related,
+        &readable,
         owner_fn,
         context,
         &mut activate,
@@ -1756,6 +1767,8 @@ fn evidence_for_seam_with_context<'a>(
             .filter(|(_, reason)| reason.establishes_reach(owner_fn.is_some()))
             .map(|(indexed, _)| indexed.test)
             .collect();
+        let reaching =
+            rebound_harness::readable(&reaching, |test| test, context.index, context.pin_syntax());
         missing_discriminators.extend(owner_result_binding::assigned_field_weak_read_fact(
             seam, &reaching, context, owner_fn,
         ));
@@ -1774,6 +1787,7 @@ fn evidence_for_seam_with_context<'a>(
         statically_contradicted_related_tests,
         owner_fn,
         context.index,
+        pin_syntax,
     ) {
         missing_discriminators.push(fact);
     }
@@ -1802,6 +1816,16 @@ fn evidence_for_seam_with_context<'a>(
     // #8600: read over the full related set, the same set the stages read.
     let saturated = call_budget::any_saturated(related.iter().copied());
     call_budget::withhold(&mut evidence, saturated);
+    // #5040: over every relation that reaches, before any display cap.
+    rebound_harness::withhold(
+        &mut evidence,
+        related_with_reason
+            .iter()
+            .filter(|(_, reason)| reason.establishes_reach(owner_fn.is_some()))
+            .map(|(indexed, _)| indexed.test),
+        context.index,
+        pin_syntax,
+    );
     // #10703: the same named limit `check` applies to a `#[should_panic]`
     // test whose panic may be the changed code's.
     let panicking = panic_outcome::deciding_tests(
@@ -2016,6 +2040,7 @@ fn return_value_missing_discriminator(
     statically_contradicted_related_tests: usize,
     owner_fn: Option<&FunctionSummary>,
     index: &RustIndex,
+    pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
 ) -> Option<MissingDiscriminatorFact> {
     let AlignedRelatedTests {
         grips: related_tests,
@@ -2114,10 +2139,12 @@ fn return_value_missing_discriminator(
     }
     // A start needs an assertion that observes the owner's result (the call or
     // a local bound from it); `let _ = f(2); assert!(1 > 0);` never reads it.
-    if !related_summaries
-        .iter()
-        .any(|test| test_assertion_observes_owner(test, owner_fn, index))
-    {
+    // A test whose async harness the manifests rebind is not read (#5040);
+    // its `test_target` is withheld, so it is never the start either.
+    if !related_summaries.iter().any(|test| {
+        test_assertion_observes_owner(test, owner_fn, index)
+            && pin_syntax.rebound_harness_refusal(test, index).is_none()
+    }) {
         return None;
     }
     let direct_call_with_target = if seam.kind() == SeamKind::MatchArm {
@@ -3571,6 +3598,13 @@ pub(crate) fn compact_evidence_for_seam(
     // The arm reading needs every related test, not the rank-limited slice:
     // one test that may select the arm leaves it unnamed.
     let every_related: Vec<&TestSummary> = ranked.iter().map(|(indexed, _)| indexed.test).collect();
+    // #5040: the same reading as the full producer.
+    let every_related = rebound_harness::readable(
+        &every_related,
+        |test| test,
+        context.index,
+        context.pin_syntax(),
+    );
     weaken_unselected_arm(
         seam,
         &every_related,
@@ -3604,6 +3638,8 @@ pub(crate) fn compact_evidence_for_seam(
             .filter(|(_, reason)| reason.establishes_reach(owner_fn.is_some()))
             .map(|(indexed, _)| indexed.test)
             .collect();
+        let reaching =
+            rebound_harness::readable(&reaching, |test| test, context.index, context.pin_syntax());
         missing_discriminators.extend(owner_result_binding::assigned_field_weak_read_fact(
             seam, &reaching, context, owner_fn,
         ));
@@ -3673,6 +3709,17 @@ pub(crate) fn compact_evidence_for_seam(
     // #8600: read over every ranked related test, before the compact cap.
     let saturated = call_budget::any_saturated(ranked.iter().map(|(indexed, _)| indexed.test));
     call_budget::withhold(&mut evidence, saturated);
+    // #5040: the same withholding as the full producer, over every ranked
+    // relation.
+    rebound_harness::withhold(
+        &mut evidence,
+        ranked
+            .iter()
+            .filter(|(_, reason)| reason.establishes_reach(owner_fn.is_some()))
+            .map(|(indexed, _)| indexed.test),
+        context.index,
+        pin_syntax,
+    );
     // #10703: the same named limit `check` applies to a `#[should_panic]`
     // test whose panic may be the changed code's.
     let panicking = panic_outcome::deciding_tests(
@@ -3929,12 +3976,19 @@ fn activate_evidence(
     // contract. Its activation credit is withheld here the way #6026
     // already withholds its oracle credit; a consistent or not-evaluable
     // test keeps today's credit, so the fold can only withhold.
-    let activation_credited: Vec<&CompactTest<'_>> = related
+    // #5040: no value below comes from a test under a rebound harness.
+    let readable = rebound_harness::readable(
+        related,
+        |indexed| indexed.test,
+        context.index,
+        context.pin_syntax(),
+    );
+    let activation_credited: Vec<&CompactTest<'_>> = readable
         .iter()
         .copied()
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
         .collect();
-    let withheld_activation_tests = related.len() - activation_credited.len();
+    let withheld_activation_tests = readable.len() - activation_credited.len();
     let activation_credited: Vec<&CompactTest<'_>> = activation_credited
         .into_iter()
         .filter(|indexed| !only_unheard_assertions(indexed.test, context))
@@ -3957,7 +4011,7 @@ fn activate_evidence(
             .as_ref()
             .zip(owner_fn)
             .is_some_and(|(selection, owner_fn)| {
-                related.iter().any(|indexed| {
+                readable.iter().any(|indexed| {
                     field_assignment_value_unresolved_for_test(
                         seam, indexed, index, owner_fn, selection,
                     )
@@ -4250,7 +4304,7 @@ fn activate_evidence(
     stage.static_limit_kind = static_limit_kind;
     missing.extend(owner_result_binding::missing_field_value_facts(
         seam,
-        related,
+        &readable,
         context,
         owner_fn,
         &stage.state,
@@ -5369,7 +5423,13 @@ fn compact_activate_evidence(
     // test whose equality assertion statically contradicts the owner's fold
     // contributes no activation credit here either, so the compact evidence
     // cannot disagree with the full evidence on whose call counts.
-    let activation_credited: Vec<&CompactTest<'_>> = related
+    let readable = rebound_harness::readable(
+        related,
+        |indexed| indexed.test,
+        context.index,
+        context.pin_syntax(),
+    );
+    let activation_credited: Vec<&CompactTest<'_>> = readable
         .iter()
         .copied()
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
@@ -8653,6 +8713,15 @@ fn test_target_evidence_memo<'a>(
     validated_targets: &mut HashMap<&'a Path, bool>,
 ) -> Option<TestTargetEvidence> {
     let index = context.index;
+    // #5040: ripr cannot tell what a test under a rebound harness runs, so it
+    // is never an edit target.
+    if context
+        .pin_syntax()
+        .rebound_harness_refusal(test, index)
+        .is_some()
+    {
+        return None;
+    }
     let function = context.unique_evidence_function(&test.file, &test.name, test.start_line)?;
     let authority = index.workspace_authority.as_ref()?;
     let valid = match validated_targets.get(test.file.as_path()) {
@@ -8701,6 +8770,7 @@ fn test_target_evidence_memo<'a>(
 /// the mutant's asserted value as observed.
 fn best_oracle(
     test: &TestSummary,
+    written: &TestSummary,
     pins: &SeamOraclePins<'_>,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
 ) -> (OracleKind, OracleStrength, Option<String>) {
@@ -8712,7 +8782,27 @@ fn best_oracle(
     let mut best_matching_strength = OracleStrength::None;
     let mut best_matching_contradiction = None;
     let mut skipped_error_pin = false;
+    // #5040: the published row agrees with the stages, which read a view
+    // without this test's crediting assertions. The reason is read off the
+    // test as written; one with no such assertion keeps its ordinary row.
+    let rebound = pin_syntax
+        .rebound_harness_refusal(written, index)
+        .and_then(|refusal| {
+            let credited = written
+                .assertions
+                .iter()
+                .find(|oracle| always_failing_pin::is_credited(oracle))?;
+            // `#[ignore]` wins over the harness, as it does in `check`.
+            if is_ignored(written) {
+                pin_syntax.refusal(written, credited, index)
+            } else {
+                Some(refusal)
+            }
+        });
     for oracle in &test.assertions {
+        if rebound.is_some() && always_failing_pin::is_credited(oracle) {
+            continue;
+        }
         if !collection_assertion_admitted(seam, oracle, test, index, pin_syntax) {
             continue;
         }
@@ -8789,7 +8879,11 @@ fn best_oracle(
             best_matching_contradiction = contradiction;
         }
     }
-    if seam.kind() == SeamKind::FieldConstruction && best_matching_strength != OracleStrength::None
+    if let Some(refusal) = rebound {
+        let reason = rebound_harness::row_refusal_summary(&refusal);
+        (best_kind, best_strength, Some(reason))
+    } else if seam.kind() == SeamKind::FieldConstruction
+        && best_matching_strength != OracleStrength::None
     {
         (
             best_matching_kind,

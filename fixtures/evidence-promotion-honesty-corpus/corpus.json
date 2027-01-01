@@ -13635,6 +13635,34 @@
       ]
     },
     {
+      "id": "rust_owner_pin_renamed_async_harness_dependency",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_async_harness_renamed_dependency",
+      "vector": "owner_return_pin_execution_renamed_async_harness_dependency",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        },
+        {
+          "type": "maximum_class",
+          "class": "static_unknown"
+        }
+      ]
+    },
+    {
       "id": "rust_owner_pin_unpolled_async",
       "language": "rust",
       "tier": "pure",

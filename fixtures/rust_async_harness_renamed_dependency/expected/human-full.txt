@@ -1,0 +1,67 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_async_harness_renamed_dependency/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+NOTE ./src/lib.rs:2
+  id: probe:src_lib.rs:predicate:736b22b0
+
+Changed
+  before: capacity >= threshold
+  after:  capacity > threshold
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::fetch_limit
+
+Static exposure
+  static_unknown (note, confidence 0.64)
+
+Evidence
+  - reach yes: Related tests appear to reach fetch_limit: at_threshold_is_unchanged
+  - infection yes: Detected related test input at the changed boundary
+  - propagation yes: Changed behavior appears to influence returned value: capacity - 10
+  - observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - local flow reaches returned value: capacity - 10 (line 2)
+  - related test src/lib.rs:10 at_threshold_is_unchanged uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
+  - source function argument value capacity = 50 at line 11
+  - source function argument value capacity == threshold at line 11
+  - source function argument value threshold = 50 at line 11
+  - source assertion argument value 50 at line 12
+  - assertion not credited: `assert_eq!` in at_threshold_is_unchanged at src/lib.rs:12: the test carries `#[tokio::test]`, and its Cargo manifest binds `tokio` to the package `faketokio`, so the attribute may change whether or how it runs
+
+Weakness
+  - A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim
+
+Stop reasons:
+  - ripr could not establish the evidence a gap needs for this change, so it does not claim one (gap_evidence_unresolved)
+
+Static limitation
+  rust_assertion_context_unresolved — A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim.
+  Next: Add an ungated test that uses the standard assertion macro on the changed value, and remove any glob import that rebinds that macro.
+
+Limitation detail
+  last established edge: related tests `at_threshold_is_unchanged` (src/lib.rs:10)
+  first unresolved edge: whether the refused related assertions run as the standard `assert_eq!`
+  analyzer route: analysis/classify/gap-admission
+  non-claim: no missing test, no weak oracle, and no test adequacy is established
+
+Next step
+  ripr could not read whether the assertions in `at_threshold_is_unchanged` (src/lib.rs:10) run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_async_harness_renamed_dependency/input --diff <cwd>/fixtures/rust_async_harness_renamed_dependency/diff.patch --mode fast probe:src_lib.rs:predicate:736b22b0
+  ripr context --root <cwd>/fixtures/rust_async_harness_renamed_dependency/input --diff <cwd>/fixtures/rust_async_harness_renamed_dependency/diff.patch --mode fast --at probe:src_lib.rs:predicate:736b22b0

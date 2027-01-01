@@ -631,6 +631,7 @@ gate-specific artifacts.
 | rust_owner_pin_uncalled_closure / rust_owner_pin_shadowed_assertion | rust | matched ineffective-test controls: exactly one finding, `must_not_promote`, `maximum_class=reachable_unrevealed`; wrong compiled library still passes |
 | rust_owner_pin_expired_closure_binding / rust_owner_pin_deferred_closure_binding / rust_owner_pin_macro_operand_return / rust_owner_pin_macro_return | rust | independent-review execution traps: exactly one finding, `must_not_promote`, `maximum_class=reachable_unrevealed` |
 | rust_owner_pin_if_false / rust_owner_pin_unpolled_async | rust | deferred/conditional execution controls: exactly one finding, `must_not_promote`, `maximum_class=reachable_unrevealed` |
+| rust_owner_pin_renamed_async_harness_dependency | rust | `#[tokio::test]` with `tokio = { package = "faketokio" }` in the manifest (#5040): exactly one finding, `must_not_promote`, `expected_class=static_unknown` |
 | rust_owner_pin_token_overlap | rust | token-confirmation bypass control: exactly one finding, `must_not_promote`, `expected_class=reachable_unrevealed` |
 | rust_owner_pin_token_direct / rust_owner_pin_token_called_closure | rust | token-bearing positive controls: exactly one finding, `must_promote`, `expected_class=exposed` |
 | rust_owner_pin_no_assertion | rust | removal control: exactly one finding, `expected_class=reachable_unrevealed` |

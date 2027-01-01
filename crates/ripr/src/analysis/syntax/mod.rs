@@ -84,7 +84,7 @@ pub(crate) use owner_pin::{
     decimal_u8, is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,
     qualified_drop_in_root,
 };
-pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
+pub(crate) use owner_pin::{LiteralRangeInputs, async_harness_attributes, literal_range_inputs_at};
 pub(crate) use owner_pin::{names_workspace_package, trusted_macro_binding_site_sets_asking};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};

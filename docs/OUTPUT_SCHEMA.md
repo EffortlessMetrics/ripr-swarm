@@ -7362,7 +7362,8 @@ Field contract:
   the assertion upgrade RIPR recommends for this seam kind. The upgrade
   suggestion is strength-gated (#3731): a `strong` oracle already
   discriminates, so its `upgrade_suggestion` is `null`; medium-or-below
-  keeps the recommendation.
+  keeps the recommendation, except on a test ripr does not read because of a
+  rebound async harness (#5040), where it is `null`.
 - `seams[].evidence_record.recommendation` - bounded test-intent guidance
   derived from existing evidence: recommended test target, nearest test to
   imitate, candidate values, assertion shape, and verification command when
@@ -20157,7 +20158,8 @@ Field contract:
   discriminator exists, it falls back to the seam's required
   discriminator.
 - `packets[].missing_oracle_shape` — guidance string keyed by
-  `SeamKind` and `ExpectedSink`. Examples:
+  `SeamKind` and `ExpectedSink` (`not_established` when only tests under a
+  rebound async harness reach the seam, #5040). Examples:
   - `predicate_boundary` → "exact returned value assertion at the
     equality boundary"
   - `error_variant` → "exact error-variant assertion (matches! /

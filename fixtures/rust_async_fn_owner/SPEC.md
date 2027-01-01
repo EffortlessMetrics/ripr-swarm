@@ -22,6 +22,10 @@ assertion reads the async owner's value through one `.await` (here through
 `let result = fetch_limit(100, 50).await;`), so the exact-value oracle is
 strong and Observe/Discriminate are Yes/Yes.
 
+The manifest must keep the name `tokio` on the `tokio` package: a
+`package = ..` rename to another package refuses the test
+(`fixtures/rust_async_harness_renamed_dependency`).
+
 Classification is `weakly_exposed`, not `exposed`: input 100/50 is not
 equality, so it cannot discriminate `>` from `>=`, and the finding names the
 missing `capacity == threshold` discriminator. A companion with input 50/50
@@ -31,6 +35,8 @@ reads `exposed` on its own.
 `crates/ripr/tests/owner_pin_execution.rs` holds the positive, the boundary
 companion, and controls that get no oracle credit: a rebound `tokio` path, a
 custom runtime path (`crate = ..`) and an unpolled async block.
+`async_harness_credit_needs_the_manifest_to_keep_the_crate_name` holds the
+dependency declarations that keep the credit and the renames that lose it.
 
 ## Executed runtime and removal controls
 
