@@ -40,6 +40,8 @@ tests = [
   "crates/ripr/tests/module_directory.rs::a_test_path_needs_an_active_parent_and_valid_spelling",
   "crates/ripr/tests/module_directory.rs::a_new_cargo_marker_invalidates_the_cached_test_route",
   "crates/ripr/tests/module_directory.rs::a_cached_child_test_tracks_its_unlisted_entry_point",
+  "crates/ripr/tests/module_directory.rs::an_interior_test_root_can_keep_an_existing_example_path",
+  "crates/ripr/tests/module_directory.rs::nested_directories_keep_the_remaining_test_after_a_helper_changes",
   "crates/ripr/tests/module_directory.rs::only_the_existing_test_survives_a_route_through_an_excluded_helper",
   "crates/ripr/tests/module_directory.rs::an_inline_test_path_validates_its_directory_before_the_default_child",
   "crates/ripr/tests/module_directory.rs::a_second_test_route_checks_the_leaf_and_every_directory",

@@ -4988,7 +4988,12 @@ fn declared_root_identity(
     collect_workspace_inputs(root, root, "Cargo.toml", &mut manifests, &mut |dir| {
         if let Ok(path) = dir.strip_prefix(root) {
             for input in super::workspace::directory_cache_paths(root, path) {
-                lines.insert(format!("module-route\t{}", super::stable_path_text(&input)));
+                // A single endpoint can cross two independent exclusions.
+                lines.insert(format!(
+                    "module-route\t{}\t{}",
+                    super::stable_path_text(path),
+                    super::stable_path_text(&input)
+                ));
             }
         }
     });

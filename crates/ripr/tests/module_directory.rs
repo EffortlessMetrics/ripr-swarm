@@ -554,7 +554,7 @@ fn a_production_only_module_cannot_supply_or_host_a_test() -> Result<(), String>
         let f = Fixture::new()?;
         let file = format!("src/{name}/mod.rs");
         let declaration = format!("#[cfg(not(test))]\npub mod {name};\n");
-        f.changed_lib(&format!("{declaration}"))?;
+        f.changed_lib(&declaration)?;
         f.write(&file, &test("crate::rate"))?;
         let report = f.check("src/lib.rs")?;
         assert_eq!(
@@ -607,9 +607,9 @@ fn a_same_file_hint_does_not_restore_an_inactive_test() -> Result<(), String> {
     // RIPR-SPEC-0001. A mention in another file leaves reach uncertain, and
     // the unrelated test is only a possible location. Neither is a witness.
     let f = Fixture::new()?;
-    f.changed_lib(&format!(
-        "#[cfg(not(test))]\npub mod fixtures;\n#[test]\nfn unrelated() {{ assert_eq!(1+2,3); }}\n"
-    ))?;
+    f.changed_lib(
+        "#[cfg(not(test))]\npub mod fixtures;\n#[test]\nfn unrelated() { assert_eq!(1+2,3); }\n",
+    )?;
     f.write("src/fixtures/mod.rs", &test("crate::rate"))?;
     let report = f.check("src/lib.rs")?;
     let finding = &report["findings"][0];
@@ -828,7 +828,7 @@ fn a_second_test_route_preserves_existing_evidence_only() -> Result<(), String> 
         let declaration = format!(
             "#[cfg(not(test))]\nmod {name};\n#[cfg(test)]\n#[path=\"{name}/mod.rs\"]\nmod checks;\n"
         );
-        f.changed_lib(&format!("{declaration}"))?;
+        f.changed_lib(&declaration)?;
         f.write(&file, &test("crate::rate"))?;
         for mode in [Mode::Draft, Mode::Fast, Mode::Ready] {
             let report = f.check_in("src/lib.rs", mode)?;
@@ -914,6 +914,58 @@ fn a_cached_child_test_tracks_its_unlisted_entry_point() -> Result<(), String> {
     f.write(entry, "mod child;\n")?;
     assert_eq!(f.repo()?["seams"][0]["related_tests"][0]["file"], file);
     f.write(entry, "#![cfg(not(test))]\nmod child;\n")?;
+    assert_eq!(f.repo()?["seams"][0]["related_tests"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn an_interior_test_root_can_keep_an_existing_example_path() -> Result<(), String> {
+    for name in ["examples", "benches"] {
+        let f = Fixture::new()?;
+        let entry = format!("src/{name}/verify.rs");
+        let file = format!("src/{name}/mod.rs");
+        f.manifest(&format!("[[test]]\nname='verify'\npath='{entry}'\n"))?;
+        f.changed_lib(&format!("#[cfg(not(test))]\npub mod {name};\n"))?;
+        f.write(&file, &test("crate::rate"))?;
+        for (gate, live) in [
+            ("", true),
+            ("#![cfg(not(test))]\n", false),
+            ("#![no_main]\n", false),
+        ] {
+            f.write(
+                &entry,
+                &format!("{gate}pub use demo::rate;\n#[path=\"mod.rs\"] mod checks;\n"),
+            )?;
+            assert_registration(&f.check("src/lib.rs")?, &file, live)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_directories_keep_the_remaining_test_after_a_helper_changes() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.manifest("[[test]]\nname='verify'\npath='src/examples/verify.rs'\n")?;
+    f.changed_lib("#[cfg(not(test))]\npub mod examples;\n#[cfg(test)]\n#[path=\"fixtures/gate.rs\"] mod gate;\n")?;
+    f.write("src/examples/mod.rs", "pub mod benches;\n")?;
+    f.write("src/examples/benches/mod.rs", "pub mod main;\n")?;
+    let file = "src/examples/benches/main.rs";
+    f.write(file, &test("crate::rate"))?;
+    let entry = "src/examples/verify.rs";
+    f.write(
+        entry,
+        "pub use demo::rate;\n#[path=\"benches/main.rs\"] mod checks;\n",
+    )?;
+    let gate = "src/fixtures/gate.rs";
+    f.write(
+        gate,
+        "#[path=\"../examples/benches/main.rs\"] mod checks;\n",
+    )?;
+    assert_eq!(f.repo()?["seams"][0]["related_tests"][0]["file"], file);
+    f.write(gate, "")?;
+    assert_registration(&f.check("src/lib.rs")?, file, true)?;
+    assert_eq!(f.repo()?["seams"][0]["related_tests"][0]["file"], file);
+    f.write(entry, "")?;
     assert_eq!(f.repo()?["seams"][0]["related_tests"], json!([]));
     Ok(())
 }
@@ -1047,7 +1099,7 @@ fn a_test_path_cannot_add_its_children_to_the_production_walk() -> Result<(), St
             f.inventory()?,
             json!(["src/examples/child.rs", "src/examples/mod.rs", "src/lib.rs"])
         );
-        f.changed_lib(&format!("{test_route}"))?;
+        f.changed_lib(&test_route)?;
         assert_eq!(f.inventory()?, json!(["src/lib.rs"]));
     }
     Ok(())

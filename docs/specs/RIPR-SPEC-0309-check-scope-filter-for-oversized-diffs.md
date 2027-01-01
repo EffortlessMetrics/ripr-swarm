@@ -162,9 +162,11 @@ still refused (#14307).
    inventory. Such a helper contributes no findings or tests of its own.
    An integration target inside the directory can keep tests in its root
    and its ordinary children where an independent route already admits
-   those files. The cache tracks both a build marker on a source `target`
-   directory and resolved secondary routes, even if they depend on an
-   unlisted root or a directory before `..`. Other omitted inputs retain
+   those files. A running target there can also be the second path to
+   existing example or bench evidence. Each enclosing directory has its
+   own eligibility check. The cache tracks a build marker on a source
+   `target` directory and secondary routes through each boundary, even
+   if they depend on an unlisted root or a directory before `..`. Other omitted inputs retain
    the cache limitation described in RIPR-SPEC-0153.
 
    When Draft or Fast narrows the index to the changed packages, a declared
