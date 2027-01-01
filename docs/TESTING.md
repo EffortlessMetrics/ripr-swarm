@@ -130,6 +130,12 @@ Under `cargo test` the tests of a suite share one process (nextest starts one
 process per test). Two members that name scratch directories from the process
 id and a per-file counter therefore need different name prefixes.
 
+A record in `policy/flaky-tests.toml` or `policy/test-time-budget.toml` names a
+suite member's test by its suite: `ripr::suite_python <file>::<test>`, not
+`ripr::<file> <test>`. The membership check refuses the second form, and a
+suite id whose file the suite does not mount, so a record does not stop
+matching when its file joins a suite.
+
 Keep a file as its own program when it needs its own process: it runs its own
 test executable again with `std::env::current_exe`, compares that executable's
 `--list` output with a frozen inventory, changes the process environment or

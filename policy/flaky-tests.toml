@@ -431,7 +431,7 @@ root_cause = "Not established; needs a quiet-machine rerun. The other three test
 
 [[flake]]
 id = "python-repair-attempt-rebuilt-binary"
-test = "ripr::python_repair_attempt distinct_prepared_attempts_bind_their_exact_packet_inputs"
+test = "ripr::suite_python python_repair_attempt::distinct_prepared_attempts_bind_their_exact_packet_inputs"
 lane = "cloud container (cargo test beside cargo xtask goldens check)"
 class = "shared-state"
 status = "fixed"
