@@ -309,7 +309,7 @@ fn run_composition_with(
         report_digest: String::new(),
     };
     let local = report.composition == "local_precommit";
-    if local && hosted_lint == HostedLintMode::IgnoredOffLinux {
+    if local && hosted_lint == HostedLintMode::IgnoredOnThisHost {
         eprintln!("{HOSTED_LINT_IGNORED_NOTICE}");
     }
     let hosted_lint = local && hosted_lint == HostedLintMode::On;
@@ -673,7 +673,7 @@ enum HostedLintMode {
     On,
     /// Asked for on a host the hosted job does not stand in for: any host
     /// that is not x86_64 Linux.
-    IgnoredOffLinux,
+    IgnoredOnThisHost,
 }
 
 fn composition_name(ci_policy: bool, native_gate: Option<&CoverageEnumeration>) -> &'static str {
@@ -703,7 +703,7 @@ fn hosted_lint_mode(
     } else if host_os == "linux" && host_arch == "x86_64" {
         HostedLintMode::On
     } else {
-        HostedLintMode::IgnoredOffLinux
+        HostedLintMode::IgnoredOnThisHost
     }
 }
 
@@ -3941,7 +3941,7 @@ test = false
         for host_arch in ["aarch64", "riscv64", ""] {
             assert_eq!(
                 hosted_lint_mode(one, "local_precommit", "linux", host_arch),
-                HostedLintMode::IgnoredOffLinux,
+                HostedLintMode::IgnoredOnThisHost,
                 "linux on {host_arch}"
             );
         }
@@ -3964,7 +3964,7 @@ test = false
         for host_os in ["windows", "macos", "freebsd", ""] {
             assert_eq!(
                 hosted_lint_mode(one, "local_precommit", host_os, "x86_64"),
-                HostedLintMode::IgnoredOffLinux,
+                HostedLintMode::IgnoredOnThisHost,
                 "{host_os}"
             );
         }
@@ -3983,17 +3983,17 @@ test = false
         }
         // The staged plan is read unless ci-policy runs or the lint is left out.
         assert!(stages_ripr_clippy(false, HostedLintMode::Off));
-        assert!(stages_ripr_clippy(false, HostedLintMode::IgnoredOffLinux));
+        assert!(stages_ripr_clippy(false, HostedLintMode::IgnoredOnThisHost));
         assert!(!stages_ripr_clippy(false, HostedLintMode::On));
         assert!(!stages_ripr_clippy(true, HostedLintMode::Off));
     }
 
     /// RIPR-SPEC-0280 Rule 13: with the opt-in off, or ignored because the
-    /// host is not Linux, the composition makes every Clippy call and reports
+    /// host is not x86_64 Linux, the composition makes every Clippy call and reports
     /// as it did before the opt-in existed.
     #[test]
     fn hosted_lint_off_or_ignored_runs_the_full_local_lint() -> Result<(), String> {
-        for mode in [HostedLintMode::Off, HostedLintMode::IgnoredOffLinux] {
+        for mode in [HostedLintMode::Off, HostedLintMode::IgnoredOnThisHost] {
             let run = drive_hosted_lint(HOSTED_LINT_RUST_CHANGE, mode, false, false, None)?;
             let root = PathBuf::from("$ROOT");
             // Index 2 is the fixture's manifest path.

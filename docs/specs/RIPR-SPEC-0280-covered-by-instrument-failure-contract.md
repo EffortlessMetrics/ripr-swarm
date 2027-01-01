@@ -649,8 +649,9 @@ unit graph with the same features, for workspace members and for external
 dependencies, and the Rust-only command is the same text (unit graphs
 compared under #14201). The workspace command is the hosted command itself,
 so leaving a workspace plan to it drops nothing on x86_64 Linux. A build
-for another target chosen through Cargo configuration is not detected; the
-hosted job lints the x86_64 Linux build only.
+for another target chosen through Cargo configuration, or a host with
+another C library such as musl, is not detected; the hosted job lints the
+x86_64 GNU Linux build only.
 `-p xtask --all-targets` is not the same build: in
 the workspace graph `ripr-contract` also has the feature `test-fixtures`, and
 `libc`, `rmcp` and `tokio` have more features, so a finding of the package

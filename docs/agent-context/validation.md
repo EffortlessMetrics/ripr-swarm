@@ -204,13 +204,13 @@ RIPR-SPEC-0280 Rule 11; hosted qualification lints the whole unit and
 decides. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
 the single call instead (it needs the swap file below).
 
-`RIPR_PRECOMMIT_HOSTED_LINT=1` is an opt-in, on x86_64 Linux only, that leaves the
-`ripr` lint to the hosted `Focused checks (format, Clippy, goldens)` job
+`RIPR_PRECOMMIT_HOSTED_LINT=1` is an opt-in, on x86_64 Linux only, that
+leaves the `ripr` lint to the hosted `Focused checks (format, Clippy, goldens)` job
 instead (RIPR-SPEC-0280 Rule 13, #14201). In a per-package plan `precommit`
 then runs no `ripr` package Clippy and no Rust-only `ripr` library Clippy; it
 still lints every other impacted package, because the dependency features
-of `xtask` and the other packages differ in the workspace build. A workspace plan is left to the hosted
-job whole, `xtask` included: nothing is linted locally. When a step was left
+of `xtask` and the other packages differ in the workspace build. A workspace
+plan is left to the hosted job whole, `xtask` included: nothing is linted locally. When a step was left
 out the run exits 0 but its report status is `hosted_lint_pending`, not
 `pass`: the steps are `skipped` rows, and the last line printed gives the
 dispatch command, whose ref is the branch name on the remote. `precommit` also
