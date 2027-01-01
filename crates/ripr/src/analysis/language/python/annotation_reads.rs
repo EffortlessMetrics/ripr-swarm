@@ -1,4 +1,4 @@
-//! Direct reads of an imported function's annotations (#21928).
+//! Tests that read an imported function's annotations (#21928).
 //!
 //! Keep a test index for the precise function and literal key it checks.
 //! An ordinary call to the function says nothing about its annotations.
@@ -75,16 +75,18 @@ fn symbol<'a>(
         .then_some((module, name))
 }
 
-/// A comparison in the first statement. Never search messages, nested scopes,
-/// short-circuit operands or statements that may have been skipped.
+/// Match a leading assertion, optionally preceded by one mapping assignment.
+/// Never take the comparison from a message, nested scope or later statement.
 fn read<'a>(
     body: &'a [Stmt],
     names: &Imports<'a>,
     test: &PythonTest,
     typing_available: impl Fn() -> bool,
 ) -> Option<(&'a str, &'a str, &'a str)> {
-    let Stmt::Assert(check) = body.first()? else {
-        return None;
+    let (check, binding) = match body {
+        [Stmt::Assert(check), ..] => (check, None),
+        [Stmt::Assign(binding), Stmt::Assert(check), ..] => (check, Some(binding)),
+        _ => return None,
     };
     if test.constant_rebinding.assigns_attribute("__annotations__") {
         return None;
@@ -99,11 +101,12 @@ fn read<'a>(
         (Expr::Subscript(access), other) | (other, Expr::Subscript(access)) => (access, other),
         _ => return None,
     };
-    if !matches!(
-        other,
-        Expr::Name(_) | Expr::Attribute(_) | Expr::Constant(_)
-    ) {
-        return None;
+    match other {
+        Expr::Name(_) | Expr::Constant(_) => {}
+        // An attribute expression can rebind the local before the subscript,
+        // as in `(types := cached).expected is types['x']`.
+        Expr::Attribute(_) if binding.is_none() => {}
+        _ => return None,
     }
     let Expr::Constant(key) = &*access.slice else {
         return None;
@@ -111,7 +114,20 @@ fn read<'a>(
     let Constant::Str(key) = &key.value else {
         return None;
     };
-    let target = match &*access.value {
+    let mapping = if let Some(binding) = binding {
+        let ([Expr::Name(bound)], Expr::Name(used)) =
+            (binding.targets.as_slice(), access.value.as_ref())
+        else {
+            return None;
+        };
+        if bound.id != used.id {
+            return None;
+        }
+        binding.value.as_ref()
+    } else {
+        access.value.as_ref()
+    };
+    let target = match mapping {
         Expr::Attribute(attr) if attr.attr.as_str() == "__annotations__" => &*attr.value,
         Expr::Call(call)
             if call.keywords.is_empty()
