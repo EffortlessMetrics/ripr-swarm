@@ -1563,6 +1563,26 @@ fn an_uppercase_function_is_not_read_as_a_constructor() -> Result<(), String> {
     refused("uppercase fn", header_arm(&hand_written(exits, "", &body))?)
 }
 
+#[test]
+fn an_uppercase_const_is_not_read_as_a_constructor() -> Result<(), String> {
+    let exits = "    const SKIP: fn(u8) -> u8 = |_| std::process::exit(0);\n";
+    let body = format!("{CHECK_CLOSURE}\nlet _x = SKIP(0);\n{CALL}");
+    refused(
+        "uppercase const",
+        header_arm(&hand_written(exits, "", &body))?,
+    )
+}
+
+#[test]
+fn an_uppercase_import_rename_is_not_read_as_a_constructor() -> Result<(), String> {
+    let exits = "    use std::process::exit as Bail;\n";
+    let body = format!("{CHECK_CLOSURE}\nlet _x = Bail(0);\n{CALL}");
+    refused(
+        "renamed import",
+        header_arm(&hand_written(exits, "", &body))?,
+    )
+}
+
 /// A test module is set aside only when nothing in it reaches the owner's
 /// scope; each of these keeps its item macro call in view.
 #[test]

@@ -358,7 +358,7 @@ fn always_called_with(
 }
 
 /// What the owner's file, the test's file and the test itself declare,
-/// as far as it decides whether an uppercase name is a constructor.
+/// as far as it decides whether a name is a constructor.
 #[cfg(feature = "lang-rust")]
 #[derive(Default)]
 struct Declared {
@@ -547,8 +547,8 @@ impl Declared {
 
 /// Whether evaluating `expression` runs no code that could leave the test or
 /// never return: a literal, a path, a tuple, array, reference or struct
-/// literal of inert parts, or an uppercase constructor over inert arguments
-/// that no read file declares as a `fn`.
+/// literal of inert parts, or a call of a constructor (see
+/// `Declared::names_constructor`) over inert arguments.
 /// Every other shape (a call, method call, macro, operator, block, branch,
 /// loop, `return`, `?`, `break`) may.
 #[cfg(feature = "lang-rust")]
@@ -585,16 +585,8 @@ fn is_inert(expression: &ra_ap_syntax::ast::Expr, declared: &Declared) -> bool {
                     .all(|field| field.expr().is_none_or(|value| is_inert(&value, declared)))
         }),
         ast::Expr::CallExpr(call) => {
-            let constructor = matches!(call.expr(), Some(ast::Expr::PathExpr(callee))
-            if callee
-                .path()
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .is_some_and(|name| {
-                    name.text().starts_with(char::is_uppercase)
-                        && !declared.functions.contains(name.text())
-                }));
-            constructor
+            matches!(call.expr(), Some(ast::Expr::PathExpr(callee))
+                if callee.path().is_some_and(|path| declared.names_constructor(&path, true)))
                 && call
                     .arg_list()
                     .is_some_and(|list| list.args().all(|argument| is_inert(&argument, declared)))

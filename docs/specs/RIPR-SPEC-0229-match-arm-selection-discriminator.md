@@ -256,8 +256,10 @@ expands to this shape is read the same way. Every condition must hold:
   does not inspect the expected side beyond the owner's name;
 - the closure or `fn` body is that assertion, or a block holding only
   `assert!`, `assert_eq!` and `assert_ne!` statements, before and after it;
-- a file that may bind an assertion macro the test invokes (`assert!`,
-  `assert_eq!`, `assert_ne!`) to something else refuses;
+- a file that defines or imports an assertion macro name the test invokes
+  (`assert!`, `assert_eq!`, `assert_ne!`), where that definition or import
+  binds it for the test, refuses. A site that only may rebind the name (a
+  foreign glob, an unresolved `#[macro_use]`) does not refuse;
 - the name appears only in its definition and in top-level `name(argument);`
   calls, so it is never passed away, rebound or called under a condition or
   loop;
@@ -266,11 +268,13 @@ expands to this shape is read the same way. Every condition must hold:
 - nothing that runs may leave the test or never return. Every assertion
   operand (message arguments included), every call's argument and every
   earlier `let` initializer must be a literal, a path, a tuple, array,
-  reference or struct literal of such parts, or an uppercase constructor over
-  them. An uppercase name that the owner's or the test's file declares as a
-  `fn` (free or associated) is not a constructor. A call's argument may also
-  be a direct owner call over such inputs, and a `let` may hold a closure
-  literal. A function or method call, a macro, an operator other than a
+  reference or struct literal of such parts, or a constructor call over them:
+  a variant or tuple struct that the owner's or the test's file declares, or
+  `Some`, `Ok` or `Err`, read as in the expected expression. Any other callee
+  refuses whatever its case, such as a `const`, `static` or renamed import
+  that holds a function. A call's argument may also be a direct owner call
+  over such inputs, and a `let` may hold a closure literal. Any other
+  function or method call, a macro, an operator other than a
   negated literal, a block, branch or loop, `return`, `?` or `break` refuses;
 - before each call stand only such `let`s, items other than macro calls, such
   assertions and other such calls;
