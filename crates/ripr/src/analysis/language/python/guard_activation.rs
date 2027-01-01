@@ -2156,7 +2156,14 @@ fn multiline_header_end(lines: &[&str], start: usize, end: usize) -> Option<usiz
         return None;
     };
     (start..end.min(lines.len())).find(|index| {
-        if closes_with == ":" {
+        // A triple quote in the span means a string may run over lines, where
+        // neither the comment cut nor the quote scan holds (a docstring line
+        // `case-insensitively.` is no header at all), so such a span keeps
+        // the line-by-line reading.
+        let triple_quoted = lines[start..=*index]
+            .iter()
+            .any(|raw| raw.contains("\"\"\"") || raw.contains("'''"));
+        if closes_with == ":" && !triple_quoted {
             // A pattern's own brackets may hold a colon on a line of their
             // own (`case {` / `"a": 1,` / `"b": Point(x=name, y=1),` / `}:`),
             // so the closing colon is read against every bracket the header

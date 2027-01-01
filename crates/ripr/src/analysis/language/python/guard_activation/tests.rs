@@ -893,6 +893,24 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
             "{comment}"
         );
     }
+    // A docstring line that starts with `case` is no header: with a triple
+    // quote in the span the join is not used, so the span ends at the first
+    // line with a colon as before and the statements below stay visible
+    // (review on #23716).
+    let docstring = [
+        "def rate(n):",
+        "    \"\"\"Rate n, and say which band,",
+        "    case-insensitively.",
+        "    \"\"\"",
+        "    if n < 0:",
+        "        raise ValueError(n)",
+        "    n = n * 10",
+        "    return \"low: \" + str(n)",
+    ];
+    assert_eq!(
+        multiline_header_end(&docstring, 2, docstring.len()),
+        Some(4)
+    );
     // The guard stays readable below such a call.
     let row = test_row(&[("total", "100.0")]);
     let source = "def quote(total):\n    value = lookup(total, {})\n    if total > 1000:\n        return 42\n";

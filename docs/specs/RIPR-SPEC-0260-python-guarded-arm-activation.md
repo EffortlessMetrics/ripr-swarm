@@ -231,9 +231,11 @@ bind:
   name after `as`, a name behind an open string or a comment mark, and any
   line with a triple quote. A `case` header split over lines is read as one
   header up to the colon outside all of its brackets, comments left out, so a
-  mapping pattern's own `"a": 1,` line does not end it. Still missed: a class pattern on a
+  mapping pattern's own `"a": 1,` line does not end it; a span with a triple
+  quote keeps the line-by-line reading. Still missed: a class pattern on a
   continuation line of a multi-line `case` header where only the single-line
-  scan is used (the loop-entry and lookup-table readers), and, as before, a
+  scan is used (the rebinding check inside a loop body and the
+  builtin-name check of the arm reader), and, as before, a
   target list split over lines with no `=` on the name's line.
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
