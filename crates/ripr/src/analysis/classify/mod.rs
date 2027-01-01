@@ -1,5 +1,7 @@
 mod absorbing_tail;
 mod activation;
+mod agreeing_sides;
+pub(in crate::analysis) use agreeing_sides::{SIDES_AGREE_AT_THE_LIMIT, sides_agree_at_the_limit};
 mod argument_fold;
 mod arm_selection;
 mod binding_return_flow;
@@ -149,6 +151,7 @@ mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 pub(in crate::analysis) use activation::assertion_call_leaves_before_line;
+pub(in crate::analysis) use activation::clamp_boundary_probe;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]
@@ -169,6 +172,7 @@ pub(in crate::analysis) use activation::{
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
     returned_comparison_view, signature_parameters, test_binds_owner_type,
 };
+pub(crate) use activation::{MovedLimitValues, moved_limit_values};
 pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
@@ -315,6 +319,7 @@ pub(in crate::analysis) use owner_pin::constant_body::{
 };
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
+pub(in crate::analysis) use owner_pin::written_imports_reach_owner;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,
@@ -465,7 +470,9 @@ pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSynt
 
 pub(in crate::analysis) use related_tests::assertion_misses_parse_result;
 
-pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
+pub(in crate::analysis) use call_identity::{
+    call_sits_in_an_unsettled_macro, cfg_predicate, test_calls_the_owner_in_its_dependency,
+};
 pub(in crate::analysis) use related_tests::call_text_only_calls_free_function;
 pub(in crate::analysis) use related_tests::call_text_spells_bare_free_call;
 pub(in crate::analysis) use related_tests::free_function_call_text;

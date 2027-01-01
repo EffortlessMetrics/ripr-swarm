@@ -22,6 +22,8 @@ mod range_bound_edit;
 mod raw_error_next_step;
 #[path = "readiness_agree.rs"]
 mod readiness_agree;
+#[path = "reads_owner_result_reveal_withhold_22216.rs"]
+mod reads_owner_result_reveal_withhold_22216;
 #[path = "rebound_assertion_root.rs"]
 mod rebound_assertion_root;
 #[path = "receipt_cross_ref_advice.rs"]
@@ -136,6 +138,8 @@ mod rust_body_glob_file_root_rival;
 mod rust_discovery_comments;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
+#[path = "rust_import_names_the_dependency.rs"]
+mod rust_import_names_the_dependency;
 #[path = "rust_include_compilation_unit.rs"]
 mod rust_include_compilation_unit;
 #[path = "rust_local_named_like_callee.rs"]
@@ -146,6 +150,8 @@ mod rust_macro_crate_scope;
 mod rust_macro_use_audited_crate;
 #[path = "rust_moved_item.rs"]
 mod rust_moved_item;
+#[path = "rust_moved_module.rs"]
+mod rust_moved_module;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]
@@ -160,5 +166,7 @@ mod rust_second_crate_type;
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
 mod rust_trait_default_test_double_override;
+#[path = "rust_two_reexports.rs"]
+mod rust_two_reexports;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;

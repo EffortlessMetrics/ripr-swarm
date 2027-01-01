@@ -1378,6 +1378,8 @@ package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
 class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
+A test of another project in the repository, one whose nearest directory with a
+project file does not hold the changed file, is not named (#23116).
 
 A changed module-level statement with no related test reads `static_unknown`
 with `missing_import_graph`, not `no_static_path`, when a test that runs uses
@@ -4661,6 +4663,26 @@ inputs, zero steps, rebinding, other loop bodies and unavailable owner source
 remain unresolved. This does not add a repair-packet producer or change the
 packet validator. The Rust range-bound producer in RIPR-SPEC-0370 remains a
 separate proposed contract.
+
+## Both Sides Agree at the Limit Amendment (#21910)
+
+A clamp gives the same result on both sides at its limit: with
+`if n > top: return top` followed by `return n`, a call with `n == top`
+returns the same number with the guard, without it and with the limit moved
+by one. Such a call does not check the comparison. The finding stays
+`weakly_exposed`, names no missing discriminator and offers no repair, so a
+receipt cannot call the gap closed for that input. The reading needs an `if`
+or conditional expression whose whole condition is one ordering of two plain
+operands, and whose two sides return, or bind to one name, values that read
+the same once the operands stand for each other. `n = top` with no `else` is
+the same clamp. Any other shape keeps its reading, and so does an owner that
+spells the comparison anywhere else (`over = n > top`).
+
+When the edit moved a literal limit (`n > 10` to `n > 20`), the input between
+the two limits still tells the versions apart (#18250): a call there keeps its
+credit, a call at the new limit earns none, and a missing input is asked for
+beside the new limit. Otherwise ripr does not yet read an input past the
+limit, and says so.
 
 ## Calls Back Into the Owner Amendment (#19548)
 

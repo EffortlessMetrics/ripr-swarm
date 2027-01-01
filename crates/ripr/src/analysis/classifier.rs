@@ -1101,6 +1101,24 @@ fn classify_with_owner(
         }
         None => {}
     }
+    // #21839: at a clamp's own limit both sides give one result, so its
+    // boundary is read at an input past it.
+    if let Some(((owner, changed), old_line)) = owner_fn
+        .zip(changed_file)
+        .zip(context.owner_sole_change.as_deref())
+    {
+        let tests = context.related_test_summaries();
+        let past = super::classify::clamp_boundary_probe(
+            probe,
+            owner,
+            &tests,
+            (old_line, &changed.added_lines),
+            index,
+        );
+        if past.is_some() {
+            context.moved_threshold_probe = past;
+        }
+    }
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed
             .added_lines
