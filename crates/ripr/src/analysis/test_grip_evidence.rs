@@ -4342,13 +4342,7 @@ fn weaken_unselected_arm(
     let Some(owner) = owner_fn else {
         return;
     };
-    match super::classify::repo_seam_unselected_arm(
-        seam.file(),
-        seam.display_line(),
-        owner,
-        related,
-        context.index,
-    ) {
+    match super::classify::repo_seam_unselected_arm(seam, owner, related, context.index) {
         Some(super::classify::UnselectedArm::Named(fact)) => {
             *activate =
                 StageEvidence::new(StageState::Weak, Confidence::Medium, fact.reason.clone());
@@ -4372,8 +4366,7 @@ fn weaken_unselected_arm(
         .unwrap_or(seam.expression());
     if seam.expression().trim_end().ends_with("=>")
         && !super::classify::repo_seam_arm_selected(
-            seam.file(),
-            seam.display_line(),
+            seam,
             owner,
             related,
             context.index,
