@@ -1224,7 +1224,7 @@ fn loads_plugin_option(text: &str) -> bool {
         let before = text[..at].chars().next_back();
         let rest = text[at + found.len()..]
             .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ','));
-        before.is_none_or(|c| c != '-' && !c.is_alphanumeric() && c != '_')
+        before.is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '[' | ','))
             && !rest.is_empty()
             && !rest.starts_with("no:")
             && !rest.starts_with('-')
