@@ -224,7 +224,9 @@ bind:
   (`lookup(word, key=1)`, `d[g(word, 1)] = 2`, `make()(word, 1)`), and only
   in a source with no line that starts with `case`: a class pattern
   (`case Point(x=word, y=1):`, over one line or several) captures inside what
-  reads as a call, and one line cannot tell the two apart. Every other such
+  reads as a call, and one line cannot tell the two apart. A source with a
+  carriage return that no line feed follows keeps the earlier reading too:
+  Python ends a line there and the line reader does not. Every other such
   name still counts as rebound, because one line cannot tell a target from a
   value: a display (`value = [word, 1]`, `value = {word: 1, "a": 2}`), a
   list that began on an earlier line or goes on below (`first = (word,` /
