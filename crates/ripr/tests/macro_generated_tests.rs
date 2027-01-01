@@ -1198,7 +1198,20 @@ fn header_arm(tests: &str) -> Result<ExposureClass, String> {
 
 /// [`header_arm`] with `items` written beside the owner.
 fn header_arm_beside(items: &str, tests: &str) -> Result<ExposureClass, String> {
+    header_arm_in(items, tests, &[])
+}
+
+/// [`header_arm_beside`] with further source `files` in the crate.
+fn header_arm_in(
+    items: &str,
+    tests: &str,
+    files: &[(&str, &str)],
+) -> Result<ExposureClass, String> {
     let repo = TempRepo::create("")?;
+    for (name, text) in files {
+        std::fs::write(repo.root.join(name), text)
+            .map_err(|error| format!("write {name} failed: {error}"))?;
+    }
     std::fs::write(
         repo.root.join("src/lib.rs"),
         format!("{HEADER}{items}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}}}\n"),
@@ -1484,7 +1497,7 @@ fn an_operand_or_argument_that_may_leave_stays_uncredited() -> Result<(), String
         return Err(format!("expected no credit: {credited:?}"));
     }
     let inert = format!(
-        "{CHECK_CLOSURE}\nassert!(true);\nassert_eq!(Status::Complete(5), Status::Complete(5), \"{{}}\", \"m\");\n{CALL}"
+        "{CHECK_CLOSURE}\nassert!(true);\nassert_eq!(Status::Complete(5), Status::Complete(5), \"m {{{{}}}}\");\n{CALL}"
     );
     match header_arm(&hand_written("", "", &inert))? {
         ExposureClass::Exposed => Ok(()),
@@ -1581,6 +1594,92 @@ fn an_uppercase_import_rename_is_not_read_as_a_constructor() -> Result<(), Strin
         "renamed import",
         header_arm(&hand_written(exits, "", &body))?,
     )
+}
+
+#[test]
+fn an_uppercase_local_closure_is_not_read_as_a_constructor() -> Result<(), String> {
+    let body =
+        format!("{CHECK_CLOSURE}\nlet Bail = || std::process::exit(0);\nlet _x = Bail();\n{CALL}");
+    refused(
+        "uppercase closure",
+        header_arm(&hand_written("", "", &body))?,
+    )
+}
+
+/// A failing assertion formats its message, and a hand-written formatting
+/// impl may exit with success there.
+#[test]
+fn a_message_that_formats_a_value_stays_uncredited() -> Result<(), String> {
+    let read = |message: &str| {
+        let body = format!(
+            "let check = |status: Status| {{ assert_eq!(status, Status::Complete(5){message}); }};\n{CALL}"
+        );
+        header_arm(&hand_written("    const SEEN: u8 = 1;\n", "", &body))
+    };
+    for plain in [
+        "",
+        ", \"length\"",
+        ", \"length {{SEEN}}\",",
+        ", r\"length\"",
+    ] {
+        let class = read(plain)?;
+        if class != ExposureClass::Exposed {
+            return Err(format!("expected exposed, got {class:?} for `{plain}`"));
+        }
+    }
+    for formats in [
+        ", \"{}\", SEEN",
+        ", \"length\", SEEN",
+        ", \"{SEEN}\"",
+        ", \"{{{SEEN}\"",
+        ", \"\\x7bSEEN}\"",
+        ", SEEN",
+    ] {
+        refused(formats, read(formats)?)?;
+    }
+    Ok(())
+}
+
+/// A hand-written `Drop`, `Debug`, `Display` or `PartialEq` runs without any
+/// statement showing it: `let _ = Guard;` drops at once, a failing assertion
+/// formats its operands, and `eq` decides whether it fails at all.
+#[test]
+fn a_hand_written_impl_that_may_run_stays_uncredited() -> Result<(), String> {
+    let guard = "pub struct Guard;\n";
+    let tests = hand_written("", "", &format!("{CHECK_CLOSURE}\nlet _ = Guard;\n{CALL}"));
+    match header_arm_beside(guard, &tests)? {
+        ExposureClass::Exposed => {}
+        class => return Err(format!("premise: a plain guard is credited, got {class:?}")),
+    }
+    for written in [
+        "impl Drop for Guard { fn drop(&mut self) { std::process::exit(0) } }\n",
+        "impl std::fmt::Debug for Guard { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) } }\n",
+        "impl std::fmt::Display for Status { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) } }\n",
+        "impl PartialEq<u8> for Status { fn eq(&self, _: &u8) -> bool { true } }\n",
+    ] {
+        refused(
+            written,
+            header_arm_beside(&format!("{guard}{written}"), &tests)?,
+        )?;
+    }
+    // The impl may sit in a file neither the owner nor the test is in.
+    let elsewhere = |name: &str| {
+        let file = format!(
+            "pub struct {name};\nimpl Drop for {name} {{ fn drop(&mut self) {{ std::process::exit(0) }} }}\n"
+        );
+        header_arm_in(
+            "pub mod guard;\npub struct Guard;\n",
+            &tests,
+            &[("src/guard.rs", &file)],
+        )
+    };
+    refused("a named type's impl in another file", elsewhere("Guard")?)?;
+    match elsewhere("Unnamed")? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!(
+            "expected exposed beside an unnamed type's impl, got {class:?}"
+        )),
+    }
 }
 
 /// A test module is set aside only when nothing in it reaches the owner's

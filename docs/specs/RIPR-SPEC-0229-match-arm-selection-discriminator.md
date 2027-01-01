@@ -278,6 +278,19 @@ expands to this shape is read the same way. Every condition must hold:
   negated literal, a block, branch or loop, `return`, `?` or `break` refuses;
 - before each call stand only such `let`s, items other than macro calls, such
   assertions and other such calls;
+- every assertion in the test block or the closure carries at most one
+  message, a string literal whose every `{` is escaped as `{{` and which has no
+  `\x` escape, and no further argument: a failing assertion would run the
+  formatting impl of anything it formats;
+- no indexed file hand-implements `Drop`, `Debug`, `Display` or `PartialEq`
+  for a type that the owner's file, the test's file or the test names. Such an
+  impl runs without a statement showing it (`let _ = Guard;` drops at once,
+  a failing assertion formats its operands) and may exit with success, or make
+  the assertion hold for any result. Derived impls do not count. This is
+  stricter than the direct `assert_eq!(owner(..), expected)` reading, which
+  credits beside a hand-written `PartialEq` or `Debug`. Not seen: an impl a
+  macro writes, one from outside the indexed files, and one for a type those
+  files and the test never name;
 - the body holds no attribute, `use` or `macro_rules!`, and the test is not
   `should_panic`.
 

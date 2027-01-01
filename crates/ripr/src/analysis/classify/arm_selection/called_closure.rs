@@ -28,7 +28,12 @@
 //! call, in any assertion's operands, and as a call's argument, which may also
 //! be the owner call over inert inputs. Before a call stand only such `let`s,
 //! items, assertions and other such calls; the closure body holds only such
-//! assertions.
+//! assertions. A message is one string literal with no placeholder, since a
+//! failing assertion would run the formatting impl of whatever it names.
+//!
+//! A hand-written `Drop`, `Debug`, `Display` or `PartialEq` impl also runs
+//! code here that no statement shows, so one for a type that the owner's or
+//! the test's file names refuses (see `may_run_hand_written_impl`).
 
 #[cfg(feature = "lang-rust")]
 use super::split_top_level_arguments;
@@ -260,10 +265,15 @@ fn always_called_with(
             && node
                 .descendants()
                 .find_map(ast::MacroCall::cast)
-                .and_then(|call| call.token_tree())
-                .is_some_and(|tree| {
-                    has_inert_operands(&tree.syntax().text().to_string(), &declared)
+                .and_then(|call| {
+                    let positional = match call.path()?.syntax().text().to_string().as_str() {
+                        "assert" => 1,
+                        _ => 2,
+                    };
+                    let tree = call.token_tree()?.syntax().text().to_string();
+                    Some(has_inert_operands(&tree, positional, &declared))
                 })
+                .unwrap_or(false)
     };
     let direct = |node: &SyntaxNode| squeeze(&node.text().to_string()) == wanted;
     match ast::BlockExpr::cast(holder_body.clone()) {
@@ -350,11 +360,66 @@ fn always_called_with(
         .count();
     // The definition and each call; anything else passes the closure away,
     // rebinds the name or calls it conditionally.
-    (!arguments.is_empty() && mentions == arguments.len() + 1).then_some(CalledWith {
+    (!arguments.is_empty()
+        && mentions == arguments.len() + 1
+        && !may_run_hand_written_impl(arm, index, test)?)
+    .then_some(CalledWith {
         parameter,
         arguments,
         declared,
     })
+}
+
+/// Whether some indexed file hand-implements `Drop`, `Debug`, `Display` or
+/// `PartialEq` for a type that the owner's file, the test's file or the test
+/// names. Such an impl runs on a dropped value, a failing assertion or a
+/// comparison: it may end the test with success, or make the assertion hold
+/// for any result. Derived impls are not written out and do not count.
+#[cfg(feature = "lang-rust")]
+fn may_run_hand_written_impl(
+    arm: &ArmSelector,
+    index: &RustIndex,
+    test: &TestSummary,
+) -> Option<bool> {
+    use ra_ap_syntax::{AstNode, ast};
+    const TRAITS: [&str; 4] = ["Drop", "Debug", "Display", "PartialEq"];
+    let read = [
+        &*index.files().get(&arm.owner_file)?.source,
+        &*index.files().get(&test.file)?.source,
+        test.body.as_str(),
+    ];
+    for facts in index.files().values() {
+        let source: &str = &facts.source;
+        if !source.contains("impl") || !TRAITS.iter().any(|name| source.contains(name)) {
+            continue;
+        }
+        // A file that cannot be read may hold any impl.
+        let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+        let runs = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Impl::cast)
+            .filter(|item| {
+                item.trait_()
+                    .and_then(|of| match of {
+                        ast::Type::PathType(of) => of.path()?.segment()?.name_ref(),
+                        _ => None,
+                    })
+                    .is_some_and(|name| TRAITS.iter().any(|of| name.text() == *of))
+            })
+            .filter_map(|item| item.self_ty())
+            .flat_map(|ty| ty.syntax().descendants().filter_map(ast::NameRef::cast))
+            .any(|name| {
+                let name = name.text().to_string();
+                read.iter()
+                    .any(|text| !whole_word_offsets(text, &name).is_empty())
+            });
+        if runs {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// What the owner's file, the test's file and the test itself declare,
@@ -618,18 +683,39 @@ fn is_inert_text(text: &str, declared: &Declared) -> bool {
     expression_of(text).is_some_and(|value| is_inert(&value, declared))
 }
 
-/// Whether every comma-separated operand of a macro's delimited token tree,
-/// message arguments included, is inert.
+/// Whether the first `positional` operands of an assertion's delimited token
+/// tree are inert and what follows them is at most one plain message (see
+/// `is_plain_message`).
 #[cfg(feature = "lang-rust")]
-fn has_inert_operands(token_tree: &str, declared: &Declared) -> bool {
+fn has_inert_operands(token_tree: &str, positional: usize, declared: &Declared) -> bool {
     token_tree
         .get(1..token_tree.len().saturating_sub(1))
         .and_then(split_top_level_arguments)
         .is_some_and(|operands| {
+            let mut operands = operands
+                .into_iter()
+                .map(str::trim)
+                .filter(|operand| !operand.is_empty());
             operands
-                .iter()
-                .all(|operand| operand.trim().is_empty() || is_inert_text(operand, declared))
+                .by_ref()
+                .take(positional)
+                .all(|operand| is_inert_text(operand, declared))
+                && operands.next().is_none_or(is_plain_message)
+                && operands.next().is_none()
         })
+}
+
+/// Whether `text` is one string literal that formats nothing: every `{` is
+/// an escaped `{{`, and no `\x` or `\u` escape can spell one.
+#[cfg(feature = "lang-rust")]
+fn is_plain_message(text: &str) -> bool {
+    use ra_ap_syntax::ast;
+    let string = matches!(
+        expression_of(text),
+        Some(ast::Expr::Literal(literal))
+            if matches!(literal.kind(), ast::LiteralKind::String(_))
+    );
+    string && !text.replace("{{", "").contains('{') && !text.contains("\\x")
 }
 
 /// Whether `argument` is exactly a direct owner call whose receiver and inputs
