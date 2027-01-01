@@ -96,6 +96,7 @@ use std::path::Path;
 pub(super) mod silent_argument;
 
 pub(super) mod argument_raise;
+pub(super) mod fixture_text;
 pub(super) mod local_read;
 pub(super) mod membership;
 pub(super) mod other_raise;

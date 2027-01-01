@@ -3213,6 +3213,21 @@ fn classify_change_for_owner_inner<'a>(
     // message pin that reads neither text.
     let message_pin_gap =
         message_pin_gap.or_else(|| argparse_edit::unread_error_text(argparse_site));
+    // #23798: message text behind a receiver that only the wider fixture
+    // reading resolves stays uncredited until an assertion is read to check
+    // it (#23803).
+    let message_pin_gap = message_pin_gap.or_else(|| {
+        static_limit.is_none().then(|| {
+            message_pin::fixture_text::python_fixture_message_text_gap(
+                line_text,
+                old_line_text,
+                owner,
+                owner_source,
+                line,
+                &related_candidates,
+            )
+        })?
+    });
     // Recorded-container reader gate (#16010): a rewritten
     // `self.name.append(..)` or `NAME.append(..)` is observed only by a test
     // that reads the container or calls something that reads it. A pin on

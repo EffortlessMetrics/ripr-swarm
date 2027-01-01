@@ -78,6 +78,7 @@ pub(super) fn collect_fixture_defs(
                     literal_params: None,
                     isolated: false,
                     test_module_writes_late: false,
+                    isolated_on_request: false,
                     scope_imports: Vec::new(),
                     client_fixture_chain: Vec::new(),
                     extra_decorators: decorators.len() > 1,
@@ -124,6 +125,7 @@ pub(super) fn collect_fixture_defs(
             ),
             isolated: false,
             test_module_writes_late: false,
+            isolated_on_request: false,
             scope_imports: Vec::new(),
             client_fixture_chain: Vec::new(),
             extra_decorators: decorators.len() > 1,
@@ -1164,14 +1166,15 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
             // The test asks for a fixture by a parameter, a `usefixtures`
             // mark or `getfixturevalue`; each spells the name in its text,
             // and a decorated test is not read.
-            def.isolated = isolated
-                || on_request.is_some_and(|names| {
+            def.isolated_on_request = !isolated
+                && on_request.is_some_and(|names| {
                     module_level
                         && decorators.is_empty()
                         && names
                             .iter()
                             .all(|name| !mentions_identifier(body_text, name))
                 });
+            def.isolated = isolated || def.isolated_on_request;
             def.scope_imports = scope_imports;
             def.test_module_writes_late = module_opaque
                 && def.file != test_file

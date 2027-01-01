@@ -1288,6 +1288,10 @@ struct PythonFixtureDef {
     /// pytest collects the module and registers its fixtures (#23798).
     #[serde(default)]
     test_module_writes_late: bool,
+    /// The def reads as isolated only because the test requests none of the
+    /// on-request fixtures that spell it (#23798).
+    #[serde(default)]
+    isolated_on_request: bool,
     /// The def carries a decorator besides its fixture decorator. Such a
     /// decorator can replace the value pytest registers, so the recorded body
     /// no longer says what the test receives (#19385).
