@@ -556,7 +556,8 @@ fn warm_saves_follow_a_renamed_import_and_a_test_alias() -> Result<(), String> {
     ];
     let mut prior = steps[0];
     let mut version = 1;
-    let mut served_by_text: Vec<(&str, Vec<(String, Vec<Value>)>)> = Vec::new();
+    type Report = Vec<(String, Vec<Value>)>;
+    let mut served_by_text: Vec<(&str, Report)> = Vec::new();
     for (step, (text, pulse)) in steps.into_iter().enumerate() {
         let source = lib(pulse);
         if step > 0 {
