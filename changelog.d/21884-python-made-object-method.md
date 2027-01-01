@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: code behind a method of an object that one function makes and another uses (`parse().search("dot")`, or a loop that calls `step.process(text)` on steps built elsewhere) is no longer listed as having no test path when a test file leads both to code that names the class and to a call of the method's name. The finding says ripr cannot tell, and names the test file, what it uses and where the name is called (#21884).
