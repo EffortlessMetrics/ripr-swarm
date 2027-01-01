@@ -528,11 +528,13 @@ pass that skips the area. The same gate joined with one feature,
 read the same way when `default` names the feature, because the passes build
 with the default features; otherwise staging is not used. An inner
 `cfg_attr` whose predicate line is
-`any(not(test), ripr_lib_test_skip = "<area>"),` and which sets `expect` or
-`allow` keeps the file in the unit with lints relaxed while the area is
-skipped (the dormant Go parser, #6352). A pass that skips the area then says
-nothing about that file or the modules below it: its silence does not show
-use, and a usage finding it reports there fails the run.
+`any(not(test), ripr_lib_test_skip = "<area>"),`, directly between the
+`#![cfg_attr(` line and an `expect(` or `allow(` line, keeps the file in the
+unit with lints relaxed while the area is skipped (the dormant Go parser,
+#6352). No pass skips such an area, and its test files are linted in every
+pass: a pass that skipped it would be silent about dead code in that file,
+in the modules below it wherever they are mounted, and in everything only
+that code reaches.
 
 Staging is not used, and the single `--all-targets` call runs as before,
 when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` or

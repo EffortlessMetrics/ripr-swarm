@@ -1,6 +1,7 @@
 use super::{
-    Pass, PassFindings, Plan, compiled_since, dep_info_sources, file_gate, group_areas,
-    integration_tests, lib_test_pass_args, other_target_args, pass_findings, staging_wanted,
+    Pass, PassFindings, Plan, compiled_since, dep_info_sources, file_gate, gated_files,
+    group_areas, integration_tests, lib_test_pass_args, missing_default_feature, other_target_args,
+    pass_findings, staging_wanted,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -635,8 +636,11 @@ fn one_unknown_file_list_among_three_passes_keeps_the_finding() -> Result<(), St
     Ok(())
 }
 
+/// A gate's area, needed feature and relaxed flag.
+type GateParts<'a> = (&'a str, Option<&'a str>, bool);
+
 /// The area, needed feature and relaxed flag `file_gate` reads, if any.
-fn gate_of(text: &str) -> Result<Option<(&str, Option<&str>, bool)>, String> {
+fn gate_of(text: &str) -> Result<Option<GateParts<'_>>, String> {
     Ok(file_gate(text)?.map(|gate| (gate.area, gate.feature, gate.relaxed)))
 }
 
@@ -686,6 +690,84 @@ fn a_gate_is_read_in_known_forms_only() {
     assert_eq!(gate_of(&two).ok(), None);
     // A gated file that also relaxes lints is not a shape read here.
     assert_eq!(gate_of(&format!("{gate}\n{relaxed}")).ok(), None);
+}
+
+/// A pass that skipped an area with a lint-relaxing file would be silent
+/// about that file's dead code and everything only it reaches, so such an
+/// area is in no group and its test files are ordinary files of every pass.
+#[test]
+fn an_area_with_a_lint_relaxing_file_is_never_skipped() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-staged-pinned-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    let source = root.join("crates/ripr/src");
+    std::fs::create_dir_all(source.join("go")).map_err(|error| error.to_string())?;
+    let write = |name: &str, text: &str| {
+        std::fs::write(source.join(name), text).map_err(|error| error.to_string())
+    };
+    write("lib.rs", "mod go;\n")?;
+    write(
+        "go/mod.rs",
+        "#![cfg_attr(\n    any(not(test), ripr_lib_test_skip = \"go\"),\n    expect(\n        dead_code,\n        reason = \"dormant\"\n    )\n)]\nmod tests;\n",
+    )?;
+    write("go/tests.rs", "#![cfg(not(ripr_lib_test_skip = \"go\"))]\n")?;
+    write(
+        "lsp_tests.rs",
+        "#![cfg(not(ripr_lib_test_skip = \"lsp\"))]\n",
+    )?;
+    write(
+        "mcp_tests.rs",
+        "#![cfg(all(not(ripr_lib_test_skip = \"mcp\"), feature = \"lang-rust\"))]\n",
+    )?;
+    let found = gated_files(&root);
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    let found = found?;
+    let names = |areas: &[&str]| -> BTreeSet<String> {
+        areas.iter().map(|area| (*area).to_string()).collect()
+    };
+    assert_eq!(
+        found.sizes.keys().cloned().collect::<BTreeSet<_>>(),
+        names(&["lsp", "mcp"]),
+        "no group holds the pinned area, so no pass is given its setting"
+    );
+    assert_eq!(
+        found.gates.keys().cloned().collect::<BTreeSet<_>>(),
+        names(&[
+            "crates/ripr/src/lsp_tests.rs",
+            "crates/ripr/src/mcp_tests.rs"
+        ]),
+        "the pinned area's files stay in every pass's file list"
+    );
+    assert_eq!(found.features, names(&["lang-rust"]));
+    Ok(())
+}
+
+#[test]
+fn a_gate_on_a_feature_outside_the_defaults_is_named() {
+    let needed: BTreeSet<String> = ["lang-go".to_string(), "lang-rust".to_string()]
+        .into_iter()
+        .collect();
+    let default = |names: &[&str]| -> Vec<serde_json::Value> {
+        names.iter().map(|name| serde_json::json!(name)).collect()
+    };
+    let both = default(&["lang-rust", "lang-go"]);
+    assert_eq!(missing_default_feature(&needed, Some(&both)), None);
+    // `extras` may enable it, but only a direct entry is read.
+    let one = default(&["lang-rust", "extras"]);
+    assert_eq!(
+        missing_default_feature(&needed, Some(&one)).map(String::as_str),
+        Some("lang-go")
+    );
+    assert_eq!(
+        missing_default_feature(&needed, None).map(String::as_str),
+        Some("lang-go")
+    );
+    assert_eq!(missing_default_feature(&BTreeSet::new(), None), None);
 }
 
 #[test]

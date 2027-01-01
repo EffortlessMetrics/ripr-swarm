@@ -15,6 +15,12 @@
 //!    groups' areas. A gated test file and the modules below it are linted
 //!    in exactly one pass and every other file in all of them.
 //!
+//! A gate may also name one default feature beside its area. An area with a
+//! file that stays in the unit and relaxes its lints while the area is
+//! skipped (the dormant Go parser) is never skipped: a pass that skipped it
+//! would be silent about that file's dead code and about everything only
+//! that code reaches. Its test files are linted in every pass.
+//!
 //! A pass does not see the other groups' tests, so `dead_code`,
 //! `unused_imports` and `unused_macros` can fire there for an item only those
 //! tests use. What the whole unit uses is the union of what the passes use,
@@ -192,7 +198,8 @@ pub(crate) struct Gate<'a> {
     /// A Cargo feature the gate needs besides the area.
     pub(crate) feature: Option<&'a str>,
     /// The file stays in the unit while the area is skipped, with lints
-    /// relaxed: such a pass says nothing about the file's usage lints.
+    /// relaxed. Skipping the area would quiet the file and everything its
+    /// dead code reaches, so the plan never skips such an area.
     pub(crate) relaxed: bool,
 }
 
@@ -260,10 +267,12 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String
 
 /// The gated files of a tree.
 pub(crate) struct GatedFiles {
-    /// Every file a skipped area takes out of a pass's judgment, as a path
-    /// from the repository root, with its area.
+    /// Every file a skipped area leaves out of a pass, as a path from the
+    /// repository root, with its area.
     pub(crate) gates: BTreeMap<String, String>,
-    /// The source bytes each area's skip leaves out of the unit.
+    /// The source bytes of each area the passes may skip. An area with a
+    /// lint-relaxing file is absent: no pass skips it, so its test files
+    /// are linted in every pass.
     pub(crate) sizes: BTreeMap<String, u64>,
     /// Cargo features some gate needs besides its area.
     pub(crate) features: BTreeSet<String>,
@@ -276,6 +285,7 @@ pub(crate) fn gated_files(root: &Path) -> Result<GatedFiles, String> {
     let mut gates = BTreeMap::new();
     let mut sizes = BTreeMap::new();
     let mut features = BTreeSet::new();
+    let mut pinned = BTreeSet::new();
     for file in files {
         let text = std::fs::read_to_string(&file)
             .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -284,19 +294,37 @@ pub(crate) fn gated_files(root: &Path) -> Result<GatedFiles, String> {
             .unwrap_or(&file)
             .to_string_lossy()
             .replace('\\', "/");
-        if let Some(gate) = file_gate(&text).map_err(|error| format!("{name}: {error}"))? {
-            // A relaxed file stays in the unit, so it adds no size to skip.
-            if !gate.relaxed {
-                *sizes.entry(gate.area.to_string()).or_insert(0) += text.len() as u64;
-            }
-            features.extend(gate.feature.map(str::to_string));
-            gates.insert(name, gate.area.to_string());
+        let Some(gate) = file_gate(&text).map_err(|error| format!("{name}: {error}"))? else {
+            continue;
+        };
+        if gate.relaxed {
+            pinned.insert(gate.area.to_string());
+            continue;
         }
+        *sizes.entry(gate.area.to_string()).or_insert(0) += text.len() as u64;
+        features.extend(gate.feature.map(str::to_string));
+        gates.insert(name, gate.area.to_string());
     }
+    // A pinned area is in no group, so no pass is given its setting and its
+    // files are ordinary files of every pass.
+    gates.retain(|_, area| !pinned.contains(area));
+    sizes.retain(|area, _| !pinned.contains(area));
     Ok(GatedFiles {
         gates,
         sizes,
         features,
+    })
+}
+
+/// The first feature a gate needs that `default` does not name directly.
+/// The passes build with the default features, so a gate on any other
+/// feature could leave its file out of every pass.
+fn missing_default_feature<'a>(
+    features: &'a BTreeSet<String>,
+    default: Option<&Vec<Value>>,
+) -> Option<&'a String> {
+    features.iter().find(|feature| {
+        !default.is_some_and(|names| names.iter().any(|name| name.as_str() == Some(feature)))
     })
 }
 
@@ -1079,12 +1107,9 @@ pub(crate) fn tree_plan(root: &Path) -> Result<Plan, String> {
         sizes,
         features,
     } = gated_files(root)?;
-    // The passes build with the default features, so a gate may need only
-    // a feature that `default` names directly.
-    let default = package["features"]["default"].as_array();
-    if let Some(feature) = features.iter().find(|feature| {
-        !default.is_some_and(|names| names.iter().any(|name| name.as_str() == Some(feature)))
-    }) {
+    if let Some(feature) =
+        missing_default_feature(&features, package["features"]["default"].as_array())
+    {
         return Err(format!(
             "a lib test gate needs the feature `{feature}`, which is not a default feature"
         ));
