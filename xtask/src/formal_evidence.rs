@@ -1448,7 +1448,10 @@ mod tests {
         let mut patterns = Vec::new();
         while let Some(node) = pending.pop() {
             if let Some(field) = node.pointer("/properties/assumptions_digest") {
-                let typed = field.get("anyOf").and_then(|any| any.get(0)).unwrap_or(field);
+                let typed = field
+                    .get("anyOf")
+                    .and_then(|any| any.get(0))
+                    .unwrap_or(field);
                 patterns.extend(typed.get("pattern").and_then(|value| value.as_str()));
             }
             match node {
