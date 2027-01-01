@@ -4173,3 +4173,20 @@ fn seam_file_snapshots_verify_only_against_the_same_scope() -> Result<(), String
         Ok(())
     })
 }
+
+/// #23777: a seam-file document from another producer is still recognised as
+/// a repo-exposure document, so it gets the producer diagnosis instead of a
+/// serde field error. Control: another scope spelling is not that format.
+#[test]
+fn producer_stamp_mismatch_recognises_a_seam_file_document() {
+    let unversioned = serde_json::json!({
+        "schema_version": "0.5",
+        "scope": "seam_file",
+        "scope_file": "src/a.rs",
+        "seams": []
+    });
+    assert!(super::producer_stamp_mismatch(&unversioned).is_some());
+    let mut other = unversioned;
+    other["scope"] = serde_json::Value::String("directory".to_string());
+    assert!(super::producer_stamp_mismatch(&other).is_none());
+}

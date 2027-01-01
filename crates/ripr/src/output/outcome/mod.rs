@@ -616,7 +616,8 @@ fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
         // scope spelling is refused like `agent verify` refuses it: read as
         // the whole analysis, a narrower document would make every seam it
         // lacks look removed.
-        let scope_file = value.get("scope_file");
+        // An explicit `"scope_file": null` names no file and reads as absent.
+        let scope_file = value.get("scope_file").filter(|file| !file.is_null());
         let seam_file_scope = match (value.get("scope"), scope_file) {
             (None, None) => None,
             (Some(Value::String(scope)), None) if scope == "repo" => None,

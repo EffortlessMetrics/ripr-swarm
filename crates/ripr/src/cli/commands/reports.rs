@@ -266,6 +266,15 @@ fn gap_ledger_source_refusal(source: &GapDecisionLedgerSource, root: &str, cause
     let cause = cause
         .strip_suffix("; regenerate the input with the command that wrote it, then rerun")
         .unwrap_or(cause);
+    // A cause that already names its own next step (a repo-exposure file
+    // that does not cover the repository, #23777) keeps it alone: the generic
+    // producer writes a seam-limited file in the same repository.
+    if cause.contains("next step:") {
+        return format!(
+            "reports gap-ledger {flag} {} could not be read as {expected}: {cause}; the ledger was written as `blocked` with no records",
+            output::path::human_path(source.path()),
+        );
+    }
     format!(
         "reports gap-ledger {flag} {} could not be read as {expected}: {cause}; the ledger was written as `blocked` with no records. Pass the right file, or generate one with {producer}",
         output::path::human_path(source.path()),

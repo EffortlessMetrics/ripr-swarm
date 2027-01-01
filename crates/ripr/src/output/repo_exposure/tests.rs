@@ -2168,6 +2168,13 @@ fn path_scoped_limitation_does_not_discredit_readable_seams() -> Result<(), Stri
 fn require_repo_scope_admits_only_the_repository() -> Result<(), String> {
     require_repo_scope(&serde_json::json!({"seams": []}), "x")?;
     require_repo_scope(&serde_json::json!({"scope": "repo", "seams": []}), "x")?;
+    // A null `scope_file` names no file, as the `agent verify` validator
+    // reads it.
+    require_repo_scope(
+        &serde_json::json!({"scope": "repo", "scope_file": null, "seams": []}),
+        "x",
+    )?;
+    require_repo_scope(&serde_json::json!({"scope_file": null, "seams": []}), "x")?;
     for (document, names) in [
         (
             serde_json::json!({"scope": "seam_file", "scope_file": "src/a.rs"}),

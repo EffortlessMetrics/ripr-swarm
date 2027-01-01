@@ -535,10 +535,10 @@ pub(crate) fn seam_limit_cut_repair(controls: &[&str]) -> String {
 }
 
 /// Refuse a repo-exposure document that does not cover the repository
-/// (#23777). A repair attempt in a repository past the seam limit writes
-/// `"scope": "seam_file"` snapshots that hold one production file's seams and
-/// read `run_status: complete`, so only `scope` tells them from a
-/// whole-repository document. A consumer that speaks for the repository
+/// (#23777). A `"scope": "seam_file"` snapshot holds one production file's
+/// seams and reads `run_status: complete`, so only `scope` tells it from a
+/// whole-repository document. No command writes one yet; the repair attempt
+/// in a repository past the seam limit is the planned writer. A consumer that speaks for the repository
 /// (a calibration, a ledger, a badge count, a PR delta) calls this before it
 /// reads `seams[]`; `consequence` says what its result would wrongly claim.
 /// A document with no `scope` member predates the field and is a repository
@@ -548,7 +548,10 @@ pub(crate) fn require_repo_scope(document: &Value, consequence: &str) -> Result<
     // a plain `ripr check` writes a seam-limited file these readers refuse
     // too, so the step lifts the limit.
     const WHOLE_FILE_STEP: &str = "produce a whole-repository file with `ripr check --format repo-exposure-json` (in a repository past the seam limit, set `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0` for that run) and pass that instead";
-    match (document.get("scope"), document.get("scope_file")) {
+    // An explicit `"scope_file": null` names no file: it reads as absent, as
+    // the `agent verify` validator reads it.
+    let scope_file = document.get("scope_file").filter(|file| !file.is_null());
+    match (document.get("scope"), scope_file) {
         (None, None) => Ok(()),
         (Some(Value::String(scope)), None) if scope == "repo" => Ok(()),
         (Some(Value::String(scope)), file) if scope == "seam_file" => {
@@ -560,7 +563,7 @@ pub(crate) fn require_repo_scope(document: &Value, consequence: &str) -> Result<
         (scope, _) => Err(format!(
             "repo exposure JSON declares scope {}{}, which is not the repository, so {consequence}; next step: {WHOLE_FILE_STEP}",
             scope.map_or_else(|| "none".to_string(), Value::to_string),
-            if document.get("scope_file").is_some() {
+            if scope_file.is_some() {
                 " with a `scope_file`"
             } else {
                 ""

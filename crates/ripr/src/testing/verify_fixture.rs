@@ -45,8 +45,8 @@ pub(crate) fn mint_repo_exposure_snapshot(root: &Path, seams: Value) -> Result<S
 }
 
 /// [`mint_repo_exposure_snapshot`] for the seam-file scope (#23777): the
-/// snapshot a repair attempt writes for the one production file `seam_file`
-/// in a repository past the seam limit.
+/// snapshot that holds only the seams of the one production file
+/// `seam_file`.
 pub(crate) fn mint_seam_file_snapshot(
     root: &Path,
     seam_file: &str,

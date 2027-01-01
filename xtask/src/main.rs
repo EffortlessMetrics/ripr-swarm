@@ -14407,10 +14407,13 @@ fn parse_repo_exposure_static_seams(json: &str) -> Result<Vec<StaticSeamRecord>,
         .get("seams")
         .and_then(Value::as_array)
         .ok_or_else(|| "repo exposure JSON is missing `seams` array".to_string())?;
-    // #23777: a repair attempt's `seam_file` snapshot holds one file's seams;
-    // these reports speak for the repository, so only a `repo` document (or
-    // one that predates the member) is read.
-    match (value.get("scope"), value.get("scope_file")) {
+    // #23777: a `seam_file` snapshot holds one file's seams; these reports
+    // speak for the repository, so only a `repo` document (or one that
+    // predates the member) is read. A null `scope_file` names no file.
+    match (
+        value.get("scope"),
+        value.get("scope_file").filter(|file| !file.is_null()),
+    ) {
         (None, None) => {}
         (Some(Value::String(scope)), None) if scope == "repo" => {}
         (scope, _) => {

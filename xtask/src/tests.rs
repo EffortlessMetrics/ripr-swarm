@@ -52960,12 +52960,16 @@ fn mutation_calibration_imports_static_seams_and_runtime_outcomes() -> Result<()
     Ok(())
 }
 
-/// #23777: a repair attempt's seam-file snapshot holds one file's seams, so
-/// the repository reports refuse it and any scope they cannot state.
+/// #23777: a seam-file snapshot holds one file's seams, so the repository
+/// reports refuse it and any scope they cannot state.
 #[test]
 fn repo_exposure_static_seams_refuse_a_document_that_is_not_the_repository() -> Result<(), String> {
     assert!(parse_repo_exposure_static_seams(r#"{"seams": []}"#)?.is_empty());
     assert!(parse_repo_exposure_static_seams(r#"{"scope": "repo", "seams": []}"#)?.is_empty());
+    assert!(
+        parse_repo_exposure_static_seams(r#"{"scope": "repo", "scope_file": null, "seams": []}"#)?
+            .is_empty()
+    );
     for document in [
         r#"{"scope": "seam_file", "scope_file": "src/a.rs", "seams": []}"#,
         r#"{"scope": "directory", "seams": []}"#,

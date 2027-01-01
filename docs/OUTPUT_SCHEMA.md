@@ -6513,11 +6513,12 @@ not resolved. No ripr command writes that scope yet; this section states how
 the readers treat it. `ripr agent verify` accepts a pair only when both sides
 declare the same scope and, for `seam_file`, the same file; a mixed pair is
 refused. A reader that takes the document as the repository's inventory must
-check `scope` first. ripr's own such readers refuse a `seam_file` document
+check `scope` first. These ripr readers refuse a `seam_file` document
 with the step that produces a whole-repository file:
 `ripr calibrate cargo-mutants --repo-exposure-json`, `ripr reports gap-ledger
---repo-exposure` (and so a badge count read from that ledger), and the PR
-evidence delta. `scope_file` is the display spelling of the path (a literal
+--repo-exposure` (and so a badge count read from that ledger), `ripr outcome`
+for a pair that is not one shared `seam_file` scope, and the PR evidence
+delta. Other readers of the document do not check `scope` yet (#23777). `scope_file` is the display spelling of the path (a literal
 `%` is written `%25`).
 
 Every producer-generated `repo-exposure-json` snapshot also carries an

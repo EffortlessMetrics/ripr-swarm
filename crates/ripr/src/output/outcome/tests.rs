@@ -2915,6 +2915,18 @@ fn mixed_scope_pairs_are_refused_with_a_next_step() -> Result<(), String> {
 #[test]
 fn unsupported_scope_spellings_are_refused_not_read_as_whole() -> Result<(), String> {
     let whole = scoped_snapshot_json(None, "weakly_gripped");
+    // Control: a null `scope_file` names no file; the document stays whole.
+    let null_file = whole.replace(
+        "\"scope\":\"repo\"",
+        "\"scope\":\"repo\",\"scope_file\":null",
+    );
+    assert_ne!(null_file, whole, "the fixture must change");
+    targeted_test_outcome_report_from_json(
+        &null_file,
+        &whole,
+        "before.json".to_string(),
+        "after.json".to_string(),
+    )?;
     for (spelling, replacement) in [
         ("an unknown scope", "\"scope\":\"directory\""),
         ("a near miss", "\"scope\":\"seam-file\""),

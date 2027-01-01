@@ -60,7 +60,12 @@ pub(super) fn parse_snapshot(text: &str, label: &str) -> Result<Snapshot, String
         &value,
         "gaps in every other file would read as removed or added",
     )
-    .map_err(|error| format!("{label} snapshot: {error}"))?;
+    // This command writes its own snapshots, so there is no file to pass.
+    .map_err(|error| {
+        format!(
+            "{label} snapshot: {error} (this command writes its own snapshots: rerun it with the current ripr)"
+        )
+    })?;
     let status = value
         .get("run_status")
         .and_then(Value::as_str)
