@@ -881,11 +881,15 @@ fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<
         "{report}"
     );
 
-    // #20606: a failed step of the PR evidence job is a product failure too; a
-    // job of another name is not a proof lane.
+    // #20606: a failed step of the PR evidence or Perl library tests job is a
+    // product failure too; a job of another name is not a proof lane.
     for (name, kind) in [
         (
             "Ripr Rust Small on GitHub Hosted / PR evidence",
+            "product_or_lane_failure",
+        ),
+        (
+            "Ripr Rust Small on GitHub Hosted / Perl library tests",
             "product_or_lane_failure",
         ),
         ("Ripr Rust Small / PR evidence notes", "guard_only"),

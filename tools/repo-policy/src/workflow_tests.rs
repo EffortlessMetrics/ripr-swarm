@@ -69,14 +69,14 @@ fn hosted_dev_builds_match_the_test_link_settings() -> Result<(), String> {
             }
         }
     }
-    // The gates workflow also runs on scratch hosts, so its two hosted jobs set
+    // The gates workflow also runs on scratch hosts, so its three hosted jobs set
     // the pair in a step before the cache restore and any Cargo build.
     let gates = fs::read_to_string(root.join(".github/workflows/rust-gates.yml"))
         .map_err(|e| e.to_string())?;
     let setting = "run: printf '%s\\n' CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols >> \"$GITHUB_ENV\"\n";
-    assert_eq!(gates.matches(setting).count(), 2);
+    assert_eq!(gates.matches(setting).count(), 3);
     for key in ["CARGO_PROFILE_DEV_", "CARGO_PROFILE_TEST_"] {
-        let expected = if key.contains("DEV") { 4 } else { 0 };
+        let expected = if key.contains("DEV") { 6 } else { 0 };
         assert_eq!(gates.matches(key).count(), expected, "{key}");
     }
     Ok(())
@@ -647,6 +647,12 @@ jobs:
     steps:
       - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
+  perl-lib-tests:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Perl adapter library tests (lang-perl)
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
 defaults:
   run:
     shell: bash
@@ -2795,6 +2801,12 @@ fn routed_rust_live_contract_checks_each_reusable_proof_job() {
             "pr-evidence",
             "  pr-evidence:\n    name: PR evidence\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
             "  pr-evidence:\n    name: PR evidence\n    runs-on: ubuntu-latest\n",
+            "must convert the string runner-config input",
+        ),
+        (
+            "perl-lib-tests",
+            "  perl-lib-tests:\n    name: Perl library tests\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
+            "  perl-lib-tests:\n    name: Perl library tests\n    runs-on: ubuntu-latest\n",
             "must convert the string runner-config input",
         ),
         // The gates job's cache removal carries the same condition; it must not
