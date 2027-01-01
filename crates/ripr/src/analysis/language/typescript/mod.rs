@@ -2791,6 +2791,11 @@ impl TypeScriptAdapter {
                         {
                             return None;
                         }
+                        context.sides = ChangedSides {
+                            file: Some(changed),
+                            new_line: Some(added.line),
+                            old_line: counterparts.get(&added.line).map(|removed| removed.line),
+                        };
                         classify_resolved_owner(
                             &changed.path,
                             added.line,
@@ -3118,6 +3123,11 @@ impl TypeScriptAdapter {
                         context
                     });
                     context.deleted_line = Some(old_line);
+                    context.sides = ChangedSides {
+                        file: Some(changed),
+                        new_line: None,
+                        old_line: Some(old_line),
+                    };
                     let finding = classify_resolved_owner(
                         &changed.path,
                         line,

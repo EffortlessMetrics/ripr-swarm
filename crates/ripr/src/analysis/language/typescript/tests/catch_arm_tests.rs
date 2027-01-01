@@ -172,9 +172,11 @@ fn a_guarded_call_that_can_fail_by_itself_keeps_exposed() -> Result<(), String> 
     let test =
         format!("{HEAD}\nit(\"x\", () => {{\n  expect(load({{ v: 7 }}, 0)).toBe(7);\n}});\n");
     let finding = edit_with_test("catch-null-deref", deref, 5, &test)?;
+    // `o.v` reads on this input, so the run of both versions never comes to
+    // the changed line (#20873).
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::ReachableUnrevealed,
         "{:?}",
         finding.missing
     );
@@ -207,13 +209,14 @@ fn a_dot_catch_handler_is_a_catch_arm() -> Result<(), String> {
 }
 
 #[test]
-fn a_signal_in_a_comment_keeps_exposed() -> Result<(), String> {
-    // The scan is deliberately generous: comments and strings count.
+fn a_signal_in_a_comment_does_not_keep_an_unrun_arm_exposed() -> Result<(), String> {
+    // The text scan counts the comment. Running the owner shows that no
+    // assertion comes to the arm all the same (#20873).
     let body = format!("  // the reader could reject here\n{HAPPY}");
     let finding = catch_edit("catch-comment-signal", &body)?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::ReachableUnrevealed,
         "{:?}",
         finding.missing
     );

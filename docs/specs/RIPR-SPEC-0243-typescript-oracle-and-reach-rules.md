@@ -5410,9 +5410,15 @@ that function on the inputs that the related assertions write. The finding reads
   (`expect("a").toBe("a")`, #21629) and calls nothing else. Rule 18 asks this last question too, except beside a tested
   caller, where it reads `static_unknown` (Tested callers, #21048);
 - some input near a tested one gives different values on the two versions.
-  Where the changed line reads a missing value (`a ?? 7`), the call without
-  that argument or member is such an input. A rewrite that changes no result
-  finds none and keeps its class.
+  Nearby inputs draw on the literals of the changed line, then of the
+  function and the file, and include longer and deeper lists, texts just past
+  a written length, and objects with their members in another order (#20844,
+  #20887, #20812, #20923). Where the function reads a missing value
+  (`a ?? 7`), the call without that argument or member is such an input. A
+  rewrite that changes no result finds none and keeps its class.
+
+Under a matcher that compares content, the order in which an object got its
+members does not count; where the code reads that order, it does.
 
 `expect(f("abc")).toBe(false)` for a list that gains `"c"`,
 `expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
@@ -5420,23 +5426,31 @@ that function on the inputs that the related assertions write. The finding reads
 `lowercase` default all pass on both versions. The finding names a call that
 tells the versions apart, with both results.
 
-The reading covers literals, operators, templates, arrays, objects,
-destructuring, defaults, `const` and `let` locals, `if`, `switch`, `for`,
-`for..of`, `while`, callbacks, other functions and constants of the same
-file, common string, array, `Math`, `Number` and `Object` functions, and
-regular expressions without lookaround or back-references, over ASCII text.
+The reading covers literals (`bigint` too), operators, templates, arrays,
+objects, destructuring, defaults, `const` and `let` locals, `if`, `switch`,
+`for`, `for..of`, `while`, `try` with `catch` and `finally`, callbacks,
+`arguments`, other functions and constants of the same file, common string,
+array, `Math`, `Number`, `Object`, `JSON.stringify` and `Symbol.for`
+functions, `Map` and `Set`, `instanceof` for the built-in classes, `match`,
+and regular expressions without look-behind, named groups or back-references,
+over ASCII text. An array or an object is written to only while no other name
+holds it. A `Map` or a `Set` is written to only by the call that made it, so
+no assertion depends on what an earlier one did. The time in `new Date()` is a
+number the reading does not know.
+
 In the test it follows locals, module constants and table rows. A call of
 `Boolean(...)` is read like `!!(...)` (#21991). A file that writes, declares,
 renames or patches a built-in, or imports a local module for its effect
 alone, is not read. Where the reading grants credit for one written call
 (#22276, #22299), it uses no named built-in but `Boolean`. Everything
 else ends the reading and the class stays as it was: an import the function
-uses, `this`, `new`, `throw`, a clock or random number, module state that is
+uses, `this`, `new` of a class of the project, an uncaught `throw`, a clock or random number, module state that is
 written or exported, state that a returned function keeps between calls, a
 test file that mocks the module, rebinds the function
 or replaces a built-in the reading used, an expected side that is not
 written down, and an identity matcher on an array or object. One reading has
-one work budget for both versions, all assertions and all inputs. A step, an
+one work budget for both versions and all assertions, and one for the nearby
+inputs. A step, an
 item copied, sixteen characters built or compared, and a step of a regular
 expression each spend from it, and calls and nested values have a depth limit
 of their own. A loop that never ends or a list that doubles in it spends the
@@ -5647,6 +5661,46 @@ expected side that names the owner, a test that binds the owner's name, a read
 through `Math` or `parseInt` in a test file that declares, assigns, spies on or
 hands on that global, and a returned expression that names `String`, `JSON` or
 `Math`.
+
+**A changed line no assertion runs earns no exact credit (#20873, #21125).**
+The same reader runs the function once more for a finding still `exposed`, now
+to see whether the changed line runs at all. A deleted line is judged in the
+base version, an added one in the edited version, and a replaced one in both,
+each rebuilt from the whole diff. The finding reads `reachable_unrevealed`
+with infection `no`, and lists the calls the tests make, when all of these
+hold:
+
+- every assertion of every oracle-eligible related test is read, error
+  assertions included: the reader calls the function that `toThrow` or
+  `assert.throws` is given;
+- at least one of them calls the owner, and none runs the changed line;
+- the line is one whole statement of a function body, block or `case`
+  clause inside the owner, not a `var`, function, class or type declaration,
+  so a header line or the body of a brace-less `if` or loop never counts;
+- each test file names the owner only inside the assertions that were run and
+  its imports, and the owner's file only inside its body and export lists, so
+  a hook, a bare call or an unread `const` keeps the verdict;
+- the limits on test files in the rule above hold.
+
+A `throw` ends the call that comes to it, so of two guards with the same
+message only the one the input enters keeps its credit, and an error the test
+throws itself is no evidence for the owner's message. Only a plain function is
+run: a method of a class keeps whatever the other rules read. A function that
+rejects a promise, a `case` label, a condition that shares its line with the
+`throw`, and more than 200 assertions end the reading. The work is bounded by
+the reader's one budget per finding, shared by every assertion on every
+version. The existing guard reader (#8569) is asked first and keeps
+its own text. Owners: `typescript/version_run/unrun.rs` and
+`typescript/classifier/unrun_change.rs`.
+
+**A result the test rewrites is still the owner's result (#21124).** For an
+effect change (`result.push(a)`), an assertion on a local that holds the
+owner's result is not a side channel. That stays true when the test then
+changes the local itself: `got[0] = "x"`, `got.length = 0`,
+`got.splice(0, 1, "x")`, `Object.assign(got, ["x"])`, or a call of a local
+function that names nothing but its own input. A rewrite that brings in
+another value (`got.push(...log)`) can carry the effect and keeps the reading
+it had. Owner: `typescript/effect_owner_result/rewritten.rs`.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple

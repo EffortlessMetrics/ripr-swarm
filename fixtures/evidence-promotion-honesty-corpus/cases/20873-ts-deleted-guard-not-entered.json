@@ -1,0 +1,19 @@
+{
+  "id": "ts_deleted_guard_not_entered",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_deleted_guard_not_entered",
+  "vector": "a_deleted_guard_body_no_tested_input_ran",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 2
+    },
+    {
+      "type": "must_not_promote"
+    }
+  ]
+}

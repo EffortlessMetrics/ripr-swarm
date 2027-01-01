@@ -2,14 +2,16 @@
 //! over literal values.
 //!
 //! The reader has no notion of a failure it can describe: whatever it does
-//! not model (an import, `this`, `new`, `throw`, a write to module state, a
-//! prototype method) is `None`, and the caller keeps its verdict.
+//! not model (an import, a class that changes its objects, a write to module
+//! state) is `None`, and the caller keeps its verdict.
 
 use super::budget;
 use super::builtins;
+use super::collections;
 use super::pattern::Pattern;
-use super::values::{Func, TEXT_LIMIT, Value, builtin, text, whole};
+use super::values::{BARE, Func, Role, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, prototype_of, text};
 use oxc_ast::ast::*;
+use oxc_span::GetSpan;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -33,6 +35,8 @@ struct Frame<'a> {
     parent: Option<usize>,
     /// Module or test-scope state, or a finished call's: never written.
     lasting: bool,
+    /// Code of the owner's file runs here, not of a test file.
+    of_owner: bool,
 }
 
 /// How a statement ended.
@@ -50,13 +54,31 @@ pub(super) struct Run<'a> {
     /// recorded.
     owner: Option<&'a FunctionBody<'a>>,
     in_owner: bool,
+    /// The call from outside that is running, and how many began.
+    outer_call: Option<usize>,
+    outer_calls: usize,
+    /// How many symbols `Symbol()` made.
+    symbols: usize,
     pub(super) owner_calls: Vec<Vec<Value<'a>>>,
+    /// What a `throw` on the way out carries, from the statement to the
+    /// handler or to the end of the call.
+    pub(super) thrown: Option<Value<'a>>,
+    /// An `async` function threw it: the promise is rejected, and only an
+    /// `await` throws it on.
+    rejected: bool,
+    /// The offsets of the watched line of the owner's file, and whether code
+    /// that starts on it ran.
+    watched: std::ops::Range<u32>,
+    pub(super) reached: bool,
+    /// A call of the owner returned a function, or an object that may hold
+    /// one: code of the owner that other code of a test can run later.
+    pub(super) hands_out_code: bool,
     /// Whether a loop statement ran. The credit reading leaves loops out.
     pub(super) looped: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
-    pub(super) shared: BTreeSet<&'a str>,
+    pub(super) shared: BTreeSet<(usize, &'a str)>,
     /// One of them holds another array or object, which other code of the file
     /// can hand out and a test can then write.
     pub(super) shared_holds_more: bool,
@@ -75,8 +97,16 @@ impl<'a> Run<'a> {
             nesting: 0,
             owner: None,
             in_owner: false,
+            outer_call: None,
+            outer_calls: 0,
+            symbols: 0,
+            watched: 0..0,
+            reached: false,
+            hands_out_code: false,
             looped: false,
             owner_calls: Vec::new(),
+            thrown: None,
+            rejected: false,
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
             shared_holds_more: false,
@@ -92,10 +122,14 @@ impl<'a> Run<'a> {
         lasting: bool,
         names: Vec<(&'a str, Binding<'a>)>,
     ) -> usize {
+        let of_owner = parent
+            .and_then(|parent| self.frames.get(parent))
+            .is_some_and(|parent| parent.of_owner);
         self.frames.push(Frame {
             names,
             parent,
             lasting,
+            of_owner,
         });
         self.frames.len() - 1
     }
@@ -111,6 +145,60 @@ impl<'a> Run<'a> {
         Some(owner)
     }
 
+    /// Watches a line of the file whose module frame is `module`.
+    pub(super) fn watch_line(&mut self, line: std::ops::Range<u32>, module: usize) -> Option<()> {
+        self.frames.get_mut(module)?.of_owner = true;
+        self.watched = line;
+        Some(())
+    }
+
+    fn watch(&mut self, start: u32, frame: usize) {
+        self.reached |= self.watched.contains(&start)
+            && self.frames.get(frame).is_some_and(|frame| frame.of_owner);
+    }
+
+    /// Whether what ran last ended at a `throw` the caller sees at once, not
+    /// at something the reader cannot model and not in a rejected promise.
+    pub(super) fn ended_in_throw(&self) -> bool {
+        self.thrown.is_some() && !self.rejected
+    }
+
+    /// Tells the probe inputs from the calls of the tests.
+    pub(super) fn start_probes(&mut self) {
+        // The probes of one version get what calls in the other one made.
+        self.outer_calls += 1 << 32;
+    }
+
+    /// `Symbol(name)`: a new one each time. Two versions could count those a
+    /// call makes differently, so only one made outside a call is read.
+    pub(super) fn new_symbol(&mut self, name: &Value<'a>) -> Option<Value<'a>> {
+        if self.outer_call.is_some() {
+            return None;
+        }
+        let name = match name {
+            Value::Undefined => String::new(),
+            name => name.to_text()?,
+        };
+        self.symbols += 1;
+        let place = self.symbols;
+        Some(Value::Symbol(Rc::from(format!("\u{1}{place}:{name}"))))
+    }
+
+    /// The call from outside that is running.
+    pub(super) fn outer_call(&self) -> Option<usize> {
+        self.outer_call
+    }
+
+    /// What calling `callee` comes to: its value, or what it throws.
+    pub(super) fn outcome(
+        &mut self,
+        callee: &Value<'a>,
+        args: Vec<Value<'a>>,
+    ) -> Option<Value<'a>> {
+        self.thrown = None;
+        self.call(callee, args).or_else(|| self.thrown.take())
+    }
+
     fn find(&self, name: &str, frame: usize) -> Option<(usize, usize)> {
         let mut at = Some(frame);
         while let Some(frame) = at {
@@ -122,6 +210,19 @@ impl<'a> Run<'a> {
             at = scope.parent;
         }
         None
+    }
+
+    /// The outermost frame around `frame`: the one of its file.
+    fn file_frame(&self, mut frame: usize) -> usize {
+        while let Some(parent) = self.frames.get(frame).and_then(|scope| scope.parent) {
+            frame = parent;
+        }
+        frame
+    }
+
+    /// The frame the next scope gets.
+    pub(super) fn next_frame(&self) -> usize {
+        self.frames.len()
     }
 
     fn read(&mut self, name: &'a str, frame: usize) -> Option<Value<'a>> {
@@ -146,27 +247,30 @@ impl<'a> Run<'a> {
             Binding::Pending(initializer) => {
                 // An initializer that reads itself finds no value.
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Unread;
-                let value = self.value(initializer, at)?;
+                // The scope around a call made it, not the call.
+                let outer = self.outer_call.take();
+                let value = self.value(initializer, at);
+                self.outer_call = outer;
+                let value = value?;
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Value(value.clone());
                 value
             }
         };
-        if lasting && matches!(value, Value::Arr(_) | Value::Obj(_)) {
-            self.shared.insert(name);
+        if lasting && matches!(value, Value::Arr(_) | Value::Obj(_) | Value::Keyed(_)) {
+            self.shared.insert((self.file_frame(at), name));
             self.shared_holds_more |= value.holds_a_reference();
         }
         Some(value)
     }
 
     pub(super) fn function(&self, function: &'a Function<'a>, frame: usize) -> Option<Value<'a>> {
-        if function.generator {
-            return None;
-        }
         Some(Value::Func(Rc::new(Func {
             params: &function.params,
             body: function.body.as_ref()?,
             expression: false,
             is_async: function.r#async,
+            generator: function.generator,
+            role: Role::Plain,
             frame,
         })))
     }
@@ -175,9 +279,18 @@ impl<'a> Run<'a> {
         budget::spend(1)?;
         let function = match callee {
             Value::Func(function) => function.clone(),
-            Value::Builtin(path) => return builtins::call_builtin(path, &args),
+            Value::Builtin(path) => return builtins::call_builtin(self, path, &args),
             _ => return None,
         };
+        // The call runs nothing yet, and what it gives is not run through.
+        if function.generator {
+            let class = if function.is_async {
+                "AsyncGenerator"
+            } else {
+                "Generator"
+            };
+            return Some(Value::Host(class));
+        }
         let is_owner = self
             .owner
             .is_some_and(|owner| std::ptr::eq(owner, function.body));
@@ -189,7 +302,16 @@ impl<'a> Run<'a> {
         let settled = std::mem::take(&mut self.settles);
         let awaited = std::mem::take(&mut self.awaited);
         let first = self.frames.len();
+        let around = self.outer_call;
+        if around.is_none() {
+            self.outer_calls += 1;
+            self.outer_call = Some(self.outer_calls);
+        }
         let result = self.body(&function, args);
+        self.outer_call = around;
+        if is_owner {
+            self.hands_out_code |= result.as_ref().is_some_and(Value::holds_function);
+        }
         // What the call leaves to a closure outlives it: a later call that
         // writes there (`get: () => i++`) depends on the calls before it.
         budget::spend((self.frames.len() - first) / 16)?;
@@ -203,6 +325,12 @@ impl<'a> Run<'a> {
             return None;
         }
         self.awaited |= awaited;
+        if result.is_none() {
+            self.rejected |= function.is_async;
+            if self.rejected && outer && !settled {
+                self.thrown = None;
+            }
+        }
         let value = result?;
         Some(
             if function.is_async && !matches!(value, Value::Promise(_)) {
@@ -214,7 +342,16 @@ impl<'a> Run<'a> {
     }
 
     fn body(&mut self, function: &Func<'a>, args: Vec<Value<'a>>) -> Option<Value<'a>> {
-        let frame = self.frame(Some(function.frame), false, Vec::new());
+        // An arrow function sees the `arguments` and the `this` around it.
+        let mut given = Vec::new();
+        if function.role != Role::Arrow {
+            let all = Value::Args(Rc::new(args.clone()));
+            given.push(("arguments", Binding::Value(all)));
+        }
+        if function.role == Role::Plain {
+            given.push(("this", Binding::Unread));
+        }
+        let frame = self.frame(Some(function.frame), false, given);
         let mut args = args.into_iter();
         for parameter in &function.params.items {
             let given = args.next().unwrap_or(Value::Undefined);
@@ -241,7 +378,7 @@ impl<'a> Run<'a> {
     }
 
     /// Gives every name in `pattern` its part of `value`.
-    fn bind(
+    pub(super) fn bind(
         &mut self,
         pattern: &'a BindingPattern<'a>,
         value: Value<'a>,
@@ -277,16 +414,14 @@ impl<'a> Run<'a> {
                     };
                     let rest_of = members
                         .iter()
-                        .filter(|(name, _)| !taken.contains(name))
+                        .filter(|(name, _)| !taken.contains(name) && name != BARE)
                         .cloned()
                         .collect();
                     self.bind(&rest.argument, Value::object(rest_of)?, frame)?;
                 }
             }
             BindingPattern::ArrayPattern(array) => {
-                let Value::Arr(items) = &value else {
-                    return None;
-                };
+                let items = value.iterated()?;
                 for (at, element) in array.elements.iter().enumerate() {
                     if let Some(element) = element {
                         let part = items.get(at).cloned().unwrap_or(Value::Undefined);
@@ -327,6 +462,7 @@ impl<'a> Run<'a> {
 
     fn statement(&mut self, statement: &'a Statement<'a>, frame: usize) -> Option<Flow<'a>> {
         budget::spend(1)?;
+        self.watch(statement.span().start, frame);
         match statement {
             Statement::ExpressionStatement(expression) => {
                 self.value(&expression.expression, frame)?;
@@ -358,22 +494,16 @@ impl<'a> Run<'a> {
             }
             Statement::ForOfStatement(each) if !each.r#await => {
                 self.looped = true;
-                // JavaScript also visits what the body adds to the list. The
-                // loop keeps hold of it, so such a write ends the reading:
-                // `grow` changes only a list nothing else holds.
-                let items: Rc<Vec<Value<'a>>> = match self.value(&each.right, frame)? {
-                    Value::Arr(items) => {
-                        budget::spend(items.len())?;
-                        items
-                    }
-                    Value::Str(letters) => Rc::new(
-                        letters
-                            .chars()
-                            .map(|letter| text(letter.to_string()))
-                            .collect::<Option<_>>()?,
-                    ),
-                    _ => return None,
+                // JavaScript also visits what the body adds to the list. `over`
+                // keeps hold of it, so such a write ends the reading: `grow`
+                // changes only a list nothing else holds.
+                let over = self.value(&each.right, frame)?;
+                let items = over.iterated()?;
+                let walked = match &over {
+                    Value::Keyed(from) | Value::Iterated(_, from) => Some(from),
+                    _ => None,
                 };
+                let writes = walked.map(|from| from.writes.get());
                 let ForStatementLeft::VariableDeclaration(left) = &each.left else {
                     return None;
                 };
@@ -387,6 +517,9 @@ impl<'a> Run<'a> {
                         Flow::Break => break,
                         Flow::Return(value) => return Some(Flow::Return(value)),
                         Flow::Next | Flow::Continue => {}
+                    }
+                    if walked.map(|from| from.writes.get()) != writes {
+                        return None;
                     }
                 }
             }
@@ -455,6 +588,38 @@ impl<'a> Run<'a> {
                     }
                 }
             }
+            Statement::TryStatement(attempt) => {
+                let mut ended = self.attempt(attempt, frame);
+                if let Some(last) = &attempt.finalizer {
+                    // Without a `throw` the reader met something it cannot
+                    // follow.
+                    if ended.is_none() && self.thrown.is_none() {
+                        return None;
+                    }
+                    let thrown = self.thrown.take();
+                    let inner = self.frame(Some(frame), false, Vec::new());
+                    match self.block(&last.body, inner)? {
+                        Flow::Next => self.thrown = thrown,
+                        instead => ended = Some(instead),
+                    }
+                }
+                return ended;
+            }
+            Statement::ThrowStatement(throw) => {
+                let (class, given) = match unwrapped(&throw.argument) {
+                    Expression::NewExpression(new) => {
+                        let Expression::Identifier(class) = &new.callee else {
+                            return None;
+                        };
+                        let given = self.arguments(&new.arguments, frame)?;
+                        (class.name.to_string(), given)
+                    }
+                    other => (String::new(), vec![self.value(other, frame)?]),
+                };
+                self.thrown = Some(Value::Thrown(Rc::new((class, given))));
+                self.rejected = false;
+                return None;
+            }
             Statement::BreakStatement(jump) if jump.label.is_none() => return Some(Flow::Break),
             Statement::ContinueStatement(jump) if jump.label.is_none() => {
                 return Some(Flow::Continue);
@@ -466,6 +631,27 @@ impl<'a> Run<'a> {
             _ => return None,
         }
         Some(Flow::Next)
+    }
+
+    /// `try { .. } catch { .. }`, without its `finally`.
+    fn attempt(&mut self, attempt: &'a TryStatement<'a>, frame: usize) -> Option<Flow<'a>> {
+        let inner = self.frame(Some(frame), false, Vec::new());
+        self.thrown = None;
+        if let Some(ended) = self.block(&attempt.block.body, inner) {
+            return Some(ended);
+        }
+        let handler = attempt.handler.as_ref()?;
+        // Without a `throw` the reader met something it cannot follow, and a
+        // rejected promise nothing awaits is not caught here.
+        self.thrown.take().filter(|_| !self.rejected)?;
+        let inner = self.frame(Some(frame), false, Vec::new());
+        if let Some(error) = &handler.param {
+            for name in error.pattern.get_binding_identifiers() {
+                let unread = (name.name.as_str(), Binding::Unread);
+                self.frames.get_mut(inner)?.names.push(unread);
+            }
+        }
+        self.block(&handler.body.body, inner)
     }
 
     /// The next round of a `for` has variables of its own, so a function made
@@ -482,6 +668,13 @@ impl<'a> Run<'a> {
             return None;
         }
         for declarator in &declaration.declarations {
+            // Text the reader cannot hold is a name it does not follow, as the
+            // block already has it. The literal itself runs nothing.
+            if let Some(Expression::StringLiteral(literal)) = &declarator.init
+                && !literal.value.is_ascii()
+            {
+                continue;
+            }
             let value = match &declarator.init {
                 Some(init) => self.value(init, frame)?,
                 None => Value::Undefined,
@@ -497,6 +690,7 @@ impl<'a> Run<'a> {
         frame: usize,
     ) -> Option<Value<'a>> {
         budget::spend(1)?;
+        self.watch(expression.span().start, frame);
         if self.nesting >= NESTING {
             return None;
         }
@@ -519,6 +713,9 @@ impl<'a> Run<'a> {
             Expression::TSTypeAssertion(inner) => self.value(&inner.expression, frame),
             Expression::NumericLiteral(literal) => Some(Value::Num(literal.value)),
             Expression::StringLiteral(literal) => text(literal.value.as_str()),
+            Expression::BigIntLiteral(literal) => {
+                literal.value.as_str().parse().ok().map(Value::Big)
+            }
             Expression::BooleanLiteral(literal) => Some(Value::Bool(literal.value)),
             Expression::NullLiteral(_) => Some(Value::Null),
             Expression::RegExpLiteral(literal) => {
@@ -530,6 +727,7 @@ impl<'a> Run<'a> {
                 Some(Value::Regex(Rc::new(pattern)))
             }
             Expression::Identifier(name) => self.read(name.name.as_str(), frame),
+            Expression::ThisExpression(_) => self.read("this", frame),
             Expression::TemplateLiteral(template) => {
                 let mut whole = String::new();
                 for (at, quasi) in template.quasis.iter().enumerate() {
@@ -543,6 +741,19 @@ impl<'a> Run<'a> {
                 }
                 text(whole)
             }
+            // String.raw`\d`: the text as it is written.
+            Expression::TaggedTemplateExpression(tagged) => {
+                let raw = unwrapped(&tagged.tag).as_member_expression()?;
+                let Value::Builtin("String") = self.value(raw.object(), frame)? else {
+                    return None;
+                };
+                let [only] = tagged.quasi.quasis.as_slice() else {
+                    return None;
+                };
+                (raw.static_property_name()? == "raw")
+                    .then(|| text(only.value.raw.as_str()))
+                    .flatten()
+            }
             Expression::ArrayExpression(array) => {
                 let mut items = Vec::new();
                 for element in &array.elements {
@@ -550,7 +761,7 @@ impl<'a> Run<'a> {
                         ArrayExpressionElement::SpreadElement(spread) => {
                             items.extend(self.spread(&spread.argument, frame)?);
                         }
-                        ArrayExpressionElement::Elision(_) => return None,
+                        ArrayExpressionElement::Elision(_) => items.push(Value::Hole),
                         element => items.push(self.value(element.as_expression()?, frame)?),
                     }
                 }
@@ -562,11 +773,26 @@ impl<'a> Run<'a> {
                 body: &arrow.body,
                 expression: arrow.expression,
                 is_async: arrow.r#async,
+                generator: false,
+                role: Role::Arrow,
                 frame,
             }))),
             // A named function expression can also call itself by that name.
             Expression::FunctionExpression(function) if function.id.is_none() => {
                 self.function(function, frame)
+            }
+            Expression::NewExpression(new) => {
+                let Expression::Identifier(class) = &new.callee else {
+                    return None;
+                };
+                // A class of the file hides the built-in of the same name.
+                if self.find(class.name.as_str(), frame).is_some() {
+                    return None;
+                }
+                let args = self.arguments(&new.arguments, frame)?;
+                let (name, value) = builtins::constructed(self, class.name.as_str(), &args)?;
+                self.globals.insert(name);
+                Some(value)
             }
             Expression::UnaryExpression(unary) => self.unary(unary, frame),
             Expression::BinaryExpression(binary) => {
@@ -591,29 +817,45 @@ impl<'a> Run<'a> {
             }
             Expression::AwaitExpression(awaited) => {
                 self.settle(&awaited.argument);
-                let value = self.value(&awaited.argument, frame)?;
+                let value = self.value(&awaited.argument, frame);
+                self.rejected = false;
+                let value = value?;
                 self.awaited = true;
                 Some(match value {
                     Value::Promise(value) => (*value).clone(),
+                    Value::Host("Promise") => return None,
                     value => value,
                 })
             }
             Expression::AssignmentExpression(assignment) => self.assign(assignment, frame),
             Expression::UpdateExpression(update) => {
-                let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) = &update.argument
-                else {
-                    return None;
-                };
-                let name = name.name.as_str();
-                let Value::Num(before) = self.read(name, frame)? else {
-                    return None;
-                };
-                let after = if update.operator == UpdateOperator::Increment {
-                    before + 1.0
+                let step = if update.operator == UpdateOperator::Increment {
+                    1.0
                 } else {
-                    before - 1.0
+                    -1.0
                 };
-                self.write(name, Value::Num(after), frame)?;
+                let (before, after) =
+                    if let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) =
+                        &update.argument
+                    {
+                        let name = name.name.as_str();
+                        let Value::Num(before) = self.read(name, frame)? else {
+                            return None;
+                        };
+                        self.write(name, Value::Num(before + step), frame)?;
+                        (before, before + step)
+                    } else {
+                        let member = update.argument.as_member_expression()?;
+                        let object = written_object(member)?;
+                        let name = self.member_name(member, frame)?;
+                        let held = self.read(object, frame)?;
+                        let Value::Num(before) = self.member(&held, &name)? else {
+                            return None;
+                        };
+                        drop(held);
+                        self.write_member(object, name, Value::Num(before + step), frame)?;
+                        (before, before + step)
+                    };
                 Some(Value::Num(if update.prefix { after } else { before }))
             }
             // The outer `Option` is the reader's; the inner one is a chain
@@ -629,7 +871,9 @@ impl<'a> Run<'a> {
                 .unwrap_or(Value::Undefined),
             ),
             Expression::CallExpression(call) => self.call_expression(call, frame)?,
-            Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_) => {
+            Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_) => {
                 self.member_expression(expression.as_member_expression()?, frame)?
             }
             _ => None,
@@ -677,49 +921,72 @@ impl<'a> Run<'a> {
             }
             MemberExpression::ComputedMemberExpression(member) => {
                 let name = self.value(&member.expression, frame)?;
-                match name {
-                    Value::Str(_) | Value::Num(_) => name.to_text(),
-                    _ => None,
-                }
+                name.to_key()
             }
-            MemberExpression::PrivateFieldExpression(_) => None,
+            MemberExpression::PrivateFieldExpression(member) => {
+                Some(format!("#{}", member.field.name))
+            }
         }
     }
 
     /// An own property, or `None` for one a prototype may answer.
     fn member(&self, object: &Value<'a>, name: &str) -> Option<Value<'a>> {
-        let position = || {
-            name.parse::<usize>()
-                .ok()
-                .filter(|at| at.to_string() == name)
-        };
+        // The iterator every array, text or collection brings along: a
+        // function nothing here calls.
+        if builtins::is_iterator_key(name) {
+            match object {
+                Value::Arr(_) | Value::Str(_) | Value::Keyed(_) | Value::Args(_) => {
+                    return Some(Value::Builtin("an iterator"));
+                }
+                Value::Host("Generator") => return Some(Value::Builtin("an iterator")),
+                Value::Bool(_) | Value::Num(_) | Value::Date(_) => return Some(Value::Undefined),
+                Value::Regex(_) | Value::Func(_) | Value::Promise(_) => {
+                    return Some(Value::Undefined);
+                }
+                Value::Host(own) if prototype_of(own).is_some() => return Some(Value::Undefined),
+                _ => {}
+            }
+        }
+        if name == "constructor"
+            && !matches!(object, Value::Obj(_) | Value::Builtin(_))
+            && let Some(class) = builtins::own_class(object)
+        {
+            return Some(Value::Builtin(class));
+        }
+        let position = || array_place(name);
         match object {
             Value::Obj(members) => {
                 budget::spend_names(members.len())?;
                 if let Some((_, value)) = members.iter().find(|(known, _)| known == name) {
                     return Some(value.clone());
                 }
-                let inherited = matches!(
-                    name,
-                    "constructor"
-                        | "toString"
-                        | "toLocaleString"
-                        | "valueOf"
-                        | "hasOwnProperty"
-                        | "isPrototypeOf"
-                        | "propertyIsEnumerable"
-                ) || name.starts_with("__");
-                (!inherited).then_some(Value::Undefined)
+                match name {
+                    _ if builtins::is_bare(members) => Some(Value::Undefined),
+                    "constructor" => builtin("Object").map(Value::Builtin),
+                    _ => (!is_inherited(name)).then_some(Value::Undefined),
+                }
             }
             Value::Arr(items) => match position() {
+                Some(at) => Some(items.get(at).cloned().unwrap_or(Value::Undefined).filled()),
+                None => match name {
+                    "length" => Some(Value::Num(items.len() as f64)),
+                    "constructor" => builtin("Array").map(Value::Builtin),
+                    _ => None,
+                },
+            },
+            Value::Args(items) => match position() {
                 Some(at) => Some(items.get(at).cloned().unwrap_or(Value::Undefined)),
                 None => (name == "length").then_some(Value::Num(items.len() as f64)),
             },
+            Value::Keyed(collection) => collection.member(name),
             Value::Str(letters) => match position() {
                 Some(at) => letters.get(at..at + 1).map_or(Some(Value::Undefined), text),
                 None => builtins::string_member(letters, name),
             },
             Value::Builtin(path) => builtins::builtin_member(path, name),
+            Value::Bool(_) | Value::Num(_) if !is_inherited(name) && !name.starts_with("to") => {
+                Some(Value::Undefined)
+            }
             _ => None,
         }
     }
@@ -742,9 +1009,14 @@ impl<'a> Run<'a> {
             self.settles = settles;
             return self.call(&callee, args).map(Some);
         };
+        let private;
         let name = match member {
             MemberExpression::StaticMemberExpression(member) => member.property.name.as_str(),
-            _ => return None,
+            MemberExpression::PrivateFieldExpression(member) => {
+                private = format!("#{}", member.field.name);
+                private.as_str()
+            }
+            MemberExpression::ComputedMemberExpression(_) => return None,
         };
         if matches!(name, "push" | "unshift")
             && !call.optional
@@ -759,8 +1031,23 @@ impl<'a> Run<'a> {
         if member.optional() && object.nullish() {
             return Some(None);
         }
+        // `Object.assign` writes to its first argument, so that must be a new
+        // object.
+        if name == "assign"
+            && !matches!(call.arguments.first(), Some(Argument::ObjectExpression(_)))
+        {
+            return None;
+        }
         let args = self.arguments(&call.arguments, frame)?;
         match &object {
+            Value::Bool(_) | Value::Num(_) if name == "valueOf" && args.is_empty() => {
+                Some(object.clone())
+            }
+            Value::Obj(members)
+                if name == "hasOwnProperty" && args.len() == 1 && !builtins::is_bare(members) => {
+                let name = args.first()?.to_key()?;
+                Some(Value::Bool(members.iter().any(|(known, _)| *known == name)))
+            }
             Value::Str(value) => builtins::string_method(self, value, name, &args),
             Value::Num(number) => builtins::number_method(*number, name, &args),
             Value::Regex(pattern) => match (name, args.as_slice()) {
@@ -772,6 +1059,7 @@ impl<'a> Run<'a> {
             },
             Value::Arr(items) => match name {
                 // These write to their receiver, so it must be a new array.
+                "fill" | "splice" if !makes_new_array(member.object()) => None,
                 "sort" if makes_new_array(member.object()) => builtins::sorted(self, items, &args),
                 "reverse" if makes_new_array(member.object()) => {
                     Value::array(items.iter().rev().cloned().collect())
@@ -779,6 +1067,12 @@ impl<'a> Run<'a> {
                 _ => builtins::array_method(self, items, name, &args),
             },
             Value::Obj(_) | Value::Builtin(_) => {
+                if name == "toString"
+                    && matches!(&object, Value::Obj(members)
+                        if members.iter().all(|(known, _)| known != name && !known.starts_with("__") && !known.starts_with(SYMBOL_KEY)))
+                {
+                    return text("[object Object]").map(Some);
+                }
                 let method = self.member(&object, name)?;
                 if call.optional && method.nullish() {
                     return Some(None);
@@ -786,6 +1080,24 @@ impl<'a> Run<'a> {
                 self.settles = settles;
                 self.call(&method, args)
             }
+            Value::Date(time) => builtins::date_method(Some(*time), name, &args),
+            Value::Host("Date") => builtins::date_method(None, name, &args),
+            Value::Keyed(collection) => collections::method(self, collection, name, &args),
+            // `this` is not read, so the first argument is only passed over.
+            Value::Func(_) if name == "call" => {
+                self.call(&object, args.into_iter().skip(1).collect())
+            }
+            Value::Func(_) if name == "apply" => {
+                let given = match args.get(1) {
+                    None | Some(Value::Undefined | Value::Null) => Vec::new(),
+                    Some(Value::Arr(items) | Value::Args(items)) => {
+                        items.iter().cloned().map(Value::filled).collect()
+                    }
+                    Some(_) => return None,
+                };
+                self.call(&object, given)
+            }
+            Value::Bool(_) if name == "toString" && args.is_empty() => text(object.to_text()?),
             _ => None,
         }
         .map(Some)
@@ -805,17 +1117,7 @@ impl<'a> Run<'a> {
     }
 
     fn spread(&mut self, argument: &'a Expression<'a>, frame: usize) -> Option<Vec<Value<'a>>> {
-        match self.value(argument, frame)? {
-            Value::Arr(items) => {
-                budget::spend(items.len())?;
-                Some(items.to_vec())
-            }
-            Value::Str(letters) => letters
-                .chars()
-                .map(|letter| text(letter.to_string()))
-                .collect(),
-            _ => None,
-        }
+        self.value(argument, frame)?.iterated()
     }
 
     fn object(&mut self, object: &'a ObjectExpression<'a>, frame: usize) -> Option<Value<'a>> {
@@ -845,7 +1147,7 @@ impl<'a> Run<'a> {
                 ObjectPropertyKind::SpreadProperty(spread) => {
                     match self.value(&spread.argument, frame)? {
                         Value::Obj(more) => {
-                            for (name, value) in more.iter() {
+                            for (name, value) in more.iter().filter(|(name, _)| name != BARE) {
                                 budget::spend_names(members.len())?;
                                 set(&mut members, name.clone(), value.clone());
                             }
@@ -862,7 +1164,7 @@ impl<'a> Run<'a> {
     fn key(&mut self, key: &'a PropertyKey<'a>, computed: bool, frame: usize) -> Option<String> {
         match key {
             PropertyKey::StaticIdentifier(name) => Some(name.name.to_string()),
-            PropertyKey::PrivateIdentifier(_) => None,
+            PropertyKey::PrivateIdentifier(name) => Some(format!("#{}", name.name)),
             key => {
                 let expression = key.as_expression()?;
                 if !computed
@@ -873,10 +1175,7 @@ impl<'a> Run<'a> {
                 {
                     return None;
                 }
-                match self.value(expression, frame)? {
-                    name @ (Value::Str(_) | Value::Num(_)) => name.to_text(),
-                    _ => None,
-                }
+                self.value(expression, frame)?.to_key()
             }
         }
     }
@@ -885,7 +1184,10 @@ impl<'a> Run<'a> {
         let operand = self.value(&unary.argument, frame)?;
         Some(match unary.operator {
             UnaryOperator::LogicalNot => Value::Bool(!operand.truthy()),
-            UnaryOperator::UnaryNegation => Value::Num(-operand.to_number()?),
+            UnaryOperator::UnaryNegation => match operand {
+                Value::Big(number) => Value::Big(number.checked_neg()?),
+                operand => Value::Num(-operand.to_number()?),
+            },
             UnaryOperator::UnaryPlus => Value::Num(operand.to_number()?),
             UnaryOperator::Typeof => text(operand.kind())?,
             UnaryOperator::Void => Value::Undefined,
@@ -922,32 +1224,20 @@ impl<'a> Run<'a> {
             target => {
                 // `out[key] = value` on an object only this call holds.
                 let member = target.as_member_expression()?;
-                let Expression::Identifier(object) = member.object() else {
-                    return None;
-                };
+                let object = written_object(member)?;
                 let name = self.member_name(member, frame)?;
                 let value = if assignment.operator == AssignmentOperator::Assign {
                     self.value(&assignment.right, frame)?
                 } else {
                     let operator = assignment.operator.to_binary_operator()?;
-                    let object = self.read(object.name.as_str(), frame)?;
+                    let object = self.read(object, frame)?;
                     let before = self.member(&object, &name)?;
                     drop(object);
                     let right = self.value(&assignment.right, frame)?;
                     binary_value(operator, &before, &right)?
                 };
                 value.fits(1)?;
-                match self.held(object.name.as_str(), frame)? {
-                    Value::Obj(members) if !name.starts_with("__") => {
-                        let members = Rc::get_mut(members)?;
-                        budget::spend_names(members.len())?;
-                        match members.iter_mut().find(|(known, _)| *known == name) {
-                            Some(slot) => slot.1 = value.clone(),
-                            None => members.push((name, value.clone())),
-                        }
-                    }
-                    _ => return None,
-                }
+                self.write_member(object, name, value.clone(), frame)?;
                 Some(value)
             }
         }
@@ -968,6 +1258,37 @@ impl<'a> Run<'a> {
 
     fn write(&mut self, name: &str, value: Value<'a>, frame: usize) -> Option<()> {
         *self.held(name, frame)? = value;
+        Some(())
+    }
+
+    /// `out[name] = value` on an object or an array nothing else holds.
+    fn write_member(
+        &mut self,
+        object: &str,
+        name: String,
+        value: Value<'a>,
+        frame: usize,
+    ) -> Option<()> {
+        match self.held(object, frame)? {
+            Value::Obj(members) if !name.starts_with("__") => {
+                let members = Rc::get_mut(members)?;
+                budget::spend_names(members.len())?;
+                match members.iter_mut().find(|(known, _)| *known == name) {
+                    Some(slot) => slot.1 = value,
+                    None => members.push((name, value)),
+                }
+            }
+            Value::Arr(items) => {
+                let at = array_place(&name)?;
+                let items = Rc::get_mut(items)?;
+                if at == items.len() {
+                    items.push(value);
+                } else {
+                    *items.get_mut(at)? = value;
+                }
+            }
+            _ => return None,
+        }
         Some(())
     }
 
@@ -996,6 +1317,34 @@ impl<'a> Run<'a> {
     }
 }
 
+/// The name whose object an assignment to `member` changes.
+fn written_object<'a>(member: &'a MemberExpression<'a>) -> Option<&'a str> {
+    match member.object() {
+        Expression::Identifier(name) => Some(name.name.as_str()),
+        _ => None,
+    }
+}
+
+/// The place in an array that a member name is, `None` for another name.
+fn array_place(name: &str) -> Option<usize> {
+    let at = name.parse::<usize>().ok()?;
+    (at.to_string() == name).then_some(at)
+}
+
+/// Whether every object answers `name` through its prototype.
+fn is_inherited(name: &str) -> bool {
+    matches!(
+        name,
+        "constructor"
+            | "toString"
+            | "toLocaleString"
+            | "valueOf"
+            | "hasOwnProperty"
+            | "isPrototypeOf"
+            | "propertyIsEnumerable"
+    ) || name.starts_with("__")
+}
+
 fn keeps_left(operator: LogicalOperator, left: &Value<'_>) -> bool {
     match operator {
         LogicalOperator::And => !left.truthy(),
@@ -1018,6 +1367,16 @@ pub(super) fn unwrapped<'a>(expression: &'a Expression<'a>) -> &'a Expression<'a
 fn makes_new_array(expression: &Expression<'_>) -> bool {
     match unwrapped(expression) {
         Expression::ArrayExpression(_) => true,
+        // Each side is new, or not an array.
+        Expression::LogicalExpression(either) => {
+            makes_new_array(&either.left) && makes_new_array(&either.right)
+        }
+        Expression::NewExpression(new) => {
+            matches!(&new.callee, Expression::Identifier(class) if class.name == "Array")
+        }
+        Expression::CallExpression(call) if matches!(&call.callee, Expression::Identifier(class) if class.name == "Array") => {
+            true
+        }
         Expression::CallExpression(call) => call
             .callee
             .as_member_expression()
@@ -1025,7 +1384,15 @@ fn makes_new_array(expression: &Expression<'_>) -> bool {
             .is_some_and(|name| {
                 matches!(
                     name,
-                    "slice" | "map" | "filter" | "concat" | "split" | "keys" | "values"
+                    "slice"
+                        | "map"
+                        | "filter"
+                        | "concat"
+                        | "split"
+                        | "keys"
+                        | "values"
+                        | "from"
+                        | "match"
                 )
             }),
         _ => false,
@@ -1038,6 +1405,22 @@ fn binary_value<'a>(
     right: &Value<'a>,
 ) -> Option<Value<'a>> {
     use BinaryOperator as Op;
+    if let (Value::Big(a), Value::Big(b)) = (left, right) {
+        return Some(match operator {
+            Op::Addition => Value::Big(a.checked_add(*b)?),
+            Op::Subtraction => Value::Big(a.checked_sub(*b)?),
+            Op::Multiplication => Value::Big(a.checked_mul(*b)?),
+            Op::Division => Value::Big(a.checked_div(*b)?),
+            Op::Remainder => Value::Big(a.checked_rem(*b)?),
+            Op::LessThan => Value::Bool(a < b),
+            Op::LessEqualThan => Value::Bool(a <= b),
+            Op::GreaterThan => Value::Bool(a > b),
+            Op::GreaterEqualThan => Value::Bool(a >= b),
+            Op::Equality | Op::StrictEquality => Value::Bool(a == b),
+            Op::Inequality | Op::StrictInequality => Value::Bool(a != b),
+            _ => return None,
+        });
+    }
     let numbers = || Some((left.to_number()?, right.to_number()?));
     let order = |by_text: fn(&str, &str) -> bool, by_number: fn(&f64, &f64) -> bool| {
         Some(Value::Bool(match (left, right) {
@@ -1046,14 +1429,15 @@ fn binary_value<'a>(
                 by_text(a, b)
             }
             _ => {
-                let (a, b) = numbers()?;
-                by_number(&a, &b)
+                // Only a comparison takes a `bigint` beside a number.
+                by_number(&left.converted_number()?, &right.converted_number()?)
             }
         }))
     };
     Some(match operator {
         Op::Addition => match (left, right) {
-            (Value::Str(_), _) | (_, Value::Str(_)) => {
+            (Value::Str(_) | Value::Arr(_) | Value::Obj(_), _)
+            | (_, Value::Str(_) | Value::Arr(_) | Value::Obj(_)) => {
                 return text(left.to_text()? + &right.to_text()?);
             }
             _ => {
@@ -1068,17 +1452,7 @@ fn binary_value<'a>(
         // Only whole powers, which both languages compute exactly.
         Op::Exponential => {
             let (a, b) = numbers()?;
-            if a.fract() != 0.0 || b.fract() != 0.0 || !(0.0..=53.0).contains(&b) {
-                return None;
-            }
-            let mut power = 1.0;
-            for _ in 0..whole(b) {
-                power *= a;
-            }
-            if power.abs() > 9_007_199_254_740_991.0 {
-                return None;
-            }
-            Value::Num(power)
+            Value::Num(builtins::power(a, b)?)
         }
         Op::StrictEquality => Value::Bool(left.strictly_equals(right)?),
         Op::StrictInequality => Value::Bool(!left.strictly_equals(right)?),
@@ -1096,14 +1470,14 @@ fn binary_value<'a>(
         Op::LessEqualThan => order(|a, b| a <= b, |a, b| a <= b)?,
         Op::GreaterThan => order(|a, b| a > b, |a, b| a > b)?,
         Op::GreaterEqualThan => order(|a, b| a >= b, |a, b| a >= b)?,
+        Op::Instanceof => Value::Bool(builtins::instance_of(left, right)?),
         Op::In => match (left, right) {
             (Value::Str(name), Value::Obj(members)) => {
                 if members.iter().any(|(known, _)| **known == **name) {
                     Value::Bool(true)
-                } else if matches!(&**name, "constructor" | "toString" | "valueOf")
-                    || name.contains("rop")
-                    || name.starts_with("__")
-                {
+                } else if builtins::is_bare(members) {
+                    Value::Bool(false)
+                } else if is_inherited(name) {
                     return None;
                 } else {
                     Value::Bool(false)
@@ -1132,6 +1506,11 @@ pub(super) fn declared_names<'a>(statements: &'a [Statement<'a>]) -> Vec<(&'a st
                 {
                     function_name(function, &mut names);
                 }
+                if let ExportDefaultDeclarationKind::ClassDeclaration(class) = &export.declaration
+                    && let Some(name) = &class.id
+                {
+                    names.push((name.name.as_str(), Binding::Unread));
+                }
             }
             Statement::ImportDeclaration(import) => {
                 for specifier in import.specifiers.iter().flatten() {
@@ -1155,7 +1534,7 @@ fn function_name<'a>(function: &'a Function<'a>, names: &mut Vec<(&'a str, Bindi
     }
 }
 
-fn declaration_names<'a>(
+pub(super) fn declaration_names<'a>(
     declaration: &'a Declaration<'a>,
     names: &mut Vec<(&'a str, Binding<'a>)>,
 ) {

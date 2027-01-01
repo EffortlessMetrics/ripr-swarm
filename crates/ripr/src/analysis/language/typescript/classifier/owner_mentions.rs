@@ -274,6 +274,60 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
+/// `true` when a test file names the owner, or its module as a whole, outside
+/// its imports and the exact text of `reads`. Stricter than
+/// [`another_test_may_run_owner`], which passes over a call whose value
+/// nothing reads: that call still runs, and can throw.
+pub(super) fn owner_named_outside_reads(
+    owner: &TypeScriptOwner,
+    judged: &[(&Path, Vec<Read<'_>>, &[String])],
+    sources: &HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
+) -> bool {
+    let Some(handed) = callers::HandedOn::read(owner, sources, alias_map) else {
+        return true;
+    };
+    sources.iter().any(|(path, text)| {
+        if !super::super::discovery::is_test_file(path) || *path == owner.file {
+            return false;
+        }
+        let callers::Given::Names(mut names) = handed.given_to(path, text) else {
+            return true;
+        };
+        let place = normalized_path(path);
+        let read = judged
+            .iter()
+            .find(|(judged, ..)| normalized_path(judged) == place);
+        if let Some((_, _, receivers)) = read {
+            names.insert(owner.name.clone());
+            names.extend(receivers.iter().cloned());
+        }
+        let text = without_skipped_tests(text);
+        let code = code_with_ascii_spaces(&text);
+        if code.len() != text.len() {
+            return true;
+        }
+        let imports = import_spans(&code);
+        let spans: Vec<Range<usize>> = read
+            .iter()
+            .flat_map(|(_, reads, _)| reads)
+            .filter_map(|read| {
+                let start = read.start?;
+                let written = text.get(start..)?.starts_with(read.text);
+                written.then(|| start..start + read.text.len())
+            })
+            .collect();
+        names.iter().any(|name| {
+            identifier_offsets(&code, name).into_iter().any(|at| {
+                !imports
+                    .iter()
+                    .any(|(start, end)| (*start..*end).contains(&at))
+                    && !spans.iter().any(|span| span.contains(&at))
+            })
+        })
+    })
+}
+
 /// Whether the test `body`, from its `it(` on, calls nothing but `owner` and
 /// assertions, and does nothing with what `owner` returns: it drops the value,
 /// gives it to a name that is read nowhere, or asks for it in an `if`.

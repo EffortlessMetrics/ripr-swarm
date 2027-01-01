@@ -33,6 +33,7 @@ pub(super) use owner_mentions::CallerText;
 pub(crate) use owner_mentions::{
     body_calls_names, entry_calls_only_plain_assertions, has_dropped_calls_to_names,
 };
+pub(crate) use unrun_change::ChangedSides;
 
 mod mocked_call_argument;
 
@@ -41,6 +42,7 @@ mod guarded_return_arm;
 mod never_reached;
 mod nullish_param_guard;
 mod projected_read;
+mod unrun_change;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
@@ -12596,6 +12598,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// built-in error class to something else (#22006,
     /// [`super::throw_reach::removed_lines_keep_names`]).
     pub(crate) removed_lines_keep_names: bool,
+    /// Where the line in hand stands on each side of the diff; set for each
+    /// line, unlike the rest.
+    pub(crate) sides: ChangedSides<'a>,
     /// More exports of other modules call the owner than
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
@@ -12762,6 +12767,7 @@ pub(crate) fn owner_line_context<'a>(
         removed_throw_candidates: Vec::new(),
         changes: std::sync::Arc::default(),
         removed_lines_keep_names: false,
+        sides: ChangedSides::default(),
         cross_module_fan_in_limited: false,
         tested_callers,
         skipped_call: None,
@@ -15852,6 +15858,39 @@ fn classify_resolved_owner_once(
         tested_caller_unknown = true;
         ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
     }
+    // A line no assertion runs can earn no credit (#20873, #21125).
+    let never_runs = (static_limit.is_none() && matches!(verdict.class, ExposureClass::Exposed))
+        .then(|| {
+            unrun_change::ts_change_never_runs(
+                context.sides,
+                owner,
+                related_candidates,
+                sources,
+                alias_map,
+                workspace_root,
+            )
+        })
+        .flatten();
+    if let Some(never) = &never_runs {
+        let missing = never.missing(&owner.name);
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        if callers_are_tested {
+            // A test of a caller may run what these tests do not.
+            tested_caller_unknown = true;
+            verdict.class = ExposureClass::StaticUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![ts_tested_caller_summary(
+                &owner.name,
+                &context.tested_callers,
+                &missing,
+            )];
+        } else {
+            verdict.class = ExposureClass::WeaklyExposed;
+            verdict.missing = vec![missing];
+        }
+    }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
     let loop_count_credit = if context.single_line_replacement
@@ -16058,6 +16097,14 @@ fn classify_resolved_owner_once(
                 state: StageState::Unknown,
                 shape,
                 summary: reason,
+            });
+        } else if weak && let Some(never) = &never_runs {
+            verdict.class = ExposureClass::ReachableUnrevealed;
+            verdict.discriminate_state = StageState::Unknown;
+            infection = Some(TsInfectionVerdict {
+                state: StageState::No,
+                shape: "branch_not_entered",
+                summary: never.infection(&owner.name),
             });
         } else if let Some(unused) = unused_default {
             removed_default_unused =
