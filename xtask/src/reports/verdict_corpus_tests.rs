@@ -8,7 +8,10 @@ fn finding(class: &str, line: u64, currentness: &str) -> Value {
         "probe": {"file": "./src/lib.rs", "line": line},
         "related_tests_total": 1,
         "related_tests": [{"name": "t"}],
-        "ripr": {"reach": {"state": "yes"}, "discriminate": {"state": "no"}},
+        "ripr": {
+            "reach": {"state": "yes", "summary": "one related test"},
+            "discriminate": {"state": "no"}
+        },
     })
 }
 
