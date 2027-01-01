@@ -252,7 +252,8 @@ fn unreached_assertion_lines(
         .collect()
 }
 
-/// #20277: whether the one owner call `assertion_text` compares is shown,
+/// #20277: whether the one owner call `assertion_text` compares (or, #23526,
+/// matches against a pattern) is shown,
 /// by its literal arguments, to leave `owner` through an earlier return or
 /// an untaken branch before any code on `line` runs. Such a call returns a
 /// value the changed line never produced, so the assertion's pin cannot
@@ -266,12 +267,21 @@ pub(in crate::analysis) fn assertion_call_leaves_before_line(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
     let qualified = super::own_crate_qualified_owner_path(index, test, owner);
+    // #23526: a `matches!` pin reads one call too, as its scrutinee.
     let Some(arguments) = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
         owner,
         assertion_text,
         qualified.as_deref(),
         test,
-    ) else {
+    )
+    .or_else(|| {
+        crate::analysis::test_grip_evidence::matched_owner_call_arguments(
+            owner,
+            assertion_text,
+            qualified.as_deref(),
+            test,
+        )
+    }) else {
         return false;
     };
     let owner_source = index
