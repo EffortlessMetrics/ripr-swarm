@@ -355,11 +355,21 @@ fn related_test_card(test: &RelatedTest) -> TypeScriptPreviewCardRelatedTest {
     }
 }
 
+/// A rendered oracle without the `return` / `await` that hands it to the
+/// runner (#20219).
+fn without_wait_keyword(oracle: &str) -> &str {
+    oracle
+        .strip_prefix("return ")
+        .or_else(|| oracle.strip_prefix("await "))
+        .unwrap_or(oracle)
+}
+
 /// Whether a related test's rendered oracle is a Jest-style matcher call:
 /// `expect(...)` followed by a `toXxx` matcher. A chai chain
 /// (`expect(...).to.equal(...)`), `assert.ok(...)` and AVA's `t.truthy(...)`
 /// are not, so advice must not name `toBe` for them (#17786).
 fn oracle_text_is_jest_matcher_form(oracle: &str) -> bool {
+    let oracle = without_wait_keyword(oracle);
     oracle.starts_with("expect(")
         && oracle.match_indices(".to").any(|(at, matched)| {
             oracle[at + matched.len()..]
@@ -524,7 +534,7 @@ fn suggested_assertion_shape(
                 finding,
             )
             .and_then(|test| test.oracle.as_deref())
-            .is_some_and(|oracle| !oracle.trim_start_matches("await ").starts_with("expect"));
+            .is_some_and(|oracle| !without_wait_keyword(oracle).starts_with("expect"));
             if non_jest {
                 return "Pass the exact expected error (its literal message, or its class and message) to the related error assertion; broad error checks stay weak."
                     .to_string();

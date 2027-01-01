@@ -585,6 +585,67 @@ fn a_pinned_throw_packet_is_spelled_for_the_related_tests_library() -> Result<()
     Ok(())
 }
 
+/// A test callback that is not `async` decides the form, whatever the related
+/// assertion says: a matcher argument, `.rejects.toBe` and other libraries'
+/// rejection checks read as awaited otherwise (#20219).
+#[test]
+fn a_sync_test_callback_never_gets_an_awaited_rejection() -> Result<(), String> {
+    for (oracle, wait, expected) in [
+        (
+            "await expect(...).rejects.toThrow(\"neg\")",
+            "return",
+            Some("return expect(() => parse(-1)).rejects.toThrow(expected)"),
+        ),
+        (
+            "expect(...).rejects.toBe(...)",
+            "expression",
+            Some("expect(() => parse(-1)).rejects.toThrow(expected)"),
+        ),
+        (
+            "t.throwsAsync(...)",
+            "return",
+            Some("return t.throwsAsync(() => parse(-1), expected)"),
+        ),
+        (
+            "assert.rejects(...)",
+            "expression",
+            Some("assert.rejects(() => parse(-1), expected)"),
+        ),
+        ("expect(...).rejects.toThrow()", "unavailable", None),
+        ("assert.rejects(...)", "unavailable", None),
+    ] {
+        let mut finding = bare_throw_finding("throws TypeError matching 'neg'");
+        for line in finding.evidence.iter_mut() {
+            if line.starts_with("typescript_oracle_observed: ") {
+                *line = "typescript_oracle_observed: () => parse(-1)".to_string();
+            } else if line.starts_with("typescript_repair_witness: ") {
+                *line = "typescript_repair_witness: parse = () => parse(-1)".to_string();
+            }
+        }
+        finding
+            .evidence
+            .push("typescript_oracle_expected: \"neg\"".to_string());
+        finding
+            .evidence
+            .push(format!("typescript_repair_rejection_wait: {wait}"));
+        finding.related_tests[0].oracle_kind = OracleKind::ExactErrorVariant;
+        finding.related_tests[0].oracle = Some(oracle.to_string());
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("`{oracle}` must project a record"))?;
+        let shape = record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.as_deref());
+        assert_eq!(shape, expected, "{oracle} {wait}");
+        assert_eq!(
+            validate_agent_gap_record_packet(&record).is_ok(),
+            expected.is_some(),
+            "{oracle} {wait}"
+        );
+    }
+    Ok(())
+}
+
 /// A bare `toThrow()` on a generic `Error` with a literal message pins
 /// that message: `toThrow(Error)` could not discriminate, but the message
 /// the change fixes can (repair-start set, `typescript/panic-guard`).

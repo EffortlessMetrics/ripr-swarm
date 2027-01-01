@@ -287,6 +287,64 @@ fn returned_rejects_tothrow_error_variant_keeps_a_paste_ready_packet() -> Result
             "await expect(...).rejects.toThrow()",
             "await expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
         ),
+        // A callback that takes the settled value reads like a table row, but
+        // its arrow is still not the test's own.
+        (
+            "then-parameter",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', async () => {\n  await Promise.resolve(1).then((x) => expect(parse('abcdefghijklmnop')).rejects.toThrow());\n});\n",
+            "await expect(...).rejects.toThrow()",
+            "await expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        (
+            "then-parameter-block",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', async () => {\n  await Promise.resolve(1).then((x) => {\n    return expect(parse('abcdefghijklmnop')).rejects.toThrow();\n  });\n});\n",
+            "return expect(...).rejects.toThrow()",
+            "return expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        // `await` is a syntax error in a test callback that is not `async`.
+        (
+            "sync-returned-then",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', () => {\n  return Promise.resolve().then(() => expect(parse('abcdefghijklmnop')).rejects.toThrow());\n});\n",
+            "await expect(...).rejects.toThrow()",
+            "return expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        (
+            "sync-returned-then-parameter",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', () => {\n  return Promise.resolve(1).then((x) => expect(parse('abcdefghijklmnop')).rejects.toThrow());\n});\n",
+            "await expect(...).rejects.toThrow()",
+            "return expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        (
+            "sync-returned-then-block",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', () => {\n  return Promise.resolve(1).then((x) => {\n    return expect(parse('abcdefghijklmnop')).rejects.toThrow();\n  });\n});\n",
+            "return expect(...).rejects.toThrow()",
+            "return expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        (
+            "sync-expression-then",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', () => Promise.resolve(1).then((x) => expect(parse('abcdefghijklmnop')).rejects.toThrow()));\n",
+            "await expect(...).rejects.toThrow()",
+            "expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        (
+            "sync-async-then",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', () => {\n  return Promise.resolve(1).then(async (x) => {\n    await expect(parse('abcdefghijklmnop')).rejects.toThrow();\n  });\n});\n",
+            "await expect(...).rejects.toThrow()",
+            "return expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        // A row table's arrow is the test's own.
+        (
+            "table-row",
+            "import { parse } from '../src/index';\n\ntest.each(['abcdefghijklmnop'])('%s rejects', (value) => expect(parse(value)).rejects.toThrow());\n",
+            "expect(...).rejects.toThrow()",
+            "expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        (
+            "table-row-block",
+            "import { parse } from '../src/index';\n\ntest.each(['abcdefghijklmnop'])('%s rejects', (value) => {\n  return expect(parse(value)).rejects.toThrow();\n});\n",
+            "return expect(...).rejects.toThrow()",
+            "return expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
     ] {
         let check = check_typescript_with(label, ASYNC_PARSE_TS, ASYNC_PARSE_DIFF, test)?;
         if check.class() != Some("weakly_exposed")
@@ -314,6 +372,24 @@ fn returned_rejects_tothrow_error_variant_keeps_a_paste_ready_packet() -> Result
                 "{label}: packet must be paste-ready in the related test: {shape}"
             ));
         }
+    }
+    Ok(())
+}
+
+/// No awaited or returned assertion is valid in a `done` callback, so the
+/// finding offers no packet there.
+#[test]
+fn rejection_in_a_done_callback_offers_no_packet() -> Result<(), String> {
+    let test = "import { parse } from '../src/index';\n\ntest('long input rejects', (done) => {\n  return expect(parse('abcdefghijklmnop')).rejects.toThrow();\n});\n";
+    let check = check_typescript_with("done-callback", ASYNC_PARSE_TS, ASYNC_PARSE_DIFF, test)?;
+    if check.repair_packet_ready() == Some(true)
+        || check.assertion_shape().is_some()
+        || check.any_agent_packet_eligible()
+    {
+        return Err(format!(
+            "a done callback must offer no packet: {}",
+            check.finding
+        ));
     }
     Ok(())
 }

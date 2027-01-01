@@ -197,8 +197,15 @@ pub(super) fn is_rejection_assertion(text: &str) -> bool {
         || (text.starts_with("expect(") && text.contains(").rejects."))
 }
 
-/// `shape` respelled for `style` in a test that waits for a rejection. The
-/// Jest/Vitest matcher keeps the related test's own runner-completion form so
+/// Whether a suggested `shape` is a check that has to be waited for.
+pub(super) fn contains_rejection_check(shape: &str) -> bool {
+    [").rejects.", "assert.rejects(", "throwsAsync("]
+        .iter()
+        .any(|check| shape.contains(check))
+}
+
+/// `shape` respelled for `style` in a test that waits for a rejection. Every
+/// library keeps the related test's own runner-completion form so
 /// the packet stays paste-ready; a rejection nobody hands to the runner checks
 /// nothing. Only a throw shape changes; chai has no rejection form of its own
 /// and keeps the synchronous one.
@@ -221,9 +228,6 @@ pub(super) fn respell_rejection(shape: &str, style: AssertionStyle, wait: Reject
         })
         // The matcher's own spelling, or an argument `respell` left in it.
         .unwrap_or_else(|| format!("await expect({value}).rejects.toThrow({argument})"));
-    if style != AssertionStyle::Matcher {
-        return waiting;
-    }
     match wait {
         RejectionWait::Await => waiting,
         RejectionWait::Return => {

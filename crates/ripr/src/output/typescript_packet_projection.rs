@@ -2088,11 +2088,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     };
     // #17346: paste-ready only in the related test's own assertion style.
     let style = assertion_style::assertion_style(finding, related_test.oracle.as_deref());
-    let rejection_wait = related_test
-        .oracle
-        .as_deref()
-        .map(assertion_style::rejection_wait)
-        .unwrap_or(assertion_style::RejectionWait::Await);
+    // A test callback that is not `async` decides the form over the related
+    // assertion, which may sit in a nested callback or carry matcher arguments.
+    let sync_wait = single_evidence_value(finding, "typescript_repair_rejection_wait: ");
+    let rejection_wait = match sync_wait {
+        Some("return") => assertion_style::RejectionWait::Return,
+        Some("expression") => assertion_style::RejectionWait::ImplicitReturn,
+        _ => related_test
+            .oracle
+            .as_deref()
+            .map(assertion_style::rejection_wait)
+            .unwrap_or(assertion_style::RejectionWait::Await),
+    };
     let rejection = related_test
         .oracle
         .as_deref()
@@ -2141,6 +2148,12 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         && evidence_value(finding, "typescript_repair_boundary_result: ") == Some("may_reject")
         && assertion_style::is_value_comparison(target_shape.shape());
     let assertion_shape = assertion_shape.filter(|_| !boundary_may_reject);
+    // No waiting spelling is valid in a `done` callback or an unread one.
+    let no_wait_form = sync_wait == Some("unavailable")
+        && assertion_shape
+            .as_deref()
+            .is_some_and(assertion_style::contains_rejection_check);
+    let assertion_shape = assertion_shape.filter(|_| !no_wait_form);
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
@@ -2228,6 +2241,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     "`{owner}` may reject at this boundary. If it does, assert the rejection; \
                      ripr does not credit that check yet, so this finding can stay"
                 ));
+            }
+            if no_wait_form {
+                return Some(
+                    "write the rejection assertion by hand: the related test takes a `done` \
+                     callback or ripr could not read its callback, so no awaited or returned \
+                     assertion is known to be valid there"
+                        .to_string(),
+                );
             }
             unawaitable.then(|| {
                 format!(
