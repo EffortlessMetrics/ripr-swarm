@@ -1425,12 +1425,19 @@ fn dynamic_writers_run_late(file: &Path, source: &str) -> bool {
     let mut import_time = source.as_bytes().to_vec();
     for stmt in &module.body {
         let (name, body, end) = match stmt {
-            Stmt::FunctionDef(function) => (&function.name, &function.body, function.range.end()),
-            Stmt::AsyncFunctionDef(function) => {
-                (&function.name, &function.body, function.range.end())
-            }
+            Stmt::FunctionDef(function) => (
+                (&function.name, &function.args),
+                &function.body,
+                function.range.end(),
+            ),
+            Stmt::AsyncFunctionDef(function) => (
+                (&function.name, &function.args),
+                &function.body,
+                function.range.end(),
+            ),
             _ => continue,
         };
+        let (name, args) = name;
         let Some(first) = body.first() else {
             return false;
         };
@@ -1448,6 +1455,18 @@ fn dynamic_writers_run_late(file: &Path, source: &str) -> bool {
         if spellings != 1 {
             return false;
         }
+        // The body runs before later tests, so what it writes must be gone
+        // when it returns: only pytest's own `monkeypatch` parameter, which
+        // undoes its writes at teardown, and a membership read of a
+        // `__dict__` are accepted.
+        let monkeypatch =
+            super::module_constants::function_binds_name_once(args, body, "monkeypatch");
+        if super::module_constants::writes_namespace_dynamically(&without_restored_writes(
+            body_text,
+            monkeypatch,
+        )) {
+            return false;
+        }
         for byte in &mut import_time[start..end] {
             if *byte != b'\n' {
                 *byte = b' ';
@@ -1456,6 +1475,51 @@ fn dynamic_writers_run_late(file: &Path, source: &str) -> bool {
     }
     String::from_utf8(import_time)
         .is_ok_and(|text| !super::module_constants::writes_namespace_dynamically(&text))
+}
+
+/// `body` with the writers that leave nothing behind blanked: a
+/// `monkeypatch.setattr` / `delattr` / `setitem` / `delitem` call when
+/// `monkeypatch` is the function's own parameter (pytest restores each at
+/// teardown), and `in <dotted name>.__dict__` at the end of an expression,
+/// which only reads. Any other spelling stays for the writer scan.
+fn without_restored_writes(body: &str, monkeypatch: bool) -> String {
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    let mut text = body.as_bytes().to_vec();
+    let mut blank = |start: usize, len: usize| {
+        for byte in &mut text[start..start + len] {
+            *byte = b' ';
+        }
+    };
+    if monkeypatch {
+        for method in ["setattr", "delattr", "setitem", "delitem"] {
+            let call = format!("monkeypatch.{method}(");
+            for (at, _) in body.match_indices(&call) {
+                if !body[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| word(c) || c == '.')
+                {
+                    blank(at + "monkeypatch.".len(), method.len());
+                }
+            }
+        }
+    }
+    for (at, found) in body.match_indices(".__dict__") {
+        let receiver = body[..at].trim_end_matches(|c: char| word(c) || c == '.');
+        let read_by_in = receiver
+            .strip_suffix(' ')
+            .is_some_and(|before| before.ends_with(" in") || before.ends_with("\tin"))
+            && receiver.len() < at;
+        let after = body[at + found.len()..].trim_start_matches(' ');
+        let ends = after.is_empty()
+            || after.starts_with(['\n', '\r', ')', ':', ','])
+            || after.starts_with("and ")
+            || after.starts_with("or ");
+        if read_by_in && ends {
+            blank(at + 1, found.len() - 1);
+        }
+    }
+    String::from_utf8(text).unwrap_or_else(|_| body.to_string())
 }
 
 /// A fixture that hands the test a fresh `OwnerClass(<literals>)` (#9619):
