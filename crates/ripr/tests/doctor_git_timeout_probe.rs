@@ -44,7 +44,7 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         #[cfg(target_os = "linux")]
-        for (pid, _) in processes_working_in(&self.root, None) {
+        for (pid, _) in processes_working_in(&self.root, None).unwrap_or_default() {
             if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw)
                 && let Ok(()) = kill_process(pid, Signal::KILL)
             {}
@@ -141,13 +141,25 @@ fn fixture(label: &str) -> Result<Fixture, String> {
         .find(|candidate| candidate.is_file())
         .ok_or("git is not on PATH")?;
     let wrapper = bin.join("git");
+    let marker = fixture.scratch.join(WRAPPER_MARKER);
+    // Both paths are written into the script between single quotes.
+    if [&marker, &real_git]
+        .iter()
+        .any(|path| path.to_string_lossy().contains('\''))
+    {
+        return Err(format!(
+            "the wrapper script cannot quote a path with an apostrophe: {} or {}",
+            marker.display(),
+            real_git.display()
+        ));
+    }
     // `exit $?` keeps the shell from replacing itself with Git. The marker
     // proves ripr ran this script and not the Git further along PATH.
     std::fs::write(
         &wrapper,
         format!(
             "#!/bin/sh\n: > '{}'\n'{}' \"$@\"\nexit $?\n",
-            fixture.scratch.join(WRAPPER_MARKER).display(),
+            marker.display(),
             real_git.display()
         ),
     )
@@ -185,11 +197,12 @@ impl Fixture {
 /// `(pid, command line)` of every process whose working directory is inside
 /// `root`, other than `keep`.
 #[cfg(target_os = "linux")]
-fn processes_working_in(root: &Path, keep: Option<u32>) -> Vec<(u32, String)> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    entries
+fn processes_working_in(root: &Path, keep: Option<u32>) -> Result<Vec<(u32, String)>, String> {
+    // An unreadable `/proc` is an error, never an empty list: the survivor
+    // assertion must not pass without having looked.
+    let entries =
+        std::fs::read_dir("/proc").map_err(|error| format!("cannot list /proc: {error}"))?;
+    Ok(entries
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
         .filter(|pid| Some(*pid) != keep)
@@ -200,7 +213,7 @@ fn processes_working_in(root: &Path, keep: Option<u32>) -> Vec<(u32, String)> {
             let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
             (pid, String::from_utf8_lossy(&line).replace('\0', " "))
         })
-        .collect()
+        .collect())
 }
 
 /// A terminated process stays listed for a moment under load, so this polls.
@@ -208,7 +221,7 @@ fn processes_working_in(root: &Path, keep: Option<u32>) -> Vec<(u32, String)> {
 fn assert_nothing_left_in(root: &Path, keep: Option<u32>) -> Result<(), String> {
     let started = Instant::now();
     loop {
-        let left = processes_working_in(root, keep);
+        let left = processes_working_in(root, keep)?;
         if left.is_empty() {
             return Ok(());
         }
