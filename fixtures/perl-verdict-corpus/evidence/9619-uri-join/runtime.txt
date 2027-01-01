@@ -1,0 +1,182 @@
+URI::Split::uri_join and the fragment guard (#9619)
+===================================================
+
+One upstream example, two independently written edits to lib/URI/Split.pm:38.
+Each starts from the same source. The tests catch loss of the "#" separator.
+Changing "if defined $frag" to "if $frag" survives, yet changes the result
+for an empty fragment and for "0".
+
+                            t/split.t       prove -l t     RIPR with producer facts
+  original                  17/17 pass      pass           no diff
+  omit-marker.diff          14/17 pass      fail           static_unknown
+  truthy.diff               17/17 pass      pass           static_unknown
+
+Origin and scope
+----------------
+https://github.com/libwww-perl/URI/tree/85c5a5c6a366da36c2ac6fc92277193a334b24b4
+Tree ebe3ee66571565e357c0888cb5565deca99298bf, 133 files. URI::Split 5.28.
+Perl_5 per dist.ini and LICENSE (GPL v1 or later or the Artistic License).
+Gisle Aas, copyright 1998 for the distribution and 2003 for URI::Split.
+This is a citation. Both patches are independently authored experiments.
+
+The four-file excerpt uses these original bytes. SHA-256 at the upstream pin:
+65cd6f88516a30f56fd4e0080fb78ea69424fc89067470dc994e4abfba08664e  LICENSE
+9d627626ccb0c992d78794a3449321bab593352635acd9b0aea549205d43182a  lib/URI/Escape.pm
+402d73207d88a9aa907bf1158798f9f5b4c12f7e0e083cf447cfaba629f02c36  lib/URI/Split.pm
+db76b1e11187e9831fcddacad9d8e5ab8a1fc888a7140790cbc3d89255bbaaee  t/split.t
+
+Native observations, 2027-01-01 UTC
+------------------------------------
+Linux x86_64, Perl 5.40.1, Test::More 1.302199, TAP::Harness and TAP::Parser 3.48.
+The full suite additionally had Test::Fatal 0.017, Test::Warnings 0.038,
+Test::Needs 0.002010 and Try::Tiny 0.32 on PERL5LIB. The focused runs had no
+PERL5LIB. Both modules and t/split.t passed perl -Ilib -c on every input.
+
+The original Test::More file imports uri_join and uri_split on line 6. All
+17 Test::More::is assertions are untitled. TAP n is t/split.t line 8 + 2*n, for n=1..17.
+Numbers 1-5 call uri_split. Numbers 6-17 call uri_join. No skips or TODOs.
+The full tree and excerpt agree. In table order, prove -l t/split.t
+exited 0, 1, 0 and perl -Ilib t/split.t exited 0, 3, 0. Only these failed:
+
+  TAP   line   fragment   expected                              got (omit-marker)
+    6     20   f          s://a/p?q#f                           s://a/p?qf
+    7     22   f          s://a/p?q#f                           s://a/p?qf
+   15     38   :/?#       s://:%2F%3F%23/:/%3F%23?:/?%23#:/?#   s://:%2F%3F%23/:/%3F%23?:/?%23:/?#
+
+Full prove -l t ran 51 files on each input, with 828 top-level results.
+823 ordinary results differed only at the three positions above. Five TODOs
+were unchanged (four failing, one passing). Two files skipped as declared:
+t/geo_point.t needed Geo::Point and t/urn-isbn.t needed Business::ISBN 3.005.
+The packet's bare prove t/split.t failed to load URI/Split.pm here, with zero
+tests on both edits in both roots. Those runs provide no behavioral evidence.
+
+A separate Perl debugger trace at line 38 saw the same 26 visits per full run.
+Twelve came from t/split.t (the three above and nine undefined or omitted
+fragments). The other 14 came via lib/URI/geo.pm lines 103 and 167, all with
+undefined or omitted fragments. No caller passed "" or "0". Tracing preserved
+the top-level results. These counts describe the tests that actually ran.
+
+Independent probe from the source root, outside the original tests:
+  perl -Ilib -MURI::Split=uri_join -MJSON::PP -e 'print encode_json([map {scalar uri_join(undef, undef, "p", undef, $_)} (undef, "", "0", "f")]), "\n";'
+  original      ["p","p#","p#0","p#f"]
+  omit-marker   ["p","p","p0","pf"]
+  truthy        ["p","p","p","p#f"]
+
+What the analyzer could see
+---------------------------
+EffortlessMetrics/perl-lsp-swarm 43336765bfff10e02325b3f7ea2aa0ff60eff2ff
+perl-ripr-facts (perl-lsp 0.17.0), ripr-perl-facts-v1, unedited producer output
+Binary SHA-256 9a6e50559ba647a64407b0d8516d387f1034d3c2030c23e0a0812975b6036482
+EffortlessMetrics/ripr-swarm 95c21144a60302833c8f7e85eeb7ee2b7ceff15e
+ripr 0.11.0, Rust 1.100.0, cargo build -p ripr --features lang-perl
+Default features plus lang-perl, dev profile, debug=0, incremental off, one job
+Binary SHA-256 f7cd73a118874e8fdcfff220bd38ff5fa9e2e47b39ed21f879ea0287cf797838
+
+All four packets are partial. Each pair of producer runs was byte-identical
+and validated against the pinned schema. The full packets cover 103 files
+and 44 test files. Seven test files had read_failure and failed UTF-8 decoding:
+t/{data,escape,http,icap,old-base,pop,rtsp}.t. The excerpt covers three
+code files and one test with no read failures. Both lack the same test relation.
+
+  test:t/split.t
+  change:file:lib/URI/Split.pm:37:37  (zero-based)
+  owner:lib/URI/Split.pm:sub:URI::Split::uri_join:272-1001  (omit-marker)
+  owner:lib/URI/Split.pm:sub:URI::Split::uri_join:272-994   (truthy)
+  oracle:t/split.t:is:437-489, oracle:t/split.t:is:492-543, oracle:t/split.t:is:803-890
+  (TAP 6, 7 and 15 respectively, unchanged in every run)
+
+All 17 assertions in t/split.t have strength strong_exact. Each lacks
+target_owner_id, observed_sink and expected_expression. The only relation
+for t/split.t is file_proximity to owner:lib/URI/Split.pm:package:URI::Split:0-18
+with change:unresolved and no oracle.
+No relation binds the changed sub to a test. changed_observable is null.
+
+Each check exited 0 with partial_with_limitations and one advisory finding
+at line 38, unresolved_subject, stop reason static_probe_unknown. RIPR reports
+reach=no, observe=no, discriminate=weak and zero related tests. The traced
+calls show why this cannot establish non-execution. Omitting the packet on
+the excerpt gives language_adapter_unavailable and zero findings, unscored.
+
+Using the SPEC-0245 projection descriptively, both results are limited. The
+one detected change missed credit. On the surviving change RIPR abstained.
+The full and excerpt results are repeat observations of the same pair.
+No scored rows. The Perl inventory describes authored rewrites and the
+label contract requires a nonempty failing title. The upstream tests supply none.
+
+Compare perl-testmore-discount-imported-boundary in the authored corpus.
+That case also has an imported call and a limited verdict. Here the same
+assertions run on both edits, but only one edit changes what they check.
+For #6583, bind the import to the changed sub and each return check,
+preserving the actual fragment value and expected string.
+The call alone cannot justify credit on the surviving edit.
+
+Local identities
+----------------
+Schema SHA-256 b6c1f96e22633813de8c8d708dea35657d75ed50f049f5309fe535d2a9a2250a
+The packet_id is common to all four runs. Use the hashes to distinguish them.
+  perl-lsp-ripr-facts-ripr-perl-facts-v1-s-files,owners,changes,tests,oracles,relations,dynamic_boundaries,verify_commands,limitations,provenance
+
+full base 85c5a5c6a366da36c2ac6fc92277193a334b24b4   tree ebe3ee66571565e357c0888cb5565deca99298bf
+  omit-marker bdb577cac74a90741f05551f621160e3d83c3fb2   tree 1df1db2a594f753be0900daa7a7da917ae22fe5c
+    packet SHA-256  57876584c27212d120a615b1cc5abd16cd4f7f34dccafa0ead875c362c9fb35e
+    fingerprint     sha256:f928ab92ae562032a6de7923d9fb327c57f0c89342648e55b5b9eff2f14240bd
+  truthy 26934313e05cae2c4f19559aa0b06f4541cbbcfd   tree 32d0b8840f512c8a470d1126d1336887cfe7d736
+    packet SHA-256  7fd9089f880b3aac6e527c6c559cb8cb9897b343e2ec05ea855bbaa6a8d352af
+    fingerprint     sha256:0a3897ab1f07e623695c42683d054a948595f2aaf0de9357c8f4a16658678bdc
+excerpt base bab299936d92a70db32e3239a08507d62a42a751   tree 6e666926d67c4c64594d4f408ec9b1d516e3be53
+  omit-marker 26fece5699c3f24d7371daedae3127aba7d0b0cc   tree 60f7a850a859f9d0197712d9bf0254fb5a49598b
+    packet SHA-256  fd085093ad0270a5ebad00a68d5ea606ea071de59919e127754c71b11a821ead
+    fingerprint     sha256:2cf50863ca55a75d01951247881068272abd4bc526241b72042c84101f33e6ff
+  truthy b9d2946c296af56b8e089f838ab94705df8d44dc   tree 95c020dbe30d83a82e16bcd876c374fb3d563365
+    packet SHA-256  bcc58a15e35ca965aa59266ab7c97824f6c938ab085a235e2a83c4a16f14a34e
+    fingerprint     sha256:daeb9af46c469ab360dfd3d0134627a0273f8a7f4d51e001ec62b8542635a739
+omit-marker.diff SHA-256 a6774826d634105b39d0f1b053cf117294bdfd66c32816d2f9bf250f480342f6
+  probe:perl:9b871728b7590f10e5e06b46bb7d7bab6fb8be8841e3b6806b8fc723acc44497
+truthy.diff SHA-256 a83792c36bf1e15c3a8d8da8cea7b01b02717c96147a9303be32f6dd6fee712a
+  probe:perl:689314ab1ebf6bd530244f47139a8e9a59a9b60313e7a0a2e365f9590edb1890
+
+Replay from a local copy of the pinned repository
+------------------------------------------------
+Run in Bash in a fresh directory per edit and scope. Set URI to the absolute
+path of the upstream repository and HERE to this evidence directory. Set EDIT
+to omit-marker or truthy and SCOPE to full or excerpt. Set PRODUCER and RIPR
+to the absolute paths of the pinned binaries. EXTRA is the full suite module path
+for PERL5LIB. Start without PERL5LIB. No network or corpus refresh is required.
+
+  set -eo pipefail
+  pin=85c5a5c6a366da36c2ac6fc92277193a334b24b4
+  export LC_ALL=C TZ=UTC
+  export GIT_AUTHOR_NAME='RIPR witness' GIT_COMMITTER_NAME='RIPR witness'
+  export GIT_AUTHOR_EMAIL=witness@example.invalid GIT_COMMITTER_EMAIL=witness@example.invalid
+  export GIT_AUTHOR_DATE=2027-01-01T00:00:00Z GIT_COMMITTER_DATE=2027-01-01T00:00:00Z
+  if [ "$SCOPE" = excerpt ]; then EXTRA=; fi
+  git init -q -b sample s
+  if [ "$SCOPE" = full ]; then
+      git -C s fetch --quiet --depth=1 --no-tags "$URI" "$pin"
+      git -C s switch -qc base FETCH_HEAD
+  else
+      git -C "$URI" archive "$pin" LICENSE lib/URI/Escape.pm lib/URI/Split.pm t/split.t | tar -x -C s
+      git -C s add LICENSE lib/URI/Escape.pm lib/URI/Split.pm t/split.t
+      git -C s commit -qm "URI split excerpt at $pin"
+      git -C s branch base HEAD
+  fi
+  (cd s && prove -l t/split.t)
+  (cd s && PERL5LIB="$EXTRA" prove -l t)
+  git -C s switch -qc edit
+  git -C s apply --index "$HERE/$EDIT.diff"
+  git -C s commit -qm "URI fragment $EDIT"
+  git -C s diff --no-ext-diff --abbrev=7 --no-color -U1 base HEAD -- lib/URI/Split.pm > change.diff
+  cmp change.diff "$HERE/$EDIT.diff"
+  want=0
+  if [ "$EDIT" = omit-marker ]; then want=1; fi
+  rc=0
+  (cd s && prove -l t/split.t) || rc=$?
+  test "$rc" = "$want"
+  rc=0
+  (cd s && PERL5LIB="$EXTRA" prove -l t) || rc=$?
+  test "$rc" = "$want"
+  "$PRODUCER" ripr-facts --root s --base base --head HEAD --diff change.diff --out packet.json
+  RIPR_CACHE_DIR="$PWD/cache" RAYON_NUM_THREADS=1 "$RIPR" check --root "$PWD/s" --diff "$PWD/change.diff" --json --perl-facts "$PWD/packet.json" > check.json
+
+Verify the TAP plan and failing numbers above. Exit 1 alone can also mean the
+module failed to load. Record that case separately and leave it unscored.
