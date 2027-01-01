@@ -124,6 +124,7 @@ test = [
   { name = "cli_reference_doc", path = "tests/cli_reference_doc.rs", test = false },
   { name = "clone_field_whole_equality", path = "tests/clone_field_whole_equality.rs", test = false },
   { name = "closed_reader_mixed_versions", path = "tests/closed_reader_mixed_versions.rs", test = false },
+  { name = "closure_built_error_variant", path = "tests/closure_built_error_variant.rs", test = false },
   { name = "closure_literal_row_tables", path = "tests/closure_literal_row_tables.rs", test = false },
   { name = "collapsed_owner_operand", path = "tests/collapsed_owner_operand.rs", test = false },
   { name = "collection_out_parameter_repair", path = "tests/collection_out_parameter_repair.rs", test = false },

@@ -508,6 +508,52 @@ it that does not parse refuses the pin. The
 seam's kind rule is unchanged, and the asserted call must still use the boundary
 input (the same-test pairing). Diff mode is unchanged.
 
+### Part I — an error built in a conversion closure (#21938)
+
+In `.map_err(|e| Error::Io(code(e)))?` the changed text is a bare
+`Error::Io(..)`, with no `Err(..)` or `?` for Part B's variant reader. An
+assertion that pins `Error::VecLength(..)` then shared the enum's name with the
+change and confirmed it. Diff mode refuses that assertion as an observation of
+the probe. The refusal needs every one of these; otherwise the reading is the
+one the assertion has without this part.
+
+1. The changed line builds `E::V` as the value of a `map_err` or `ok_or_else`
+   closure, and that error leaves the owner unchanged: `?`, `return` or the
+   body's tail, outside any closure, `async` or `try` block.
+2. That line is the owner's only change, its old text differs only inside the
+   constructor, and the old constructor spells an `E::` variant.
+3. Exactly one `enum E` is indexed, it declares both versions' variants, and
+   the owner returns `Result<_, E>`, written out or through one alias.
+4. The assertion is `assert_eq!` or `assert!(matches!(..))` whose pinned value
+   is another declared variant, bare or in `Err(..)` / `Some(..)`. It names
+   neither version's variant and quotes no debug rendering of it (`"Io(0)"`).
+5. The compared result cannot be the owner's error converted into that
+   variant: it is a call of a function that mentions the owner nowhere below
+   it, or a call by the owner's name that either no other same-named function
+   converts (every call is handed on by `?` or as the tail), or that is made on
+   a type that does not involve the owner's type.
+
+Known limits. These still read `exposed` on a test that passes on both
+versions:
+
+- a second enum of the same name anywhere in the index (item 3 refuses);
+- a pin made on another type whose name involves the owner's type, where some
+  same-named function converts the error (item 5 refuses);
+- a changed payload under an unchanged variant, pinned by a pattern that
+  ignores the payload (`matches!(r, Err(E::Io(_)))`).
+
+These are not read at all, and keep the earlier reading:
+
+- `Self::V` constructors, closures other than `map_err` and `ok_or_else`, and
+  an owner with a second changed line;
+- a function of the owner's name that a macro generates is not seen by item 5,
+  and a hand-written `PartialEq` that equates two variants is not read.
+
+A test that the relation stage ties to the owner by name only cannot confirm a
+probe. Where such a test alone pins the converted error, and the finding
+earlier read `exposed` only through another test's pin of another variant, the
+finding now reads below `exposed`.
+
 ## Non-Goals
 
 - Does NOT recognize `expect_err` in a middle position (only at the end of the
@@ -631,6 +677,10 @@ Tests in `crates/ripr/src/analysis/extract/oracles/` and
 | `an_error_built_in_the_owner_or_a_nested_fn_keeps_the_existing_reading` | Part C closure payload owner, call-argument and nested-fn controls |
 | `closure_error_path_has_no_owner_sink_and_unknown_propagation` | Part C closure payload production sink and propagation |
 | `err_uncalled_closure_payload_control` (fixture) | Part C closure payload honesty corpus row |
+| `pins_of_other_variants_do_not_expose_either_closure` | Part I negative, both versionize closures |
+| `a_test_that_pins_the_changed_variant_keeps_exposed` | Part I positives |
+| `a_caller_or_helper_that_remaps_the_error_keeps_exposed` | Part I item 5 |
+| `a_same_named_function_that_converts_the_error_keeps_exposed` | Part I item 5 |
 | `issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one` | Part G |
 | `issue_18663_pin_of_a_third_variant_stays_below_exposed` | Part G |
 | `issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading` | Part G |
@@ -705,6 +755,7 @@ Evidence
 | Part C closure/`async` block enclosure for the error sink (#18694) | `crates/ripr/src/analysis/classify/flow/deferred_body.rs` |
 | Part C established witness edge, FFI word check | `crates/ripr/src/analysis/classify/propagation_witness.rs` |
 | Part G removed-variant exit pin | `crates/ripr/src/analysis/classify/reveal.rs`, `crates/ripr/src/analysis/classifier/evidence.rs`, `crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs` |
+| Part I closure-built error | `crates/ripr/src/analysis/classify/reveal/closure_built_error.rs`, `crates/ripr/src/analysis/classifier/evidence.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
 

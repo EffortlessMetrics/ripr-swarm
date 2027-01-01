@@ -108,6 +108,8 @@ mod cli_reference_doc;
 mod clone_field_whole_equality;
 #[path = "closed_reader_mixed_versions.rs"]
 mod closed_reader_mixed_versions;
+#[path = "closure_built_error_variant.rs"]
+mod closure_built_error_variant;
 #[path = "closure_literal_row_tables.rs"]
 mod closure_literal_row_tables;
 #[path = "collapsed_owner_operand.rs"]
