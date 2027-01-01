@@ -1,0 +1,25 @@
+{
+  "case_id": "twin-trait-uncalled-wrapper",
+  "subject_id": "authored-twin-trait",
+  "origin": "authored",
+  "anchor": "src/lib.rs:17",
+  "behavior_family": "call_deletion",
+  "test_shape": "uncalled_wrapper_beside_tested_same_name",
+  "hard_case": false,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "limited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "static_unknown"
+  ],
+  "stop_reasons": [
+    "helper_identity_unresolved"
+  ],
+  "outcome": "abstained",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

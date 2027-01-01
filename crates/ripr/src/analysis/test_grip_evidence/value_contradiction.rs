@@ -30,6 +30,7 @@
 use crate::analysis::body_memo::BodyMemo;
 use crate::analysis::classify::oracle_owner_call_is_shadowed;
 use crate::analysis::extract::{equality_assertion_arguments, outer_assertion_condition};
+use crate::analysis::facts::OracleFact;
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionSummary, SourceText};
 use crate::analysis::rust_index::RustIndex;
@@ -613,6 +614,20 @@ impl PointerReturnChange {
             Some(agree) => agree,
             None => self.reads_module_constants,
         }
+    }
+
+    /// #22022: a new absolute-import reading needs positive evidence at
+    /// this call. The expected integer must match exactly one version.
+    pub(in crate::analysis) fn literal_pin_separates(&self, call: &str, expected: &str) -> bool {
+        let comparison = owner_comparison_integer_suffix(self.current.as_ref());
+        if expected_integer_literal_fits_its_spelling(expected, comparison) != Some(true) {
+            return false;
+        }
+        let Some(value) = fold_expression(expected, &BTreeMap::new()) else {
+            return false;
+        };
+        self.versions_at_call(call, None)
+            .is_some_and(|(after, before)| (value == after) != (value == before))
     }
 
     /// #19662 review: whether `expected` is an integer the fold reads that
@@ -1972,6 +1987,20 @@ pub(in crate::analysis) fn asserted_operand_separates_change(
     if before == after || current.matches(after).count() != 1 {
         return false;
     }
+    let baseline = current.replacen(after, before, 1);
+    sign_test_outcomes(owner, &baseline, test, oracle_text)
+        .is_some_and(|(changed, unchanged)| changed != unchanged)
+}
+
+/// Whether the integer sign test `oracle_text` holds on `owner`'s current text
+/// and on `baseline`, in that order. `None` for any other assertion and
+/// whenever a fold does not complete.
+fn sign_test_outcomes(
+    owner: &FunctionSummary,
+    baseline: &str,
+    test: &TestSummary,
+    oracle_text: &str,
+) -> Option<(bool, bool)> {
     if test
         .let_bindings
         .iter()
@@ -1979,57 +2008,122 @@ pub(in crate::analysis) fn asserted_operand_separates_change(
         || body_declares_same_name_fn(test, &owner.name)
         || body_imports_same_name(test, &owner.name)
     {
-        return false;
+        return None;
     }
-    // The asserted operand: the `assert!` condition (a leading `!` does not
-    // change that differing booleans give differing outcomes), or the
-    // owner-holding side of an `assert_eq!` against a boolean literal.
-    let actual = if let Some((condition, _negated)) = boolean_assertion_call(oracle_text) {
+    // The asserted operand and the boolean it must equal: the `assert!`
+    // condition, or the owner-holding side of an `assert_eq!` against a
+    // boolean literal.
+    let (actual, expected) = if let Some((condition, negated)) = boolean_assertion_call(oracle_text)
+    {
         let resolved = resolve_operands(vec![condition], oracle_text, test.body.as_str());
         let mut holding = resolved
             .iter()
             .map(|operand| operand.text.as_str())
             .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
         let (Some(actual), None) = (holding.next(), holding.next()) else {
-            return false;
+            return None;
         };
-        actual.to_string()
+        (actual.to_string(), !negated)
     } else {
-        let Some((asserts_inequality, _)) = equality_assertion_shape(oracle_text) else {
-            return false;
-        };
+        let (asserts_inequality, _) = equality_assertion_shape(oracle_text)?;
         if asserts_inequality {
-            return false;
+            return None;
         }
         let operands = invisibility_operands(oracle_text, test.body.as_str());
-        if !operands.iter().any(|operand| {
-            matches!(operand.text.trim(), "true" | "false")
-                && count_name_tokens(&operand.text, &owner.name) == 0
-        }) {
-            return false;
-        }
+        let expected = operands
+            .iter()
+            .find_map(|operand| match operand.text.trim() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            })?;
         let mut holding = operands
             .iter()
             .map(|operand| operand.text.as_str())
             .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
         let (Some(actual), None) = (holding.next(), holding.next()) else {
-            return false;
+            return None;
         };
-        actual.to_string()
+        (actual.to_string(), expected)
     };
     if !transformed_call::operand_is_integer_sign_test(&actual) {
-        return false;
+        return None;
     }
-    let baseline = current.replacen(after, before, 1);
-    let Some((current_fold, baseline_fold)) =
-        OwnerFold::read(current).zip(OwnerFold::read(&baseline))
-    else {
-        return false;
-    };
-    matches!(
-        transformed_operand_fold_values(&actual, &owner.name, current, &current_fold, &baseline_fold),
-        Some((Value::Bool(changed), Value::Bool(unchanged))) if changed != unchanged
-    )
+    let current = owner.body.as_str();
+    let (current_fold, baseline_fold) = OwnerFold::read(current).zip(OwnerFold::read(baseline))?;
+    match transformed_operand_fold_values(
+        &actual,
+        &owner.name,
+        current,
+        &current_fold,
+        &baseline_fold,
+    )? {
+        (Value::Bool(changed), Value::Bool(unchanged)) => {
+            Some((changed == expected, unchanged == expected))
+        }
+        _ => None,
+    }
+}
+
+/// The first integer sign test among `tests` that `eligible` accepts, holds on `owner`
+/// and fails with `baseline` in its place (#13453). The credit above only asks that the
+/// two answers differ, which a test that fails on the change also gives.
+pub(in crate::analysis) fn sign_test_notices<'t>(
+    owner: &FunctionSummary,
+    baseline: &str,
+    tests: &[&'t TestSummary],
+    index: Option<&RustIndex>,
+    mut eligible: impl FnMut(&TestSummary, &OracleFact) -> bool,
+) -> Option<(&'t TestSummary, &'t OracleFact)> {
+    tests.iter().find_map(|&test| {
+        if test_outcome_unread(test, owner, index) {
+            return None;
+        }
+        let unreached = unread_lines(test)?;
+        test.assertions
+            .iter()
+            .filter(|oracle| {
+                oracle
+                    .line
+                    .checked_sub(test.start_line)
+                    .is_some_and(|offset| !unreached.contains(&offset))
+            })
+            .find(|oracle| {
+                sign_test_outcomes(owner, baseline, test, &oracle.text) == Some((true, false))
+                    && eligible(test, oracle)
+            })
+            .map(|oracle| (test, oracle))
+    })
+}
+
+/// A case table, a shadowing binding or a same-name local fn makes the written
+/// call name something the fold does not evaluate. An ignored test never runs,
+/// so its assertions notice nothing; a `should_panic` test can pass on the old
+/// version by panicking later, so a pinned assertion does not decide its
+/// outcome.
+fn test_outcome_unread(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: Option<&RustIndex>,
+) -> bool {
+    case_row_bindings(test).is_some()
+        || crate::analysis::classify::is_ignored(test)
+        || super::is_should_panic(test)
+        || owner_name_rebinds_in_test(test, owner, index)
+}
+
+/// The body lines, counted from the test's first, whose assertions read
+/// nothing. An assertion in a literal-false block, an uncalled closure or after
+/// a `return` stays in `assertions` for execution admission to refuse; it never
+/// runs. A line with any dead code (`return; assert_eq!(..)`) reads nothing
+/// too, and an unbalanced body reads nothing at all (`None`).
+fn unread_lines(test: &TestSummary) -> Option<std::collections::BTreeSet<usize>> {
+    crate::analysis::extract::lines_touching_unreached(test.body.as_str())
+        .zip(deferred_lines(test))
+        .map(|(mut unreached, deferred)| {
+            unreached.extend(deferred);
+            unreached
+        })
 }
 
 /// What the related tests' asserted inputs say about a changed range bound
@@ -2120,6 +2214,37 @@ pub(in crate::analysis) fn owner_change_visibility(
     )
 }
 
+/// The first assertion among `tests` that `eligible` accepts and that pins the
+/// owner's exact current value at an input where the baseline returns another
+/// one (#13453). That assertion passes on the change and fails on the
+/// baseline. `None` when no accepted assertion is read that way, which does
+/// not say that none of them notices the change.
+pub(in crate::analysis) fn exact_separating_assertion<'t>(
+    owner: &FunctionSummary,
+    baseline: &str,
+    tests: &[&'t TestSummary],
+    index: Option<&RustIndex>,
+    mut eligible: impl FnMut(&TestSummary, &OracleFact) -> bool,
+) -> Option<(&'t TestSummary, &'t OracleFact)> {
+    let mut found = None;
+    change_visibility_where(
+        owner,
+        baseline,
+        tests,
+        true,
+        None,
+        index,
+        &mut |test, oracle| {
+            let accepted = eligible(test, oracle);
+            if accepted {
+                found = Some((test, oracle));
+            }
+            accepted
+        },
+    );
+    found
+}
+
 /// [`owner_change_visibility`], also reading a method call on a receiver one
 /// of the self type's own `constructors` builds from literals (#18865). A
 /// receiver call is only ever read as agreeing, so the wider reading can
@@ -2161,6 +2286,28 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             RangeChangeVisibility::NotEstablished => RangeChangeVisibility::NotEstablished,
         };
     }
+    change_visibility_where(
+        owner,
+        baseline,
+        tests,
+        owner_has_other_callers,
+        constructors,
+        index,
+        &mut |_, _| true,
+    )
+}
+
+/// [`owner_change_visibility_at_receiver`], where `settles` may pass over an
+/// exact assertion that separates the versions and let the reading go on.
+fn change_visibility_where<'t>(
+    owner: &FunctionSummary,
+    baseline: &str,
+    tests: &[&'t TestSummary],
+    owner_has_other_callers: bool,
+    constructors: Option<&ReceiverConstructors>,
+    index: Option<&RustIndex>,
+    settles: &mut dyn FnMut(&'t TestSummary, &'t OracleFact) -> bool,
+) -> RangeChangeVisibility {
     let current = owner.body.as_str();
     if current == baseline {
         return RangeChangeVisibility::NotEstablished;
@@ -2230,35 +2377,16 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     let mut inexact = None;
     let mut agreeing = None;
     let mut every_mention_agrees = true;
-    for test in tests {
+    for &test in tests {
         let mentions = count_name_tokens(test.body.as_str(), &owner.name);
         if mentions == 0 {
             continue;
         }
-        // A case table, a shadowing binding or a same-name local fn makes the
-        // written call name something the fold does not evaluate. An
-        // ignored test never runs, so its assertions notice nothing; a
-        // `should_panic` test can pass on the old version by panicking
-        // later, so a pinned assertion does not decide its outcome.
-        if case_row_bindings(test).is_some()
-            || crate::analysis::classify::is_ignored(test)
-            || super::is_should_panic(test)
-            || owner_name_rebinds_in_test(test, owner, index)
-        {
+        if test_outcome_unread(test, owner, index) {
             every_mention_agrees = false;
             continue;
         }
-        // An assertion in a literal-false block, an uncalled closure or
-        // after a `return` stays in `assertions` for execution admission
-        // to refuse; it never runs, so it reads nothing here. A line with
-        // any dead code (`return; assert_eq!(..)`) reads nothing too, and an
-        // unbalanced body reads nothing at all.
-        let unreached = crate::analysis::extract::lines_touching_unreached(test.body.as_str())
-            .zip(deferred_lines(test))
-            .map(|(mut unreached, deferred)| {
-                unreached.extend(deferred);
-                unreached
-            });
+        let unreached = unread_lines(test);
         let mut agreed_mentions = 0usize;
         let mut note = |reading: CallReading, exact: bool| -> Option<String> {
             match reading {
@@ -2336,7 +2464,9 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                     } else {
                         reading.pinned_to(expected)
                     };
-                    if let Some(call) = note(reading, !asserts_inequality) {
+                    if let Some(call) = note(reading, !asserts_inequality)
+                        && settles(test, oracle)
+                    {
                         return RangeChangeVisibility::ExactInputSeparates(call);
                     }
                 }
@@ -2350,6 +2480,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                     read_call(&condition).pinned_to(Some(Value::Bool(!negated))),
                     true,
                 )
+                && settles(test, oracle)
             {
                 return RangeChangeVisibility::ExactInputSeparates(call);
             }
@@ -4113,6 +4244,10 @@ impl FoldPlan {
     }
 }
 
+mod arm_value;
+pub(in crate::analysis) use arm_value::ReturnedValueChange;
+mod variant_exit;
+pub(in crate::analysis) use variant_exit::SoleVariantExit;
 mod branch_index;
 mod branch_line;
 mod byte_literal;
@@ -6650,6 +6785,9 @@ enum SeamTail<'a> {
     IfBranch(&'a str),
     /// The tuple that ends the body.
     Tuple(&'a str),
+    /// One closed value wherever the owner returns it: the body's tail, the
+    /// tail of an `if` branch there, or the `return` of a guard (#20467).
+    Value(&'a str),
 }
 
 /// Whether `text` is a value the test writes out itself.
@@ -6701,6 +6839,19 @@ fn tail_reach(
             return None;
         }
     }
+    call_reaches_tail(owner, seam, seam_line, &call_arguments, constant)
+}
+
+/// Whether a call of the owner with `call_arguments` statically runs it into
+/// `seam` on `seam_line`. `None` when any part of the way there does not
+/// fold.
+fn call_reaches_tail(
+    owner: &FunctionSummary,
+    seam: SeamTail<'_>,
+    seam_line: usize,
+    call_arguments: &[String],
+    constant: &dyn Fn(&str) -> Option<(String, String)>,
+) -> Option<bool> {
     let parse = parse_clean_source_file(owner.body.as_str())?;
     let function = parse
         .tree()
@@ -6752,10 +6903,18 @@ fn tail_reach(
     // A type alias (`type Byte = u8;`) or any other named type could hide a
     // narrower width the scan above cannot see, so every type the owner
     // spells must be a primitive.
+    // A closed value is judged at the declared return type by its own reader.
+    let judged_return = matches!(seam, SeamTail::Value(_))
+        .then(|| function.ret_type())
+        .flatten()
+        .map(|ret| ret.syntax().text_range());
     if function
         .syntax()
         .descendants()
         .filter_map(ast::PathType::cast)
+        .filter(|path| {
+            !judged_return.is_some_and(|range| range.contains_range(path.syntax().text_range()))
+        })
         .any(|path| {
             !matches!(
                 path.syntax().text().to_string().trim(),
@@ -6765,7 +6924,7 @@ fn tail_reach(
     {
         return None;
     }
-    for ((name, ty), argument) in names.into_iter().zip(&types).zip(&call_arguments) {
+    for ((name, ty), argument) in names.into_iter().zip(&types).zip(call_arguments) {
         match (ty.trim(), argument.trim()) {
             ("bool", "true") => {
                 bools.insert(name, true);
@@ -6791,7 +6950,7 @@ fn tail_reach(
     // The seam is the body's own tuple tail, or the tail of one branch of the
     // `if` chain that is itself the body's tail expression.
     let (target, tail_if) = match (seam, block.tail_expr()?) {
-        (SeamTail::IfBranch(text), ast::Expr::IfExpr(tail_if)) => {
+        (SeamTail::IfBranch(text) | SeamTail::Value(text), ast::Expr::IfExpr(tail_if)) => {
             (normalized_expression(text), Some(tail_if))
         }
         (SeamTail::Tuple(text), tail_expr) => {
@@ -6817,8 +6976,16 @@ fn tail_reach(
             }
             (target, None)
         }
+        (SeamTail::Value(text), _) => (normalized_expression(text), None),
         _ => return None,
     };
+    let returns_value = matches!(seam, SeamTail::Value(_));
+    let value_on_seam = |value: &ast::Expr| {
+        normalized_expression(&value.syntax().text().to_string()) == target
+            && line_of_offset(body, usize::from(value.syntax().text_range().start()))
+                == seam_body_line
+    };
+    let value_is_tail = returns_value && block.tail_expr().is_some_and(|tail| value_on_seam(&tail));
     let mut chain = Vec::new();
     let mut current = tail_if;
     while let Some(if_expr) = current.take() {
@@ -6852,7 +7019,7 @@ fn tail_reach(
             return None;
         }
     }
-    if seam_branch.is_none() && !chain.is_empty() {
+    if seam_branch.is_none() && !chain.is_empty() && !returns_value {
         return None;
     }
     // Statements before the tail: folded in order, each binding what it lets.
@@ -6890,14 +7057,17 @@ fn tail_reach(
                 }
                 let condition = guard.condition()?.syntax().text().to_string();
                 if bool_value(fold(&condition, &ints, &bools)?)? {
-                    return None;
+                    return returns_value.then(|| {
+                        arm_value::sole_returned_value(&guard)
+                            .is_some_and(|value| value_on_seam(&value))
+                    });
                 }
             }
             ast::Stmt::Item(_) => return None,
         }
     }
     let Some((seam_position, through_then)) = seam_branch else {
-        return Some(true);
+        return Some(!returns_value || value_is_tail);
     };
     // The chain's conditions before the seam's branch are not taken; its own
     // is taken (`then`) or not taken (the final `else`).

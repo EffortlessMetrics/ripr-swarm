@@ -35,6 +35,7 @@ use super::reveal::{
     matching_parenthesis, split_top_level_arguments, string_span_ranges,
 };
 use crate::analysis::extract::{mask_comments_and_strings, mask_with_char_literals};
+use crate::analysis::facts::cfg_predicates::rust_ident_name;
 use crate::analysis::syntax::HelperLoan;
 use crate::domain::{Probe, ProbeFamily};
 
@@ -987,9 +988,12 @@ enum ScrutineeBinding {
 pub(in crate::analysis) struct ArmSelector {
     alternatives: Vec<PatternHead>,
     /// The alternatives of each arm before the changed one, in source
-    /// order. `None` for an arm that cannot be read (a guard): such an arm
-    /// may take any input first.
+    /// order. `None` for an arm that cannot be read: such an arm may take
+    /// any input first.
     earlier: Vec<Option<Vec<PatternHead>>>,
+    /// Whether each arm of `earlier` carries a guard: it may let an input its
+    /// pattern matches fall through, and never takes one it does not (#22773).
+    earlier_guarded: Vec<bool>,
     pattern_text: String,
     scrutinee: String,
     /// The scrutinee's type name (`Mode` for `mode: Mode`, the impl's self
@@ -1035,6 +1039,8 @@ pub(in crate::analysis) struct ArmSelector {
     /// The changed arm's result as it stands, when it is a literal or a
     /// constructor of literals (RIPR-SPEC-0229 "provably unequal").
     result: Option<ResultValue>,
+    /// Raw changed-arm body text when `result` is unreadable (#22314).
+    changed_body: Option<String>,
     /// The arms after the changed one, in source order: alternatives
     /// (`None` for a guarded arm) and result. `None` when the arms after the
     /// changed one cannot be delimited.
@@ -1045,6 +1051,10 @@ pub(in crate::analysis) struct ArmSelector {
     /// credit reads the original `match` as the current one with this arm's
     /// pattern restored, so it needs the body to be the one that stood.
     original_same_body: bool,
+    /// When a file diff is attached, whether the enclosing `match` saw only
+    /// one added and one removed line. Broader hunks keep the shared-fallback
+    /// reading off so merged-arm edits stay `exposed` (#22314).
+    pattern_only_sole_match_diff: bool,
     /// Whether the enclosing `match` is the owner body's tail expression,
     /// so the arm's result is the owner's return value. Moved-input credit
     /// compares arm results as return values; a `let t = match ..;` read
@@ -1176,6 +1186,7 @@ enum ResultValue {
 struct LaterArm {
     alternatives: Option<Vec<PatternHead>>,
     result: Option<ResultValue>,
+    body: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1250,13 +1261,134 @@ pub(in crate::analysis) struct ObservedArmInputs {
 /// unchanged. `None` when the owner's line is not one readable arm holding
 /// the changed expression, the enclosing `match` is not the owner's tail
 /// expression, or the probe has no paired old text.
+/// #22314: the selector probe for an `error_path` seam on a match arm,
+/// including a pattern-only edit that leaves the arm's `Err(..)` text alone.
+/// The source line span of every arm in the enclosing `match` on `arm_line`.
+fn match_arm_line_span(owner: &FunctionSummary, arm_line: usize) -> Option<(usize, usize)> {
+    let layout_cache = match_layout::owner_match_layout(owner);
+    let layout = layout_cache.as_ref().as_ref()?;
+    if layout.arm_index_for_line(arm_line).is_none()
+        && !layout.arms.iter().any(|arm| arm.line == arm_line)
+    {
+        return None;
+    }
+    let start = layout.arms.iter().map(|arm| arm.line).min()?;
+    let end = layout.arms.iter().map(|arm| arm.line).max()?;
+    Some((start, end))
+}
+
+pub(in crate::analysis) fn sole_match_arm_line_diff(
+    changed: &crate::analysis::diff::ChangedFile,
+    owner: &FunctionSummary,
+    arm_line: usize,
+) -> bool {
+    match_arm_line_span(owner, arm_line)
+        .is_some_and(|(start, end)| changed.sole_line_replacement_in_new_side_range(start, end))
+}
+
+fn pattern_only_error_path_allowed(
+    changed: Option<&crate::analysis::diff::ChangedFile>,
+    owner: &FunctionSummary,
+    arm_line: usize,
+) -> bool {
+    changed.is_none_or(|changed| sole_match_arm_line_diff(changed, owner, arm_line))
+}
+
+fn later_arm_is_fallback_catch_all(alternatives: &Option<Vec<PatternHead>>) -> bool {
+    alternatives.as_ref().is_some_and(|alternatives| {
+        alternatives
+            .iter()
+            .any(|head| matches!(head, PatternHead::CatchAll | PatternHead::Binding(_)))
+    })
+}
+
+pub(in crate::analysis) fn error_path_selector_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    removed_line: Option<&crate::analysis::diff::ChangedLine>,
+    changed: Option<&crate::analysis::diff::ChangedFile>,
+) -> Option<Probe> {
+    let pattern_only_allowed = pattern_only_error_path_allowed(changed, owner, probe.location.line);
+    if pattern_only_allowed
+        && probe
+            .before
+            .as_deref()
+            .is_some_and(|before| before.contains("=>"))
+    {
+        return pattern_only_error_path_arm_probe(probe, owner, removed_line);
+    }
+    error_path_arm_probe(probe, owner)
+        .and_then(|arm| (arm.before.as_deref() != Some(arm.expression.as_str())).then_some(arm))
+        .or_else(|| {
+            pattern_only_allowed
+                .then(|| pattern_only_error_path_arm_probe(probe, owner, removed_line))
+                .flatten()
+        })
+}
+
+/// When the diff only changes a match arm's pattern and the `error_path`
+/// probe still names the unchanged `Err(..)` result, build the `MatchArm`
+/// selector from the diff's removed-line counterpart.
+pub(in crate::analysis) fn pattern_only_error_path_arm_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    removed_line: Option<&crate::analysis::diff::ChangedLine>,
+) -> Option<Probe> {
+    if probe.family != ProbeFamily::ErrorPath {
+        return None;
+    }
+    let expression = probe.expression.trim();
+    if !expression.starts_with("Err(") {
+        return None;
+    }
+    let whole_arm_before = probe
+        .before
+        .as_deref()
+        .is_some_and(|before| before.contains("=>"));
+    if !whole_arm_before {
+        let before = probe.before.as_deref()?.trim();
+        if before != expression {
+            return None;
+        }
+    }
+    let line = owner
+        .body
+        .lines()
+        .nth(probe.location.line.checked_sub(owner.start_line)?)?
+        .trim();
+    let pattern = arm_pattern_text(line)?;
+    if line.matches(expression).count() != 1 {
+        return None;
+    }
+    if !enclosing_match(owner, probe.location.line, true)?.match_is_tail {
+        return None;
+    }
+    let old_line = removed_line
+        .map(|line| line.text.as_str())
+        .or(probe.before.as_deref())
+        .map(str::trim)
+        .filter(|line| line.contains("=>"))?;
+    let old_pattern = arm_pattern_text(old_line)?;
+    if same_pattern(&pattern, &old_pattern) {
+        return None;
+    }
+    if !arm_bodies_share_error(arm_line_result_body(line)?, arm_line_result_body(old_line)?) {
+        return None;
+    }
+    let mut arm = probe.clone();
+    arm.family = ProbeFamily::MatchArm;
+    arm.expression = format!("{pattern} =>");
+    arm.before = Some(format!("{old_pattern} =>"));
+    Some(arm)
+}
+
 pub(in crate::analysis) fn error_path_arm_probe(
     probe: &Probe,
     owner: &FunctionSummary,
 ) -> Option<Probe> {
     let before = probe.before.as_deref()?.trim();
     let expression = probe.expression.trim();
-    if before.is_empty() || expression.is_empty() {
+    if before.is_empty() || expression.is_empty() || before.contains("=>") {
         return None;
     }
     let line = owner
@@ -1287,9 +1419,19 @@ impl ArmSelector {
     /// a guard, the enclosing `match` is not found, or its scrutinee is
     /// computed or rebound.
     pub(in crate::analysis) fn establish(probe: &Probe, owner: &FunctionSummary) -> Option<Self> {
+        Self::establish_with_diff(probe, owner, None)
+    }
+
+    pub(in crate::analysis) fn establish_with_diff(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        changed: Option<&crate::analysis::diff::ChangedFile>,
+    ) -> Option<Self> {
         if owner.name.is_empty() {
             return None;
         }
+        let pattern_only_sole_match_diff = changed
+            .is_none_or(|changed| sole_match_arm_line_diff(changed, owner, probe.location.line));
         let pattern_text = arm_pattern_text(&probe.expression)?;
         let alternatives = top_level_alternatives(&pattern_text)?
             .into_iter()
@@ -1391,33 +1533,38 @@ impl ArmSelector {
         };
         // The first arm from the changed line on is the changed arm itself;
         // the rest are the arms an input that misses it falls through to.
-        let (result, later) = match arms_from_changed.as_deref() {
+        let (result, changed_body, later) = match arms_from_changed.as_deref() {
             Some([(changed_pattern, changed_body), rest @ ..])
                 if same_pattern(changed_pattern, &pattern_text) =>
             {
                 (
                     result_value(changed_body),
+                    Some(changed_body.to_string()),
                     Some(
                         rest.iter()
                             .map(|(pattern, body)| LaterArm {
                                 alternatives: earlier_arm(pattern),
                                 result: result_value(body),
+                                body: (*body).to_string(),
                             })
                             .collect::<Vec<_>>(),
                     ),
                 )
             }
-            _ => (None, None),
+            _ => (None, None, None),
         };
         // Only a head cut says the old text is this arm with its body
         // unchanged and nothing else in the hunk: the diff keeps the whole
         // old line when another arm of the owner changed too, so a whole
         // old line, even with an equal body, never reads as one.
         let original_same_body = before_head_cut;
-        let earlier = earlier_patterns
+        let (earlier, earlier_guarded): (Vec<_>, Vec<_>) = earlier_patterns
             .iter()
-            .map(|pattern| earlier_arm(pattern))
-            .collect::<Vec<_>>();
+            .map(|arm| {
+                let (pattern, guard) = split_guard(arm);
+                (earlier_arm(pattern.trim()), guard.is_some())
+            })
+            .unzip();
         let field = tuple_scrutinee::scrutinee_parameters(&scrutinee)
             .is_none()
             .then(|| scrutinee.split_once('.'))
@@ -1607,6 +1754,7 @@ impl ArmSelector {
         Some(Self {
             alternatives,
             earlier,
+            earlier_guarded,
             pattern_text,
             scrutinee,
             scrutinee_type,
@@ -1624,8 +1772,10 @@ impl ArmSelector {
             reached,
             changed_from,
             result,
+            changed_body,
             later,
             original_same_body,
+            pattern_only_sole_match_diff,
             match_is_tail,
             result_remapped,
             body_change_conditional,
@@ -2363,6 +2513,34 @@ impl ArmSelector {
         &self.pattern_text
     }
 
+    /// #22314: the diff only extended this arm's pattern, the body is
+    /// unchanged, and a later catch-all arm still returns the same error
+    /// value as this arm, so routing newly covered inputs through this arm
+    /// does not change the error result.
+    pub(in crate::analysis) fn pattern_only_edit_shares_fallback_error(&self) -> bool {
+        let Some(Some(_)) = self.changed_from.as_ref() else {
+            return false;
+        };
+        if !self.pattern_only_sole_match_diff || !self.original_same_body || !self.match_is_tail {
+            return false;
+        }
+        let Some(later_arms) = self.later.as_ref() else {
+            return false;
+        };
+        let Some(changed_body) = self.changed_body.as_deref() else {
+            return false;
+        };
+        for arm in later_arms {
+            if later_arm_is_fallback_catch_all(&arm.alternatives) {
+                return arm_bodies_share_error(changed_body, &arm.body);
+            }
+            if arm.alternatives.is_none() || !arm_bodies_share_error(changed_body, &arm.body) {
+                return false;
+            }
+        }
+        false
+    }
+
     /// Whether either compared operand of an `assert_eq!` is exactly a
     /// direct owner call whose scrutinee input selects this arm.
     /// Diagnostic arguments and every other assertion shape never select.
@@ -2955,7 +3133,9 @@ impl ArmSelector {
         if self
             .earlier
             .iter()
-            .flatten()
+            .zip(&self.earlier_guarded)
+            .filter(|(_, guarded)| !**guarded)
+            .filter_map(|(arm, _)| arm.as_ref())
             .any(|arm| judge_alternatives(arm, input) == ArmSelection::Selects)
         {
             return ArmSelection::SelectsOther;
@@ -3399,6 +3579,52 @@ fn result_value(body: &str) -> Option<ResultValue> {
 fn arm_body_text(body: &str) -> &str {
     let body = body.trim();
     body.strip_suffix(',').unwrap_or(body).trim_end()
+}
+
+/// The result expression on one match-arm line (after `=>`).
+fn arm_line_result_body(arm_line: &str) -> Option<&str> {
+    let arrow = find_fat_arrow(arm_line)?;
+    if find_fat_arrow(&arm_line[arrow + 2..]).is_some() {
+        return None;
+    }
+    let body = arm_body_text(arm_line[arrow + 2..].trim());
+    (!body.is_empty()).then_some(body)
+}
+
+/// Whether two arm bodies return the same error construction for #22314.
+fn arm_bodies_share_error(left: &str, right: &str) -> bool {
+    let left = arm_body_text(left);
+    let right = arm_body_text(right);
+    if left == right {
+        return true;
+    }
+    match (result_value(left), result_value(right)) {
+        (Some(left), Some(right)) => result_values_equal(&left, &right),
+        _ => false,
+    }
+}
+
+fn result_values_equal(left: &ResultValue, right: &ResultValue) -> bool {
+    match (left, right) {
+        (ResultValue::Literal(left), ResultValue::Literal(right)) => left == right,
+        (
+            ResultValue::Variant {
+                qualifier: left_qualifier,
+                name: left_name,
+                payload: left_payload,
+            },
+            ResultValue::Variant {
+                qualifier: right_qualifier,
+                name: right_name,
+                payload: right_payload,
+            },
+        ) => {
+            left_qualifier == right_qualifier
+                && left_name == right_name
+                && left_payload == right_payload
+        }
+        _ => false,
+    }
 }
 
 /// Whether two results are different values: literals of one kind with
@@ -5344,12 +5570,21 @@ pub(super) fn arm_expression_end(masked: &str, from: usize, end: usize) -> Optio
         index += 1;
     }
     let block = bytes.get(index) == Some(&b'{');
+    // #22773: an unbraced `if`, `match`, `unsafe` or loop needs no `,`.
+    let block_like = starts_block_like(masked.get(index..end)?);
     let mut depth = 0usize;
     while index < end {
         match bytes[index] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
                 depth = depth.checked_sub(1)?;
+                if block_like
+                    && depth == 0
+                    && bytes[index] == b'}'
+                    && let Some(next) = next_pattern_after(masked, index + 1)
+                {
+                    return Some(next.min(end));
+                }
                 if block && depth == 0 {
                     let mut next = index + 1;
                     while next < end && bytes[next].is_ascii_whitespace() {
@@ -5362,15 +5597,40 @@ pub(super) fn arm_expression_end(masked: &str, from: usize, end: usize) -> Optio
                 }
             }
             b',' if depth == 0 => return Some(index + 1),
-            // A block-like body (`match`, `if .. else`, `unsafe`, a labeled
-            // block) may end without a comma; a second `=>` before the
-            // comma means the next arm was swallowed.
+            // A block-like body this scan did not see end (a labeled block)
+            // may have no comma; a second `=>` before the comma means the
+            // next arm was swallowed.
             b'=' if depth == 0 && !block && bytes.get(index + 1) == Some(&b'>') => return None,
             _ => {}
         }
         index += 1;
     }
     None
+}
+
+/// Whether `expression` starts with a keyword whose block ends an arm without
+/// a comma.
+fn starts_block_like(expression: &str) -> bool {
+    ["if", "match", "unsafe", "loop", "while", "for"]
+        .iter()
+        .any(|keyword| {
+            expression
+                .strip_prefix(keyword)
+                .is_some_and(|rest| rest.starts_with([' ', '\n', '\r', '\t', '{', '(']))
+        })
+}
+
+/// The offset of the pattern that starts after a block-like body whose block
+/// closes just before `from`. `None` when something else follows: a `,`, an
+/// `else`, the block of a condition that itself ends in one, a method call or
+/// an operator. Only a name, a number or `_` is read as a pattern.
+fn next_pattern_after(masked: &str, from: usize) -> Option<usize> {
+    let rest = masked.get(from..)?;
+    let next = rest.trim_start();
+    let word = next
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next()?;
+    (!word.is_empty() && !matches!(word, "else" | "as")).then_some(from + rest.len() - next.len())
 }
 
 /// The type segment before the variant in a qualified input path
@@ -5597,29 +5857,64 @@ pub(in crate::analysis) fn test_shadows_owner(test: &TestSummary, owner: &str) -
 /// `Cmp::sign`, nor does it shadow a method or a `super::` path. A bare call of
 /// that name would run the test itself, which returns nothing to compare.
 /// Offsets are kept. A mention in the body stays a mention.
-pub(super) fn body_without_own_name<'t>(
-    test: &'t TestSummary,
-    owner: &str,
-) -> std::borrow::Cow<'t, str> {
+fn body_without_own_name<'t>(test: &'t TestSummary, owner: &str) -> std::borrow::Cow<'t, str> {
     let body = test.body.as_str();
     let borrowed = std::borrow::Cow::Borrowed(body);
-    if test.name != owner {
+    if rust_ident_name(test.name.as_str()) != rust_ident_name(owner) {
         return borrowed;
     }
     let masked = mask_comments_and_strings(body);
     let signature = masked.find('{').map_or("", |open| &masked[..open]);
-    let Some(name) = whole_word_offsets(signature, owner)
-        .into_iter()
-        .find(|offset| signature[..*offset].trim_end().ends_with("fn"))
-    else {
+    let Some((name, len)) = test_fn_name_spelling_in_signature(signature, owner) else {
         return borrowed;
     };
     std::borrow::Cow::Owned(format!(
         "{}{}{}",
         &body[..name],
-        "_".repeat(owner.len()),
-        &body[name + owner.len()..]
+        "_".repeat(len),
+        &body[name + len..]
     ))
+}
+
+/// Byte span of this test function's name in its signature when it is named
+/// like `owner` (#20458, #21552): `fn pick`, `fn r#pick`, and `fn r#try`
+/// for owner `try` or `r#try`.
+fn test_fn_name_spelling_in_signature(signature: &str, owner: &str) -> Option<(usize, usize)> {
+    let bare = rust_ident_name(owner);
+    if bare.is_empty() {
+        return None;
+    }
+    let bytes = signature.as_bytes();
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut search_from = 0;
+    while let Some(rel) = signature[search_from..].find("fn") {
+        let fn_at = search_from + rel;
+        let after_fn = fn_at + 2;
+        let whitespace = signature[after_fn..].len() - signature[after_fn..].trim_start().len();
+        let at = after_fn + whitespace;
+        if signature[at..].starts_with("r#")
+            && signature[at + 2..].starts_with(bare)
+            && !bytes
+                .get(at.wrapping_sub(1))
+                .is_some_and(|byte| is_word(*byte))
+        {
+            let after = at + 2 + bare.len();
+            if !bytes.get(after).is_some_and(|byte| is_word(*byte)) {
+                return Some((at, 2 + bare.len()));
+            }
+        }
+        if signature[at..].starts_with(bare) {
+            let before = at.checked_sub(1).and_then(|index| bytes.get(index));
+            let after = at + bare.len();
+            if !before.is_some_and(|byte| is_word(*byte))
+                && !bytes.get(after).is_some_and(|byte| is_word(*byte))
+            {
+                return Some((at, bare.len()));
+            }
+        }
+        search_from = fn_at + 2;
+    }
+    None
 }
 
 /// One direct owner call: `owner(..)`, `Path::owner(..)` or
@@ -5850,6 +6145,8 @@ fn line_starts_of(text: &str, offsets: &[usize]) -> Vec<usize> {
     starts
 }
 
+#[cfg(test)]
+mod body_without_own_name_tests;
 #[cfg(test)]
 mod match_layout_tests;
 #[cfg(test)]

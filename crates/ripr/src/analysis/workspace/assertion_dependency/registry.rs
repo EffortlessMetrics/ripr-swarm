@@ -6,6 +6,7 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// serde_json releases whose `json!` expansion is audited for the closed
 /// literal grammar (RIPR-SPEC-0197): `src/macros.rs` is byte-identical across
@@ -75,13 +76,18 @@ pub(crate) fn eligible_proptest_root(root: &Path) -> bool {
 /// that does not lock the crate. This is the one lockfile reader of the audited
 /// registry profiles.
 fn locked_packages(root: &Path, name: &str) -> Option<Vec<toml::Value>> {
-    let lock = root
+    static LAST_LOCKFILE: LastLockfile = LastLockfile::new();
+    locked_packages_with(&LAST_LOCKFILE, root, name)
+}
+
+fn locked_packages_with(last: &LastLockfile, root: &Path, name: &str) -> Option<Vec<toml::Value>> {
+    let bytes = root
         .ancestors()
         .map(|directory| directory.join("Cargo.lock"))
         .find(|path| crate::analysis::committed_source::is_file_at(path))
-        .and_then(|path| read_optional(&path).flatten())
-        .and_then(|bytes| parse(&bytes))?;
-    let packages = lock.get("package")?.as_array()?;
+        .and_then(|path| read_optional(&path).flatten())?;
+    let lock = last.parsed(bytes);
+    let packages = lock.as_ref().as_ref()?.get("package")?.as_array()?;
     Some(
         packages
             .iter()
@@ -89,6 +95,49 @@ fn locked_packages(root: &Path, name: &str) -> Option<Vec<toml::Value>> {
             .cloned()
             .collect(),
     )
+}
+
+/// The lockfile parsed last, under its exact bytes (#11613). A check asks
+/// about each directory and crate name of a workspace, and parsed the same
+/// lockfile, half a megabyte in zed, for every one. The file is still read
+/// for each question, so an edited lockfile never gets the old answer.
+struct LastLockfile(Mutex<Option<ParsedLockfile>>);
+
+struct ParsedLockfile {
+    bytes: Vec<u8>,
+    /// `None` when the bytes are no TOML document.
+    lock: Arc<Option<toml::Value>>,
+}
+
+impl LastLockfile {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn parsed(&self, bytes: Vec<u8>) -> Arc<Option<toml::Value>> {
+        // Held over the parse, which waits for no other lock: the workers of
+        // one check ask together, and one parse then answers all of them.
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(parsed) = last.as_ref()
+            && parsed.bytes == bytes
+        {
+            return Arc::clone(&parsed.lock);
+        }
+        #[cfg(test)]
+        LOCKFILE_PARSES.with(|count| count.set(count.get() + 1));
+        let lock = Arc::new(parse(&bytes));
+        *last = Some(ParsedLockfile {
+            bytes,
+            lock: Arc::clone(&lock),
+        });
+        lock
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many lockfiles this thread parsed.
+    static LOCKFILE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// RIPR-SPEC-0369: whether the lockfile locks `name` exactly once, from the
@@ -114,6 +163,25 @@ pub(crate) fn locked_audited_version(root: &Path, name: &str, audited: &[&str]) 
         .and_then(toml::Value::as_str)
         .filter(|version| audited.contains(version))
         .map(str::to_string)
+}
+
+/// Every locked version of `name`, when each of them comes from the crates.io
+/// registry and is one of the `audited` versions (#23214). A workspace that
+/// locks two majors side by side is judged by both.
+pub(crate) fn locked_audited_versions(root: &Path, name: &str, audited: &[&str]) -> Vec<String> {
+    locked_packages(root, name)
+        .unwrap_or_default()
+        .iter()
+        .map(|package| {
+            let text = |key| package.get(key).and_then(toml::Value::as_str);
+            (text("source") == Some(SOURCE))
+                .then(|| text("version"))
+                .flatten()
+                .filter(|version| audited.contains(version))
+                .map(str::to_string)
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 /// The function macro, Just strategy and assertion failure path audited in

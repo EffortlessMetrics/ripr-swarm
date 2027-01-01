@@ -10,10 +10,11 @@
 //!
 //! The rule reads one line shape: `return <expr>` or `<name> = <expr>`,
 //! where the old and new expressions have the same supported shape except
-//! one or more `int` or `float` literals, and `<expr>` uses only literals,
+//! one or more `int` or `float` literals or comparison operators (`0 <= n <
+//! 10` to `0 <= n <= 10`, #22036), and `<expr>` uses only literals,
 //! owner parameters the body never rebinds, arithmetic, comparisons,
-//! conditional expressions, the unshadowed builtin `round` with one argument
-//! or a bounded non-negative digit count, and one plain f-string replacement
+//! conditional expressions, the unshadowed builtins `bool` and `round`, the
+//! latter with one argument or a bounded non-negative digit count, and one plain f-string replacement
 //! field. Each strong related call (`boundary.rs`) must bind every parameter
 //! the expression names to a literal or pure integer constant; both versions
 //! are evaluated with the module-value evaluator (`module_value.rs`), and
@@ -48,10 +49,10 @@ use super::related_tests::{
 };
 use super::source_utils::SourceText;
 use super::{PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
-use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -80,9 +81,7 @@ pub(super) fn python_constant_arithmetic_evidence(
     }
     let Some((old_expr, new_expr, old_text, new_text)) = changed_expression(old_line, new_line)
     else {
-        // The string twin: a changed string literal in a method chain over
-        // one parameter (#17798).
-        return super::string_transform::python_string_transform_evidence(
+        return added_lower_on_param_compare_evidence(
             old_line,
             new_line,
             line,
@@ -90,8 +89,36 @@ pub(super) fn python_constant_arithmetic_evidence(
             owner_source,
             related_candidates,
             focus,
-        );
+        )
+        .or_else(|| {
+            // The string twin: a changed string literal in a method chain over
+            // one parameter (#17798).
+            super::string_transform::python_string_transform_evidence(
+                old_line,
+                new_line,
+                line,
+                owner,
+                owner_source,
+                related_candidates,
+                focus,
+            )
+        });
     };
+    let names_one_edge = match (&old_expr, &new_expr) {
+        (Expr::Compare(old), Expr::Compare(new)) => {
+            old.ops != new.ops && super::boundary::python_return_comparison(new_line).is_some()
+        }
+        (Expr::IfExp(old), Expr::IfExp(new)) => matches!(
+            (old.test.as_ref(), new.test.as_ref()),
+            (Expr::Compare(old), Expr::Compare(new)) if old.ops != new.ops && new.ops.len() == 1
+        ),
+        _ => false,
+    };
+    if names_one_edge {
+        // `return n < 10` to `return n <= 10`, or `a if n < 10 else b`: the
+        // boundary reading names the one edge itself.
+        return None;
+    }
     let mut params = Vec::new();
     if !readable(&old_expr, &mut params) || !readable(&new_expr, &mut params) {
         return None;
@@ -112,10 +139,12 @@ pub(super) fn python_constant_arithmetic_evidence(
             return None;
         }
     }
-    if calls_round(&old_expr) || calls_round(&new_expr) {
-        // A bare `round` is the builtin only when nothing in the owner's
-        // file rebinds the name.
-        if !owner_source.is_some_and(|source| builtin_names_intact(owner, source, &["round"])) {
+    if calls_builtin(&old_expr) || calls_builtin(&new_expr) {
+        // A bare `round` or `bool` is the builtin only when nothing in the
+        // owner's file rebinds the name.
+        if !owner_source
+            .is_some_and(|source| builtin_names_intact(owner, source, &["round", "bool"]))
+        {
             return None;
         }
     }
@@ -159,6 +188,59 @@ pub(super) fn python_constant_arithmetic_evidence(
         ),
         old_call: old_text,
         new_call: new_text,
+    })
+}
+
+/// Parameters by name, each with the value a call gives it.
+type Inputs = [(String, Value)];
+
+/// The value of the old and of the new version.
+type BothValues = Option<(Value, Value)>;
+
+/// What the owner returns on the old and the new version for one input, when
+/// every call runs the edited `return` of such an expression and nothing else
+/// gives its parameters a value.
+pub(super) fn returned_values<'a>(
+    old_line: &str,
+    new_line: &str,
+    line: usize,
+    owner: &'a PythonOwner,
+    owner_source: Option<&str>,
+) -> Option<impl Fn(&Inputs) -> BothValues + 'a> {
+    let (target, ..) = statement_expression(new_line)?;
+    let (old, new, ..) = changed_expression(old_line, new_line)?;
+    let mut names = Vec::new();
+    if target.is_some()
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.decorators.is_empty()
+        || !readable(&old, &mut names)
+        || !readable(&new, &mut names)
+        || !names
+            .iter()
+            .all(|name| owner.term_facts.is_stable_parameter(name))
+        || !owner_source.is_some_and(|source| {
+            runs_on_every_call(source, owner, line)
+                && builtin_names_intact(owner, source, &["round"])
+        })
+    {
+        return None;
+    }
+    Some(move |given: &[(String, Value)]| {
+        let bindings: Vec<(String, Value)> = names
+            .iter()
+            .map(|name| {
+                let value = given
+                    .iter()
+                    .find(|(known, _)| known == name)
+                    .map(|(_, value)| value.clone())
+                    .or_else(|| {
+                        let parameter = owner.parameters.iter().find(|it| &it.name == name)?;
+                        literal(parameter.default.as_deref()?)
+                    })?;
+                Some((name.clone(), value))
+            })
+            .collect::<Option<_>>()?;
+        Some((run(&old, &bindings)?, run(&new, &bindings)?))
     })
 }
 
@@ -271,8 +353,8 @@ pub(super) fn changed_expression_is_equivalent(
     }
     names.sort();
     names.dedup();
-    if (calls_round(&old_expr) || calls_round(&new_expr))
-        && !builtin_names_intact(owner, source, &["round"])
+    if (calls_builtin(&old_expr) || calls_builtin(&new_expr))
+        && !builtin_names_intact(owner, source, &["round", "bool"])
     {
         return false;
     }
@@ -423,6 +505,21 @@ pub(super) fn owner_calls_all_read(
         )
 }
 
+/// Whether the rows of a reader of direct calls hold every input that reaches
+/// the owner. A class in the owner's module, or a test of another function in
+/// the test's file, is no way to the owner by itself. The callable form of
+/// `raises` is one such a reader does not see.
+pub(super) fn rows_show_every_call(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    run: RunOwnersAndTests<'_>,
+) -> bool {
+    owner_paths_enumerated(owner, owner_source, related_candidates, run)
+        || !owner.used_otherwise
+            && owner_calls_all_read(owner, owner_source, related_candidates, run)
+}
+
 fn paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -523,7 +620,9 @@ fn paths_enumerated(
     // `import src.lib` gives `src.lib.months`. Those imports are accepted,
     // and the body scan holds every bare alias to the owner's own rule.
     let imports_closed = |test: &PythonTest, callees: &[String], read: bool| {
-        test.bare_sibling_modules.is_empty()
+        test.bare_sibling_modules
+            .iter()
+            .all(|module| owner.file.starts_with(module))
             && !runs_unread_code(test, read)
             && test.imports.iter().all(|import| {
                 let from_import = !import.source_module.is_empty();
@@ -1685,13 +1784,146 @@ fn body_calls_enumerated(
                         None => constructed(&tokens, i.checked_sub(2)),
                     })
         } else {
-            INERT_BUILTINS.contains(&spelled.as_str()) || also.functions.contains(&spelled.as_str())
+            // `sorted(rows, key=cap)` runs `cap`, which only the caller that
+            // refuses such values may leave aside (#23231).
+            INERT_BUILTINS.contains(&spelled.as_str())
+                || spelled.as_str() == "sorted" && also.reaching.is_some()
+                || also.functions.contains(&spelled.as_str())
         };
         if !allowed {
             return false;
         }
     }
     true
+}
+
+/// `return param == "lit"` to `return param.lower() == "lit"` when every strong
+/// related call binds `param` to a string both comparisons treat the same
+/// (#21865 row check for credited `is expect` gates).
+fn added_lower_on_param_compare_evidence(
+    old_line: &str,
+    new_line: &str,
+    line: usize,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonCallVariantEvidence> {
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+    ) || owner.term_facts.calls_own_name()
+    {
+        return None;
+    }
+    let (_, old_expr, old_text) = statement_expression(old_line)?;
+    let (_, new_expr, new_text) = statement_expression(new_line)?;
+    let (param, lit) = param_name_eq_string_literal(&old_expr)?;
+    let (param2, lit2) = param_lower_eq_string_literal(&new_expr)?;
+    if param != param2 || lit != lit2 {
+        return None;
+    }
+    if !owner
+        .parameters
+        .iter()
+        .any(|parameter| parameter.name == param)
+        || !owner.term_facts.is_stable_parameter(&param)
+    {
+        return None;
+    }
+    let rows = strong_owner_call_values(owner, related_candidates, focus)?;
+    if rows.is_empty() {
+        return None;
+    }
+    for row in &rows {
+        let input = row_string_value(row.values.get(&param)?)?;
+        let old_bool = input == lit;
+        let new_bool = input.to_lowercase() == lit;
+        if old_bool != new_bool {
+            return None;
+        }
+    }
+    let example = owner_source
+        .is_some_and(|source| runs_on_every_call(source, owner, line))
+        .then(|| lower_compare_witness(&lit))
+        .flatten();
+    Some(PythonCallVariantEvidence {
+        discriminator: format!(
+            "`{param}` with a value that `{old_text}` and `{new_text}` evaluate differently{}",
+            match example {
+                Some(example) => format!(", such as `\"{example}\"`"),
+                None => String::new(),
+            }
+        ),
+        old_call: old_text,
+        new_call: new_text,
+    })
+}
+
+fn param_name_eq_string_literal(expr: &Expr) -> Option<(String, String)> {
+    let Expr::Compare(compare) = expr else {
+        return None;
+    };
+    let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return None;
+    };
+    let Expr::Name(left) = compare.left.as_ref() else {
+        return None;
+    };
+    let Expr::Constant(ast::ExprConstant {
+        value: ast::Constant::Str(lit),
+        ..
+    }) = right
+    else {
+        return None;
+    };
+    Some((left.id.to_string(), lit.clone()))
+}
+
+fn param_lower_eq_string_literal(expr: &Expr) -> Option<(String, String)> {
+    let Expr::Compare(compare) = expr else {
+        return None;
+    };
+    let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return None;
+    };
+    let Expr::Constant(ast::ExprConstant {
+        value: ast::Constant::Str(lit),
+        ..
+    }) = right
+    else {
+        return None;
+    };
+    let Expr::Call(call) = compare.left.as_ref() else {
+        return None;
+    };
+    if !call.args.is_empty() || !call.keywords.is_empty() {
+        return None;
+    }
+    let Expr::Attribute(attr) = call.func.as_ref() else {
+        return None;
+    };
+    if attr.attr.as_str() != "lower" {
+        return None;
+    }
+    let Expr::Name(name) = attr.value.as_ref() else {
+        return None;
+    };
+    Some((name.id.to_string(), lit.clone()))
+}
+
+fn row_string_value(text: &str) -> Option<String> {
+    literal(text).and_then(|value| match value {
+        Value::Str(text) => Some(text),
+        _ => None,
+    })
+}
+
+fn lower_compare_witness(lit: &str) -> Option<String> {
+    let upper = lit.to_uppercase();
+    (upper != lit && upper.to_lowercase() == lit).then_some(upper)
 }
 
 /// Whether the token at `end` closes a call by plain name, `Box(3)`. That call
@@ -1783,18 +2015,21 @@ fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
             .into_iter(),
         ),
         (Expr::Compare(old), Expr::Compare(new)) => {
-            if old.ops != new.ops || old.comparators.len() != new.comparators.len() {
+            if old.comparators.len() != new.comparators.len() {
                 return None;
             }
-            fold_shape_difference(
+            // `0 <= n < 10` to `0 <= n <= 10` (#22036): the operands stay and
+            // an operator changes.
+            let operands = fold_shape_difference(
                 [(old.left.as_ref(), new.left.as_ref())]
                     .into_iter()
                     .chain(old.comparators.iter().zip(&new.comparators)),
-            )
+            )?;
+            Some(operands || old.ops != new.ops)
         }
         (Expr::Call(old), Expr::Call(new)) => {
-            if !matches!(old.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
-                || !matches!(new.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
+            if modeled_builtin(&old.func).is_none()
+                || modeled_builtin(&old.func) != modeled_builtin(&new.func)
                 || !old.keywords.is_empty()
                 || !new.keywords.is_empty()
                 || old.args.len() != new.args.len()
@@ -1868,7 +2103,7 @@ pub(super) fn statement_expression(line: &str) -> Option<(Option<String>, Expr, 
 }
 
 /// Whether the evaluator models every node of the expression, collecting the
-/// names it reads. Calls other than `round` are refused here, so the
+/// names it reads. Calls other than `round` and `bool` are refused here, so the
 /// evaluator's model, receiver and forwarder paths never apply.
 fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
     match expr {
@@ -1898,11 +2133,12 @@ fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
                     .all(|comparator| readable(comparator, names))
         }
         Expr::Call(call) => {
-            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
-                && call.keywords.is_empty()
-                && match call.args.as_slice() {
-                    [argument] => readable(argument, names),
-                    [argument, digits] => readable(argument, names) && readable(digits, names),
+            call.keywords.is_empty()
+                && match (modeled_builtin(&call.func), call.args.as_slice()) {
+                    (Some(_), [argument]) => readable(argument, names),
+                    (Some("round"), [argument, digits]) => {
+                        readable(argument, names) && readable(digits, names)
+                    }
                     _ => false,
                 }
         }
@@ -1928,22 +2164,30 @@ fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
     }
 }
 
-fn calls_round(expr: &Expr) -> bool {
+/// The builtin a call names, when the evaluator models it.
+fn modeled_builtin(func: &Expr) -> Option<&str> {
+    match func {
+        Expr::Name(name) if matches!(name.id.as_str(), "round" | "bool") => Some(name.id.as_str()),
+        _ => None,
+    }
+}
+
+fn calls_builtin(expr: &Expr) -> bool {
     match expr {
         Expr::Call(_) => true,
-        Expr::UnaryOp(unary) => calls_round(&unary.operand),
-        Expr::BinOp(binary) => calls_round(&binary.left) || calls_round(&binary.right),
-        Expr::BoolOp(bool_op) => bool_op.values.iter().any(calls_round),
+        Expr::UnaryOp(unary) => calls_builtin(&unary.operand),
+        Expr::BinOp(binary) => calls_builtin(&binary.left) || calls_builtin(&binary.right),
+        Expr::BoolOp(bool_op) => bool_op.values.iter().any(calls_builtin),
         Expr::IfExp(conditional) => {
-            calls_round(&conditional.test)
-                || calls_round(&conditional.body)
-                || calls_round(&conditional.orelse)
+            calls_builtin(&conditional.test)
+                || calls_builtin(&conditional.body)
+                || calls_builtin(&conditional.orelse)
         }
         Expr::Compare(compare) => {
-            calls_round(&compare.left) || compare.comparators.iter().any(calls_round)
+            calls_builtin(&compare.left) || compare.comparators.iter().any(calls_builtin)
         }
-        Expr::JoinedStr(joined) => joined.values.iter().any(calls_round),
-        Expr::FormattedValue(formatted) => calls_round(&formatted.value),
+        Expr::JoinedStr(joined) => joined.values.iter().any(calls_builtin),
+        Expr::FormattedValue(formatted) => calls_builtin(&formatted.value),
         _ => false,
     }
 }
@@ -1981,6 +2225,14 @@ fn run_for_comparison(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value
 }
 
 fn comparison_value(expr: &Expr, scope: &Scope<'_>) -> Option<Value> {
+    // `return bool(n < 10)`: only the whole expression, since the evaluator
+    // does not model the call.
+    if let Expr::Call(call) = expr
+        && modeled_builtin(&call.func) == Some("bool")
+        && let [argument] = call.args.as_slice()
+    {
+        return Some(Value::Bool(evaluate(argument, scope)?.truthy()));
+    }
     let Expr::JoinedStr(joined) = expr else {
         return evaluate(expr, scope);
     };

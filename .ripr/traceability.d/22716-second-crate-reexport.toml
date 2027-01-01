@@ -1,0 +1,12 @@
+# A second workspace crate may re-export the changed function (#22716).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/through_second_crate.rs::a_test_through_a_second_crates_reexport_is_credited",
+  "crates/ripr/tests/through_second_crate.rs::a_second_crate_that_may_hand_on_another_function_gives_no_credit",
+  "crates/ripr/tests/through_second_crate.rs::a_test_that_binds_the_second_crates_name_gives_no_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/free_module_path.rs",
+]

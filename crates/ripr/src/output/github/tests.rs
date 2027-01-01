@@ -2287,6 +2287,7 @@ fn stage(state: StageState, reason: &str) -> StageEvidence {
         state,
         confidence: Confidence::Low,
         summary: reason.to_string(),
+        ..Default::default()
     }
 }
 
@@ -2450,5 +2451,39 @@ fn infection_unknown_without_established_reach_annotates_as_notice() {
     assert!(
         commands[0].starts_with("::warning file=src/lib.rs,line=34,"),
         "{rendered}"
+    );
+}
+
+/// #21856: GitHub workflow commands cannot point at the human-only not-credited
+/// note; the annotation must name the skipping statement itself.
+#[test]
+fn github_annotation_inlines_not_credited_reason() {
+    const GUARDED_SKIP_REASON: &str = "the assertion is inside a block that an earlier `if std::env::var(\"SKIP_FEES\").is_ok() { return; }` can skip";
+    const NOT_CREDITED_REFERRER_STEP: &str = "ripr did not credit the `assert_eq!` in fees at src/lib.rs:10; the \"not credited\" note says why. That shape can keep the assertion from checking the change: move the check before the conditional return or onto a path that always runs.";
+    let mut output = weak_signal_output();
+    let finding = &mut output.findings[0];
+    finding.class = ExposureClass::ReachableUnrevealed;
+    finding.ripr.reveal.observe = stage(
+        StageState::No,
+        crate::domain::ASSERTION_CONTEXT_UNESTABLISHED,
+    );
+    finding.recommended_next_step = Some(NOT_CREDITED_REFERRER_STEP.to_string());
+    finding.evidence = vec![format!(
+        "{}{}",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX,
+        format!("`assert_eq!` in fees at src/lib.rs:10: {GUARDED_SKIP_REASON}")
+    )];
+    let rendered = render(&output);
+    let commands = finding_annotation_commands(&rendered);
+    assert_eq!(commands.len(), 1, "{rendered}");
+    let annotation = commands[0];
+    // Workflow commands use `::` only around the property block; the message
+    // may contain Rust paths such as `std::env::var` (#22197).
+    let rest = annotation.strip_prefix("::").unwrap_or(annotation);
+    let data = rest.split_once("::").map_or("", |(_, data)| data);
+    assert!(data.contains("SKIP_FEES"), "{annotation}");
+    assert!(
+        !data.contains("\"not credited\" note says why"),
+        "{annotation}"
     );
 }

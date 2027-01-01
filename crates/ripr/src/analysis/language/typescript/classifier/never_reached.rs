@@ -16,7 +16,8 @@ use super::super::guard_entry_guard::{
     parameter_shapes,
 };
 use super::{
-    OracleStrength, Path, PathBuf, TsAliasMap, TypeScriptOwner, TypeScriptRelatedCandidate,
+    OracleStrength, Path, PathBuf, TsAliasMap, TypeScriptMethodKind, TypeScriptOwner,
+    TypeScriptRelatedCandidate, own_constructor_names_for_method_owner,
     ts_mask_literals_and_comments, ts_owner_call_names,
 };
 use crate::analysis::language::typescript::{
@@ -49,6 +50,13 @@ pub(super) fn ts_line_never_reached(
     root: &Path,
 ) -> Option<String> {
     let source = owner.source_text.as_deref()?;
+    // `new Cart(9)` runs a constructor.
+    let constructor = owner.method_kind == TypeScriptMethodKind::Constructor;
+    let called = if constructor {
+        owner.class_name.as_deref()?
+    } else {
+        owner.name.as_str()
+    };
     let conditions = conditions_before(at, owner, source)?;
     let judged: Vec<&TypeScriptRelatedCandidate<'_>> = candidates
         .iter()
@@ -59,7 +67,7 @@ pub(super) fn ts_line_never_reached(
                 })
         })
         .collect();
-    if named_elsewhere(owner, &judged, sources) {
+    if named_elsewhere(owner, called, &judged, sources) {
         return None;
     }
     let (params, defaults, options) = if owner.params.is_empty() {
@@ -74,18 +82,26 @@ pub(super) fn ts_line_never_reached(
     let mut files = HashMap::new();
     for candidate in judged {
         let test = candidate.test;
-        let names: Vec<String> = ts_owner_call_names(candidate, owner, alias_map, Some(root))
-            .into_iter()
-            .chain([owner.name.as_str()])
-            .map(str::to_string)
-            .collect();
+        let mut names: Vec<String> = if constructor {
+            // `m.Cart` is found by its last name.
+            own_constructor_names_for_method_owner(test, owner, alias_map, Some(root))
+                .into_iter()
+                .filter(|name| !name.contains('.'))
+                .collect()
+        } else {
+            ts_owner_call_names(candidate, owner, alias_map, Some(root))
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        };
+        names.push(called.to_string());
         let source_of_test = sources.get(&test.file)?;
         let mut first = false;
         let read = files
             .entry((test.file.as_path(), names))
             .or_insert_with_key(|(file, names)| {
                 first = true;
-                calls_by_test(file, source_of_test, names.clone())
+                calls_by_test(file, source_of_test, names.clone(), constructor)
             })
             .as_ref()?;
         let calls = read.by_test.get(&test.line)?;
@@ -111,9 +127,10 @@ pub(super) fn ts_line_never_reached(
     let call = example?;
     let needed: Vec<String> = conditions.iter().map(GuardCondition::display).collect();
     Some(format!(
-        "The changed line runs only when `{}` holds, and every related test with an exact assertion calls `{name}` so that it does not, as `{name}({call})` does. Those tests pass whatever the line does. Add a call that reaches the line, and assert what the line changes.",
+        "The changed line runs only when `{}` holds, and every related test with an exact assertion calls `{name}` so that it does not, as `{new}{name}({call})` does. Those tests pass whatever the line does. Add a call that reaches the line, and assert what the line changes.",
         needed.join(" && "),
-        name = owner.name,
+        name = called,
+        new = if constructor { "new " } else { "" },
     ))
 }
 
@@ -145,29 +162,28 @@ fn conditions_before(
 /// code may call it with other arguments.
 fn named_elsewhere(
     owner: &TypeScriptOwner,
+    called: &str,
     judged: &[&TypeScriptRelatedCandidate<'_>],
     sources: &HashMap<PathBuf, String>,
 ) -> bool {
     let mut declared = false;
     for (path, text) in sources {
-        if !text.contains(owner.name.as_str())
-            || judged.iter().any(|candidate| candidate.test.file == *path)
-        {
+        if !text.contains(called) || judged.iter().any(|candidate| candidate.test.file == *path) {
             continue;
         }
         if is_test_file(path) {
             // `test/helpers/put.ts` runs the owner for the test that imports
             // it. A name in a string (`m["add"](i)`) counts there too.
-            if may_run_for_another_test(text) && mentions(text, &owner.name) > 0 {
+            if may_run_for_another_test(text) && mentions(text, called) > 0 {
                 return true;
             }
             continue;
         }
         // `menu["add"](i)`, or `const key = "add"` for `menu[key](i)`.
-        if quoted(text, &owner.name) {
+        if quoted(text, called) {
             return true;
         }
-        let mentions = mentions(&ts_mask_literals_and_comments(text), &owner.name);
+        let mentions = mentions(&ts_mask_literals_and_comments(text), called);
         let own = *path == owner.file;
         declared |= own && mentions == 1;
         if mentions > usize::from(own) {
@@ -210,7 +226,12 @@ struct Calls {
 
 /// Every call the tests of a file make to one of `names`. `None` when the file names the owner in another way, or outside
 /// every test.
-fn calls_by_test(file: &Path, source: &str, names: Vec<String>) -> Option<Calls> {
+fn calls_by_test(
+    file: &Path,
+    source: &str,
+    names: Vec<String>,
+    constructor: bool,
+) -> Option<Calls> {
     let read = parse_on_worker(file, source, move |file, source, allocator| {
         let kind = source_type_for(file);
         let parsed = Parser::new(allocator, source, kind).parse();
@@ -220,6 +241,7 @@ fn calls_by_test(file: &Path, source: &str, names: Vec<String>) -> Option<Calls>
         let mut mentions = Mentions {
             source,
             names: &names,
+            constructor,
             tests: Vec::new(),
             calls: Vec::new(),
             shared: HashSet::new(),
@@ -262,6 +284,8 @@ struct OwnerCall {
 struct Mentions<'s> {
     source: &'s str,
     names: &'s [String],
+    /// The names are those of a class, and `new` calls the owner.
+    constructor: bool,
     /// The lines of the test registrations around the code at hand.
     tests: Vec<usize>,
     calls: Vec<OwnerCall>,
@@ -284,8 +308,8 @@ impl Mentions<'_> {
         Some(before.matches('\n').count() + 1)
     }
 
-    fn arguments(&self, call: &CallExpression<'_>) -> Arguments {
-        call.arguments
+    fn arguments(&self, written: &[Argument<'_>]) -> Arguments {
+        written
             .iter()
             .map(|argument| {
                 let span = argument.as_expression()?.span();
@@ -336,7 +360,7 @@ impl<'a> Visit<'a> for Mentions<'_> {
                 },
                 _ => None,
             };
-            let arguments = self.arguments(call);
+            let arguments = self.arguments(&call.arguments);
             self.calls.push(OwnerCall {
                 test: self.tests.last().copied(),
                 receiver,
@@ -355,6 +379,29 @@ impl<'a> Visit<'a> for Mentions<'_> {
             self.tests.pop();
         }
     }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        let name = match &new.callee {
+            Expression::Identifier(name) => Some(name.name.as_str()),
+            Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+            _ => None,
+        };
+        // `new classes[name](..)` may be the owner.
+        self.unread |= self.constructor && name.is_none();
+        if self.constructor && name.is_some_and(|name| self.is_owner(name)) {
+            self.called += 1;
+            let arguments = self.arguments(&new.arguments);
+            self.calls.push(OwnerCall {
+                test: self.tests.last().copied(),
+                receiver: None,
+                arguments,
+            });
+        }
+        walk::walk_new_expression(self, new);
+    }
+
+    // `let cart: Cart;` runs nothing.
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
 
     fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
         self.unread = true;

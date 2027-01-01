@@ -292,6 +292,7 @@ fn refuse_boundary_on_local(
     callable: Option<&str>,
 ) -> TargetAssertionShape {
     let Some(local) = evidence_value(finding, "typescript_boundary_local: ")
+        .or_else(|| evidence_value(finding, "typescript_boundary_inner_parameter: "))
         .or_else(|| evidence_value(finding, "typescript_boundary_unconfirmed: "))
     else {
         return shape;
@@ -1293,12 +1294,12 @@ fn typescript_related_check_reads_structure(
     callable: Option<&str>,
     observed: &str,
 ) -> bool {
-    let changed_return = ["return [", "return {"]
-        .iter()
-        .any(|built| finding.probe.expression.trim_start().starts_with(built))
-        && (is_plain_identifier(observed)
-            || parse_static_call_expression(observed.trim_start_matches("await "))
-                .is_some_and(|call| call_callee_is_owner(&call.callee, callable)));
+    let changed_return = assertion_style::changed_return_reads_structure(
+        &finding.probe.expression,
+        &finding.probe.family,
+    ) && (is_plain_identifier(observed)
+        || parse_static_call_expression(observed.trim_start_matches("await "))
+            .is_some_and(|call| call_callee_is_owner(&call.callee, callable)));
     if changed_return {
         return true;
     }
@@ -2095,6 +2096,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
     let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
     let related_check = typescript_related_check(finding, related_test, callable, observed);
+    // #21886: the edit makes the call throw at this boundary, so a value
+    // comparison there cannot pass.
+    let boundary_throw = single_evidence_value(finding, "typescript_boundary_throws: ")
+        .and_then(|check| check.strip_prefix("toThrow(")?.strip_suffix(')'))
+        .filter(|_| call_result.is_none())
+        .zip(assertion_shape.as_deref())
+        .and_then(|(argument, shape)| {
+            assertion_style::throw_check(shape, style, argument, |value| {
+                parse_static_call_expression(value)
+                    .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
+            })
+        });
     let has_shape = assertion_shape.is_some();
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {
         None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
@@ -2120,6 +2133,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         // An async iterator is not settled by `await`.
         Some(_) => None,
     });
+    let assertion_shape = boundary_throw.or(assertion_shape);
     let unawaitable = has_shape && assertion_shape.is_none();
     // A value comparison cannot hold where the call rejects, and which of the
     // two the boundary does is not decided.

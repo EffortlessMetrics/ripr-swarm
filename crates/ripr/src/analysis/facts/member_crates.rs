@@ -469,13 +469,35 @@ impl MemberCrates {
             .map(|line| (exports.0.clone(), *line))
     }
 
-    fn local_library_macro_exports(
+    /// The root file of the library this consumer imports as `krate`, absolute
+    /// and below the workspace root, when it
+    /// is a package of this repository (#23184).
+    pub(crate) fn imported_library_root(
+        &self,
+        consumer: &Path,
+        krate: &str,
+    ) -> Option<(PathBuf, PathBuf)> {
+        let read_root = self.root.as_deref()?;
+        let root = snapshot_root(read_root)?;
+        let consumer = lexical(&root.join(consumer));
+        let library = self.selected_local_library(
+            read_root,
+            &root,
+            consumer.parent()?,
+            krate.trim_start_matches("r#"),
+        )?;
+        Some((root.join(&library), library))
+    }
+
+    /// The root-relative library root that a file in `consumer_directory`
+    /// imports as `krate`, when exactly one package of this repository fits.
+    fn selected_local_library(
         &self,
         read_root: &Path,
         root: &Path,
         consumer_directory: &Path,
         krate: &str,
-    ) -> Option<LibraryMacroExports> {
+    ) -> Option<PathBuf> {
         let listed_root = lexical(read_root);
         let libraries = self
             .library_roots
@@ -510,7 +532,17 @@ impl MemberCrates {
                 selected = Some(relative.to_path_buf());
             }
         }
-        let relative = selected?;
+        selected
+    }
+
+    fn local_library_macro_exports(
+        &self,
+        read_root: &Path,
+        root: &Path,
+        consumer_directory: &Path,
+        krate: &str,
+    ) -> Option<LibraryMacroExports> {
+        let relative = self.selected_local_library(read_root, root, consumer_directory, krate)?;
         let bytes =
             crate::analysis::committed_source::read_source_bytes(root, &relative).ok()??;
         // Bound the auxiliary syntax query, not a dependency source index.

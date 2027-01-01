@@ -129,6 +129,7 @@ fn assert_carried(root: &Path, token: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn preview_only_change_reads_advisory_and_baseline_create_says_why() -> Result<(), String> {
     let fixture = new_repo(
@@ -165,8 +166,18 @@ fn preview_only_change_reads_advisory_and_baseline_create_says_why() -> Result<(
         if mode == "baseline-check" {
             args.extend(["--baseline", "target/baseline.json"]);
         }
-        expect_exit(&ripr(root, &args)?, 0)?;
+        let run = ripr(root, &args)?;
+        expect_exit(&run, 0)?;
         assert_carried(root, PREVIEW_TOKEN)?;
+        let console = String::from_utf8_lossy(&run.stderr);
+        for line in [
+            format!(
+                "ripr gate decision is advisory ({mode} mode): no gap was listed for it to judge"
+            ),
+            "ripr gate did not judge pkg/a.py: ".to_string(),
+        ] {
+            assert!(console.contains(&line), "missing {line:?} in:\n{console}");
+        }
 
         let created = ripr(
             root,
@@ -211,9 +222,25 @@ fn rust_changes_keep_blocked_and_clean_pass() -> Result<(), String> {
     commit(root, "move the boundary")?;
     let args = ["gate", "check", "--base", "main"];
 
-    expect_exit(&ripr(root, &args)?, 3)?;
+    let blocked = ripr(root, &args)?;
+    expect_exit(&blocked, 3)?;
+    let console = String::from_utf8_lossy(&blocked.stderr);
+    assert_eq!(console.matches("gate decision is ").count(), 1, "{console}");
     let (status, warnings, _) = decision(root)?;
     assert_eq!(status, "blocked", "warnings: {warnings:?}");
+
+    // Exit 0 for a waived gap says so; the blocked run states its decision once.
+    let waived = ripr(
+        root,
+        &["gate", "check", "--base", "main", "--label", "ripr-waive"],
+    )?;
+    expect_exit(&waived, 0)?;
+    let console = String::from_utf8_lossy(&waived.stderr);
+    assert!(
+        console.contains("ripr gate decision is acknowledged (acknowledgeable mode): ")
+            && console.contains("0 blocking, 1 acknowledged"),
+        "{console}"
+    );
 
     write(
         root,
@@ -221,7 +248,14 @@ fn rust_changes_keep_blocked_and_clean_pass() -> Result<(), String> {
         &moved.replace("assert!(is_large(500));", BOUNDARY_ASSERTIONS),
     )?;
     commit(root, "test the boundary")?;
-    expect_exit(&ripr(root, &args)?, 0)?;
+    let passed = ripr(root, &args)?;
+    expect_exit(&passed, 0)?;
+    let console = String::from_utf8_lossy(&passed.stderr);
+    assert!(
+        console.contains("ripr gate decision is pass (acknowledgeable mode): "),
+        "{console}"
+    );
+    assert!(!console.contains("did not judge"), "{console}");
     let (status, warnings, _) = decision(root)?;
     assert_eq!(status, "pass", "warnings: {warnings:?}");
     assert!(warnings.is_empty(), "warnings: {warnings:?}");

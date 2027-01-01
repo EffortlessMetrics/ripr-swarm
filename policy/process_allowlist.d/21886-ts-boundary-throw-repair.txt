@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_boundary_throw_repair.rs|Command::new|1|typescript-preview|#21886 runs the worktree-built ripr CLI on temporary TypeScript fixtures to read the suggested assertion, without a shell, network access or edits to user files.

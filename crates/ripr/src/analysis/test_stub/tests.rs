@@ -6498,7 +6498,7 @@ fn copied_inputs_that_hide_the_boundary_are_dropped_not_refused() -> Result<(), 
 }
 
 /// #21745: the receiver's constructor call is copied only from a test that
-/// runs it on every pass. Each refusal sits next to a twin that copies.
+/// runs it on every pass. Refusals sit with twins that copy.
 #[test]
 fn receiver_reuse_needs_a_call_the_test_runs() -> Result<(), String> {
     let owner = "pub struct Bucket { tokens: u32 }
@@ -6596,13 +6596,159 @@ impl Bucket {
             "        let true = Bucket::new(777).allow(1) else { panic!() };\n",
             true,
         ),
-        // After a `break` out of a labeled block, or a macro defined
-        // elsewhere that may return; a standard macro before it is fine.
+        // In a labeled block after a `break` (also one in a macro's tokens);
+        // a `break` after the call, or one that ended before it, skips nothing.
+        (
+            "",
+            "        'skip: { if true { break 'skip; } let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        'skip: { assert!(if true { break 'skip } else { true }); let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        'skip: { let _b = Bucket::new(777); break 'skip; }\n",
+            true,
+        ),
         (
             "",
             "        'skip: { break 'skip; }\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        (
+            "",
+            "        for _ in 0..3 { break; }\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // After a `return` in a macro's tokens, a macro inside a standard
+        // one's tokens, a qualified macro, or a standard macro's name that
+        // the file redefines; `!` as an operator is no macro call.
+        (
+            "",
+            "        assert!(if true { return } else { true });\n        let _b = Bucket::new(777);\n",
             false,
         ),
+        (
+            "",
+            "        assert!(skip_if_offline!(1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        std::println!(\"start\");\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    macro_rules! println { () => { return; }; }\n",
+            "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        let a = 1;\n        assert!(!false);\n        assert!(a != 2);\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // A standard macro inside a standard one is fine; a qualified one,
+        // a 2015 `try!` or a macro defined in the tokens is not.
+        (
+            "",
+            "        assert_eq!(vec![1], vec![1]);\n        assert!(matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        (
+            "",
+            "        assert!(std::matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(try!(Some(true)));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!({ macro_rules! skip { () => { true }; } true });\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(skip![1]);\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(skip! {});\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(r#skip!(1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(gen!(1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        r#println!();\n        assert!(r#matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // A single `:` before a nested standard macro is no path.
+        (
+            "",
+            "        let _all = vec![Bucket { tokens: vec![1].len() as u32 }];\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // The file replaces a name the test relies on: a macro called
+        // before the call, or an attribute the test carries. The same
+        // items copy when the test relies on neither.
+        (
+            "    use other::println;\n",
+            "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use crate::guard as dbg;\n",
+            "        dbg!(1);\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    #[macro_use]\n    mod helpers {}\n",
+            "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    macro_rules! matches { () => { return; }; }\n",
+            "        assert!(matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use other::println;\n",
+            "        r#println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use tokio::test;\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use other::println;\n    use log::warn;\n    #[macro_use]\n    mod helpers {}\n",
+            "        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        (
+            "    use log::warn;\n    macro_rules! println { () => { return; }; }\n",
+            "        assert!(true);\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // After a macro defined elsewhere that may return; a standard
+        // macro before it is fine.
         (
             "",
             "        skip_unless_online!();\n        let _b = Bucket::new(777);\n",

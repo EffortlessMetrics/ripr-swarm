@@ -55,7 +55,8 @@ use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSi
 const ASSERTIONS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
 
 /// Attributes a copied-from test may carry: none rewrites or skips its body.
-const PLAIN_TEST_ATTRIBUTES: [&str; 6] = ["test", "allow", "expect", "warn", "deny", "doc"];
+pub(super) const PLAIN_TEST_ATTRIBUTES: [&str; 6] =
+    ["test", "allow", "expect", "warn", "deny", "doc"];
 
 /// Attributes any item in the test module may carry without blocking the
 /// copy: the plain test attributes, `cfg`, `should_panic`, `ignore`, and
@@ -522,7 +523,7 @@ pub(super) fn reused_inputs(
         })
         .collect();
     let type_shadowed = |ty: &str| {
-        ty.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        ty.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .any(|word| !word.is_empty() && declared.iter().any(|name| name == word))
     };
     // Whether one call of the owner, found at `node`, supplies the values.
@@ -546,17 +547,7 @@ pub(super) fn reused_inputs(
         }
         let test = proven_test_call(&node, start, end)?;
         let function = node.ancestors().find_map(ast::Fn::cast)?;
-        // A `return` or `?` earlier in the test may leave it first.
-        // A `?` inside a macro's tokens is only a token, so count those too.
-        let leaves_first = function.syntax().descendants_with_tokens().any(|inner| {
-            matches!(
-                inner.kind(),
-                SyntaxKind::RETURN_EXPR
-                    | SyntaxKind::TRY_EXPR
-                    | SyntaxKind::QUESTION
-                    | SyntaxKind::RETURN_KW
-            ) && inner.text_range().end() <= node.text_range().start()
-        });
+        let leaves_first = leaves_before(&function, &node);
         // An earlier operand of the assertion may hold one in its tokens.
         let exits_inside = ast::MacroCall::cast(node.clone())
             .and_then(|call| call.token_tree())
@@ -670,15 +661,6 @@ fn standard_macros_only(
     (scope_start, scope_end): (TextSize, TextSize),
 ) -> bool {
     let standard = |name: &str| STANDARD_MACROS.contains(&unraw(name));
-    // An import or rename may also replace a standard derive or attribute
-    // such as `#[test]`.
-    let replaceable = |name: &str| {
-        let name = unraw(name);
-        standard(name)
-            || STANDARD_DERIVES.contains(&name)
-            || PLAIN_TEST_ATTRIBUTES.contains(&name)
-            || MODULE_ATTRIBUTES.contains(&name)
-    };
     let calls_standard = file
         .syntax()
         .descendants()
@@ -693,31 +675,18 @@ fn standard_macros_only(
                         .is_some_and(|called| standard(called.text()))
             })
         });
-    let replaced = file.syntax().descendants().any(|node| {
-        if matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
-            return node
-                .children()
-                .find_map(ast::Name::cast)
-                .is_some_and(|defined| standard(defined.text()));
-        }
-        if let Some(rename) = ast::Rename::cast(node.clone()) {
-            return rename
-                .name()
-                .is_some_and(|renamed| replaceable(renamed.text()));
-        }
-        if let Some(tree) = ast::UseTree::cast(node.clone()) {
-            return tree
-                .path()
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .is_some_and(|imported| replaceable(imported.text()));
-        }
-        ast::Attr::cast(node).is_some_and(|attr| {
-            attr.meta()
-                .and_then(|meta| meta.simple_name())
-                .is_some_and(|attr_name| attr_name == "macro_use")
-        })
-    });
+    // An import or rename may also replace a standard derive or attribute
+    // such as `#[test]`.
+    let replaced = standard_names_replaced(
+        file,
+        &|name| STANDARD_MACROS.contains(&name),
+        &|name| {
+            STANDARD_DERIVES.contains(&name)
+                || PLAIN_TEST_ATTRIBUTES.contains(&name)
+                || MODULE_ATTRIBUTES.contains(&name)
+        },
+        true,
+    );
     // The test module's own outer attributes sit outside its body, so read
     // them from the innermost module whose body holds the whole scope.
     let module_attributes = file
@@ -760,6 +729,61 @@ fn standard_macros_only(
                 || MODULE_ATTRIBUTES.contains(&attr_name.as_str())
         });
     calls_standard && !replaced && plain_attributes
+}
+
+/// Whether a `return` or `?` earlier in `function` may leave it before
+/// `node` runs. One inside a macro's tokens is only a token, so those count
+/// too.
+pub(super) fn leaves_before(function: &ast::Fn, node: &SyntaxNode) -> bool {
+    function.syntax().descendants_with_tokens().any(|inner| {
+        matches!(
+            inner.kind(),
+            SyntaxKind::RETURN_EXPR
+                | SyntaxKind::TRY_EXPR
+                | SyntaxKind::QUESTION
+                | SyntaxKind::RETURN_KW
+        ) && inner.text_range().end() <= node.text_range().start()
+    })
+}
+
+/// Whether the file may replace one of the `macros` or `also` names: a
+/// `macro_rules!` or `macro` named like one of `macros`, a `use` or rename
+/// that binds a `macros` or `also` name, or, when `macro_use` counts, any
+/// `#[macro_use]`. Names are compared without `r#`.
+pub(super) fn standard_names_replaced(
+    file: &SourceFile,
+    macros: &dyn Fn(&str) -> bool,
+    also: &dyn Fn(&str) -> bool,
+    macro_use: bool,
+) -> bool {
+    let standard = |name: &str| macros(unraw(name));
+    let replaceable = |name: &str| macros(unraw(name)) || also(unraw(name));
+    file.syntax().descendants().any(|node| {
+        if matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+            return node
+                .children()
+                .find_map(ast::Name::cast)
+                .is_some_and(|defined| standard(defined.text()));
+        }
+        if let Some(rename) = ast::Rename::cast(node.clone()) {
+            return rename
+                .name()
+                .is_some_and(|renamed| replaceable(renamed.text()));
+        }
+        if let Some(tree) = ast::UseTree::cast(node.clone()) {
+            return tree
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|imported| replaceable(imported.text()));
+        }
+        macro_use
+            && ast::Attr::cast(node).is_some_and(|attr| {
+                attr.meta()
+                    .and_then(|meta| meta.simple_name())
+                    .is_some_and(|attr_name| attr_name == "macro_use")
+            })
+    })
 }
 
 /// The literal arguments of a call of the owner: `name(..)` for a free
@@ -1241,9 +1265,8 @@ pub(super) fn literal_fits(ty_text: &str, literal: &str) -> bool {
         };
         let rest = rest.trim_start();
         let rest = match rest.strip_prefix('\'') {
-            Some(lifetime) => {
-                lifetime.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
-            }
+            Some(lifetime) => lifetime
+                .trim_start_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_'),
             None => rest,
         };
         rest.split_whitespace().collect::<String>() == inner

@@ -18,6 +18,9 @@ use super::*;
 use oxc_ast::ast::{JSXText, StringLiteral, TemplateLiteral};
 use oxc_ast_visit::{Visit, walk};
 
+mod block_comments;
+pub(crate) use block_comments::comment_only_lines;
+
 /// Whether `new` differs from `old` only in a trailing `//` comment or in
 /// trailing whitespace. `multiline` holds the 1-based inclusive line ranges
 /// of constructs spanning several lines (see [`multiline_construct_lines`]);

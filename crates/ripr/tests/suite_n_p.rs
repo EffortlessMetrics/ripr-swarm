@@ -10,6 +10,8 @@
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
+#[path = "namesake_method_delegation.rs"]
+mod namesake_method_delegation;
 #[path = "native_host_compiled_out_items.rs"]
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]
@@ -28,6 +30,8 @@ mod neutral_state_operand_pin;
 mod new_test_proposal_attempt;
 #[path = "next_action_conformance.rs"]
 mod next_action_conformance;
+#[path = "no_implicit_prelude_module.rs"]
+mod no_implicit_prelude_module;
 #[path = "no_rust_diff_reads_no_rust.rs"]
 mod no_rust_diff_reads_no_rust;
 #[path = "no_tests_message_gating_21966.rs"]
@@ -74,6 +78,8 @@ mod overwritten_local_boundary_pairing;
 mod own_crate_test_helper_hop;
 #[path = "owner_call_input_separation.rs"]
 mod owner_call_input_separation;
+#[path = "owner_module_constant.rs"]
+mod owner_module_constant;
 #[path = "owner_pin_execution.rs"]
 mod owner_pin_execution;
 #[path = "owner_pin_helper_wrapped_call.rs"]
@@ -88,6 +94,8 @@ mod owner_result_match_arm_assertion;
 mod owner_selected_expected;
 #[path = "owner_value_masked_helper_and_if_condition.rs"]
 mod owner_value_masked_helper_and_if_condition;
+#[path = "package_listed_as_its_own_dev_dependency.rs"]
+mod package_listed_as_its_own_dev_dependency;
 #[path = "packaged_repair_parity.rs"]
 mod packaged_repair_parity;
 #[path = "parent_tuple_struct_import.rs"]
@@ -114,6 +122,8 @@ mod perl_two_binary_harness;
 mod pilot_configured_off_start;
 #[path = "pilot_missing_changed_files.rs"]
 mod pilot_missing_changed_files;
+#[path = "pilot_report_link_containment.rs"]
+mod pilot_report_link_containment;
 #[path = "pilot_subdirectory_scope.rs"]
 mod pilot_subdirectory_scope;
 #[path = "pinned_shape_limit.rs"]
@@ -122,6 +132,8 @@ mod pinned_shape_limit;
 mod placeholder_note_reads;
 #[path = "plus_refused_summary.rs"]
 mod plus_refused_summary;
+#[path = "policy_dates_exist.rs"]
+mod policy_dates_exist;
 #[path = "portable_consumer_packet.rs"]
 mod portable_consumer_packet;
 #[path = "portable_consumer_paths.rs"]
@@ -136,6 +148,8 @@ mod pr_ledger_receipt_state;
 mod pre_commit_hook_manifest;
 #[path = "predicate_assert_run_context.rs"]
 mod predicate_assert_run_context;
+#[path = "predicate_async_wrapper_masked.rs"]
+mod predicate_async_wrapper_masked;
 #[path = "predicate_constant_assertion.rs"]
 mod predicate_constant_assertion;
 #[path = "predicate_owner_value_masked.rs"]
@@ -144,18 +158,26 @@ mod predicate_owner_value_masked;
 mod predicate_record_field_masked;
 #[path = "preview_language_diff_reads_no_rust.rs"]
 mod preview_language_diff_reads_no_rust;
+#[path = "printed_error_message.rs"]
+mod printed_error_message;
 #[path = "private_inherent_receiver.rs"]
 mod private_inherent_receiver;
+#[path = "private_rename.rs"]
+mod private_rename;
 #[path = "probe_read_trace.rs"]
 mod probe_read_trace;
 #[path = "proc_macro_no_static_path.rs"]
 mod proc_macro_no_static_path;
 #[path = "process_lifetime_bind_call_sites.rs"]
 mod process_lifetime_bind_call_sites;
+#[path = "program_run_by_tests.rs"]
+mod program_run_by_tests;
 #[path = "proof_harness_limit.rs"]
 mod proof_harness_limit;
 #[path = "property_macro_quarantine.rs"]
 mod property_macro_quarantine;
+#[path = "property_macro_wrapper.rs"]
+mod property_macro_wrapper;
 #[path = "proposal_only_repair_start.rs"]
 mod proposal_only_repair_start;
 #[path = "provider_contract_git_tree_identity.rs"]

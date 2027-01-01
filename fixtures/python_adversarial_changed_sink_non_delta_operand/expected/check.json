@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: Account.balance", "owner_kind: method", "owner_decorators: property", "static_limit decorator_indirection: `property`"],
-      "missing": ["Static limit `decorator_indirection`: owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior."],
+      "missing": ["Static limit `decorator_indirection`: owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior. Reading the property runs the decorated getter; calling the undecorated function directly would not exercise the property read the test performs."],
       "assertion_texts": {
       },
       "activation": {

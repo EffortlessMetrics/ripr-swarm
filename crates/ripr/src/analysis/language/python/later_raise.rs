@@ -42,9 +42,9 @@ pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
     };
     source
         .lines()
-        .enumerate()
-        .filter(|(index, _)| (start..=end).contains(&(index + 1)))
-        .all(|(_, text)| !line_can_raise(text))
+        .skip(start.saturating_sub(1))
+        .take((end + 1).saturating_sub(start))
+        .all(|text| !line_can_raise(text))
 }
 
 /// The first line of the simple statement or compound header holding `line`

@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_guard_return_changed_guard/input
 
-Summary: 3 changed behaviors checked on 2 candidate lines: 3 partly noticed (1 base-side evidence, not candidate edit targets)
+Summary: 2 changed behaviors checked: 2 partly noticed
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file, 4 changed lines
@@ -38,15 +38,14 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_guard_return_changed_guard/input --diff <cwd>/fixtures/rust_guard_return_changed_guard/diff.patch --mode fast probe:src_lib.rs:predicate:b21d8bbc
   ripr context --root <cwd>/fixtures/rust_guard_return_changed_guard/input --diff <cwd>/fixtures/rust_guard_return_changed_guard/diff.patch --mode fast --at probe:src_lib.rs:predicate:b21d8bbc
-  no repair start offered: ripr found 3 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
 No test stub here: the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them
 Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.
 
 Hidden:
-  2 finding(s) omitted: 1 lower-priority, 1 base-side evidence (not candidate edit targets).
+  1 lower-priority finding(s) omitted from default human output.
     - ./src/lib.rs:3 (weak)
   For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
-  Not listed: 1 in old code (not an edit target)
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   More: rerun with --format human-full (full evidence) or --format json (machine data)

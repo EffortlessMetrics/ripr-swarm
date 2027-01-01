@@ -91,8 +91,8 @@ fn memoized_answers_equal_fresh_walks() -> Result<(), String> {
             })
             .collect();
         assert!(!memo_is_live(), "no memo outside a scan");
-        let scan = ExternCrateScan::enter();
-        let nested = ExternCrateScan::enter();
+        let scan = ExternCrateScan::enter(&[]);
+        let nested = ExternCrateScan::enter(&[]);
         for _ in 0..2 {
             let memoized: Vec<bool> = scopes
                 .iter()

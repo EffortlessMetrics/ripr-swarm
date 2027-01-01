@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a method that compares a field its constructor stores now also credits a test whose receiver comes from a fixture that only returns the object built from literals, such as `@pytest.fixture def acct(): return Account(100)` with `acct.can_withdraw(100)`. A fixture with any other body, a wider scope, or a test that also writes the field or passes the object on keeps the earlier reading (#21435).
