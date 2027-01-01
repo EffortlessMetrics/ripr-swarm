@@ -68,6 +68,8 @@ fn product_step(name: &str) -> bool {
             | "Strict all-features ripr Clippy"
             | "Strict workspace Clippy"
             | "Strict Rust-only ripr library Clippy"
+            | "Strict Rust and Python ripr library Clippy"
+            | "Strict Rust and TypeScript ripr library Clippy"
     ) || name
         .strip_prefix("Required Rust tests (shard ")
         .and_then(|suffix| suffix.strip_suffix(')'))

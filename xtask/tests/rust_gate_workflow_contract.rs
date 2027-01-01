@@ -3252,6 +3252,228 @@ fn rust_only_library_lint_rejects_removal_weakening_and_condition_drift() {
     );
 }
 
+/// The one-preview-language library lints (#23717). A Python file imported a
+/// TypeScript-only helper and main stopped building without `lang-typescript`,
+/// because no hosted job built Rust with exactly one preview language. The
+/// gates job runs one step per set on every route, and each must fail the job.
+const ONE_PREVIEW_LANGUAGE_CLIPPY_STEPS: [(&str, &str); 2] = [
+    (
+        "Strict Rust and Python ripr library Clippy",
+        "cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-python -- -D warnings",
+    ),
+    (
+        "Strict Rust and TypeScript ripr library Clippy",
+        "cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-typescript -- -D warnings",
+    ),
+];
+
+/// Every line of the step is pinned: a condition, `continue-on-error`, a
+/// `shell:` override or a `run: |` wrapper would each be a line outside this list.
+fn one_preview_language_clippy_violations(workflow: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    for (name, command) in ONE_PREVIEW_LANGUAGE_CLIPPY_STEPS {
+        // A step ends at the next step or at the next job/top-level key.
+        let steps: Vec<Vec<&str>> = workflow
+            .split("\n      - ")
+            .map(|step| {
+                let mut lines = step.lines();
+                let head = lines.next().into_iter();
+                head.chain(lines.take_while(|line| line.is_empty() || line.starts_with("      ")))
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .collect()
+            })
+            .filter(|step: &Vec<&str>| step.iter().any(|line| line.contains(command)))
+            .collect();
+        let [step] = steps.as_slice() else {
+            findings.push(format!(
+                "expected exactly one step naming `{command}`, found {}",
+                steps.len()
+            ));
+            continue;
+        };
+        let expected = [format!("name: {name}"), format!("run: {command}")];
+        let unpinned: Vec<&str> = step
+            .iter()
+            .copied()
+            .filter(|line| {
+                !expected.iter().any(|want| want == line)
+                    && !line.starts_with("id: ")
+                    && !line.starts_with("timeout-minutes: ")
+            })
+            .collect();
+        // The message below promises an id and a timeout; require both.
+        let missing = expected
+            .iter()
+            .any(|want| !step.iter().any(|line| line == want))
+            || ["id: ", "timeout-minutes: "]
+                .iter()
+                .any(|prefix| !step.iter().any(|line| line.starts_with(prefix)));
+        if missing || !unpinned.is_empty() {
+            findings.push(format!(
+                "the `{name}` step must be its name, an id, a timeout and `run: {command}` only, found extra {unpinned:?}"
+            ));
+        }
+        // The step's own lines can be intact while its job never fails or
+        // never runs. It must sit in the gates job, whose header carries no
+        // condition and no tolerance for failure.
+        let before = workflow.split(command).next().unwrap_or_default();
+        let job = before
+            .rsplit("\njobs:\n")
+            .next()
+            .unwrap_or_default()
+            .lines()
+            .rfind(|line| {
+                line.starts_with("  ")
+                    && !line.starts_with("   ")
+                    && !line.starts_with("  #")
+                    && line.ends_with(':')
+            })
+            .unwrap_or_default();
+        let header: Vec<&str> = before
+            .rsplit(&format!("\n{job}\n"))
+            .next()
+            .unwrap_or_default()
+            .lines()
+            .take_while(|line| *line != "    steps:")
+            .filter(|line| {
+                line.starts_with("    if:") || line.starts_with("    continue-on-error:")
+            })
+            .map(str::trim)
+            .collect();
+        if job != "  rust-gates:" || !header.is_empty() {
+            findings.push(format!(
+                "the `{name}` step must run in the unconditional, failing `rust-gates` job, found job `{}` with {header:?}",
+                job.trim()
+            ));
+        }
+    }
+    findings
+}
+
+#[test]
+fn one_preview_language_library_lints_run_on_every_gates_route() {
+    let findings = one_preview_language_clippy_violations(WORKFLOW);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn one_preview_language_library_lints_reject_removal_weakening_and_conditions() {
+    let [(python_name, python), (typescript_name, typescript)] = ONE_PREVIEW_LANGUAGE_CLIPPY_STEPS;
+    let python_id = "        id: rust_python_clippy\n";
+    let typescript_id = "        id: rust_typescript_clippy\n";
+    let python_run = format!("        run: {python}\n");
+    let gates_header = "  rust-gates:\n    name: Rust gates\n";
+    let wrong_job = |job: &str, header: &str| {
+        format!(
+            "the `{python_name}` step must run in the unconditional, failing `rust-gates` job, found job `{job}` with {header}"
+        )
+    };
+    let cases: [(&str, String, String); 11] = [
+        (
+            "gates job tolerates failure",
+            WORKFLOW.replacen(
+                gates_header,
+                &format!("{gates_header}    continue-on-error: true\n"),
+                1,
+            ),
+            wrong_job("rust-gates:", "[\"continue-on-error: true\"]"),
+        ),
+        (
+            "gates job skipped",
+            WORKFLOW.replacen(gates_header, &format!("{gates_header}    if: false\n"), 1),
+            wrong_job("rust-gates:", "[\"if: false\"]"),
+        ),
+        (
+            "moved to a job outside the gates result",
+            WORKFLOW.replace(
+                &format!("      - name: {python_name}\n"),
+                &format!("  advisory:\n    steps:\n      - name: {python_name}\n"),
+            ),
+            wrong_job("advisory:", "[]"),
+        ),
+        (
+            "timeout removed",
+            WORKFLOW.replace(
+                &format!("{python_id}        timeout-minutes: 15\n"),
+                python_id,
+            ),
+            format!(
+                "the `{python_name}` step must be its name, an id, a timeout and `run: {python}` only, found extra []"
+            ),
+        ),
+        (
+            "python set removed",
+            WORKFLOW.replace(python, "true"),
+            format!("expected exactly one step naming `{python}`, found 0"),
+        ),
+        (
+            "typescript set allows warnings",
+            WORKFLOW.replace(typescript, &typescript.replace(" -- -D warnings", "")),
+            format!("expected exactly one step naming `{typescript}`, found 0"),
+        ),
+        (
+            "typescript set hidden in a comment",
+            WORKFLOW.replace(
+                &format!("        run: {typescript}\n"),
+                &format!("        run: true\n        # {typescript}\n"),
+            ),
+            format!("expected exactly one step naming `{typescript}`, found 0"),
+        ),
+        (
+            "limited to one route",
+            WORKFLOW.replace(
+                python_id,
+                &format!("{python_id}        if: inputs.test-shards == 1\n"),
+            ),
+            format!(
+                "the `{python_name}` step must be its name, an id, a timeout and `run: {python}` only, found extra [\"if: inputs.test-shards == 1\"]"
+            ),
+        ),
+        (
+            "made advisory",
+            WORKFLOW.replace(
+                typescript_id,
+                &format!("{typescript_id}        continue-on-error: true\n"),
+            ),
+            format!(
+                "the `{typescript_name}` step must be its name, an id, a timeout and `run: {typescript}` only, found extra [\"continue-on-error: true\"]"
+            ),
+        ),
+        (
+            "failure swallowed in a block",
+            WORKFLOW.replace(
+                &python_run,
+                &format!("        run: |\n          {python} || true\n"),
+            ),
+            format!(
+                "the `{python_name}` step must be its name, an id, a timeout and `run: {python}` only, found extra [\"run: |\", \"{python} || true\"]"
+            ),
+        ),
+        (
+            "shell that ignores errors",
+            WORKFLOW.replace(
+                python_id,
+                &format!("{python_id}        shell: bash {{0}}\n"),
+            ),
+            format!(
+                "the `{python_name}` step must be its name, an id, a timeout and `run: {python}` only, found extra [\"shell: bash {{0}}\"]"
+            ),
+        ),
+    ];
+    for (label, workflow, expected) in cases {
+        assert!(
+            workflow != WORKFLOW,
+            "{label}: the mutation did not change the workflow"
+        );
+        let findings = one_preview_language_clippy_violations(&workflow);
+        assert!(
+            findings.contains(&expected),
+            "{label}: expected {expected:?}, got {findings:?}"
+        );
+    }
+}
+
 #[test]
 fn goldens_fresh_base_merge_brackets_goldens_step() -> Result<(), String> {
     check_fresh_golden_steps(WORKFLOW)?;

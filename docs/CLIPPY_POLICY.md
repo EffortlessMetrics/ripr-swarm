@@ -54,7 +54,7 @@ A panic-family call site is acceptable only if it satisfies **both rails**.
 ## Required feature coverage
 
 The required Rust lane keeps two strict Clippy invocations, plus a Rust-only
-library lint described below:
+library lint and two one-preview-language library lints described below:
 
 ```bash
 cargo clippy -p ripr --all-targets --all-features -- -D warnings
@@ -84,6 +84,23 @@ Hosted routes run it in shard 2 of `rust-test-shards.yml`, off the gates job's
 critical path; routes that run tests in `rust-gates.yml` run it there.
 `xtask/tests/rust_gate_workflow_contract.rs` pins one step in each workflow and
 its condition. Rust-only test targets are not linted and still warn.
+
+A build with exactly one preview language is what the low-memory lanes test
+with, and no required job built one until a Python file imported a
+TypeScript-only helper and main stopped building without `lang-typescript`
+(#23717). The gates job therefore lints both libraries on every route, one
+step each, after its other Clippy steps have built the dependencies. Library
+only: test targets of those builds are not linted. `lang-perl` is covered by
+the all-features command above, not here:
+
+```bash
+cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-python -- -D warnings
+cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-typescript -- -D warnings
+```
+
+The same contract test pins both steps line by line: no condition, not
+advisory, no shell override. The `Focused checks` job of `focused-tests.yml`
+runs the same two commands (`focused_checks_parity`).
 
 This does not execute optional-feature tests, lint every possible feature
 combination, or establish native-platform coverage beyond the runner used.

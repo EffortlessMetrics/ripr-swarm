@@ -829,6 +829,22 @@ jobs:
         if: inputs.test-shards == 1
         run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
 
+      # #23717: a Python file imported a TypeScript-only helper, and main stopped
+      # building without `lang-typescript` because no hosted job builds Rust with
+      # exactly one preview language. Low-memory lanes test with those sets. Lint
+      # both libraries (library only) here on every route: this job's Clippy dependencies are
+      # already built, and in 26 of 30 queue runs sampled on 1 January 2027 it
+      # finished more than 140 seconds before the slowest job (median 600).
+      - name: Strict Rust and Python ripr library Clippy
+        id: rust_python_clippy
+        timeout-minutes: 15
+        run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-python -- -D warnings
+
+      - name: Strict Rust and TypeScript ripr library Clippy
+        id: rust_typescript_clippy
+        timeout-minutes: 15
+        run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-typescript -- -D warnings
+
       # Skipped only when the caller passes `test-shards: 2`; it then owns running
       # the same tests as two partitions in rust-test-shards.yml and must fail
       # the required result unless that workflow passes (routed-rust.yml `result`).

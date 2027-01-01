@@ -54,7 +54,7 @@ fn checks_job_runs_every_clippy_command_of_the_required_gate() -> Result<(), Str
     );
     assert_eq!(
         gate.len(),
-        3,
+        5,
         "the required gate's Clippy commands changed; update the focused checks job with them: {gate:?}"
     );
     let focused = workflow("focused-tests.yml")?;

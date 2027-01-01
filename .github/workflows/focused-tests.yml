@@ -32,7 +32,7 @@ run-name: ${{ format('Focused tests {0} [{1}] {2} ({3}, {4})', github.ref_name, 
 # test runs its own binary; `xtask`, `tools/repo-policy`, `.github` and
 # `policy` changes run the automation packages that pin them. `packages` is
 # not read then. With `touched` the `Focused checks` job also runs rustfmt,
-# admission's relocation owner check, the queue's three Clippy commands and,
+# admission's relocation owner check, the queue's five Clippy commands and,
 # when the change can move one, the golden and fixture contracts; `checks`
 # turns that job on or off for any filter. Of about 80 pull requests that broke a queue group between
 # 2026-12-17 and 2026-12-24, 67 had run no hosted check first.
@@ -305,7 +305,7 @@ jobs:
         run: |
           if grep -qs '<testcase' target/nextest/ci/junit.xml; then echo "${LEG}_selected=yes" >> "$GITHUB_OUTPUT"; fi
 
-  # The queue's cheap gates on the branch head (#19956): rustfmt, the three
+  # The queue's cheap gates on the branch head (#19956): rustfmt, the five
   # Clippy commands of rust-gates.yml (a repo-policy test keeps the command
   # lines equal) and the golden and fixture contracts. Later steps still run
   # after an earlier one fails, so one dispatch reports every class.
@@ -408,6 +408,18 @@ jobs:
         env:
           RUSTUP_AUTO_INSTALL: "0"
         run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
+
+      - name: Strict Rust and Python ripr library Clippy
+        if: ${{ !cancelled() }}
+        env:
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-python -- -D warnings
+
+      - name: Strict Rust and TypeScript ripr library Clippy
+        if: ${{ !cancelled() }}
+        env:
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-typescript -- -D warnings
 
       - name: Select the contracts the branch touches
         id: touched
