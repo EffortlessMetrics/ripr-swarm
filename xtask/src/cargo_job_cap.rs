@@ -43,9 +43,10 @@ const SMALL_INTEGRATION_TEST_PACKAGES: &[(&str, &str)] = &[("ripr", "crates/ripr
 /// memory bound. It was 2 MiB until the grouped `suite_*` programs, which
 /// gain files daily, came within 2% of it (`suite_typescript`, 2,065,306
 /// bytes on 2027-01-01). A four-job build of all eleven suites and
-/// `cli_smoke` (3,214,836 bytes, the largest program) was then measured: the
-/// compilers together never held more than the library's compiler alone.
-/// Nothing larger than `cli_smoke` has been measured.
+/// `cli_smoke` (3,214,836 bytes, the largest program) was then measured: in
+/// no 2 s sample did the compilers together hold more than the library's
+/// compiler alone at its peak. Nothing larger than `cli_smoke` has been
+/// measured, nor several programs near the limit at once.
 pub(crate) const SMALL_TEST_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The widest job count measured for the small-integration-test exception.
@@ -54,7 +55,7 @@ const SMALL_TEST_JOBS_CEILING: usize = 4;
 /// Below this much memory the exception does not apply. It was measured on
 /// 2026-12-31 on a host reporting 15.7 GiB, where the build peaked at
 /// 12.6 GiB in use with four jobs against 11.0 GiB with one (13.4 GiB with
-/// four jobs a day later, on a larger selection). No
+/// four jobs a day later, when the library's compiler had grown). No
 /// smaller host has been measured at either job count; one that small may
 /// have room for the one-job build only, so it keeps one job. The library's
 /// compiler keeps growing with the library, so measure again before
@@ -117,7 +118,7 @@ impl JobEnvs {
                 "{kept}: {source} is {bytes} bytes with the files it mounts, over the {SMALL_TEST_SOURCE_BYTES}-byte limit (RIPR-SPEC-0280 Rule 8)"
             )),
             SmallTestSelection::Unsized { source } => Some(format!(
-                "{kept}: the size of {source} with the files it mounts could not be read (RIPR-SPEC-0280 Rule 8)"
+                "{kept}: the size of {source} with the files it mounts could not be determined (RIPR-SPEC-0280 Rule 8)"
             )),
         }
     }
@@ -132,12 +133,13 @@ enum SmallTestSelection {
     Small,
     /// The first selected program over the limit.
     TooLarge { source: String, bytes: u64 },
-    /// The first selected program whose size could not be read.
+    /// The first selected program whose size could not be determined: a
+    /// file could not be read, or the scan met a form it does not follow.
     Unsized { source: String },
 }
 
-/// Reads an argv for the size guard. A program that cannot be sized is
-/// reported before one that is too large, in selection order.
+/// Reads an argv for the size guard. The first selected program that is too
+/// large or cannot be sized is the one reported.
 fn small_test_selection(
     args: &[String],
     source_bytes: &dyn Fn(&str) -> Option<u64>,
@@ -1026,7 +1028,7 @@ mod tests {
         assert_eq!(
             roomy.size_guard_notice(&args, &sizes(None)),
             Some(
-                "keeping CARGO_BUILD_JOBS=1 instead of 4 for a covered_by build of ripr integration tests: the size of crates/ripr/tests/grown.rs with the files it mounts could not be read (RIPR-SPEC-0280 Rule 8)"
+                "keeping CARGO_BUILD_JOBS=1 instead of 4 for a covered_by build of ripr integration tests: the size of crates/ripr/tests/grown.rs with the files it mounts could not be determined (RIPR-SPEC-0280 Rule 8)"
                     .to_string()
             )
         );

@@ -311,9 +311,10 @@ child's arguments, and keeps the one-job cap unless all of these hold:
   starts with `include!` keep one job.
 
 When the first two hold and only the third fails, precommit says so on
-stderr once, naming the first program that is over the limit or cannot be
-sized, its size and the limit. The build then runs at one job; it is slower,
-not skipped.
+stderr, once for each distinct reason, naming the first selected program
+that is over the limit or whose size could not be determined, its size and
+the limit. The build or listing then runs at one job; it is slower, not
+skipped.
 
 So `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
 `--all-targets`, `--doc`, a selection with no `--test` (Cargo's default
@@ -326,7 +327,8 @@ It was 2 MiB at first, which kept `cli_smoke` (3.1 MB with its mounts then;
 1.17 GB and 20 s to build alone at one job) at one job. The grouped
 `suite_*` programs gain files daily and came within 2% of that limit, so
 it is 4 MiB, from the third measurement below. No program over 3.2 MB has
-been measured beside the library.
+been measured beside the library, and no build where several programs near
+4 MiB compile at once; the measured suites were at most 2.07 MB each.
 
 Measured on a 4-core, 15 GB host after an edit under `crates/ripr/src`, for
 the nine-target build `cargo test --no-run -p ripr --test …`
@@ -378,12 +380,16 @@ limit: `cargo test --no-run -p ripr` with `--test` for all eleven `suite_*`
 programs (0.67 to 2.07 MB each with their mounts) and `cli_smoke`
 (3,214,836 bytes), four jobs, `CARGO_INCREMENTAL=0`, after a comment-only
 edit to the library. It exited 0 in 349 s. The largest process, the
-library's compiler, reached 12.87 GiB, memory in use peaked at 13.40 GiB,
-and the compilers running at any one sample together never held more than
-that one process had at its own peak (sampled every 2 s). So the twelve
-test programs, built up to four at a time, did not raise the peak. One run;
-the one-job build of this selection was not measured. The peak is 0.8 GiB
-above the day before, which leaves 2.3 GiB on this host. One run per row; the saving is about a quarter of
+library's compiler, reached 12.87 GiB resident, and memory in use on the
+host peaked at 13.40 GiB. In no 2 s sample did the compilers running
+together hold more resident memory than 12.85 GiB, which is what the
+library's compiler held alone at its own peak. So in this run the twelve
+test programs, built up to four at a time, were not seen to raise the peak;
+a spike shorter than the sampling interval would not show. One run; the
+one-job build of this selection was not measured. The in-use peak is
+0.8 GiB above the day before, and the library's compiler is 0.76 GiB above
+it, so the rise is the library's and not the wider selection's. It leaves
+2.3 GiB on this host and 1.6 GiB on a host at the 15 GiB floor. One run per row; the saving is about a quarter of
 a full rebuild and little for an incremental one. The preparation key of each
 child carries the job count that child is started with.
 
@@ -783,7 +789,7 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    `cargo test --no-run -p ripr --test mcp_stdio --test npm_consumer` and
    the listings of those two selectors run with `CARGO_BUILD_JOBS=4`;
    adding `--lib` to the selection, or a test whose source with its
-   mounted files is over 2 MiB, puts it back to 1. On an 8 GiB or 14 GiB host all of them run with 1.
+   mounted files is over 4 MiB, puts it back to 1. On an 8 GiB or 14 GiB host all of them run with 1.
 12. Local `precommit` with only `crates/ripr/src/analysis/sort.rs` changed:
    the `xtask` and `repo-policy` selectors are not built and their rows say
    `package_unreached_by_local_change`; the `ripr` selectors are built and
