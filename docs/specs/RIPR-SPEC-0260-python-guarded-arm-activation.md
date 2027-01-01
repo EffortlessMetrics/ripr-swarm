@@ -230,9 +230,10 @@ bind:
   class pattern `Point(x=word, y=1)` captures inside what reads as a call, a
   name after `as`, a name behind an open string or a comment mark, and any
   line with a triple quote. A `case` header split over lines is read as one
-  header up to the colon outside all of its brackets, comments left out, so a
-  mapping pattern's own `"a": 1,` line does not end it; a span with a triple
-  quote keeps the line-by-line reading. Still missed: a class pattern on a
+  header up to the first colon in code outside all of its brackets, with
+  strings (triple-quoted ones over lines too) and comments skipped, so a
+  mapping pattern's own `"a": 1,` line does not end it. A line inside a
+  docstring that starts with `case` keeps the line-by-line reading. Still missed: a class pattern on a
   continuation line of a multi-line `case` header where only the single-line
   scan is used (the rebinding check inside a loop body and the
   builtin-name check of the arm reader), and, as before, a

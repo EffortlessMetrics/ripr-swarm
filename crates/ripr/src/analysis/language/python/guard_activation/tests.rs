@@ -893,10 +893,14 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
             "{comment}"
         );
     }
-    // A docstring line that starts with `case` is no header: with a triple
-    // quote in the span the join is not used, so the span ends at the first
-    // line with a colon as before and the statements below stay visible
-    // (review on #23716).
+    // A triple-quoted key with a colon or a comment mark does not end the
+    // header either.
+    let keyed = split.replacen("\"a\": 1,", "\"\"\"a#\"\"\": 1, \"\"\"}:\"\"\": 2,", 1);
+    assert!(parameter_rebound_before(&keyed, 1, 7, "total"));
+    // A docstring line that starts with `case` is no header: a line that
+    // begins inside a triple-quoted string keeps the line-by-line reading,
+    // so the span ends at the first line with a colon as before and the
+    // statements below stay visible (review on #23716).
     let docstring = [
         "def rate(n):",
         "    \"\"\"Rate n, and say which band,",

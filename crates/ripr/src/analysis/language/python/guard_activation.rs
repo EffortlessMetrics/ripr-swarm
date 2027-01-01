@@ -2155,31 +2155,84 @@ fn multiline_header_end(lines: &[&str], start: usize, end: usize) -> Option<usiz
     } else {
         return None;
     };
-    (start..end.min(lines.len())).find(|index| {
-        // A triple quote in the span means a string may run over lines, where
-        // neither the comment cut nor the quote scan holds (a docstring line
-        // `case-insensitively.` is no header at all), so such a span keeps
-        // the line-by-line reading.
-        let triple_quoted = lines[start..=*index]
+    let per_line = || {
+        (start..end.min(lines.len()))
+            .find(|index| outside_brackets(lines[*index].trim(), closes_with))
+    };
+    if closes_with != ":" || starts_inside_triple_quotes(lines, start) {
+        // A line of a docstring that starts with `case` is no header; it
+        // keeps the line-by-line reading it always had.
+        return per_line();
+    }
+    // A pattern's own brackets may hold a colon on a line of their own
+    // (`case {` / `"a": 1,` / `"b": Point(x=name, y=1),` / `}:`), so the
+    // closing colon is the first one in code outside every bracket the
+    // header has opened, with strings (over lines too) and comments skipped
+    // (review on #23716).
+    case_header_closing_line(lines, start, end).or_else(per_line)
+}
+
+/// Whether line `start` begins inside a triple-quoted string: an odd number
+/// of one triple-quote spelling stands on the lines above it.
+fn starts_inside_triple_quotes(lines: &[&str], start: usize) -> bool {
+    ["\"\"\"", "'''"].iter().any(|quotes| {
+        lines[..start.min(lines.len())]
             .iter()
-            .any(|raw| raw.contains("\"\"\"") || raw.contains("'''"));
-        if closes_with == ":" && !triple_quoted {
-            // A pattern's own brackets may hold a colon on a line of their
-            // own (`case {` / `"a": 1,` / `"b": Point(x=name, y=1),` / `}:`),
-            // so the closing colon is read against every bracket the header
-            // has opened so far (review on #23716).
-            // A comment is dropped line by line first: its quote or bracket
-            // (`# it's the box`, `# see (note`) is not the header's.
-            let joined = lines[start..=*index]
-                .iter()
-                .map(|raw| super::arm_activation::strip_comment(raw).trim())
-                .collect::<Vec<_>>()
-                .join(" ");
-            outside_brackets(&joined, closes_with)
-        } else {
-            outside_brackets(lines[*index].trim(), closes_with)
-        }
+            .map(|line| line.matches(quotes).count())
+            .sum::<usize>()
+            % 2
+            == 1
     })
+}
+
+/// The line on which the `case` header opening at `start` closes: the first
+/// colon in code outside all brackets. Strings are skipped, a triple-quoted
+/// one over as many lines as it spans, and a comment ends its line.
+fn case_header_closing_line(lines: &[&str], start: usize, end: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    // The quote byte of a triple-quoted string still open from a line above.
+    let mut triple: Option<u8> = None;
+    for (index, line) in lines.iter().enumerate().take(end).skip(start) {
+        let bytes = line.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            let byte = bytes[at];
+            if let Some(quote) = triple {
+                if byte == b'\\' {
+                    at += 2;
+                    continue;
+                }
+                if bytes[at..].starts_with(&[quote, quote, quote]) {
+                    triple = None;
+                    at += 3;
+                    continue;
+                }
+                at += 1;
+                continue;
+            }
+            match byte {
+                b'#' => break,
+                b'"' | b'\'' => {
+                    if bytes[at..].starts_with(&[byte, byte, byte]) {
+                        triple = Some(byte);
+                        at += 3;
+                        continue;
+                    }
+                    // A one-line string ends at its quote or with the line.
+                    at += 1;
+                    while at < bytes.len() && bytes[at] != byte {
+                        at += if bytes[at] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b':' if depth == 0 => return Some(index),
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    None
 }
 
 fn joined_header_text(lines: &[&str], start: usize, end: usize) -> String {
