@@ -115,8 +115,11 @@ pub(super) fn statement_is_compound(stmt: &Stmt) -> bool {
 enum LivePrefixMode {
     /// `collect_with_body_assertions`: fail closed on compound raise sites.
     Assertions,
-    /// Dead-code ranges and owner-call credit: enter compounds that run.
-    RaisesReachability,
+    /// Dead-code ranges and token reachability: truncate after the first
+    /// statement that can raise inside a raises body.
+    RaisesDeadCode,
+    /// Owner-call credit: truncate only at a **known** raise (#22171 review).
+    RaisesCredit,
 }
 
 /// Statements collected as assertions inside a truncating `pytest.raises` body.
@@ -124,10 +127,10 @@ pub(super) fn live_body_prefix_for_assertions(body: &[Stmt]) -> &[Stmt] {
     live_body_prefix_with_mode(body, LivePrefixMode::Assertions, None)
 }
 
-/// Statements that can run before the first **known** raising statement for
-/// dead-code marking and owner-call reachability inside a raises body.
+/// Statements that can run before the first raising statement for dead-code
+/// marking and changed-token reachability inside a raises body.
 pub(super) fn live_body_prefix(body: &[Stmt]) -> &[Stmt] {
-    live_body_prefix_for_credit(body, None)
+    live_body_prefix_with_mode(body, LivePrefixMode::RaisesDeadCode, None)
 }
 
 /// Like [`live_body_prefix`], plus owner [`OwnerRunRaisesTerminator`] when
@@ -136,7 +139,7 @@ pub(super) fn live_body_prefix_for_credit<'a>(
     body: &'a [Stmt],
     terminator: Option<&OwnerRunRaisesTerminator>,
 ) -> &'a [Stmt] {
-    live_body_prefix_with_mode(body, LivePrefixMode::RaisesReachability, terminator)
+    live_body_prefix_with_mode(body, LivePrefixMode::RaisesCredit, terminator)
 }
 
 fn live_body_prefix_with_mode<'a>(
@@ -157,10 +160,10 @@ fn live_body_prefix_with_mode<'a>(
             }
             return match mode {
                 LivePrefixMode::Assertions => &body[..at],
-                LivePrefixMode::RaisesReachability => &body[..=at],
+                LivePrefixMode::RaisesDeadCode | LivePrefixMode::RaisesCredit => &body[..=at],
             };
         }
-        if matches!(mode, LivePrefixMode::RaisesReachability)
+        if matches!(mode, LivePrefixMode::RaisesCredit)
             && (matches!(stmt, Stmt::Raise(_))
                 || credit_terminator.is_some_and(|t| t.terminates(stmt)))
         {
@@ -169,7 +172,7 @@ fn live_body_prefix_with_mode<'a>(
         if statement_is_compound(stmt) {
             return match mode {
                 LivePrefixMode::Assertions => &body[..at],
-                LivePrefixMode::RaisesReachability => {
+                LivePrefixMode::RaisesDeadCode | LivePrefixMode::RaisesCredit => {
                     if let Stmt::If(if_stmt) = stmt
                         && constant_truth(&if_stmt.test).is_none()
                     {
@@ -183,7 +186,7 @@ fn live_body_prefix_with_mode<'a>(
                 }
             };
         }
-        if matches!(mode, LivePrefixMode::RaisesReachability) {
+        if matches!(mode, LivePrefixMode::RaisesCredit) {
             continue;
         }
         return &body[..=at];
