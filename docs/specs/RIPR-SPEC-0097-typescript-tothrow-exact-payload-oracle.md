@@ -284,33 +284,59 @@ before it and passes after it. In both directions:
 
 On the version where the boundary input passes the guard, the code after it
 runs, and it may throw too (`return new Array(n - 101)`). In both directions and
-for both spellings of the guard, a bare `toThrow()`, a built-in class or a
-snapshot therefore counts only when that code is plain: no call with literal
-arguments can make it throw. Plain code is read from the syntax tree:
+for both spellings of the guard, a check counts only when it would refuse
+whatever that code can throw (#23390). Plain code, which no call with literal
+arguments can make throw, keeps every check. It is read from the syntax tree:
 
-- `return`, `if`, `for`, `while` and declarations of one name over literals,
-  parameters, names declared there, and operators other than `in` and
-  `instanceof`; assignments to such a name;
-- array and object literals without a spread, and functions, which nothing here
-  runs;
+- `return`, `if`, `for`, `while`, `switch`, `try`, and declarations of one name
+  over literals, parameters, names declared there, and operators other than
+  `in` and `instanceof`; assignments to such a name. A case of a `switch`
+  declares no name outside a block, and a `catch` or `finally` is read like the
+  `try` block (#23391);
+- array and object literals, with a spread of an array or a string only, and
+  functions, which nothing here runs;
 - a `const` of the file that holds a literal, and a call of a function of the
   file whose body is plain, at most two calls deep;
 - `Math`, `Number`, `String`, `Boolean`, `parseInt`, `console.log` and similar
   globals, `new Date(..)`, and `new Map(..)` or `new Set(..)` over an array
   literal, when neither the function nor its file binds the name;
-- `length`, an index and common methods of a number, a string or an array. The
-  compared parameter is a number. Another parameter has the kind its annotation
-  names only when the test passes a literal of that kind.
+- `length`, an index and common methods of a number, a string or an array,
+  `toLocaleString()` of a number without arguments among them. The compared
+  parameter is a number. Another parameter has the kind its annotation names
+  only when the test passes a literal of that kind;
+- `map`, `filter`, `forEach`, `some`, `every`, `find` and `reduce` with a first
+  value, on an array, with a callback written there whose body is plain;
+- `JSON.stringify`, without a replacer, of a number, a string, `true`, `false`,
+  `null` or an object or array written out from these, without `toJSON`;
+- `Object.keys`, `values` and `entries` of an object literal;
+- `"text".repeat(n)`, `Array(n)` and `new Array(n)` when `n` is a written whole
+  number from 0 to 1,000, or the compared parameter while it still holds such
+  a limit of the guard.
 
-`repeat`, `new Array(..)`, a `toFixed` of more than 100 digits, a read of
-another value's member and every unlisted shape are not plain. Without a call
-or a `new` such code cannot throw a `RangeError`, so that class counts there;
-`Error`, `TypeError` and `ReferenceError` do not. The message, an inline
-snapshot that holds the class and the message, and a class of the project count
-anyway. The exception is code that may throw and calls something of the owner's
-file: a text which that file holds twice then names no single error. One rare case stays credited: a helper after the
-guard from another file that throws the same message, or one that throws the
-same class of the project.
+What an imported function does with the input is not read, so a bare
+`toThrow()` over a call of one stays uncredited.
+
+Another `repeat` or `new Array(..)`, `JSON.parse`, a `toFixed` of a computed
+number or of more than 100 digits, BigInt arithmetic, an assignment to a member such as
+`length`, a getter and every unlisted shape are not plain. A built-in error can
+hold any text, so over such code a check is read as follows:
+
+| Check | Counts when the code after the guard |
+|---|---|
+| `toThrow()`, a snapshot without an error name | is plain |
+| `toThrow(Error)`, `TypeError`, `ReferenceError` | is plain |
+| `toThrow(RangeError)` and other built-in classes | only reads values in addition: member reads, unpacking, `in`, `instanceof`, a missing name |
+| `toThrow("text")`, `[RangeError: text]` | otherwise only calls or constructs from a relative import, or calls a helper of the file that throws a literal message |
+| `[Error: text]` | as above, or names nothing of the file that may throw; no built-in throws a plain `Error` |
+| a class of the project | is any code that names no function, class or other value of the file that may throw |
+
+Naming such a value is enough: a helper passed to `map`, a class constructed
+without parentheses, an alias, a bound copy. A function of the file may throw
+when a function it makes, returns or stores may, whether or not it calls it,
+and so may a value that a top-level statement of the file touches. A message that the owner's file
+holds twice names no single error when the code after the guard names such a
+value. One case stays credited although it may be wrong: a helper from another
+file of the project that throws the same message or the same project class.
 
 A limit moved to another value stays uncredited: its new value threw before the
 edit as well.

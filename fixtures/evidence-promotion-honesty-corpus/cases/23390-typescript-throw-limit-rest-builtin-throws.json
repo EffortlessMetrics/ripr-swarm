@@ -1,0 +1,24 @@
+{
+  "id": "typescript_throw_limit_rest_builtin_throws",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_throw_limit_rest_builtin_throws",
+  "vector": "code_after_a_changed_limit_throws_a_built_in_error_that_the_assertion_accepts",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

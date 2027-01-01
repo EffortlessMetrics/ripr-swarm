@@ -1,0 +1,9 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,4 +1,4 @@
+ export function reserve(n: number): number[] {
+-  if (n > 10) throw new RangeError("too big");
++  if (n >= 10) throw new RangeError("too big");
+   return [...new Array(n)].map((_, i) => i);
+ }

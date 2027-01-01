@@ -1,0 +1,6 @@
+# Everyday code after a changed limit that cannot throw (#23391).
+[[extend]]
+id = "RIPR-SPEC-0097"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/throw_rest_throws_tests.rs::everyday_code_after_the_guard_keeps_a_bare_check",
+]
