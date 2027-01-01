@@ -64,6 +64,8 @@ mod generic_dispatch;
 #[cfg(test)]
 mod issue_21935_tests;
 pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
+mod equal_length_text;
+pub(in crate::analysis) use equal_length_text::compares_an_unmoved_length;
 mod helper_transfer;
 mod hop_polling;
 mod implicit_effect;
@@ -170,7 +172,8 @@ pub(in crate::analysis) use activation::{
     pushed_collection_compared_whole, pushed_literal_path, reached_test_views, reached_view_of,
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    returned_comparison_view, signature_parameters, test_binds_owner_type,
+    returned_comparison_view, returns_ordering_comparison, signature_parameters,
+    test_binds_owner_type,
 };
 pub(crate) use activation::{MovedLimitValues, moved_limit_values};
 pub(in crate::analysis) use activation::{
@@ -179,7 +182,7 @@ pub(in crate::analysis) use activation::{
 };
 pub(in crate::analysis) use arm_selection::match_layout::read_layout;
 pub(in crate::analysis) use arm_selection::{
-    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
+    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_selector_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
     oracle_pins_owner_result, removed_exit_guard, shared_result_variants,
     unresolved_parameter_field_selector,

@@ -53,6 +53,11 @@ alone:
   can distinguish identical returns. When the finding carries a missing
   discriminator fact, the step appends it the way the predicate probe's
   evidence does (`Missing discriminator: \`...\``).
+- #22844: a changed line that returns `Ok(())` or `Some(())` holds no value to
+  compare, so its `return_value` step does not ask for exact equality. It asks
+  whether an existing test requires a call that reaches this line to succeed,
+  and for such a test only if none does. A related test that is already exact
+  keeps the step above.
 - #13037 amendment: the same selection covers the families whose template
   is "Strengthen the related assertion so it discriminates the changed
   behavior" (`call_deletion`, `match_arm`, `field_construction`). An exact

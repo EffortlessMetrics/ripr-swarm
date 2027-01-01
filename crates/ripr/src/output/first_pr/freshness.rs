@@ -6,9 +6,11 @@
 
 use super::resolve_path;
 use super::selection::TopGapSelection;
+use crate::output::gap_source_subject::subject_relative_path;
 use crate::output::start_here_state::START_HERE_STALE_EVIDENCE;
 use serde_json::Value;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 pub(crate) const START_HERE_RIPR_VERSION_FIELD: &str = "ripr_version";
@@ -92,6 +94,29 @@ pub(super) fn edited_after_evidence(
         .into_iter()
         .flatten()
         .find(|file| modified(file).is_some_and(|edited| edited > evidence_written))
+        .cloned()
+}
+
+/// The test file or changed source a selected gap names, when the ledger
+/// recorded its content and it is gone now (#22826). A named file without a
+/// recorded digest says nothing: a repair may ask for a new test file.
+pub(super) fn removed_since_evidence(
+    gap_ledger: &Value,
+    root: &Path,
+    top_gap: &TopGapSelection,
+) -> Option<String> {
+    let recorded = gap_ledger.pointer("/source_subject/files")?.as_array()?;
+    [&top_gap.anchor_file, &top_gap.target_file]
+        .into_iter()
+        .flatten()
+        .find(|file| {
+            subject_relative_path(root, file).is_some_and(|relative| {
+                recorded.iter().any(|entry| {
+                    entry["path"].as_str() == Some(relative.as_str()) && entry["digest"].is_string()
+                }) && fs::metadata(root.join(&relative))
+                    .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+            })
+        })
         .cloned()
 }
 

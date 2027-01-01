@@ -157,8 +157,11 @@ pub fn preflight() -> Result<(), String> {
     let before = input_identity()?;
     crate::check_workflows_impl()?;
     crate::agent_skills::check()?;
-    // Not in the receipt: its inputs do not bind the ripr sources. The
-    // complete `xtask` checks judge the queued composition again.
+    // Neither the changelog nor ripr sources are bound by the two-check
+    // receipt. Always check the whole preview here. The queue's xtask
+    // still checks its own composition, including duplicates introduced by
+    // combining otherwise valid fragments (#22519).
+    crate::changelog_fragments::check_changelog_fragments()?;
     if Path::new("crates/ripr/Cargo.toml").is_file() {
         crate::test_file_layout::check()?;
     }

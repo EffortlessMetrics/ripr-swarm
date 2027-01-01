@@ -77,12 +77,14 @@ mod relative_reexport;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
+mod settled_crates;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod single_exit_unwrap;
 mod tuple_receiver;
 pub(super) mod type_binding;
 mod type_name_counts;
+pub(super) mod unit_success;
 mod unseen_glob_twin;
 mod unseen_member;
 mod unseen_rebinding;
@@ -711,6 +713,12 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// computed once per run over the once-built module-name set.
     /// The index is immutable, so the memo never goes stale.
     unit_struct_facts: OnceLock<UnitStructFacts>,
+    /// #23036: per test crate, whether its name means the crate in every
+    /// module of the workspace (see `settled_crates`).
+    settled_crates: SyncMemo<BTreeMap<&'static str, Arc<bool>>>,
+    /// The files `include!` pastes that the index does not hold; `None` for one
+    /// that was not read.
+    pasted_sources: OnceLock<Vec<Option<String>>>,
     /// #21430: per (name, test file), the answer of [`unit_struct_value`],
     /// which reads every file that spells the name.
     unit_struct_values: SyncMemo<BTreeMap<(String, PathBuf), bool>>,
@@ -1043,8 +1051,8 @@ impl WithheldMacroBindings {
         self.by_root.keys()
     }
 
-    /// A withheld unparsable file disables crate-root routing the way
-    /// `used_lexical_fallback` does in the full index (#6919).
+    /// A withheld unparsable file that may mount another one disables
+    /// crate-root routing the way it does in the full index (#6919).
     pub(in crate::analysis) fn disable_crate_root_routing(&mut self) {
         if self.any_name {
             self.by_root.clear();
@@ -3147,6 +3155,7 @@ impl OwnerPinSyntax {
                 NON_RETURNING_MACROS,
                 false,
                 index.member_crates.default_test_features(file).as_ref(),
+                &settled_crates::settled_crates(index, self, source),
             )
         })
     }
@@ -3342,14 +3351,16 @@ impl OwnerPinSyntax {
         };
         self.by_file
             .get_or_build(&test.file, || {
+                let view = expanded_assertion_view(&facts.source, facts.tests.iter());
                 owner_pin_assertions_with_default_features(
-                    &expanded_assertion_view(&facts.source, facts.tests.iter()),
+                    &view,
                     &assertion_context_macros(),
                     false,
                     index
                         .member_crates
                         .default_test_features(&test.file)
                         .as_ref(),
+                    &settled_crates::settled_crates(index, self, &view),
                 )
             })
             .refusal_trusting_comparison_macros(
@@ -3480,14 +3491,16 @@ impl OwnerPinSyntax {
             // A gate the package's default features switch on is
             // compiled by a plain `cargo test`, so it does not refuse
             // (#8780).
+            let view = expanded_assertion_view(&facts.source, facts.tests.iter());
             owner_pin_assertions_with_default_features(
-                &expanded_assertion_view(&facts.source, facts.tests.iter()),
+                &view,
                 &assertion_context_macros(),
                 matches_context,
                 index
                     .member_crates
                     .default_test_features(&test.file)
                     .as_ref(),
+                &settled_crates::settled_crates(index, self, &view),
             )
         })
     }
@@ -4634,7 +4647,7 @@ fn source_may_declare_file_module(source: &str) -> bool {
 /// How many `mod name;` spellings `source` holds lexically (comments and
 /// strings masked), whether or not the module index parsed them. A name
 /// spelled `$name`, `$ name` or `r#name` counts.
-fn lexical_file_module_count(source: &str) -> usize {
+pub(super) fn lexical_file_module_count(source: &str) -> usize {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, "mod")
         .into_iter()
@@ -4658,7 +4671,8 @@ fn lexical_file_module_count(source: &str) -> usize {
 impl TargetRoots {
     fn new(index: &RustIndex) -> Self {
         // A lexical-fallback file records no module declarations, so its
-        // children get no edge either.
+        // children get no edge either. One that can have none leaves placement
+        // on (#23182).
         let src_dirs = package_src_dirs(index);
         let mut tainted = BTreeSet::new();
         let mut include_reaches_workspace = false;
@@ -4677,7 +4691,8 @@ impl TargetRoots {
         let mounted = unseen_member::unseen_member_mounts(index);
         let non_include_disabled = mounted.is_none()
             || index.files().iter().any(|(_, facts)| {
-                facts.used_lexical_fallback
+                (facts.used_lexical_fallback
+                    && crate::analysis::workspace::unparsed_file_may_mount(&facts.source))
                     || facts
                         .module_declarations
                         .iter()
@@ -4769,6 +4784,15 @@ impl TargetRoots {
             if !self.tainted.is_empty()
                 && let Some(roots) = target_context_roots(file, index, &self.src_dirs)
                 && !roots.is_disjoint(&self.tainted)
+            {
+                return Some(roots);
+            }
+            // #23182: a file that does not parse is compiled where the files
+            // that mount it are.
+            if matches!(site.kind, MacroBindingKind::Unparsed)
+                && let Some(roots) = index
+                    .unparsed_file_roots(file)
+                    .and_then(|roots| recognized_target_roots(file, roots, index, &self.src_dirs))
             {
                 return Some(roots);
             }
@@ -4889,9 +4913,19 @@ fn target_context_roots(
     index: &RustIndex,
     src_dirs: &BTreeSet<PathBuf>,
 ) -> Option<BTreeSet<PathBuf>> {
-    let context = index.execution_context(file)?;
-    if context.roots.is_empty()
-        || context.roots.iter().any(|root| {
+    recognized_target_roots(file, index.execution_context(file)?.roots, index, src_dirs)
+}
+
+/// `roots`, the crate roots that compile `file`, when each is one ripr
+/// recognizes.
+fn recognized_target_roots(
+    file: &Path,
+    roots: BTreeSet<PathBuf>,
+    index: &RustIndex,
+    src_dirs: &BTreeSet<PathBuf>,
+) -> Option<BTreeSet<PathBuf>> {
+    if roots.is_empty()
+        || roots.iter().any(|root| {
             // Preserve the existing conservative integration-helper boundary.
             (root != file
                 && root
@@ -4905,7 +4939,7 @@ fn target_context_roots(
     {
         return None;
     }
-    Some(context.roots)
+    Some(roots)
 }
 
 fn recognized_target_root(root: &Path, src_dirs: &BTreeSet<PathBuf>) -> bool {
@@ -5555,7 +5589,7 @@ impl AssertionRefusal {
                     "ripr could not identify the test function uniquely".into()
                 }
                 AssertionContextRefusal::AsyncTest => {
-                    "the test is `async`, and ripr does not model its executor".into()
+                    "the test is `async`, and ripr could not confirm which executor runs it".into()
                 }
                 AssertionContextRefusal::TestRebound => {
                     "an import in this file may rebind `test` (for example `use .. as test`), so `#[test]` may not be the built-in attribute and may change whether or how the test runs".into()
@@ -7760,6 +7794,51 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #22844: reads whether the old owner cannot have returned the changed
+    /// line's success: the diff adds the owner, or `sole_change` is the failure
+    /// this line returned.
+    pub(in crate::analysis) fn of_unit_success(
+        mut self,
+        added: bool,
+        sole_change: Option<&str>,
+    ) -> Self {
+        if let Some(change) = self.guard_operands.as_mut() {
+            change.old_failed_there = change.unit_success.map(|success| {
+                added || sole_change.is_some_and(|old| success.replaces_the_failure(old))
+            });
+        }
+        self
+    }
+
+    /// #22844: whether `assertion` checks that the owner succeeded, where that
+    /// says as much as comparing with `Ok(())`.
+    pub(in crate::analysis) fn admits_unit_success(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        imports_foreign: ForeignImport<'_>,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        self.unit_success_operand(&assertion.text).is_some()
+            && self.admits(test, assertion, index, imports_foreign, syntax)
+    }
+
+    fn unit_success_has_std_constructors(&self, index: &RustIndex) -> bool {
+        self.guard_operands
+            .as_ref()
+            .and_then(|change| change.unit_success)
+            .is_some_and(|success| success.has_std_constructors(&self.owner_file, index))
+    }
+
+    fn unit_success_operand(&self, assertion: &str) -> Option<(String, &'static str)> {
+        let change = self.guard_operands.as_ref()?;
+        let success = change
+            .unit_success
+            .filter(|_| change.old_failed_there == Some(true))?;
+        Some((success.operand(assertion)?, success.expected()))
+    }
+
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
@@ -8622,6 +8701,8 @@ impl OwnerReturnPin {
                     owner_file_changed_lines,
                 ),
                 edited_tests: BTreeSet::new(),
+                unit_success: unit_success::UnitSuccess::read(probe),
+                old_failed_there: None,
                 // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
                 // from the receiver's state may be zero at a pinned call.
                 neutral_operand: probe
@@ -10782,6 +10863,35 @@ impl OwnerReturnPin {
             // #21084: `assert!(owner(..).is_some())` fails for every input when
             // the whole new body is `None`.
             (call, "true", Some(side_operand.as_str()))
+        } else if !is_guard
+            && spelling == "assert_eq"
+            && let Some((operand, expected)) = self.unit_success_operand(&assertion.text)
+        {
+            side_operand = operand;
+            if !self.unit_success_has_std_constructors(index) {
+                return false;
+            }
+            if let Some(call) = self.awaited_call_shape(poll_context, &side_operand, &self.name) {
+                (call, expected, Some(side_operand.as_str()))
+            } else if (test.start_line..=test.end_line).contains(&assertion.line)
+                && owner_named_outside(test, &assertion.text, &self.name)
+                && let Some(text) = let_bound_owner_call(
+                    test,
+                    assertion,
+                    &side_operand,
+                    "",
+                    &self.name,
+                    // An immutable `Result<(), E>` keeps its variant as a
+                    // scalar keeps its value.
+                    true,
+                    true,
+                )
+                && let Some(call) = self.awaited_call_shape(poll_context, text, &self.name)
+            {
+                (call, expected, Some(text))
+            } else {
+                return false;
+            }
         } else {
             return false;
         };
@@ -10795,22 +10905,35 @@ impl OwnerReturnPin {
                 .edited_tests
                 .contains(&(test.file.clone(), test.start_line))
         });
-        if self.constant_body().is_some_and(|body| {
-            // `let expected = ""; assert_eq!(expected, owner(..))`.
-            let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
-                match bindings.as_slice() {
+        // `let expected = ""; assert_eq!(expected, owner(..))`.
+        let written = || {
+            receiver_let_bindings(test, expected)
+                .and_then(|bindings| match bindings.as_slice() {
                     [binding] => binding.trim().strip_prefix('='),
                     _ => None,
-                }
-            });
+                })
+                .unwrap_or(expected)
+        };
+        if self.constant_body().is_some_and(|body| {
             !edited
                 && body.hides_change(
                     call_text,
                     unwrapped,
-                    bound.unwrap_or(expected),
+                    written(),
                     self.pointer_return_change.as_ref(),
                 )
         }) {
+            return false;
+        }
+        // #22844: `save(x)` to `save(x)?; Ok(())` succeeds on both versions.
+        if !edited
+            && self.guard_operands.as_ref().is_some_and(|change| {
+                change.old_failed_there == Some(false)
+                    && change.unit_success.is_some_and(|success| {
+                        [success.expected(), "()"].contains(&written().trim())
+                    })
+            })
+        {
             return false;
         }
         let neutral_operand = self

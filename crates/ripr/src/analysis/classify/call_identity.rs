@@ -119,6 +119,7 @@ mod dependency_name;
 mod free_fn_files;
 mod loaded_test_file;
 mod local_macro_items;
+mod moved_modules;
 mod rename_spellings;
 mod sibling_forward;
 mod spelled_inherent_owner;
@@ -995,6 +996,9 @@ struct PackageCallIdentityShape {
     /// ([`path_attributes_stay_in_test_dir`]): that moves no module of an
     /// owner outside `tests/`, so only owners under `tests/` turn the rule off.
     remaps_test_modules: bool,
+    /// The module segments of every file a `#[path]` of the package moves,
+    /// when all of them settle ([`moved_modules`], #21838).
+    moved: Option<BTreeMap<String, Vec<String>>>,
     /// A file of the package invokes `include!`, which can compile another
     /// file's items (a `tests/` file into the library, a `src/` file into an
     /// integration test) into a crate its location does not show.
@@ -1015,6 +1019,8 @@ struct CallIdentityFileReading {
     /// A `#[path]` remap that may move a module: `Some(true)` when it only
     /// rearranges an integration-test crate.
     remap: Option<bool>,
+    /// The moves behind a remap outside `tests/`, when each is readable.
+    moves: Option<Vec<moved_modules::ModuleMove>>,
     root: Option<(CrateRootSource, std::sync::Arc<str>)>,
 }
 
@@ -1034,6 +1040,9 @@ fn read_call_identity_file(
     // A `tests/` file whose remaps stay in its own directory can only
     // rearrange that integration-test crate (#12771).
     .then(|| under_tests_dir(path) && path_attributes_stay_in_test_dir(source));
+    let moves = (remap == Some(false))
+        .then(|| moved_modules::module_moves(path, source))
+        .flatten();
     let root = if under_tests_dir(path) {
         None
     } else {
@@ -1048,6 +1057,7 @@ fn read_call_identity_file(
         includes_source: source_includes_a_file(source),
         mounts_outside_directory: has_path_attribute(source) && !path_literals_stay_below(source),
         remap,
+        moves,
         root,
     }
 }
@@ -1064,6 +1074,7 @@ fn scan_call_identity_shapes(
     // Per package: (a `#[path]` that may move any module, a `#[path]` that
     // only rearranges an integration-test crate).
     let mut remaps: BTreeMap<Option<String>, (bool, bool)> = BTreeMap::new();
+    let mut moves: BTreeMap<Option<String>, Vec<_>> = BTreeMap::new();
     let mut includes: BTreeSet<Option<String>> = BTreeSet::new();
     let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
@@ -1072,6 +1083,7 @@ fn scan_call_identity_shapes(
     // so they fan out where that is safe; the fold below stays in index order.
     let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
     let files: Vec<_> = index.files().iter().collect();
+    let paths: Vec<&PathBuf> = files.iter().map(|(path, _)| *path).collect();
     let read: Vec<CallIdentityFileReading> = if super::owner_pin::scan_fans_out() {
         use rayon::prelude::*;
         // A reading asks the member-crate authority for the file's package,
@@ -1089,7 +1101,7 @@ fn scan_call_identity_shapes(
     } else {
         files.into_iter().map(read_file).collect()
     };
-    for file in read {
+    for (path, file) in paths.into_iter().zip(read) {
         let package = file.package;
         remaps.entry(package.clone()).or_insert((false, false));
         if file.includes_source {
@@ -1104,6 +1116,10 @@ fn scan_call_identity_shapes(
                 flags.1 = true;
             } else {
                 flags.0 = true;
+                moves
+                    .entry(package.clone())
+                    .or_default()
+                    .push((path.clone(), file.moves));
             }
         }
         match file.root {
@@ -1129,6 +1145,9 @@ fn scan_call_identity_shapes(
             let shape = PackageCallIdentityShape {
                 remaps_module_paths,
                 remaps_test_modules,
+                moved: moves.get(&package).and_then(|declared| {
+                    moved_modules::moved_module_segments(index, package.as_deref(), declared)
+                }),
                 includes_source: includes.contains(&package),
                 mounts_outside_directory: mounts.contains(&package),
                 layout: CrateLayout {
@@ -1243,6 +1262,7 @@ fn call_identity_shape(
             std::sync::Arc::new(PackageCallIdentityShape {
                 remaps_module_paths: false,
                 remaps_test_modules: false,
+                moved: None,
                 includes_source: false,
                 mounts_outside_directory: false,
                 layout: CrateLayout {
@@ -1728,7 +1748,7 @@ impl OwnerCallIdentity {
                 rivals.push(function);
             }
         }
-        if (rivals.is_empty() && !solo) || package_remaps_owner_module_paths(index, owner) {
+        if (rivals.is_empty() && !solo) || package_moves_are_unsettled(index, owner) {
             return None;
         }
         let layout = CrateLayout::new(index, owner_package.as_deref());
@@ -2406,6 +2426,27 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
     shape.remaps_module_paths || (shape.remaps_test_modules && under_tests_dir(&owner.file))
 }
 
+/// [`package_remaps_owner_module_paths`] for a reader that takes module paths
+/// from [`definition_module_path_in`] and [`file_module_segments_in`], which
+/// give a moved file its real path once every move of the package settles
+/// (#21838).
+fn package_moves_are_unsettled(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    package_remaps_owner_module_paths(index, owner)
+        && (under_tests_dir(&owner.file)
+            || call_identity_shape(index, package_key_in(index, &owner.file).as_deref())
+                .moved
+                .is_none())
+}
+
+/// The module segments a settled `#[path]` gives `file` (#21838).
+fn moved_module_segments_of(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
+    call_identity_shape(index, package_key_in(index, file).as_deref())
+        .moved
+        .as_ref()?
+        .get(&super::related_tests::normalize_path(file))
+        .cloned()
+}
+
 /// Whether `source` invokes `include!` (not `include_str!` or
 /// `include_bytes!`, which yield a value and no item). A source that
 /// spells an invocation and does not parse cleanly counts.
@@ -2674,8 +2715,8 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
 
 /// Whether every `#[path]` in a `tests/` file is a plain `#[path = ".."]` on
 /// a module declaration whose literal stays below the declaring directory: no
-/// `..` segment, no absolute or drive path, no backslash (#12771). Such a remap
-/// only mounts files below that directory into its integration-test crate, so
+/// `..` segment, no absolute or drive path, no backslash in its value
+/// (#12771). Such a remap only mounts files below that directory into its integration-test crate, so
 /// it cannot move the module path of an owner or rival read from `src/`
 /// (a file mounted from a nested `src/` under `tests/` is classified by its
 /// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
@@ -2704,11 +2745,7 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
             if !attribute_sets_path(&text) {
                 continue;
             }
-            let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-            let Some(value) = compact
-                .strip_prefix("#[path=\"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-            else {
+            let Some(value) = path_attribute_literal(&attr) else {
                 return false;
             };
             if value.is_empty()
@@ -2728,6 +2765,23 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
         .filter(|attr| attribute_sets_path(&attr.syntax().text().to_string()))
         .count();
     accepted > 0 && total == accepted
+}
+
+/// The file name a `#[path = "file.rs"]` holds, its escapes read as rustc
+/// reads them.
+fn path_attribute_literal(attr: &ra_ap_syntax::ast::Attr) -> Option<String> {
+    use ra_ap_syntax::{AstNode, AstToken, ast};
+    let compact: String = attr.to_string().split_whitespace().collect();
+    if !(compact.starts_with("#[path=\"") && compact.ends_with("\"]")) {
+        return None;
+    }
+    let mut literals = attr
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| ast::String::cast(element.into_token()?));
+    let literal = literals.next()?;
+    literals.next().is_none().then_some(())?;
+    literal.value().ok().map(|value| value.into_owned())
 }
 
 pub(super) fn has_path_attribute(source: &str) -> bool {
@@ -2885,6 +2939,9 @@ pub(super) fn definition_module_path_in(
     if let Some(mounted) = mounted_flat_bin(index, &function.file) {
         return module_path_from(mounted.segments, function, false);
     }
+    if let Some(segments) = moved_module_segments_of(index, &function.file) {
+        return module_path_from(segments, function, false);
+    }
     match custom_lib_root_reading(index, &function.file) {
         CustomRootReading::Placed(segments) => module_path_from(segments, function, false),
         CustomRootReading::Unplaced => None,
@@ -2898,6 +2955,9 @@ pub(super) fn definition_module_path_in(
 fn file_module_segments_in(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
     if let Some(mounted) = mounted_flat_bin(index, file) {
         return Some(mounted.segments);
+    }
+    if let Some(segments) = moved_module_segments_of(index, file) {
+        return Some(segments);
     }
     match custom_lib_root_reading(index, file) {
         CustomRootReading::Placed(segments) => Some(segments),
@@ -5172,7 +5232,8 @@ impl CrateLayout {
         {
             return CrateClass::Crate(shape);
         }
-        let Some(first) = file_module_segments(file).and_then(|segments| segments.first().cloned())
+        let Some(first) =
+            file_module_segments_in(index, file).and_then(|segments| segments.first().cloned())
         else {
             return CrateClass::Ambiguous;
         };

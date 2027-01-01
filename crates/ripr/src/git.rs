@@ -1531,6 +1531,28 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
 /// Answers for the repository containing `dir` itself, not an inherited
 /// `GIT_DIR`, so a hook or wrapper cannot point the probe elsewhere.
 pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
+    tracked_files_matching(dir, ".")
+}
+
+/// Whether Git tracks the file at `path`, in any letter case, since a
+/// case-insensitive disk opens another spelling too. The outcomes are those of
+/// [`tracked_files_under`]; a `path` that names no file in a directory is an
+/// `Err`.
+pub(crate) fn file_is_tracked(path: &Path) -> Result<bool, String> {
+    match (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) {
+        (Some(dir), Some(name)) => tracked_files_matching(dir, &format!(":(icase,literal){name}")),
+        _ => Err(format!(
+            "{} names no file in a directory; pass the path of a file",
+            path.display()
+        )),
+    }
+}
+
+/// [`tracked_files_under`] for the files of `dir` that `pathspec` selects.
+fn tracked_files_matching(dir: &Path, pathspec: &str) -> Result<bool, String> {
     if let Some(layout) = repository_layout_below_work_tree(dir) {
         return Err(format!(
             "{} has the layout of a Git repository (HEAD with objects and refs, or \
@@ -1550,7 +1572,7 @@ pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
         "ls-files",
         "-z",
         "--",
-        ".",
+        pathspec,
     ];
     // #15251: as in `probe_work_tree_root`, one deadline bounds the whole wait.
     let (mut command, remaining) = git_command_within(dir, &args, Some(ROOT_PROBE_DEADLINE));

@@ -28,6 +28,8 @@ mod selector_miss_editor_fixture;
 mod self_type_respelling;
 #[path = "setter_field_read_21911.rs"]
 mod setter_field_read_21911;
+#[path = "settled_test_crates.rs"]
+mod settled_test_crates;
 #[path = "shared_cfg_gate_owner_pin.rs"]
 mod shared_cfg_gate_owner_pin;
 #[path = "short_circuit_operand.rs"]
@@ -132,12 +134,16 @@ mod unindexed_guidance;
 mod unindexed_member_own_path;
 #[path = "unit_struct_super_import.rs"]
 mod unit_struct_super_import;
+#[path = "unit_success_check.rs"]
+mod unit_success_check;
 #[path = "unmoved_argument_20444.rs"]
 mod unmoved_argument_20444;
 #[path = "unobserved_change.rs"]
 mod unobserved_change;
 #[path = "unowned_literal_edit.rs"]
 mod unowned_literal_edit;
+#[path = "unparsed_file_own_crate.rs"]
+mod unparsed_file_own_crate;
 #[path = "unpolled_future_limit.rs"]
 mod unpolled_future_limit;
 #[path = "unread_assertion_macro_row.rs"]
