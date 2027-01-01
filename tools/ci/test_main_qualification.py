@@ -387,12 +387,12 @@ class MainQualificationTests(unittest.TestCase):
             facts = fixture(failure_stops=True)
             edit(job(facts, PERL)["steps"])
             self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
-        for steps in (None, "absent"):
+        for malformed in (None, "absent", 5, [ran, "junk"]):
             facts = fixture(failure_stops=True)
-            if steps is None:
-                job(facts, PERL)["steps"] = None
-            else:
+            if malformed == "absent":
                 del job(facts, PERL)["steps"]
+            else:
+                job(facts, PERL)["steps"] = copy.deepcopy(malformed)
             self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
         facts = fixture(failure_stops=True)
         job(facts, second)["steps"] = [unused]

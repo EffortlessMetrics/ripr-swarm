@@ -324,8 +324,10 @@ def judge(run, jobs, result):
             require(not legacy and not any(perl_steps.values()), "mixed_perl_generation")
             # A green job whose test step was skipped, absent or repeated is
             # not evidence that the tests ran.
-            require([(step.get("status"), step.get("conclusion")) for step in jobs[PERL].get("steps") or []
-                     if type(step) is dict and step.get("name") == PERL_STEP] == ran,
+            steps = jobs[PERL].get("steps")
+            require(type(steps) is list and all(type(step) is dict for step in steps)
+                    and [(step.get("status"), step.get("conclusion")) for step in steps
+                         if step.get("name") == PERL_STEP] == ran,
                     "missing_or_failed_perl_library_tests")
             required.add(PERL)
         elif not legacy:
