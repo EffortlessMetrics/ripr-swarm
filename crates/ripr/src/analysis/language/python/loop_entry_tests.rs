@@ -707,10 +707,12 @@ fn a_loop_condition_with_an_owner_use_no_row_holds_keeps_credit() -> Result<(), 
 fn a_loop_condition_in_a_decorated_owner_keeps_credit() -> Result<(), String> {
     // A registering decorator keeps the owner for a caller that never names
     // it, so the rows need not be every input (#23715 review).
-    let decorated = format!("@register\n{TALLY}");
+    let decorated = format!(
+        "KEPT = []\n\n\ndef keep(fn):\n    KEPT.append(fn)\n    return fn\n\n\n@keep\n{TALLY}"
+    );
     let class = classify_at(
         &decorated,
-        5,
+        13,
         TALLY_OLD,
         &test_of("tally", "assert tally([15]) == 1"),
     )?;
