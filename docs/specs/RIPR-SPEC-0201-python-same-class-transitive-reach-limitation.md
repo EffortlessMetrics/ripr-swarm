@@ -331,8 +331,8 @@ string literal, is a possible use of every method of the class that is not a
 dunder, and of what those call. The call is `getattr(self, name)(..)` or a
 call of a local that the same function assigns from such a lookup; a lookup
 whose result is returned, stored or passed on (a data attribute read by name)
-counts for nothing. A string literal names the one attribute it spells, in
-both readings.
+counts for nothing, and so does a lookup by a string literal (left as it
+was).
 
 So a method run that way, and what it calls, reads as the method holding the
 lookup does: `static_unknown` with `python_transitive_reach_unresolved` where
@@ -346,8 +346,11 @@ and no credit follows.
 
 The second reading has its own bounds and remembers its own dead ends, and is
 asked only where the first finds nothing, so a finding the first reading
-settles is the same with or without lookups in the workspace. It is skipped
-where no file spells `getattr(self` or `getattr(cls`.
+settles is the same with or without lookups in the workspace. It answers
+only where the way from the test to the changed method has a step that such a
+lookup alone makes; a way without one, which the first reading stopped short
+of at a bound, keeps `no_static_path`. It is skipped where no file spells
+`getattr(`.
 
 Known limits: `self` is read by name, so a nested function, a lambda or a
 `@staticmethod` with a parameter of that name, or a method that rebinds it,

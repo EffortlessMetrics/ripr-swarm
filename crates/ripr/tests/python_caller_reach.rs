@@ -1159,7 +1159,6 @@ const RUN_TEST: &str = "from pipeline import Pipeline\nfrom steps import build\n
 /// looks the name up cannot be told apart from tested, neither can they.
 #[test]
 fn given_a_method_run_through_a_lookup_by_name_then_cannot_tell() -> Result<(), String> {
-    let literal = LOOKUP_STEPS.replace("\"_on_\" + type(text).__name__", "\"_on_str\"");
     let lookup = "return getattr(self, \"_on_\" + type(text).__name__)(text)";
     let kept = LOOKUP_STEPS.replace(
         lookup,
@@ -1176,7 +1175,6 @@ fn given_a_method_run_through_a_lookup_by_name_then_cannot_tell() -> Result<(), 
     );
     let cases: &[(&str, &str, bool)] = &[
         ("the name is worked out at run time", LOOKUP_STEPS, true),
-        ("the name is written out", &literal, false),
         ("the method is kept under a name first", &kept, true),
         ("the lookup is on `cls`", &on_class, true),
         ("the lookup is in a method Python calls", &in_dunder, true),

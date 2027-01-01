@@ -204,6 +204,9 @@ pub(super) struct CallerReachIndex<'a> {
     by_text: Cell<bool>,
     /// Whether any file has such a lookup at all.
     any_lookup: bool,
+    /// The methods that use another only through such a lookup, each with the
+    /// name of the method it may run.
+    by_name: RefCell<HashSet<(Place, String)>>,
 }
 
 /// The memo and the counts of one reading.
@@ -307,9 +310,8 @@ impl<'a> CallerReachIndex<'a> {
             read: RefCell::default(),
             lanes: Default::default(),
             by_text: Cell::new(false),
-            any_lookup: sources
-                .values()
-                .any(|source| source.contains("getattr(self") || source.contains("getattr(cls")),
+            any_lookup: sources.values().any(|source| source.contains("getattr(")),
+            by_name: RefCell::default(),
         }
     }
 
@@ -353,6 +355,20 @@ impl<'a> CallerReachIndex<'a> {
         found
     }
 
+    /// Whether a way, from the place a test uses back to the owner, has a
+    /// step that only a lookup by name makes. The second reading says nothing
+    /// for a way without one: the first reading stopped short of it at a
+    /// bound, and the finding would name a lookup that is not there.
+    fn through_lookup(&self, way: &[Place]) -> bool {
+        let by_name = self.by_name.borrow();
+        way.iter().enumerate().any(|(at, user)| {
+            way[at + 1..]
+                .iter()
+                .filter_map(|used| used.member.clone())
+                .any(|member| by_name.contains(&(user.clone(), member)))
+        })
+    }
+
     fn reach_in_lane(&self, owner: &PythonOwner) -> Option<CallerReach> {
         let mut methods = Vec::new();
         if let Some(found) = self.reach_together(owner, &mut methods) {
@@ -370,6 +386,9 @@ impl<'a> CallerReachIndex<'a> {
             return None;
         }
         for passed in methods.iter().take(MAX_APART_METHODS) {
+            if self.by_text.get() && !self.through_lookup(&passed.way) {
+                continue;
+            }
             match self.reach_apart(passed) {
                 Ok(Some(found)) => return Some(found),
                 Ok(None) => {}
@@ -680,6 +699,20 @@ impl<'a> CallerReachIndex<'a> {
                 (std::cmp::Reverse(shared), file.clone(), named.clone())
             });
             if let Some((test_file, named)) = nearest {
+                if self.by_text.get() {
+                    let mut way = vec![place.clone()];
+                    let mut at = seen.get(&place).and_then(Option::as_ref);
+                    while let Some((from, _)) = at {
+                        way.push(from.clone());
+                        at = seen.get(from).and_then(Option::as_ref);
+                    }
+                    if !self.through_lookup(&way) {
+                        // A test is behind this place, so it is no dead end
+                        // for an owner that gets here through a lookup.
+                        settled = false;
+                        continue;
+                    }
+                }
                 return Some(CallerReach {
                     caller: named.unwrap_or_else(|| match &place.member {
                         Some(member) => format!("{}.{member}", written(&place.name)),
@@ -931,7 +964,13 @@ impl<'a> CallerReachIndex<'a> {
                 let by_text = self.by_text.get() && uses.own_by_text && !is_dunder(member);
                 if key != member && (uses.own.contains(member) || by_text) {
                     runs |= is_run_by_name(key) && !self.never_runs(file, defined, key);
-                    users.push(place_in(file, &defined.name, Some(key), true));
+                    let user = place_in(file, &defined.name, Some(key), true);
+                    if let (User::Place(place, _), false) = (&user, uses.own.contains(member)) {
+                        self.by_name
+                            .borrow_mut()
+                            .insert((place.clone(), member.to_string()));
+                    }
+                    users.push(user);
                 }
             }
             if inherits {
@@ -1938,13 +1977,6 @@ impl Uses {
             match call.func.as_ref() {
                 Expr::Attribute(called) => {
                     loads.called.insert(called.range().end());
-                }
-                Expr::Name(lookup) if lookup.id.as_str() == "getattr" => {
-                    // A literal name reads that attribute, as `self.name`
-                    // does.
-                    if let Some(name) = own_lookup(call).and_then(string_literal) {
-                        self.own.insert(name);
-                    }
                 }
                 // `getattr(self, name)(..)`: what the lookup gives is called.
                 Expr::Call(lookup) if by_text_lookup(lookup) => self.own_by_text = true,
