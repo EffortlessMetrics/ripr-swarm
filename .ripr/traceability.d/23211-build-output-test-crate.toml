@@ -1,0 +1,7 @@
+# Build output leaves a package's tests in their own crate (#23211), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/generated_include_placement.rs::a_package_with_build_output_takes_no_doubt_from_another_crate",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin.rs"]
