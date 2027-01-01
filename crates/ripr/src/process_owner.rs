@@ -441,7 +441,7 @@ impl OwnedProcess {
     }
 
     /// Also terminate the primary's descendants when an ungrouped owner is
-    /// terminated (#19412).
+    /// terminated (#19412), or dropped while the primary still runs (#23708).
     ///
     /// An owner that stays in ripr's own process group, so that a terminal
     /// Ctrl-C reaches it directly, can only kill its direct child on a
@@ -1314,6 +1314,13 @@ impl Drop for OwnedProcess {
                 }
             }
             return;
+        }
+        // An owner released while its child still runs (an early `?` return
+        // past a long-lived session) is a termination too, so it sweeps the
+        // same descendants `terminate_tree` would (#23708).
+        #[cfg(unix)]
+        if self.sweep_descendants {
+            stop_and_kill_descendants(self.child.id(), platform_parent_links);
         }
         if self.request_kill().is_ok() {
             let _ = self.wait();

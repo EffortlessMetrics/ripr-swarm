@@ -1,3 +1,6 @@
+//! Git timeouts: the deadline is honoured (#20785) and the timed-out Git
+//! process is gone when ripr returns (#23708).
+//!
 //! #20785: `ripr doctor` bounds its working-tree change probe by
 //! `RIPR_GIT_TIMEOUT`. A FIFO `.gitattributes` makes `git status` block; the
 //! probe used a fixed one-minute deadline, so `RIPR_GIT_TIMEOUT=2 ripr doctor`
@@ -11,21 +14,39 @@
 // `mkfifo` is POSIX-only.
 #![cfg(unix)]
 
-use std::io::Read;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
+
+#[cfg(target_os = "linux")]
+use rustix::process::{Pid, Signal, kill_process};
 
 /// Well under the old one-minute probe deadline, generous over the 2 s one.
 const BUDGET: Duration = Duration::from_secs(40);
 /// Where the test gives up on a doctor that never returns.
 const HARD_STOP: Duration = Duration::from_mins(3);
 
-struct TempDirGuard(PathBuf);
+/// A one-commit repository whose `git status` blocks for ever on a FIFO,
+/// beside a wrapper `git`. Dropping it ends whatever still works inside the
+/// repository, so a failing test leaks nothing.
+struct Fixture {
+    scratch: PathBuf,
+    root: PathBuf,
+    search_path: OsString,
+}
 
-impl Drop for TempDirGuard {
+impl Drop for Fixture {
     fn drop(&mut self) {
-        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+        #[cfg(target_os = "linux")]
+        for (pid, _) in processes_working_in(&self.root, None) {
+            if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw)
+                && let Ok(()) = kill_process(pid, Signal::KILL)
+            {}
+        }
+        if let Ok(()) = std::fs::remove_dir_all(&self.scratch) {}
     }
 }
 
@@ -54,11 +75,20 @@ fn run(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
-#[test]
-fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("ripr-doctor-git-timeout-{}", std::process::id()));
-    let _guard = TempDirGuard(root.clone());
-    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+fn fixture(label: &str) -> Result<Fixture, String> {
+    let scratch =
+        std::env::temp_dir().join(format!("ripr-git-timeout-{label}-{}", std::process::id()));
+    let mut fixture = Fixture {
+        root: scratch.join("repo"),
+        scratch,
+        search_path: OsString::new(),
+    };
+    let bin = fixture.scratch.join("bin");
+    std::fs::create_dir_all(fixture.root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&bin).map_err(|error| error.to_string())?;
+    // `/proc/<pid>/cwd` is the resolved path.
+    fixture.root = std::fs::canonicalize(&fixture.root).map_err(|error| error.to_string())?;
+    let root = &fixture.root;
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
@@ -72,10 +102,10 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
     let backdate = Duration::from_secs(10);
     backdate_tracked_file(&root.join("Cargo.toml"), backdate)?;
     backdate_tracked_file(&root.join("src/lib.rs"), backdate)?;
-    run(&root, "git", &["init", "-q", "-b", "main"])?;
-    run(&root, "git", &["add", "-A"])?;
+    run(root, "git", &["init", "-q", "-b", "main"])?;
+    run(root, "git", &["add", "-A"])?;
     run(
-        &root,
+        root,
         "git",
         &[
             "-c",
@@ -87,46 +117,132 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
             "a",
         ],
     )?;
-    run(&root, "mkfifo", &[".gitattributes"])?;
+    run(root, "mkfifo", &[".gitattributes"])?;
     std::fs::write(root.join("src/lib.rs"), "pub fn g() {}\n")
         .map_err(|error| error.to_string())?;
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(&root)
-        .arg("doctor")
-        .env("RIPR_GIT_TIMEOUT", "2")
+    let path = std::env::var_os("PATH").ok_or("PATH is not set")?;
+    let real_git = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|candidate| candidate.is_file())
+        .ok_or("git is not on PATH")?;
+    let wrapper = bin.join("git");
+    // `exit $?` keeps the shell from replacing itself with Git.
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\n'{}' \"$@\"\nexit $?\n", real_git.display()),
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+        .map_err(|error| error.to_string())?;
+    fixture.search_path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+            .map_err(|error| error.to_string())?;
+    Ok(fixture)
+}
+
+impl Fixture {
+    fn ripr(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        command
+            .current_dir(&self.root)
+            .args(args)
+            .env("PATH", &self.search_path)
+            .env("RIPR_GIT_TIMEOUT", "2");
+        command
+    }
+}
+
+/// `(pid, command line)` of every process whose working directory is inside
+/// `root`, other than `keep`.
+#[cfg(target_os = "linux")]
+fn processes_working_in(root: &Path, keep: Option<u32>) -> Vec<(u32, String)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| Some(*pid) != keep)
+        .filter(|pid| {
+            std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|cwd| cwd.starts_with(root))
+        })
+        .map(|pid| {
+            let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            (pid, String::from_utf8_lossy(&line).replace('\0', " "))
+        })
+        .collect()
+}
+
+/// A killed process stays listed for a moment under load, so this polls.
+#[cfg(target_os = "linux")]
+fn assert_nothing_left_in(root: &Path, keep: Option<u32>) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        let left = processes_working_in(root, keep);
+        if left.is_empty() {
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(5) {
+            return Err(format!("processes left running after ripr: {left:#?}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn assert_nothing_left_in(_root: &Path, _keep: Option<u32>) -> Result<(), String> {
+    Ok(())
+}
+
+/// Run `command` to its end, returning its exit code, how long it took and
+/// its stderr.
+fn finish(mut command: Command) -> Result<(Option<i32>, Duration, String), String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("spawn ripr: {error}"))?;
     let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stderr
-            && let Err(error) = stream.read_to_end(&mut bytes)
-        {
-            bytes.extend_from_slice(format!("<read error: {error}>").as_bytes());
+    // A leaked Git holds this pipe open, so the read is not joined: the
+    // survivor assertion must be the thing that reports the leak.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(stream) = stderr {
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
         }
-        String::from_utf8_lossy(&bytes).into_owned()
     });
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() > HARD_STOP => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("doctor still running after {HARD_STOP:?}"));
+                return Err(format!("ripr still running after {HARD_STOP:?}"));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(error) => return Err(format!("wait failed: {error}")),
         }
-    }
+    };
     let elapsed = started.elapsed();
-    let stderr = reader
-        .join()
-        .map_err(|_panic| "stderr reader panicked".to_string())?;
+    let mut text = String::new();
+    while let Ok(line) = receiver.recv_timeout(Duration::from_secs(1)) {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    Ok((status.code(), elapsed, text))
+}
+
+#[test]
+fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
+    let fixture = fixture("doctor")?;
+    let (code, elapsed, stderr) = finish(fixture.ripr(&["doctor"]))?;
     // The probe did hit the planted FIFO and was cut off (the test's
     // premise), rather than finishing quickly for another reason.
     assert!(
@@ -134,9 +250,76 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
             && stderr.contains("git_invocation_timeout"),
         "the working-tree probe should time out on the FIFO; stderr was:\n{stderr}"
     );
+    assert_eq!(code, Some(0), "stderr:\n{stderr}");
     assert!(
         elapsed < BUDGET,
         "doctor took {elapsed:?} with RIPR_GIT_TIMEOUT=2 (budget {BUDGET:?}); stderr:\n{stderr}"
     );
-    Ok(())
+    assert_nothing_left_in(&fixture.root, None)
+}
+
+#[test]
+fn check_leaves_no_git_process_after_a_git_timeout() -> Result<(), String> {
+    let fixture = fixture("check")?;
+    let (code, _, stderr) = finish(fixture.ripr(&["check", "--base", "HEAD"]))?;
+    assert!(
+        stderr.contains("git_invocation_timeout"),
+        "check should time out on the FIFO; stderr was:\n{stderr}"
+    );
+    assert_eq!(code, Some(2), "stderr:\n{stderr}");
+    assert_nothing_left_in(&fixture.root, None)
+}
+
+#[test]
+fn mcp_refresh_leaves_no_git_process_after_a_git_timeout() -> Result<(), String> {
+    let fixture = fixture("mcp")?;
+    let mut server = fixture
+        .ripr(&["mcp", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("spawn ripr mcp: {error}"))?;
+    let outcome = mcp_refresh(&mut server).and_then(|reply| {
+        // The server is still running: a long-lived session must not collect
+        // one blocked Git per refresh.
+        assert!(
+            reply.contains("git_invocation_timeout"),
+            "the refresh should time out on the FIFO; reply was:\n{reply}"
+        );
+        assert_nothing_left_in(&fixture.root, Some(server.id()))
+    });
+    if let Ok(()) = server.kill() {}
+    if let Ok(_status) = server.wait() {}
+    outcome
+}
+
+/// Initialize, call `ripr_refresh` and return the reply line to it. The
+/// server's stdin stays open.
+fn mcp_refresh(server: &mut Child) -> Result<String, String> {
+    let stdin = server.stdin.as_mut().ok_or("mcp stdin missing")?;
+    for message in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ripr-git-timeout","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ripr_refresh","arguments":{}}}"#,
+    ] {
+        writeln!(stdin, "{message}").map_err(|error| format!("write to mcp: {error}"))?;
+    }
+    let stdout = server.stdout.take().ok_or("mcp stdout missing")?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        let line = receiver
+            .recv_timeout(HARD_STOP)
+            .map_err(|error| format!("no reply to the refresh: {error}"))?;
+        if line.contains("\"id\":2") {
+            return Ok(line);
+        }
+    }
 }
