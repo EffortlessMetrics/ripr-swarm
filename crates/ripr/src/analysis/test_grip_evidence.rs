@@ -481,9 +481,10 @@ pub(crate) fn prime_type_mentions(
 }
 
 /// Builds `index`'s owner-side macro binding sites ahead of the evidence
-/// pass, whose first seam to ask whether an owner's `vec!` or `format!` may
-/// be rebound would otherwise scan every candidate file in line while the
-/// other workers wait on the memo (#18222).
+/// pass. In a pass too small to warm its shared tables, the first seam to
+/// ask whether an owner's `vec!` or `format!` may be rebound would otherwise
+/// scan every candidate file in line while the other workers wait on the
+/// memo (#18222).
 pub(crate) fn prime_owner_macro_binding_sites(
     index: &RustIndex,
     token: Option<&cancellation::AnalysisCancellationToken>,

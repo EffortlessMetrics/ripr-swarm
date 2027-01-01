@@ -3936,13 +3936,16 @@ pub(crate) mod diff_scoped_preparation_probe;
 #[path = "seam_inventory/evaluation_probe_tests.rs"]
 pub(crate) mod evaluation_probe;
 
-/// Whether a seam walk builds, on a spare thread, the grip context's
-/// trait-reach table for the evidence pass that follows it.
+/// Whether a seam walk fills, on spare threads, the two whole-index memos
+/// a small evidence pass after it would fill lazily: the grip context's
+/// trait-reach table and the index's owner-side macro binding sites.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PrimeEvidenceTables {
-    /// An evidence pass over this walk's context follows.
+    /// A first-stage evidence pass over this walk's context follows, below
+    /// the size at which the pass warms its tables itself.
     Yes,
-    /// No evidence pass is known to follow, so the table stays lazy.
+    /// Nothing is filled ahead: no pass follows, or the pass that follows
+    /// is a whole-inventory one that warms its tables before queuing seams.
     No,
 }
 
@@ -5651,12 +5654,15 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
     let admission = FieldSeamAdmission::new(index);
     let token = cancellation::current_token();
     let overlay = crate::analysis::committed_source::current_overlay();
-    // This walk is serial. Spare threads fill the two whole-index memos the
-    // evidence pass over the scoped seams would otherwise fill in line on its
-    // first worker while the others wait (#20591): the owner-side macro
+    // This walk is serial. Spare threads fill the two whole-index memos that
+    // the evidence pass over the scoped seams, when it is too small to warm
+    // its tables up front, would otherwise fill in line on the first worker
+    // to ask while the others wait (#20591): the owner-side macro
     // binding sites, and, once field admission has built the grip context,
     // that context's trait-reach table. The scope joins both before the
-    // context is handed on.
+    // context is handed on, so a cancelled or failed walk returns after a
+    // started fill finishes, and the caller must not be a worker of the pool
+    // the macro scan fans out over.
     std::thread::scope(|scope| -> Result<(), String> {
         // A thread the host refuses to start only forgoes the head start.
         let spare_thread = || std::thread::Builder::new().name("ripr-evidence-primer".to_string());
