@@ -1731,7 +1731,30 @@ string; no bracket is open across lines at the changed line or the rebinding
 first later line that mentions the name (a `#` inside a string is not a
 comment) rebinds it at the same depth, on one line, without reading it. Its
 missing-check text says the changed value is replaced before it is read,
-instead of asking for another assertion on the same output. A changed store
+instead of asking for another assertion on the same output.
+
+The body of a class written directly in a function's body runs each time the
+function does, so its lines belong to that function and a test of the function
+reaches them (#23276): with `class Row: size = n + 1` in `describe`,
+`assert describe(1) == 2` is related, where the class used to be an owner of
+its own that no test names (`no_static_path`). Reach is all this establishes.
+Whether a test sees what the line does depends on what the function then does
+with the class (`return Row.size`, `return Row().other`, `return n`) and on
+whether the class statement runs at all, which ripr does not follow. So no
+crediting branch applies to such a line, the result, output, mock, log and
+environment readings included: with a strong assertion on the function the
+finding is `weakly_exposed`, and its missing-check text says that ripr does
+not follow what the function does with the class, not that the assertion is
+weak. Other limits keep their own class (a property owner stays
+`static_unknown`). The line that opens the class, with its bases, reads the
+same way, so does a line of a function inside the class that has no owner
+of its own, and a removed line is read in the old file. A class under a block
+of the function (`if`, `for`, `with`, `try`) was never an owner of its own and
+keeps the reading it had, and so does a changed decorator line. A method of
+the class keeps an owner of its own, and so does a class written inside that
+class.
+
+A changed store
 into an item or attribute of a parameter (`d["a"] = n` to `d["a"] = n + 1`), a
 module-level object built by a literal, a name declared `global`, or a local
 nothing later mentions reaches no result either when the owner does not read

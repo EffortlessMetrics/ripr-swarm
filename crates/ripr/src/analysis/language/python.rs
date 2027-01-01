@@ -400,6 +400,7 @@ mod known_equality_helpers;
 mod later_raise;
 mod library_decorators;
 mod line_index;
+mod local_class_body;
 mod local_receivers;
 mod loop_entry;
 mod loop_walk;
@@ -3829,6 +3830,7 @@ impl PythonAdapter {
                 changed,
                 &counterparts,
                 &deleted_lines::OldSideRanges {
+                    owners: &old_owners,
                     docstrings: &old_docstring_ranges,
                     imports: &old_import_ranges,
                     type_checking_only: &old_type_checking_ranges,
