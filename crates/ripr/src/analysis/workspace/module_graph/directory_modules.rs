@@ -110,7 +110,11 @@ fn hidden_target(directory: &Path, entry: &Path) -> bool {
 
 /// Look up each target once. A manifest can list hundreds of disabled
 /// suite members alongside one active integration root.
-fn test_settings(manifest: &toml::Value, package: &Path) -> BTreeMap<PathBuf, bool> {
+fn test_settings(
+    manifest: &toml::Value,
+    package: &Path,
+    defaults: &BTreeSet<String>,
+) -> BTreeMap<PathBuf, bool> {
     let mut settings = BTreeMap::new();
     for test in manifest
         .get("test")
@@ -119,7 +123,7 @@ fn test_settings(manifest: &toml::Value, package: &Path) -> BTreeMap<PathBuf, bo
         .flatten()
     {
         for path in super::declared_test_entry_paths(test, package) {
-            let runs = declared_test_entry_runs(manifest, test)
+            let runs = declared_test_entry_runs(defaults, test)
                 && declared_test_entry_points_at_file(test, package, &path);
             *settings.entry(path).or_default() |= runs;
         }
@@ -137,6 +141,7 @@ enum Root {
 
 fn active_root(
     manifest: &toml::Value,
+    defaults: &BTreeSet<String>,
     package: &Path,
     entry: &Path,
     explicit: bool,
@@ -199,7 +204,7 @@ fn active_root(
     }
     let mut enabled = None;
     for target in targets {
-        if super::required_features_met(manifest, target) {
+        if super::required_features_met(defaults, target) {
             if super::target_runs_libtest(target) {
                 return Some(Root::WithUnitTests);
             }
@@ -237,6 +242,7 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
     let Ok((text, manifest)) = read_manifest(root, &package) else {
         return files;
     };
+    let defaults = super::default_enabled_features(root, &manifest);
     let mut test_roots = BTreeSet::new();
     let mut interior_tests = BTreeSet::new();
     let relevant = |entry: &Path| {
@@ -301,6 +307,7 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
         }
         let Some(active) = active_root(
             &manifest,
+            &defaults,
             &package,
             &entry,
             explicit.contains(&entry),
@@ -328,7 +335,7 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
             continue;
         }
         let runs = settings
-            .get_or_insert_with(|| test_settings(&manifest, &package))
+            .get_or_insert_with(|| test_settings(&manifest, &package, &defaults))
             .get(&entry)
             .copied()
             .unwrap_or_else(|| !hidden_target(&package.join("tests"), &entry));

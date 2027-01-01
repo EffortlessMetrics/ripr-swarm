@@ -61,6 +61,14 @@ impl Fixture {
         self.write("Cargo.toml", &format!("{MANIFEST}{extra}"))
     }
 
+    fn plug(&self) -> Result<(), String> {
+        self.write(
+            "plug/Cargo.toml",
+            "[package]\nname='plug'\nversion='0.1.0'\nedition='2021'\n[features]\non=[]\n",
+        )?;
+        self.write("plug/src/lib.rs", "")
+    }
+
     fn changed_lib(&self, declarations: &str) -> Result<(), String> {
         self.write("src/lib.rs", &format!("{AFTER}\n{declarations}"))
     }
@@ -643,22 +651,44 @@ fn switched_off_unit_tests_do_not_receive_proposals() -> Result<(), String> {
 
 #[test]
 fn a_binary_requires_its_default_features_to_grant_a_module() -> Result<(), String> {
-    for (feature, defaults, enabled) in [
-        ("extra", "", false),
-        ("extra", "default=['extra']", true),
-        ("default", "default=[]", true),
-        ("plug", "default=['plug/on']", true),
-        ("plug", "default=['plug?/on']", false),
+    let strong = "default=['alias/on']";
+    for (feature, defaults, table, enabled) in [
+        ("extra", "", "", false),
+        ("extra", "default=['extra']", "", true),
+        ("default", "default=[]", "", true),
+        ("plug", "default=['plug/on']", "dependencies", true),
+        ("plug", "default=['plug?/on']", "dependencies", false),
+        ("alias", strong, "build-dependencies", true),
+        ("alias", strong, "build_dependencies", true),
+        ("alias", strong, "target.'cfg(all())'.dependencies", true),
+        (
+            "alias",
+            strong,
+            "target.'cfg(all())'.build-dependencies",
+            true,
+        ),
+        ("alias", strong, "target.'cfg(any())'.dependencies", false),
+        (
+            "alias",
+            strong,
+            "target.'cfg(any())'.build-dependencies",
+            false,
+        ),
+        ("alias", strong, "target.'cfg(test)'.dependencies", false),
+        (
+            "alias",
+            "default=['alias?/on']",
+            "build-dependencies",
+            false,
+        ),
     ] {
         let f = Fixture::new()?;
         let mut manifest = MANIFEST.to_string();
-        if feature == "plug" {
-            manifest.push_str("[dependencies]\nplug={optional=true,path='plug'}\n");
-            f.write(
-                "plug/Cargo.toml",
-                "[package]\nname='plug'\nversion='0.1.0'\nedition='2021'\n[features]\non=[]\n",
-            )?;
-            f.write("plug/src/lib.rs", "")?;
+        if !table.is_empty() {
+            manifest.push_str(&format!(
+                "[{table}]\n{feature}={{package='plug',optional=true,path='plug'}}\n"
+            ));
+            f.plug()?;
         }
         f.write("Cargo.toml", &format!(
             "{manifest}[features]\nextra=[]\n{defaults}\n[[bin]]\nname='demo'\nrequired-features=['{feature}']\n"
@@ -671,10 +701,47 @@ fn a_binary_requires_its_default_features_to_grant_a_module() -> Result<(), Stri
         )?;
         let file = "src/fixtures/mod.rs";
         f.write(file, AFTER)?;
+        assert_eq!(
+            f.inventory()?
+                .as_array()
+                .ok_or("missing inventory")?
+                .contains(&json!(file)),
+            enabled,
+            "{table} {defaults}"
+        );
         if enabled {
             f.exposed(file, "src/main.rs")?;
         } else {
             assert_eq!(f.check(file)?["findings"], json!([]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn required_features_gate_tests_loaded_from_an_integration_root() -> Result<(), String> {
+    for (root, entry, class) in [
+        ("qa", "qa/it.rs", "weakly_exposed"),
+        ("tests/it", "tests/it/main.rs", "exposed"),
+    ] {
+        let f = Fixture::new()?;
+        let file = format!("{root}/fixtures/mod.rs");
+        f.plug()?;
+        f.write("src/lib.rs", AFTER)?;
+        f.write(entry, "mod fixtures;\n")?;
+        f.write(&file, &test("demo::rate"))?;
+        for (gate, runs) in [("any()", false), ("all()", true)] {
+            f.manifest(&format!(
+                "[target.'cfg({gate})'.build-dependencies]\nalias={{package='plug',optional=true,path='plug'}}\n\
+                 [features]\ndefault=['alias/on']\n\
+                 [[test]]\nname='it'\npath='{entry}'\nrequired-features=['alias']\n"
+            ))?;
+            if runs {
+                f.related("src/lib.rs", &file, class)?;
+            } else {
+                assert_registration(&f.check("src/lib.rs")?, &file, false)?;
+            }
+            assert_eq!(f.inventory()?, json!(["plug/src/lib.rs", "src/lib.rs"]));
         }
     }
     Ok(())

@@ -51,6 +51,8 @@
 //! packages the diff never touched.
 
 use crate::analysis::committed_source::{is_dir_at, is_file_at, read_dir_at};
+use crate::analysis::facts::cfg_predicates::cfg_attribute_decided_with_atoms_off;
+use crate::analysis::facts::member_crates::manifest_target_key_active_for_plain_host_test;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -1603,11 +1605,12 @@ fn test_root_not_run(
     let mut has_switched = false;
     let mut has_running = false;
     if let Some(entries) = manifest.get("test").and_then(toml::Value::as_array) {
+        let defaults = default_enabled_features(workspace_root, manifest);
         for entry in entries {
             if !declared_test_entry_points_at_file(entry, package_dir, file) {
                 continue;
             }
-            if declared_test_entry_runs(manifest, entry) {
+            if declared_test_entry_runs(&defaults, entry) {
                 has_running = true;
             } else {
                 has_switched = true;
@@ -1681,8 +1684,8 @@ fn declared_test_entry_paths(entry: &toml::Value, package_dir: &Path) -> Vec<Pat
 /// Whether a declared `[[test]]` entry runs through libtest under the
 /// package defaults: neither `harness` nor `test` is `false`, and every
 /// `required-features` entry is enabled by the default feature set.
-fn declared_test_entry_runs(manifest: &toml::Value, entry: &toml::Value) -> bool {
-    target_runs_libtest(entry) && required_features_met(manifest, entry)
+fn declared_test_entry_runs(defaults: &BTreeSet<String>, entry: &toml::Value) -> bool {
+    target_runs_libtest(entry) && required_features_met(defaults, entry)
 }
 
 fn target_runs_libtest(entry: &toml::Value) -> bool {
@@ -1690,14 +1693,13 @@ fn target_runs_libtest(entry: &toml::Value) -> bool {
         && entry.get("test").and_then(toml::Value::as_bool) != Some(false)
 }
 
-fn required_features_met(manifest: &toml::Value, entry: &toml::Value) -> bool {
+fn required_features_met(enabled: &BTreeSet<String>, entry: &toml::Value) -> bool {
     let Some(required) = entry.get("required-features") else {
         return true;
     };
     let Some(required) = required.as_array() else {
         return true;
     };
-    let enabled = default_enabled_features(manifest);
     required
         .iter()
         .all(|feature| feature.as_str().is_some_and(|name| enabled.contains(name)))
@@ -1706,7 +1708,7 @@ fn required_features_met(manifest: &toml::Value, entry: &toml::Value) -> bool {
 /// The package's own features enabled by `default`, expanded through
 /// feature definitions. A strong request on an optional dependency
 /// also activates its local key, including a rename (#23710).
-fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
+fn default_enabled_features(root: &Path, manifest: &toml::Value) -> BTreeSet<String> {
     let mut enabled = BTreeSet::new();
     let Some(features) = manifest.get("features").and_then(toml::Value::as_table) else {
         return enabled;
@@ -1719,14 +1721,7 @@ fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
     }
     while let Some(name) = queue.pop() {
         let name = if let Some((dep, _)) = name.split_once('/') {
-            // Use the manifest from the analyzed revision. A metadata probe
-            // can fall back to an unrelated working-tree configuration.
-            let optional = manifest
-                .get("dependencies")
-                .and_then(|deps| deps.get(dep))
-                .and_then(|spec| spec.get("optional"))
-                .and_then(toml::Value::as_bool);
-            if dep.ends_with('?') || optional != Some(true) {
+            if dep.ends_with('?') || !active_optional_dependency(root, manifest, dep) {
                 continue;
             }
             dep.to_owned()
@@ -1745,6 +1740,48 @@ fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
         }
     }
     enabled
+}
+
+/// Use the analyzed manifest. A strong dependency request enables its
+/// local key only through a dependency table that Cargo actually selects.
+/// Target predicates use rustc's cfgs, without package features or `test`.
+fn active_optional_dependency(root: &Path, manifest: &toml::Value, dep: &str) -> bool {
+    let optional = |scope: &toml::Value| {
+        [
+            scope.get("dependencies"),
+            scope
+                .get("build-dependencies")
+                .or_else(|| scope.get("build_dependencies")),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|deps| {
+            deps.get(dep)
+                .and_then(|spec| spec.get("optional"))
+                .and_then(toml::Value::as_bool)
+                == Some(true)
+        })
+    };
+    if optional(manifest) {
+        return true;
+    }
+    let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    let native = !super::cargo_configuration_may_select_a_target(root);
+    let empty = BTreeSet::new();
+    targets.iter().any(|(key, scope)| {
+        if !optional(scope) {
+            return false;
+        }
+        if native {
+            manifest_target_key_active_for_plain_host_test(key, &empty, true)
+        } else {
+            // A configured build may use another platform. Only a predicate
+            // independent of all platform facts, e.g. `cfg(all())`, can grant it.
+            cfg_attribute_decided_with_atoms_off(&format!("#[{key}]"), &empty) == Some(true)
+        }
+    })
 }
 
 /// Whether the root file's inner attributes declare `#![no_main]`, so no

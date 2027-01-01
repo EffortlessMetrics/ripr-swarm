@@ -689,18 +689,18 @@ fn path_is_generated_or_vendor(path: &Path, index: &RustIndex) -> bool {
             _ => "",
         })
         .collect::<Vec<_>>();
-    names.iter().enumerate().any(|(index, name)| {
-        let before = &names[..index];
+    names.iter().enumerate().any(|(at, name)| {
+        let before = &names[..at];
         match *name {
             // Below a `src`, `vendor` is a module directory (#23446).
             "vendor" | "vendored" => !before.contains(&"src"),
             "target" => {
                 !crate::analysis::workspace::is_source_target_dir(
                     before,
-                    names.get(index + 1).copied(),
-                ) && !module(index)
+                    names.get(at + 1).copied(),
+                ) && !module(at)
             }
-            "node_modules" | "fixtures" => !module(index),
+            "node_modules" | "fixtures" => !module(at),
             ".git" => true,
             _ => false,
         }

@@ -146,8 +146,10 @@ still refused (#14307).
    Test-only routes supply evidence. A production-only route cannot supply
    a test or receive a new unit-test proposal. The test route must come from
    an enabled target with a test harness, including the target's required
-   features. For an optional dependency named `plug`, the default feature
-   request `plug/on` activates `plug`. A weak `plug?/on` request does not.
+   features. For an optional dependency with the local name `plug`, the
+   default feature request `plug/on` activates `plug`. A weak `plug?/on`
+   request does not. This also covers build dependencies. A target-specific
+   table counts only when RIPR can establish that the build uses it.
    A disabled binary does not disable a library sharing its file.
    A shadowed target or a root declaring `#![no_main]`, including through an
    active `cfg_attr`, cannot supply that route. Declared target roles, generated
