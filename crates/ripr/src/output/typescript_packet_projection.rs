@@ -1885,6 +1885,16 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         return None;
     }
 
+    // The observed call is repeated in the targeted test, so a name that only
+    // another test has would not resolve there.
+    if finding
+        .evidence
+        .iter()
+        .any(|line| line == "typescript_repair_observed_scope: not_portable")
+    {
+        return None;
+    }
+
     // G-C: non-dynamic oracle: `typescript_oracle_expected` must be present,
     // except for a bare `toThrow()` on an error-path change whose missing
     // discriminator names a specific thrown variant (#12953): that variant
@@ -2088,25 +2098,27 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     };
     // #17346: paste-ready only in the related test's own assertion style.
     let style = assertion_style::assertion_style(finding, related_test.oracle.as_deref());
-    // A test callback that is not `async` decides the form over the related
-    // assertion, which may sit in a nested callback or carry matcher arguments.
-    let sync_wait = single_evidence_value(finding, "typescript_repair_rejection_wait: ");
-    let rejection_wait = match sync_wait {
-        Some("return") => assertion_style::RejectionWait::Return,
-        Some("expression") => assertion_style::RejectionWait::ImplicitReturn,
-        _ => related_test
-            .oracle
-            .as_deref()
-            .map(assertion_style::rejection_wait)
-            .unwrap_or(assertion_style::RejectionWait::Await),
-    };
+    // The analyzer records how the targeted test can wait, and names that
+    // test; a record for another row says nothing about this one (#20219).
+    let target_row = format!("{test_file}:{}", related_test.line);
+    let bound_wait = single_evidence_value(finding, "typescript_repair_rejection_wait: ")
+        .and_then(|value| value.split_once(" for "))
+        .filter(|(_, row)| *row == target_row)
+        .and_then(|(form, _)| assertion_style::RejectionWait::from_evidence(form));
+    let rejection_wait = bound_wait.unwrap_or(assertion_style::RejectionWait::Await);
     let rejection = related_test
         .oracle
         .as_deref()
         .is_some_and(assertion_style::is_rejection_assertion);
     // RIPR-SPEC-0243 rule 9c (#21887): the shape awaits an `async` owner.
     let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
-    let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
+    // It describes a value in the test the observation was read from.
+    let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ")
+        .filter(|_| {
+            proof_ref
+                .and_then(|reference| proof_row(finding, reference))
+                .is_some_and(|row| std::ptr::eq(row, related_test))
+        });
     let related_check = typescript_related_check(finding, related_test, callable, observed);
     let has_shape = assertion_shape.is_some();
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {
@@ -2148,8 +2160,9 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         && evidence_value(finding, "typescript_repair_boundary_result: ") == Some("may_reject")
         && assertion_style::is_value_comparison(target_shape.shape());
     let assertion_shape = assertion_shape.filter(|_| !boundary_may_reject);
-    // No waiting spelling is valid in a `done` callback or an unread one.
-    let no_wait_form = sync_wait == Some("unavailable")
+    // No waiting spelling is known for a `done` callback, an unread one, or a
+    // target the analyzer recorded nothing about.
+    let no_wait_form = bound_wait.is_none()
         && assertion_shape
             .as_deref()
             .is_some_and(assertion_style::contains_rejection_check);

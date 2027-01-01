@@ -572,6 +572,17 @@ fn a_pinned_throw_packet_is_spelled_for_the_related_tests_library() -> Result<()
             .push("typescript_oracle_expected: \"neg\"".to_string());
         finding.related_tests[0].oracle_kind = OracleKind::ExactErrorVariant;
         finding.related_tests[0].oracle = Some(oracle.to_string());
+        // The form the analyzer records for an `async` test with this
+        // assertion.
+        let wait = if oracle.starts_with("return ") {
+            "return"
+        } else if oracle == "expect(...).rejects.toThrow()" {
+            "expression"
+        } else {
+            "await"
+        };
+        let bound = bound_wait(&finding, wait);
+        finding.evidence.push(bound);
         let record = typescript_gap_record_for(&finding)
             .ok_or_else(|| format!("`{oracle}` must project a record"))?;
         validate_agent_gap_record_packet(&record)?;
@@ -581,6 +592,41 @@ fn a_pinned_throw_packet_is_spelled_for_the_related_tests_library() -> Result<()
             .and_then(|route| route.assertion_shape.as_deref())
             .unwrap_or_default();
         assert_eq!(shape, expected, "{oracle}");
+    }
+    Ok(())
+}
+
+/// A wait record for the finding's first related test.
+fn bound_wait(finding: &Finding, wait: &str) -> String {
+    let row = &finding.related_tests[0];
+    format!(
+        "typescript_repair_rejection_wait: {wait} for {}:{}",
+        row.file.to_string_lossy().replace('\\', "/"),
+        row.line
+    )
+}
+
+/// A rejection check is printed only with a record for the targeted row
+/// (#20219).
+#[test]
+fn a_wait_record_for_another_test_offers_no_packet() -> Result<(), String> {
+    for record_line in [
+        None,
+        Some("typescript_repair_rejection_wait: await for tests/other.test.ts:1"),
+        Some("typescript_repair_rejection_wait: await"),
+    ] {
+        let mut finding = bare_throw_finding("throws TypeError matching 'neg'");
+        finding
+            .evidence
+            .push("typescript_oracle_expected: \"neg\"".to_string());
+        finding.evidence.extend(record_line.map(str::to_string));
+        finding.related_tests[0].oracle_kind = OracleKind::ExactErrorVariant;
+        finding.related_tests[0].oracle = Some("await expect(...).rejects.toThrow()".to_string());
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("{record_line:?} must project a record"))?;
+        if validate_agent_gap_record_packet(&record).is_ok() {
+            return Err(format!("{record_line:?} must not complete a packet"));
+        }
     }
     Ok(())
 }
@@ -625,9 +671,8 @@ fn a_sync_test_callback_never_gets_an_awaited_rejection() -> Result<(), String> 
         finding
             .evidence
             .push("typescript_oracle_expected: \"neg\"".to_string());
-        finding
-            .evidence
-            .push(format!("typescript_repair_rejection_wait: {wait}"));
+        let bound = bound_wait(&finding, wait);
+        finding.evidence.push(bound);
         finding.related_tests[0].oracle_kind = OracleKind::ExactErrorVariant;
         finding.related_tests[0].oracle = Some(oracle.to_string());
         let record = typescript_gap_record_for(&finding)

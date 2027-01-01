@@ -394,6 +394,93 @@ fn rejection_in_a_done_callback_offers_no_packet() -> Result<(), String> {
     Ok(())
 }
 
+/// The packet targets one of several related tests. The wait form and the
+/// observed call have to describe that one, in either order (#20219).
+#[test]
+fn the_rejection_form_is_read_from_the_targeted_test() -> Result<(), String> {
+    const CALL: &str = "expect(parse('abcdefghijklmnop')).rejects.toThrow";
+    let body = |kind: &str| -> String {
+        match kind {
+            "async" => format!("async () => {{\n  await {CALL}();\n}}"),
+            "expression" => format!("() => {CALL}()"),
+            "returned" => format!("() => {{\n  return {CALL}();\n}}"),
+            "then" => format!("() => {{\n  return Promise.resolve(1).then(() => {CALL}());\n}}"),
+            "done" => format!("(done) => {{\n  return {CALL}();\n}}"),
+            "local" => "async () => {\n  const big = 'abcdefghijklmnop';\n  await expect(parse(big)).rejects.toThrow();\n}"
+                .to_string(),
+            other => other.to_string(),
+        }
+    };
+    let awaited = format!("await {CALL}(TooLongError)");
+    let bare = format!("{CALL}(TooLongError)");
+    let returned = format!("return {CALL}(TooLongError)");
+    for (kinds, expected) in [
+        (&["async", "expression"][..], Some(&awaited)),
+        (&["expression", "async"], Some(&bare)),
+        (&["done", "async"], None),
+        (&["async", "done"], Some(&awaited)),
+        (&["then", "async"], Some(&returned)),
+        (&["async", "then"], Some(&awaited)),
+        (&["async", "returned"], Some(&awaited)),
+        (&["returned", "async"], Some(&returned)),
+        (&["async", "expression", "done"], Some(&awaited)),
+        (&["done", "expression", "async"], None),
+        (&["expression", "then", "async"], Some(&bare)),
+        (&["then", "done", "expression"], Some(&returned)),
+        (&["returned", "async", "then"], Some(&returned)),
+        // The observed call comes from the last test; `big` exists only there.
+        (&["async", "local"], None),
+        (&["local", "async"], Some(&awaited)),
+    ] {
+        let mut test = "import { parse } from '../src/index';\n".to_string();
+        for (index, kind) in kinds.iter().enumerate() {
+            test.push_str(&format!("\ntest('t{index}', {});\n", body(kind)));
+        }
+        let label = format!("two-rows-{}", kinds.join("-"));
+        let check = check_typescript_with(&label, ASYNC_PARSE_TS, ASYNC_PARSE_DIFF, &test)?;
+        let target = check
+            .finding
+            .pointer("/related_tests")
+            .and_then(Value::as_array)
+            .map(Vec::len);
+        if target != Some(kinds.len()) {
+            return Err(format!(
+                "{label}: every test must relate: {}",
+                check.finding
+            ));
+        }
+        let shape = check.assertion_shape();
+        if shape != expected.map(String::as_str)
+            || (check.repair_packet_ready() == Some(true)) != expected.is_some()
+            || check.any_agent_packet_eligible() != expected.is_some()
+        {
+            return Err(format!(
+                "{label}: expected {expected:?}, got {shape:?}: {}",
+                check.finding
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A row-table `done` under another name makes the runner refuse a returned
+/// promise.
+#[test]
+fn a_renamed_done_in_a_row_table_offers_no_packet() -> Result<(), String> {
+    let test = "import { parse } from '../src/index';\n\ntest.each(['abcdefghijklmnop'])('%s rejects', (value, finish) => {\n  setTimeout(finish, 5);\n  return expect(parse(value)).rejects.toThrow();\n});\n";
+    let check = check_typescript_with("row-done", ASYNC_PARSE_TS, ASYNC_PARSE_DIFF, test)?;
+    if check.repair_packet_ready() == Some(true)
+        || check.assertion_shape().is_some()
+        || check.any_agent_packet_eligible()
+    {
+        return Err(format!(
+            "a renamed done must offer no packet: {}",
+            check.finding
+        ));
+    }
+    Ok(())
+}
+
 /// #12953 negative control: a test that already pins the thrown variant
 /// reads `exposed` and offers no packet or agent start.
 #[test]

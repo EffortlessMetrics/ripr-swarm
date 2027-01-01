@@ -159,23 +159,16 @@ pub(super) enum RejectionWait {
     ImplicitReturn,
 }
 
-/// The runner-completion form named by rendered rejection assertion text.
-/// Only the analyzer's bare throw oracle is unprefixed enough to mean an
-/// expression-bodied arrow; other unprefixed rejection renderings keep the
-/// conservative awaited form.
-pub(super) fn rejection_wait(text: &str) -> RejectionWait {
-    let text = text.trim_start();
-    if text.starts_with("return ") {
-        RejectionWait::Return
-    } else if text.starts_with("await ") {
-        RejectionWait::Await
-    } else if matches!(
-        text.trim_end(),
-        "expect(...).rejects.toThrow()" | "expect(...).rejects.toThrowError()"
-    ) {
-        RejectionWait::ImplicitReturn
-    } else {
-        RejectionWait::Await
+impl RejectionWait {
+    /// The form the analyzer recorded for the targeted test. `unavailable`
+    /// and any other value name none.
+    pub(super) fn from_evidence(form: &str) -> Option<Self> {
+        match form {
+            "await" => Some(Self::Await),
+            "return" => Some(Self::Return),
+            "expression" => Some(Self::ImplicitReturn),
+            _ => None,
+        }
     }
 }
 

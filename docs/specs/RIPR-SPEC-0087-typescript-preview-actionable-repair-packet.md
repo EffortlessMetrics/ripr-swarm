@@ -227,9 +227,22 @@ that ineligibility and remains the sole packet-readiness authority.
   every rejection target (`await t.throwsAsync`, `await assert.rejects` and
   `.rejects` matchers with or without arguments): when the callback is not
   `async`, the target is `return ...` in a block body or the bare expression in
-  an arrow without braces (`typescript_repair_rejection_wait`), and a `done`
-  callback, or a callback that cannot be read, gets no target and no complete
-  packet. A synchronous bare throw control keeps
+  an arrow without braces. The wait form belongs to the one related test the
+  packet targets, never to another test of the same finding. The analyzer picks
+  that test with the packet's own selector after the finding's rows and metadata
+  are final, and records
+  `typescript_repair_rejection_wait: <form> for <file>:<line>`, where `<form>`
+  is `await`, `return`, `expression` or `unavailable`. The projection renders
+  that form only when `<file>:<line>` names its target row. With no such record,
+  or with `unavailable` (a `done` callback, including an extra row-table
+  parameter past the values a literal table fills that is handed on, a callback
+  that cannot be read, or tests on one line that wait differently), there is no
+  target and no complete packet. The observed call may come from another related
+  test. When it names a binding declared in that test, or, across files, any name
+  other than what it calls and a built-in value, the analyzer records
+  `typescript_repair_observed_scope: not_portable` and there is no complete
+  packet. `typescript_repair_observed_result` is read only when the observation
+  comes from the target row. A synchronous bare throw control keeps
   `expect(<thunk>).toThrow(<Class>)` (#20219). When it
   names the generic `Error` with a literal message (#13827), the target is
   `toThrow('<message>')`, but only when all of these hold:

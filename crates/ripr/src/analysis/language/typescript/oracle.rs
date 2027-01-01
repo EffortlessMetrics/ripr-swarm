@@ -5281,17 +5281,6 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 }
             }
             lines.extend(repair_lines);
-            // #20219: a rejection suggestion is pasted into this test, so a
-            // test callback that is not `async` limits how it can wait.
-            let owner_async =
-                super::pending_promise_guard::owner_async_result(owner, sources).is_some();
-            let oracle = assertion_oracle_text(assertion);
-            if (owner_async || oracle.contains("rejects") || oracle.contains("throwsAsync"))
-                && let Some(wait) =
-                    test_callback_form::sync_callback_rejection_wait(&test.body_text)
-            {
-                lines.push(format!("typescript_repair_rejection_wait: {wait}"));
-            }
             if *probe_family == ProbeFamily::Predicate
                 && candidate.relation.uses_oracle()
                 && let Some(observed) = assertion.observed_expression.as_deref()
@@ -5314,6 +5303,15 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
         }
         None => Vec::new(),
     }
+}
+
+/// See `test_callback_form::bind_target_test_evidence`.
+pub(super) fn bind_target_test_evidence(
+    finding: &mut Finding,
+    tests: &[TypeScriptTest],
+    owner_async: bool,
+) {
+    test_callback_form::bind_target_test_evidence(finding, tests, owner_async);
 }
 
 /// Resolve the selected test call before using a renamed import or namespace
