@@ -64,7 +64,12 @@ pub(in super::super) fn line_never_runs(
                 }
                 test.leaves_alone(&version.run, from)?;
             }
-            if version.run.reached || version.run.owner_calls.is_empty() || !version.keeps_shared()
+            // A returned function can run the line from a statement that is
+            // not read here (`o.match.call(null, x)`).
+            if version.run.reached
+                || version.run.hands_out_code
+                || version.run.owner_calls.is_empty()
+                || !version.keeps_shared()
             {
                 return None;
             }

@@ -5,6 +5,8 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_unrun_change.rs::a_message_no_assertion_comes_to_earns_no_exact_credit",
   "crates/ripr/tests/typescript_unrun_change.rs::a_message_an_assertion_comes_to_keeps_its_credit",
+  "crates/ripr/tests/typescript_unrun_change.rs::rows_another_rule_withdraws_stay_weak",
+  "crates/ripr/tests/typescript_unrun_change.rs::a_branch_no_assertion_enters_earns_no_exact_credit",
   "crates/ripr/tests/typescript_unrun_change.rs::a_deleted_body_no_assertion_ran_earns_no_exact_credit",
   "crates/ripr/tests/typescript_unrun_change.rs::a_result_the_test_overwrites_is_no_side_channel",
   "crates/ripr/tests/typescript_unrun_change.rs::a_result_that_takes_in_the_effect_keeps_its_credit",

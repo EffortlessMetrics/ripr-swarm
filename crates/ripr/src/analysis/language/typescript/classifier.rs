@@ -15474,7 +15474,7 @@ fn classify_resolved_owner_once(
         }
     }
     // A line no assertion runs can earn no credit (#20873, #21125).
-    let never_runs = matches!(verdict.class, ExposureClass::Exposed)
+    let never_runs = (static_limit.is_none() && matches!(verdict.class, ExposureClass::Exposed))
         .then(|| {
             unrun_change::ts_change_never_runs(
                 context.sides,
@@ -15806,10 +15806,8 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            // What the tested inputs show is known: both versions were run, or
-            // the read drops the difference whether or not the line runs.
-            && (shape.behavior_neutral
-                || !(inputs_hide_change || projected_read_hides_change))
+            // What the tested inputs show is known: both versions were run.
+            && (shape.behavior_neutral || !inputs_hide_change)
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;

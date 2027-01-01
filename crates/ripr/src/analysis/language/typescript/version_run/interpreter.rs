@@ -70,6 +70,9 @@ pub(super) struct Run<'a> {
     /// that starts on it ran.
     watched: std::ops::Range<u32>,
     pub(super) reached: bool,
+    /// A call of the owner returned a function, or an object that may hold
+    /// one: code of the owner that other code of a test can run later.
+    pub(super) hands_out_code: bool,
     /// Whether a loop statement ran. The credit reading leaves loops out.
     pub(super) looped: bool,
     /// Built-in globals the run read.
@@ -99,6 +102,7 @@ impl<'a> Run<'a> {
             symbols: 0,
             watched: 0..0,
             reached: false,
+            hands_out_code: false,
             looped: false,
             owner_calls: Vec::new(),
             thrown: None,
@@ -305,6 +309,9 @@ impl<'a> Run<'a> {
         }
         let result = self.body(&function, args);
         self.outer_call = around;
+        if is_owner {
+            self.hands_out_code |= result.as_ref().is_some_and(Value::holds_function);
+        }
         // What the call leaves to a closure outlives it: a later call that
         // writes there (`get: () => i++`) depends on the calls before it.
         budget::spend((self.frames.len() - first) / 16)?;

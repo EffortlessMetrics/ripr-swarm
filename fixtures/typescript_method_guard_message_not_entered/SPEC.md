@@ -15,13 +15,15 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 
 ## Then
 
-The finding reads `reachable_unrevealed`: `"x"` does not enter the guard, so the changed `throw` never runs.
+The finding reads `weakly_exposed`: `"x"` does not enter the guard, so the guard
+reader (#8569) withdraws the credit. The reading of lines that run does not run
+methods of classes, so it does not call this `reachable_unrevealed` yet.
 
 Separate executed evidence, recorded when the fixture was added (vitest
 3.2.4): `npx vitest run` fails the same way before the change and after it.
 
 ```expected-classes
-probe:src_m.ts:typescript_preview:6a6cc570 -> reachable_unrevealed
+probe:src_m.ts:typescript_preview:6a6cc570 -> weakly_exposed
 ```
 
 ## Must Not

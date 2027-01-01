@@ -190,12 +190,6 @@ fn a_message_no_assertion_comes_to_earns_no_exact_credit() -> Result<(), String>
     assert_class(
         &[
             (
-                "method",
-                GATE.to_string(),
-                throws("Gate", "new Gate().run(\"x\")"),
-                4,
-            ),
-            (
                 "switch",
                 IN_SWITCH.to_string(),
                 throws("guard", "guard(\"x\")"),
@@ -240,6 +234,23 @@ fn a_message_no_assertion_comes_to_earns_no_exact_credit() -> Result<(), String>
                 ),
                 6,
             ),
+        ],
+        "reachable_unrevealed",
+    )
+}
+
+/// Rows another rule already withdraws, as a weaker class. This one leaves
+/// them: it does not run a method of a class.
+#[test]
+fn rows_another_rule_withdraws_stay_weak() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "method",
+                GATE.to_string(),
+                throws("Gate", "new Gate().run(\"x\")"),
+                4,
+            ),
             (
                 "an error the test throws",
                 guard(TEXT, "", IS_NAME),
@@ -250,7 +261,7 @@ fn a_message_no_assertion_comes_to_earns_no_exact_credit() -> Result<(), String>
                 3,
             ),
         ],
-        "reachable_unrevealed",
+        "weakly_exposed",
     )
 }
 
@@ -319,6 +330,60 @@ fn a_deleted_body_no_assertion_ran_earns_no_exact_credit() -> Result<(), String>
     )?;
     assert_class(
         &[("guard", entered, minus, 3), ("case", selected, two, 6)],
+        "exposed",
+    )
+}
+
+const COUNTER: &str = "export function counter(initial: number, max: number | null = null, min: number | null = null) {\n  let init = initial;\n  if (typeof min === 'number') {\n    init = <<Math.max||Math.min>>(init, min);\n  }\n  return init;\n}\n";
+const SKIP: &str = "export function skipValidation(\n  isBlurEvent: boolean,\n  isTouched: boolean,\n  isSubmitted: boolean,\n  reValidateMode: { isOnChange?: boolean; isOnBlur?: boolean },\n  mode: { isOnBlur?: boolean },\n) {\n  if (mode.isOnBlur) {\n    return <<!isBlurEvent||isBlurEvent>>;\n  }\n  return true;\n}\n";
+
+/// Both versions agree on the tested call, and no nearby call separates them:
+/// the branch with the edit is one the test never enters.
+#[test]
+fn a_branch_no_assertion_enters_earns_no_exact_credit() -> Result<(), String> {
+    let counter =
+        |call: &str, value: &str| expects("counter", &format!("expect({call}).toBe({value});"));
+    let skip = |modes: &str| {
+        expects(
+            "skipValidation",
+            &format!("expect(skipValidation(false, false, false, {modes})).toBe(true);"),
+        )
+    };
+    assert_class(
+        &[
+            (
+                "counter",
+                COUNTER.to_string(),
+                counter("counter(5)", "5"),
+                4,
+            ),
+            (
+                "skipValidation",
+                SKIP.to_string(),
+                skip("{ isOnChange: false, isOnBlur: false }, {}"),
+                9,
+            ),
+        ],
+        "reachable_unrevealed",
+    )?;
+    assert_class(
+        &[
+            (
+                "counter",
+                COUNTER.to_string(),
+                counter("counter(5, null, 10)", "10"),
+                4,
+            ),
+            (
+                "skipValidation",
+                SKIP.to_string(),
+                expects(
+                    "skipValidation",
+                    "expect(skipValidation(false, false, false, {}, { isOnBlur: true })).toBe(true);",
+                ),
+                9,
+            ),
+        ],
         "exposed",
     )
 }

@@ -5389,11 +5389,12 @@ hold:
 
 A `throw` ends the call that comes to it, so of two guards with the same
 message only the one the input enters keeps its credit, and an error the test
-throws itself is no evidence for the owner's message. Beyond the rule above
-the reader follows a method of a class without a base class, constructor or
-fields, as long as no method that runs uses `this`. An `async` function that
-throws, a `case` label, and a condition that shares its line with the `throw`
-end the reading. The existing guard reader (#8569) is asked first and keeps
+throws itself is no evidence for the owner's message. Only a plain function is
+run: a method of a class keeps whatever the other rules read. A function that
+rejects a promise, a `case` label, a condition that shares its line with the
+`throw`, and more than 200 assertions end the reading. The work is bounded by
+the reader's one budget per finding, shared by every assertion on every
+version. The existing guard reader (#8569) is asked first and keeps
 its own text. Owners: `typescript/version_run/unrun.rs` and
 `typescript/classifier/unrun_change.rs`.
 
