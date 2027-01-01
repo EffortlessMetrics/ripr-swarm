@@ -66,6 +66,7 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
         .iter()
         .any(|word| test.body_text.contains(word))
     };
+    let owner_call = format!("{}(", owner.name);
     let read = candidates().any(|candidate| {
         let test = candidate.test;
         if !captures(test) {
@@ -78,7 +79,13 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
         }) || test
             .body_text
             .lines()
-            .filter(|line| CHECK_WORDS.iter().any(|word| line.contains(word)))
+            .filter(|line| {
+                // A line that calls the owner or opens a loop spells its
+                // literals for the call, not for a check of the text.
+                CHECK_WORDS.iter().any(|word| line.contains(word))
+                    && !line.contains(&owner_call)
+                    && !line.trim_start().starts_with("for ")
+            })
             .any(|line| match code_and_literals(line) {
                 Some((_, literals)) => literals.iter().any(|literal| tells_apart(literal)),
                 // A line the scanner does not read (a triple-quoted literal)
@@ -123,6 +130,46 @@ const CHECK_WORDS: [&str; 17] = [
     "capsys",
     "capfd",
 ];
+
+/// The related tests as they read without the wider fixture reading: each
+/// fixture def the wider reading resolved is unresolved again. A test whose
+/// widened fixture was read into the test when the workspace was loaded (a
+/// route client, a test-support tool, literal `params=` rows) cannot be read
+/// back and is left out.
+pub(in crate::analysis::language::python) fn tests_without_wider_reading(
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Vec<super::super::PythonTest> {
+    let mut seen: Vec<*const super::super::PythonTest> = Vec::new();
+    let mut tests = Vec::new();
+    for candidate in related_candidates {
+        let test = candidate.test;
+        if seen.contains(&std::ptr::from_ref(test)) {
+            continue;
+        }
+        seen.push(std::ptr::from_ref(test));
+        let wider = |def: &super::super::PythonFixtureDef| {
+            def.isolated_on_request || def.test_module_writes_late
+        };
+        if test.fixture_defs.iter().any(|def| {
+            wider(def)
+                && (def.literal_params.is_some()
+                    || def.inert_tool.is_some()
+                    || super::super::route_client::simple_client_fixture(&def.body_text))
+        }) {
+            continue;
+        }
+        let mut test = test.clone();
+        for def in &mut test.fixture_defs {
+            if def.isolated_on_request {
+                def.isolated_on_request = false;
+                def.isolated = false;
+            }
+            def.test_module_writes_late = false;
+        }
+        tests.push(test);
+    }
+    tests
+}
 
 /// A message-text edit: the statement kind and the old and the new content of
 /// each string literal that changed.
@@ -247,8 +294,9 @@ fn message_text_only_edit(
                 .get(usize::from(function_range.start())..usize::from(function_range.end()))?;
             let base = usize::from(function_range.start());
             let mut reads = 0;
+            let literal = literal_mask(function);
             for at in identifier_starts(function, name) {
-                if inside_literal(function, at) {
+                if literal.get(at).copied().unwrap_or(false) {
                     continue;
                 }
                 let rest = function[at + name.len()..].trim_start_matches(' ');
@@ -321,25 +369,58 @@ fn owner_body<'a>(
     None
 }
 
-/// Whether offset `at` of `text` sits inside a single-line string literal:
-/// the quotes its line opens before it are not all closed.
-fn inside_literal(text: &str, at: usize) -> bool {
-    let line_start = text[..at].rfind('\n').map_or(0, |found| found + 1);
-    let mut open: Option<char> = None;
-    let mut chars = text[line_start..at].chars();
-    while let Some(c) = chars.next() {
-        match open {
-            Some(_) if c == '\\' => {
-                chars.next();
+/// For each byte of `text`, whether it sits inside a string literal that
+/// reads no name: single- or triple-quoted, but not an f-string, whose
+/// replacement fields read names.
+fn literal_mask(text: &str) -> Vec<bool> {
+    let bytes = text.as_bytes();
+    let mut mask = vec![false; bytes.len()];
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'#' => {
+                while at < bytes.len() && bytes[at] != b'\n' {
+                    at += 1;
+                }
             }
-            Some(quote) if c == quote => open = None,
-            Some(_) => {}
-            None if c == '#' => return false,
-            None if c == '"' || c == '\'' => open = Some(c),
-            None => {}
+            quote @ (b'"' | b'\'') => {
+                let triple = bytes.get(at + 1) == Some(&quote) && bytes.get(at + 2) == Some(&quote);
+                let width = if triple { 3 } else { 1 };
+                let formatted = bytes[..at]
+                    .iter()
+                    .rev()
+                    .take_while(|byte| byte.is_ascii_alphabetic())
+                    .any(|byte| matches!(byte, b'f' | b'F'));
+                let mut end = at + width;
+                while end < bytes.len() {
+                    if bytes[end] == b'\\' {
+                        end += 2;
+                        continue;
+                    }
+                    if bytes[end] == quote
+                        && (!triple
+                            || (bytes.get(end + 1) == Some(&quote)
+                                && bytes.get(end + 2) == Some(&quote)))
+                    {
+                        break;
+                    }
+                    if !triple && bytes[end] == b'\n' {
+                        break;
+                    }
+                    end += 1;
+                }
+                let end = end.min(bytes.len());
+                if !formatted {
+                    for inside in &mut mask[at..end] {
+                        *inside = true;
+                    }
+                }
+                at = end + width;
+            }
+            _ => at += 1,
         }
     }
-    open.is_some()
+    mask
 }
 
 /// Start offsets of every whole-word occurrence of `name` in `text`.

@@ -1445,8 +1445,9 @@ This order is the existing behavior and is normative:
   it. Every other scope rule still holds, and a pytest inifile at or above
   the test that spells `usefixtures` or a `-p module` option keeps the
   limit, and so does a file read for fixtures that spells
-  `getfixturevalue`, `fixturenames`, `funcargs` or `_fixturemanager`
-  anywhere: a plain helper can ask for a fixture by a name no fixture body
+  `getfixturevalue`, `fixturenames`, `funcargs`, `_fixturemanager`,
+  `_get_active_fixturedef`, `_arg2fixturedefs`, `_fixtureinfo` or
+  `getattr(request` anywhere: a plain helper can ask for a fixture by a name no fixture body
   shows. This applies to each
   fixture shape this limit resolves. A test module that names a dynamic
   namespace writer does not keep the limit for a literal owner fixture of
@@ -1454,7 +1455,9 @@ This order is the existing behavior and is normative:
   no writer at all, and each blanked form sits in the body of a top-level
   `def` the file spells once: a `monkeypatch.setattr`, `delattr`,
   `setitem` or `delitem` call on the function's own `monkeypatch` parameter,
-  which has no default and no second binding,
+  which has no default and no second binding (a nested `def`, a `lambda`,
+  a `for` target or an assignment in the body that names `monkeypatch`
+  keeps the limit),
   where no workspace fixture or scope binding is named `monkeypatch`
   (pytest undoes it at teardown), and the statement
   `assert "name" in dotted.name.__dict__` (or `not in`). A patched object
@@ -1466,18 +1469,20 @@ This order is the existing behavior and is normative:
   the message of an `assert`, or to an assignment whose name the owner
   reads only in those places (the name is spelled nowhere else in the
   owner but as the target of a plain assignment). The hold stands down when the
-  finding reads `exposed` with every test that takes a receiver through
-  either narrowed reading set aside, so credit the other tests earn by
-  themselves stays. It also stands down when a related test whose body
+  finding reads `exposed` over its related tests with each fixture read as
+  it was without the two narrowed readings, so credit a test earns another
+  way stays (a test whose narrowed fixture is a route client, a
+  test-support tool or literal `params=` rows is left out of that reading). It also stands down when a related test whose body
   spells `raises`, `except`, `caplog`, `capsys`, `capfd` or `warns` spells,
   on a line that checks something (`assert`, `match`, `raises`, `warns`,
   `==`, `!=`, ` in `, `startswith`, `endswith`, `str(`, `repr(`, `.args`,
-  `.message` or a capture fixture), a literal that one version of the text
+  `.message` or a capture fixture) and neither calls the owner by name nor
+  opens a `for` loop, a literal that one version of the text
   contains and the other does not or a literal that holds one version (of
   four characters or more) and not the other, or spells a `match=` pattern
   that reads the two versions differently, or a triple-quoted line that
-  holds the old text. A message name spelled inside a string literal is no
-  read of it, and `name += ...` continues the message. Tests rarely check message
+  holds the old text. A message name spelled inside a string literal that is
+  no f-string is no read of it, and `name += ...` continues the message. Tests rarely check message
   text (#23803), and the readings that decide whether one does are not yet
   sound for receivers that arrive through a fixture. A triple-quoted or
   backslash-continued literal on the changed line is not held.

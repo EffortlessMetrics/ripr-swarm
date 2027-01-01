@@ -976,6 +976,10 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                         "fixturenames",
                         "funcargs",
                         "_fixturemanager",
+                        "_get_active_fixturedef",
+                        "_arg2fixturedefs",
+                        "_fixtureinfo",
+                        "getattr(request",
                     ]
                     .iter()
                     .any(|walk| source.contains(walk))
@@ -1572,7 +1576,27 @@ fn dynamic_writers_run_late(file: &Path, source: &str, pytest_monkeypatch: bool)
                 .chain(&args.args)
                 .chain(&args.kwonlyargs)
                 .any(|arg| arg.def.arg.as_str() == "monkeypatch" && arg.default.is_none())
-            && super::module_constants::function_binds_name_once(args, body, "monkeypatch");
+            && super::module_constants::function_binds_name_once(args, body, "monkeypatch")
+            // A comprehension, a lambda, a nested def or a class body can
+            // bind the name to another object without a statement the
+            // scope walk counts.
+            && !body_text.contains("for monkeypatch")
+            && !body_text.lines().any(|line| {
+                let binds_after = |word: &str| {
+                    line.split(word)
+                        .skip(1)
+                        .any(|rest| rest.split(':').next().unwrap_or(rest).contains("monkeypatch"))
+                };
+                binds_after("def ")
+                    || binds_after("lambda")
+                    || line
+                        .split("monkeypatch")
+                        .skip(1)
+                        .any(|rest| {
+                            let rest = rest.trim_start();
+                            rest.starts_with('=') && !rest.starts_with("==")
+                        })
+            });
         let restored = without_restored_writes(body_text, monkeypatch);
         if restored.len() != end - start {
             return false;

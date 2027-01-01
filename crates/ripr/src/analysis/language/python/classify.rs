@@ -3216,54 +3216,45 @@ fn classify_change_for_owner_inner<'a>(
         message_pin_gap.or_else(|| argparse_edit::unread_error_text(argparse_site));
     // #23798: message text behind a receiver that only the wider fixture
     // reading resolves stays uncredited until an assertion is read to check
-    // it (#23803). Credit the other tests earn without that reading stays:
-    // the finding is read once more with the wider-reading tests set aside,
-    // and the hold applies only when that reading is not `exposed`.
-    let wider_reading = |test: &PythonTest| {
-        test.fixture_defs
-            .iter()
-            .any(|def| def.isolated_on_request || def.test_module_writes_late)
-    };
-    let second_reading = failed.iter().any(|test| wider_reading(test));
-    let fixture_text_hold =
-        (message_pin_gap.is_none() && static_limit.is_none() && !second_reading)
-            .then(|| {
-                message_pin::fixture_text::python_fixture_message_text_gap(
-                    line_text,
-                    old_line_text,
-                    owner,
-                    owner_source,
+    // it (#23803). Credit the related tests earn without that reading stays:
+    // the finding is read once more over those tests with their fixtures
+    // as main read them, and the hold applies only when that reading is not
+    // `exposed`.
+    let fixture_text_hold = (message_pin_gap.is_none() && static_limit.is_none())
+        .then(|| {
+            message_pin::fixture_text::python_fixture_message_text_gap(
+                line_text,
+                old_line_text,
+                owner,
+                owner_source,
+                line,
+                &related_candidates,
+            )
+        })
+        .flatten()
+        .filter(|_| {
+            let without_wider_reading =
+                message_pin::fixture_text::tests_without_wider_reading(&related_candidates);
+            !classify_with_mock_siblings(
+                ChangeSite {
+                    file,
                     line,
-                    &related_candidates,
-                )
-            })
-            .flatten()
-            .filter(|_| {
-                let set_aside: Vec<&PythonTest> = failed
-                    .iter()
-                    .copied()
-                    .chain(all_tests.iter().filter(|test| wider_reading(test)))
-                    .collect();
-                !classify_with_mock_siblings(
-                    ChangeSite {
-                        file,
-                        line,
-                        owner: site_owner,
-                        old_guard: None,
-                        deleted_membership: None,
-                    },
-                    line_text,
-                    old_line_text,
-                    owners,
-                    all_tests,
-                    no_behavior,
-                    owner_source,
-                    None,
-                    None,
-                    &set_aside,
-                )
-                .is_some_and(|finding| finding.class == ExposureClass::Exposed)
-            });
+                    owner: site_owner,
+                    old_guard: None,
+                    deleted_membership: None,
+                },
+                line_text,
+                old_line_text,
+                owners,
+                &without_wider_reading,
+                no_behavior,
+                owner_source,
+                None,
+                None,
+                &[],
+            )
+            .is_some_and(|finding| finding.class == ExposureClass::Exposed)
+        });
     let message_pin_gap = message_pin_gap.or(fixture_text_hold);
     // Recorded-container reader gate (#16010): a rewritten
     // `self.name.append(..)` or `NAME.append(..)` is observed only by a test
