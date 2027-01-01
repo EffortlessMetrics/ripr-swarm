@@ -172,6 +172,9 @@ pub(crate) struct CreditFacts<'a> {
     /// into the returned array.
     pub(crate) returned_array_pins: &'a PinFacts,
     pub(crate) old_line_text: Option<&'a str>,
+    /// New-side position of every added and removed line of the owner file;
+    /// empty when the caller does not hold the diff (#20895).
+    pub(crate) changed_lines: &'a [usize],
     /// The one field of a single-line returned object literal whose value
     /// changed, when the old line is known (RIPR-SPEC-0243 rule 17).
     pub(crate) changed_field: Option<&'a TypeScriptChangedField>,
@@ -315,6 +318,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         push_facts,
         returned_array_pins,
         old_line_text,
+        changed_lines,
         changed_field,
         changed_fields,
         unchanged_shorthand,
@@ -800,6 +804,33 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         // effect observers (mock call expectation, snapshot, whole-object
         // equality capturing persisted state). This decision keys ONLY on
         // `oracle_kind`, which the live extractor always populates.
+        // #20895: a local the test fills only from its own callbacks records
+        // whether, in what order and how often they ran. A statement that
+        // decides none of that is not witnessed by it, by `toEqual` either.
+        if !value_family
+            && !matches!(
+                assertion.oracle_kind,
+                OracleKind::MockExpectation | OracleKind::Snapshot
+            )
+            && assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|observed| {
+                    super::callback_written_local::change_cannot_reach_callback_record(
+                        observed,
+                        line_text,
+                        old_line_text,
+                        changed_lines,
+                        owner,
+                        candidate.test,
+                        alias_map,
+                        workspace_root,
+                    )
+                })
+        {
+            merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+            continue;
+        }
         if matches!(
             assertion.oracle_kind,
             OracleKind::MockExpectation | OracleKind::Snapshot | OracleKind::WholeObjectEquality
@@ -9773,7 +9804,8 @@ pub(crate) fn owner_namespace_receivers(
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export
     // default { owner }` object holds the owner is the receiver of
     // `local.owner(...)`, exactly as a namespace import is.
-    if owner.default_object_keys.contains(&owner.name) {
+    // So is `import { api }` of `export const api = { owner }` (#22827).
+    if owner.object_keys().any(|(_, key)| key == owner.name) {
         receivers.extend(
             test.imports_in_file
                 .iter()
@@ -12634,21 +12666,33 @@ impl RefWriteFacts<'_> {
 }
 
 /// A route from a test to an owner no test is related to. Each variant
-/// carries the finding's `missing` line.
+/// carries the finding's `missing` lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UntracedReach {
     /// A test loads modules by a computed path and a module it may load
     /// imports the owner (#18359).
     ComputedLoad(String),
     /// A test loads a component file ripr does not read (`.vue`, `.svelte`)
-    /// and that component reaches the owner (#20700).
-    Component(String),
+    /// and that component reaches the owner (#20700). `own_test` is a test of
+    /// the owner's package that loads its file without one (#22896).
+    Component {
+        own_test: Option<String>,
+        missing: Vec<String>,
+    },
 }
 
 impl UntracedReach {
-    fn missing(&self) -> &str {
+    fn missing(&self) -> Vec<String> {
         match self {
-            Self::ComputedLoad(missing) | Self::Component(missing) => missing,
+            Self::ComputedLoad(missing) => vec![missing.clone()],
+            Self::Component { missing, .. } => missing.clone(),
+        }
+    }
+
+    fn own_test(&self) -> Option<&str> {
+        match self {
+            Self::ComputedLoad(_) => None,
+            Self::Component { own_test, .. } => own_test.as_deref(),
         }
     }
 }
@@ -13993,6 +14037,20 @@ fn classify_resolved_owner_once(
     } else {
         error_facts
     };
+    // #23134: the message of the project's own error class, asked only when a
+    // related test checks an error.
+    let error_facts = if context.single_line_replacement
+        && related_candidates.iter().any(|candidate| {
+            candidate
+                .test
+                .assertions
+                .iter()
+                .any(|assertion| assertion.error_payload.is_some())
+        }) {
+        error_facts.with_own_error_class(&owner.file, old_line_text, line_text, workspace_root)
+    } else {
+        error_facts
+    };
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.
     let reads_mock_payload = matches!(
@@ -14118,10 +14176,7 @@ fn classify_resolved_owner_once(
         workspace_root,
     ));
     if probe_shape.family == ProbeFamily::ReturnValue
-        && owner
-            .default_object_keys
-            .iter()
-            .any(|key| key != &owner.name)
+        && owner.object_keys().any(|(_, key)| key != owner.name)
     {
         pin_facts.extend(ts_changed_return_separating_pins(
             &probe_shape.family,
@@ -14634,12 +14689,29 @@ fn classify_resolved_owner_once(
                 &change,
                 owner,
                 related_candidates,
+                all_tests,
                 alias_map,
                 workspace_root,
             ) {
                 LiteralArmWitness::Unpinned(expected) => Some((change, expected)),
                 LiteralArmWitness::Kept => None,
             }
+        })
+        // Where both versions of an early exit can be run on the tested inputs,
+        // that reading names the input to change (#20427).
+        .filter(|(change, _)| {
+            change.sole_literal
+                || !pin_facts.is_empty()
+                || lookup_change.is_some()
+                || unseen_change::ts_change_unseen_by_tested_inputs(
+                    &replaced_line,
+                    owner,
+                    related_candidates,
+                    sources,
+                    alias_map,
+                    workspace_root,
+                )
+                .is_none()
         });
     // #17759 / #17784 / #16969 / #17985: a conditional collapsed to one arm,
     // a dropped or added additive term and a dropped or added `&&` / `||`
@@ -14893,6 +14965,7 @@ fn classify_resolved_owner_once(
                     push_facts: &push_facts,
                     returned_array_pins: &returned_array_pins,
                     old_line_text,
+                    changed_lines: &context.changed_lines,
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
@@ -14957,6 +15030,7 @@ fn classify_resolved_owner_once(
         None
     };
     let mut alias_gap_ladder_arm = false;
+    let mut ladder_input_not_shown = false;
     let mut callback_runner_unknown = false;
     // #19531: the generic "strong oracle, cannot tie it" limitation, kept only
     // when no change-specific limitation named a concrete reason.
@@ -15037,7 +15111,7 @@ fn classify_resolved_owner_once(
             StageState::Unknown,
             StageState::Unknown,
             StageState::Unknown,
-            vec![reach.missing().to_string()],
+            reach.missing(),
         )
     } else if related.is_empty()
         && alias_gap.is_none()
@@ -15247,6 +15321,14 @@ fn classify_resolved_owner_once(
         // Strong oracle exists but observation guard failed: downgrade to
         // WeaklyExposed with a named limitation (RIPR-SPEC-0098), or the
         // predicate boundary is not witnessed (RIPR-SPEC-0027).
+        // #20858: the readings below that ask for another input, because an
+        // assertion on a tested one passes on both versions. A changed
+        // comparison keeps its discriminator: `n == 100` is that input.
+        ladder_input_not_shown = unwitnessed_input_class.is_some()
+            || (lookup_change.is_some() && !lookup_witnessed)
+            || literal_arm_unpinned.is_some()
+            || (returned_expression_unexercised
+                && !matches!(probe_shape.family, ProbeFamily::Predicate));
         let named_limitation = if let Some(change) = &unwitnessed_input_class {
             change.limitation(&owner.name)
         } else if let Some(change) = lookup_change.as_ref().filter(|_| !lookup_witnessed) {
@@ -15455,7 +15537,8 @@ fn classify_resolved_owner_once(
         discriminate_state,
         missing,
         next_step: None,
-        input_not_shown: false,
+        input_not_shown: ladder_input_not_shown,
+        observed_call_suffices: false,
     };
     let ladder_exposed = matches!(verdict.class, ExposureClass::Exposed);
     // Only the module-entry and unresolved-callback arms yield `static_unknown`
@@ -15607,6 +15690,16 @@ fn classify_resolved_owner_once(
     // discriminator every assertion already checks.
     let still_exposed = matches!(verdict.class, ExposureClass::Exposed);
     let mut literal_already_expected = returned_literal_expected.is_some();
+    // #20858: a post-ladder rule lowers the finding because the assertions
+    // pass on both versions, so an assertion shape copied from an observed
+    // call would pass on both too. The exceptions ask for an independent
+    // expected value, or the body, on the same call; that notices the change.
+    if ladder_exposed
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && !verdict.observed_call_suffices
+    {
+        verdict.input_not_shown = true;
+    }
     let mut returned_literal_expected =
         returned_literal_expected.filter(|_| !ladder_exposed || still_exposed);
     // A changed clause of the returned condition is read last: only when no
@@ -16299,6 +16392,7 @@ fn classify_resolved_owner_once(
         mut missing,
         next_step: post_ladder_next_step,
         input_not_shown,
+        observed_call_suffices: _,
     } = verdict;
     // #17571: a weak reading whose related test holds an assertion the adapter
     // does not read (an unknown matcher, a page query, a callback the page
@@ -16637,6 +16731,7 @@ fn classify_resolved_owner_once(
                 push_facts: &push_facts,
                 returned_array_pins: &returned_array_pins,
                 old_line_text,
+                changed_lines: &context.changed_lines,
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
@@ -16872,8 +16967,10 @@ fn classify_resolved_owner_once(
         )
     } else if let Some(UntracedReach::ComputedLoad(_)) = untraced_reach {
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
-    } else if let Some(UntracedReach::Component(_)) = untraced_reach {
+    } else if let Some(UntracedReach::Component { own_test: None, .. }) = untraced_reach {
         "TypeScript preview adapter: a test loads a component file ripr does not read, and the changed owner is reached from that component, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if let Some(UntracedReach::Component { .. }) = untraced_reach {
+        "TypeScript preview adapter: a test of this package loads the changed file, but ripr follows no call from it to the changed owner, and a test of another package reaches it through a component file ripr does not read, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown && called_as_setup {
         "TypeScript preview adapter: a test file calls the changed owner outside any test, and ripr does not follow which of its tests rely on that; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown {
@@ -17118,9 +17215,14 @@ fn classify_resolved_owner_once(
             )
         }
         ExposureClass::StaticUnknown
-            if matches!(untraced_reach, Some(UntracedReach::Component(_))) =>
+            if matches!(untraced_reach, Some(UntracedReach::Component { .. })) =>
         {
-            "TypeScript preview advisory: tests may reach this change through a component file ripr does not read. Check by hand whether a test that renders that component asserts what this change affects, before adding a test. No repair packet is emitted.".to_string()
+            match untraced_reach.and_then(UntracedReach::own_test) {
+                Some(test) => format!(
+                    "TypeScript preview advisory: `{test}` is a test of this package and loads the changed file. Check by hand whether it asserts what this change affects, before adding a test. A test of another package may also reach this change through a component file ripr does not read. No repair packet is emitted."
+                ),
+                None => "TypeScript preview advisory: tests may reach this change through a component file ripr does not read. Check by hand whether a test that renders that component asserts what this change affects, before adding a test. No repair packet is emitted.".to_string(),
+            }
         }
         ExposureClass::StaticUnknown if untraced_reach.is_some() => {
             "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
@@ -17581,6 +17683,14 @@ fn classify_resolved_owner_once(
     }
     if probe_shape.family == ProbeFamily::Predicate
         && context.single_line_replacement
+        && !missing_discriminators.is_empty()
+        && let Some(argument) =
+            old_line_text.and_then(|old| ts_boundary_throw_argument(owner, line_text, (line, old)))
+    {
+        evidence.push(format!("typescript_boundary_throws: toThrow({argument})"));
+    }
+    if probe_shape.family == ProbeFamily::Predicate
+        && context.single_line_replacement
         && let [missing] = missing_discriminators.as_slice()
         && let Some(old) = old_line_text
         && let Some(keyword) = ts_boundary_keyword_for_change(
@@ -17835,9 +17945,13 @@ struct TsLadderVerdict {
     /// A post-ladder rule's own next step, used when no static limit names
     /// one; `None` keeps the shared selection.
     next_step: Option<String>,
-    /// A post-ladder rule withdrew the credit because no tested input
-    /// activates the change (#17417); no changed-value target shape is safe.
+    /// The credit was withheld or withdrawn because the assertions on the
+    /// tested inputs pass on both versions (#17417, #20858); no changed-value
+    /// target shape is safe.
     input_not_shown: bool,
+    /// The rule's remedy is a stronger assertion on a call a test already
+    /// makes, so that call may be the target shape.
+    observed_call_suffices: bool,
 }
 
 /// Reads `verdict` as unknown and names the tested callers before its own
@@ -18080,6 +18194,7 @@ fn ts_apply_post_ladder_rules(
     // RIPR-SPEC-0243 rule 24a (#21917): a changed response body and tests that
     // compare only its status.
     if let Some(members) = context.body_free_members {
+        verdict.observed_call_suffices = true;
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
@@ -18362,6 +18477,7 @@ fn ts_apply_post_ladder_rules(
         ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
     ) && ts_assertions_only_relate_owner_calls(context)
     {
+        verdict.observed_call_suffices = true;
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
@@ -23039,6 +23155,7 @@ fn ts_rule8_mocked_changed_callee(
                     push_facts,
                     returned_array_pins,
                     old_line_text,
+                    changed_lines: &[],
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,

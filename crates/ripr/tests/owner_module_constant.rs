@@ -163,8 +163,7 @@ fn a_constant_in_the_owners_module_keeps_its_boundary() -> Result<(), String> {
     Ok(())
 }
 
-/// A method's own constant is read, so its boundary is known. (An associated
-/// function gets no credit for a named boundary yet, though a literal does: #22672.)
+/// A method's own constant is read, so its boundary is known.
 #[test]
 fn an_associated_constant_is_a_known_boundary_through_self() -> Result<(), String> {
     let test = BOUNDARY_TEST.replace("k::over", "k::S::over");
@@ -174,7 +173,41 @@ fn an_associated_constant_is_a_known_boundary_through_self() -> Result<(), Strin
         );
         Ok(classes(&lib, &test)?.0)
     };
-    assert_eq!(class("x >= Self::LIMIT")?, "weakly_exposed");
+    assert_eq!(class("x >= Self::LIMIT")?, "exposed");
     assert_eq!(class("x >= LIMIT")?, "infection_unknown");
+    Ok(())
+}
+
+/// Each of these fails on the changed code under `cargo test`.
+#[test]
+fn an_imported_constant_of_the_same_file_keeps_its_boundary() -> Result<(), String> {
+    let config = "mod config {\n    pub const LIMIT: u32 = 10;\n}\n";
+    let inner = |before: &str, import: &str| {
+        format!(
+            "{before}mod inner {{\n    {import}\n    pub fn over(x: u32) -> bool {{\n        x >= LIMIT\n    }}\n}}\npub use inner::over;\n"
+        )
+    };
+    let top = "pub const LIMIT: u32 = 10;\n";
+    for lib in [
+        inner(top, "use crate::LIMIT;"),
+        inner(top, "use crate::*;"),
+        inner(config, "use super::config::LIMIT;"),
+        format!(
+            "{config}use crate::config::LIMIT;\npub fn over(x: u32) -> bool {{\n    x >= LIMIT\n}}\n"
+        ),
+        format!(
+            "{config}pub fn over(x: u32) -> bool {{\n    use config::LIMIT;\n    x >= LIMIT\n}}\n"
+        ),
+    ] {
+        let found = classes(&lib, BOUNDARY_TEST)?;
+        assert_eq!(
+            found,
+            ("exposed".to_string(), "exposed".to_string()),
+            "{lib}"
+        );
+    }
+    // The body's own import wins over the constant beside the function.
+    let lib = "mod limits;\nmod other {\n    pub const LIMIT: u32 = 10;\n}\npub fn over(x: u32) -> bool {\n    use limits::LIMIT;\n    x >= LIMIT\n}\n";
+    assert_ne!(classes(lib, FAR_TEST)?.0, "exposed");
     Ok(())
 }

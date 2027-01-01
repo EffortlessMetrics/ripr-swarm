@@ -266,6 +266,9 @@ pub(super) struct GateDecision {
     /// canonical identity matches and for baseline-new candidates. Rendered
     /// only when `Some`, so non-fallback decisions stay byte-identical.
     pub(super) baseline_match_kind: Option<String>,
+    /// The baseline entry's own gap id when the gap's function moved here from
+    /// another file (#20369). Rendered only when `Some`.
+    pub(super) moved_from_gap_id: Option<String>,
     pub(super) delta_attribution: Option<DeltaAttribution>,
     pub(super) causal_delta: Option<CanonicalDelta>,
 }

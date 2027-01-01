@@ -496,7 +496,7 @@ fn spelled_macro_names(source: &str) -> Vec<String> {
 
 /// The text of a pasted file without the byte-order mark, which the
 /// compiler drops.
-fn fragment_source(index: &RustIndex, target: &Path) -> Option<String> {
+pub(super) fn fragment_source(index: &RustIndex, target: &Path) -> Option<String> {
     let source = match index.files().get(target) {
         Some(facts) => facts.data().source.to_string(),
         None => unindexed_fragment(index, target)?,
@@ -526,7 +526,7 @@ fn sole_arm_expansion(rules: &ast::MacroRules) -> Option<String> {
 
 /// The one plain string literal an `include!` holds (`("f")`, `(r"f")`,
 /// `("f",)`). `None` for a computed path or a literal with an escape.
-fn sole_string_literal(arguments: &ast::TokenTree) -> Option<String> {
+pub(super) fn sole_string_literal(arguments: &ast::TokenTree) -> Option<String> {
     if arguments.syntax().children().next().is_some() {
         return None;
     }

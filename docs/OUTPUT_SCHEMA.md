@@ -1472,10 +1472,9 @@ verify=complete|outcome=O|findings=N|exposed=N
   follow and that names no `missing=` value is not counted: its row,
   class count and `limits=` entry stay, and `stop=` says to read the related
   tests before adding one (#20570). It is absent when a confirmed gap is listed (those
-  findings then appear only in `limits=`), for preview records when the
-  analysis is incomplete (no limited records are listed then; reach-limited
-  `open=` rows still print and still count), and for exposed or
-  static-limited preview findings. It never adds to
+  findings then appear only in `limits=`), and for exposed or static-limited
+  preview findings. An incomplete analysis lists and counts the same records
+  (#21275), under `stop=analysis incomplete; ...`. It never adds to
   `gaps=`: preview and reach-limited evidence stays advisory.
 - `CHANGED EXPRESSION` is the probe expression. For a match-arm probe that
   carries only the arm head (`Size::Medium =>`), it is followed by the arm's
@@ -4139,6 +4138,10 @@ JSON fields:
   versions did not show them to differ there, or the owner's module does not pin
   the input.
   The packet fails closed the same way.
+  Boundary that throws (#21886): `typescript_boundary_throws: toThrow(<argument>)`
+  says that the edit makes the call at the named boundary throw, and what a throw
+  check there takes: the message as a JSON string, a class, or nothing. The
+  packet's `assertion_shape` then checks the throw in place of a value.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command
@@ -13727,6 +13730,10 @@ Field contract:
   fallback, disclosed as `legacy_path_line_class`, because no divergence can be
   shown (same as `ripr baseline diff`). Only two differing canonical ids refuse
   the join.
+- `decisions[].moved_from_gap_id` - optional and additive. The gap id of the
+  baseline entry that covers this gap when its function moved here from another
+  file. The entry keeps its id, and `ripr baseline diff` and `ripr baseline
+  update` join it through this field.
 - `decisions[].evidence` - static evidence and optional calibration confidence
   effects used for the candidate.
 - `decisions[].repair_route` - uniform failure-time route object, present on

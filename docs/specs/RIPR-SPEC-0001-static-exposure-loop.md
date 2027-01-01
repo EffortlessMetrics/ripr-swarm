@@ -169,7 +169,9 @@ an expression).
 
 An equal-sized replacement with no retained long identifier token does not
 seed a second historical finding when an emitted candidate probe of the same
-family already represents that exact old line (#7807). Pairing uses the Git
+family already represents that exact old line (#7807). A number is not an
+identifier token however many digits it has, so `n >= 100` moved to `n >= 200`
+is one finding (#23132). Pairing uses the Git
 block's old/new coordinates and requires faithful `before`/`after` evidence:
 the candidate covers the whole added line, or a byte-aligned cut of the old
 line equals its `before`. A whole old line attached to a smaller constructor
@@ -1166,10 +1168,12 @@ owner's own source file through the shared named-constant lookup in
   value, so a related test input equal to it (`discounted_total(10_000)`)
   observes the equality boundary;
 - the declaration counts only where the changed function reads it (#20577):
-  an item of its own module or of its body, an item of a module beside it
-  imported as `use m::NAME;`, or one of the module around it imported as
-  `use super::NAME;`. Without a named import, `use m::*;` brings in the public
-  one and `use super::*;` any one. `Self::NAME` is read from the function's own `impl` or
+  an item of its own module or of its body, or an item of another module of the
+  same file that it imports by one plain path (`use m::NAME;`,
+  `use super::NAME;`, `use crate::m::NAME;`) or, without a named import, by a
+  glob of that module. A `use` among the function's own statements counts
+  before the module's. `crate::` is followed in `src/lib.rs` and `src/main.rs`
+  only. `Self::NAME` is read from the function's own `impl` or
   from an inherent `impl` of the same type. Any other declaration of the name
   (another module, a trait's default) leaves the boundary unresolved, because
   the function may import a different constant of that name;

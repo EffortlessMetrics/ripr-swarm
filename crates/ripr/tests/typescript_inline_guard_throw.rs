@@ -368,8 +368,8 @@ fn inline_guarded_throw_reads_exposed_only_with_a_proven_entry() -> Result<(), B
         )?;
         assert_ne!(row["classification"], "exposed", "{assertion}");
     }
-    // A condition that cannot be evaluated, and a method reached through a
-    // receiver.
+    // A condition that cannot be evaluated, and a method (#23159), which only
+    // the input that enters the guard credits.
     let call = r#"id.startsWith("zz")"#;
     let row = single(FUNCTION, &inline(call, OLD), &inline(call, NEW), PIN)?;
     assert_ne!(row["classification"], "exposed");
@@ -387,7 +387,8 @@ fn inline_guarded_throw_reads_exposed_only_with_a_proven_entry() -> Result<(), B
         )?;
         assert_eq!(rows.len(), 1, "{input}");
         for row in rows {
-            assert_ne!(row["classification"], "exposed", "{input}");
+            let exposed = row["classification"] == "exposed";
+            assert_eq!(exposed, input == "constructor", "{input}");
         }
     }
     Ok(())
@@ -780,5 +781,252 @@ fn inline_guarded_throw_credits_total_conditions() -> Result<(), Box<dyn Error>>
         one_line(FUNCTION, CONDITION, (OLD, NEW), rejects)?,
         "exposed"
     );
+    Ok(())
+}
+
+/// #23134: the project's own error class is read for the message it gives.
+/// `(class, throw, assertion, credited)`; both spellings answer alike.
+#[test]
+fn an_own_error_class_is_read_for_its_message() -> Result<(), Box<dyn Error>> {
+    const LOW: &str = r#"expect(() => guard("constructor")).toThrow("low");"#;
+    let plain = "class Gone extends Error {}";
+    let stores = "class Gone extends Error { constructor(message: string) { super(message); this.name = \"Gone\"; } }";
+    let fixed = "class Gone extends Error { constructor(id: string) { super(\"too low\"); } }";
+    let field = "class Gone extends Error { message = \"low\" }";
+    let base = "class Base extends Error { constructor(id: string) { super(\"low\"); } } class Gone extends Base {}";
+    let second = "class Gone extends Error { constructor(status: number, message: string) { super(message); } }";
+    let one = (r#"throw new Gone("LOW");"#, r#"throw new Gone("low");"#);
+    let two = (
+        r#"throw new Gone(404, "LOW");"#,
+        r#"throw new Gone(404, "low");"#,
+    );
+    let status = (
+        r#"throw new Gone(404, "low");"#,
+        r#"throw new Gone(410, "low");"#,
+    );
+    let object = r#"expect(() => guard("constructor")).toThrow({ message: "low" });"#;
+    for (class, statements, assertion, credited) in [
+        (plain, one, LOW, true),
+        (stores, one, LOW, true),
+        (second, two, LOW, true),
+        (fixed, one, LOW, false),
+        (field, one, LOW, false),
+        (base, one, LOW, false),
+        (second, status, LOW, false),
+        (field, one, object, false),
+    ] {
+        let template = format!("{class}\n{FUNCTION}");
+        let read = both(&template, CONDITION, statements, assertion)?;
+        for (spelling, (reading, _)) in ["one line", "block"].iter().zip(&read) {
+            assert_eq!(
+                reading == "exposed",
+                credited,
+                "{spelling}: {class} {} {assertion}: {reading}",
+                statements.1
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A test that replaces modules may replace the class, and a test that never
+/// meets the guard sees neither message.
+#[test]
+fn an_own_error_class_needs_the_guard_and_the_real_module() -> Result<(), Box<dyn Error>> {
+    let template = format!("class Gone extends Error {{}}\n{FUNCTION}");
+    for assertion in [
+        r#"expect(() => guard("b")).not.toThrow("low");"#,
+        r#"vi.mock("./deny"); expect(() => guard("constructor")).toThrow("low");"#,
+        // Vitest never matches the object with a thrown `Error`.
+        r#"expect(() => guard("constructor")).toThrow({ message: "low" });"#,
+    ] {
+        let row = single(
+            &template,
+            &inline(CONDITION, r#"throw new Gone("LOW");"#),
+            &inline(CONDITION, r#"throw new Gone("low");"#),
+            assertion,
+        )?;
+        assert_ne!(row["classification"], "exposed", "{assertion}");
+    }
+    Ok(())
+}
+
+/// #20478: an `async` owner rejects instead of throwing, so the check has to
+/// read the promise of the call. `(owner, assertion, credited)`.
+#[test]
+fn an_async_guard_is_read_through_its_rejected_promise() -> Result<(), Box<dyn Error>> {
+    const DECLARED: &str =
+        "export async function guard(id: string): Promise<string> {\n  @G\n  return id;\n}\n";
+    const ARROW: &str = "export const guard = async (id: string) => {\n  @G\n  return id;\n};\n";
+    const AWAITS_FIRST: &str = "async function gate(id: string) { if (id === \"constructor\") throw new Error(\"nope\"); }\nexport async function guard(id: string): Promise<string> {\n  await gate(id);\n  @G\n  return id;\n}\n";
+    const SEQUENCE: &str = "export async function* guard(id: string) {\n  @G\n  yield id;\n}\n";
+    const REJECTS: &str = r#"return expect(guard("constructor")).rejects.toThrow("nope");"#;
+    for (owner, assertion, credited) in [
+        (DECLARED, REJECTS, true),
+        (ARROW, REJECTS, true),
+        (
+            DECLARED,
+            r#"return expect(async () => guard("constructor")).rejects.toThrow("nope");"#,
+            true,
+        ),
+        (
+            DECLARED,
+            r#"return expect(guard("constructor")).rejects.toMatchObject({ message: "nope" });"#,
+            true,
+        ),
+        (
+            DECLARED,
+            r#"return assert.rejects(guard("constructor"), { message: "nope" });"#,
+            true,
+        ),
+        (
+            DECLARED,
+            r#"return assert.rejects(() => guard("constructor"), { message: "nope" });"#,
+            true,
+        ),
+        // The promise is dropped, and the test throws the message itself.
+        (
+            DECLARED,
+            r#"return expect(async () => { guard("constructor").catch(() => {}); throw new Error("nope"); }).rejects.toThrow("nope");"#,
+            false,
+        ),
+        // An `async` owner never throws at the call.
+        (
+            DECLARED,
+            r#"expect(() => guard("constructor")).toThrow("nope");"#,
+            false,
+        ),
+        (
+            DECLARED,
+            r#"return expect(guard("b")).resolves.toBe("b");"#,
+            false,
+        ),
+        (
+            DECLARED,
+            r#"return expect(guard("constructor")).rejects.toThrow(Error);"#,
+            false,
+        ),
+        (AWAITS_FIRST, REJECTS, false),
+        (SEQUENCE, REJECTS, false),
+    ] {
+        let class = one_line(
+            owner,
+            CONDITION,
+            (r#"throw new Error("LOW");"#, NEW),
+            assertion,
+        )?;
+        assert_eq!(class == "exposed", credited, "{owner}{assertion}: {class}");
+    }
+    Ok(())
+}
+
+/// #23159: `(class, imported, assertion, credited)` for a guard in a method or
+/// a constructor. Nothing else in the checked call may throw the error.
+#[test]
+fn a_guard_in_a_class_member_is_read_like_one_in_a_function() -> Result<(), Box<dyn Error>> {
+    const CONSTRUCTED: &str = r#"expect(() => new Cart().add("constructor")).toThrow("nope");"#;
+    let cart = |members: &str| {
+        format!(
+            "export class Cart {{\n{members}  add(id: string): string {{\n    @G\n    return id;\n  }}\n}}\n"
+        )
+    };
+    let plain = cart("  total = 0;\n  items: string[] = [];\n");
+    let stores = cart("  constructor(readonly max = 1) {\n    this.max = max;\n  }\n");
+    let throws =
+        cart("  constructor(max = 1) {\n    if (max < 0) throw new Error(\"nope\");\n  }\n");
+    let field =
+        cart("  total = fail();\n") + "function fail(): number { throw new Error(\"nope\"); }\n";
+    let replaces =
+        cart("  constructor() {\n    this.add = () => { throw new Error(\"nope\"); };\n  }\n");
+    let base = "class Base { constructor() { throw new Error(\"nope\"); } }\n".to_string()
+        + &plain.replace("class Cart", "class Cart extends Base");
+    let fixed =
+        "export class Cart {\n  static of(id: string): string {\n    @G\n    return id;\n  }\n}\n"
+            .to_string();
+    let later = plain.replace(
+        "  add(id: string): string",
+        "  async add(id: string): Promise<string>",
+    );
+    let built = "export class Cart {\n  items: string[] = [];\n  constructor(readonly id: string) {\n    @G\n  }\n}\n".to_string();
+    let checks_first = built.replace("    @G", "    check(id);\n    @G")
+        + "function check(id: string) { if (id) throw new Error(\"nope\"); }\n";
+    for (label, class, assertion, credited) in [
+        ("built in the call", &plain, CONSTRUCTED, true),
+        (
+            "built before",
+            &plain,
+            r#"const cart = new Cart(); expect(() => cart.add("constructor")).toThrow("nope");"#,
+            true,
+        ),
+        ("a constructor that stores", &stores, CONSTRUCTED, true),
+        (
+            "static",
+            &fixed,
+            r#"expect(() => Cart.of("constructor")).toThrow("nope");"#,
+            true,
+        ),
+        (
+            "async",
+            &later,
+            r#"return expect(new Cart().add("constructor")).rejects.toThrow("nope");"#,
+            true,
+        ),
+        (
+            "constructor",
+            &built,
+            r#"expect(() => new Cart("constructor")).toThrow("nope");"#,
+            true,
+        ),
+        (
+            "constructor with a plain parameter",
+            &built.replace("readonly id", "id"),
+            r#"expect(() => new Cart("constructor")).toThrow("nope");"#,
+            true,
+        ),
+        (
+            "the constructor throws it",
+            &throws,
+            r#"expect(() => new Cart(-1).add("constructor")).toThrow("nope");"#,
+            false,
+        ),
+        ("a field throws it", &field, CONSTRUCTED, false),
+        ("the base class throws it", &base, CONSTRUCTED, false),
+        ("the member is replaced", &replaces, CONSTRUCTED, false),
+        (
+            "an argument throws it",
+            &stores,
+            r#"const bad = (): number => { throw new Error("nope"); }; expect(() => new Cart(bad()).add("constructor")).toThrow("nope");"#,
+            false,
+        ),
+        (
+            "handed to a function",
+            &plain,
+            r#"const cart = new Cart(); patch(cart); expect(() => cart.add("constructor")).toThrow("nope");"#,
+            false,
+        ),
+        (
+            "a check before the guard throws it",
+            &checks_first,
+            r#"expect(() => new Cart("constructor")).toThrow("nope");"#,
+            false,
+        ),
+        (
+            "another member of the new object",
+            &built,
+            r#"expect(() => new Cart("b").run()).toThrow("nope");"#,
+            false,
+        ),
+    ] {
+        let rows = findings_importing(
+            "Cart",
+            class,
+            &inline(CONDITION, r#"throw new Error("LOW");"#),
+            &inline(CONDITION, NEW),
+            assertion,
+        )?;
+        let exposed = rows.iter().any(|row| row["classification"] == "exposed");
+        assert_eq!(rows.len(), 1, "{label}");
+        assert_eq!(exposed, credited, "{label}: {}", rows[0]["classification"]);
+    }
     Ok(())
 }

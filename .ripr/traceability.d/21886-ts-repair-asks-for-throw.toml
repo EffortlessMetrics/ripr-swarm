@@ -1,0 +1,11 @@
+# The repair for a limit that starts to throw (#21886).
+[[extend]]
+id = "RIPR-SPEC-0087"
+tests = [
+  "crates/ripr/tests/typescript_boundary_throw_repair.rs::a_limit_that_starts_to_throw_asks_for_the_throw_and_closes_with_it",
+  "crates/ripr/tests/typescript_boundary_throw_repair.rs::the_throw_is_asked_for_in_the_words_of_the_test_library",
+  "crates/ripr/tests/typescript_boundary_throw_repair.rs::a_limit_that_returns_a_value_still_asks_for_the_value",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/throw_boundary_guard/advice.rs",
+]

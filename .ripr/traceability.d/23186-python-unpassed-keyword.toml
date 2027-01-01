@@ -1,0 +1,21 @@
+# Registers the guard on a keyword no code passes (#23186) under RIPR-SPEC-0260.
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/unpassed_keyword.rs",
+  "crates/ripr/src/analysis/language/python/unpassed_keyword/callers.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/unpassed_keyword_tests.rs::a_line_behind_a_keyword_no_code_passes_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/unpassed_keyword_tests.rs::a_same_named_function_of_another_module_passes_nothing",
+  "crates/ripr/src/analysis/language/python/unpassed_keyword_tests.rs::a_keyword_some_code_may_pass_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/unpassed_keyword_tests.rs::kwargs_the_function_fills_or_a_value_it_may_change_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_unpassed_keyword_arm",
+  "fixtures/python_unpassed_keyword_arm_partial_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_unpassed_keyword_arm"]

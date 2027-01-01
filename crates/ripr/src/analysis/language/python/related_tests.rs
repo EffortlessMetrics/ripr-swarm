@@ -53,6 +53,7 @@ pub(super) mod imported_module_calls;
 #[cfg(test)]
 mod imported_module_calls_tests;
 mod keyword_binds;
+pub(super) mod own_definitions;
 mod project_names;
 mod repair_receiver;
 mod route_response;
@@ -264,6 +265,8 @@ pub(super) struct PythonRepairPlacement {
 #[derive(Default)]
 pub(super) struct RelatedCandidateMemo<'a> {
     by_owner: HashMap<OwnerKey, Vec<PythonRelatedCandidate<'a>>>,
+    /// The analysis root, to tell the projects of a monorepo apart.
+    root: Option<PathBuf>,
     membership: HashMap<PathBuf, Rc<super::membership_activation::MembershipSites>>,
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
     dunder_index: Option<Rc<DunderOwnerIndex>>,
@@ -293,6 +296,21 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// Names the analysis root, so tests of other projects can be told apart.
+    pub(super) fn tell_projects_apart_below(&mut self, root: &Path) {
+        self.root = Some(root.to_path_buf());
+    }
+
+    /// Whether `owner_file` lies in the Python project of `test_file` (#23116).
+    /// Tests at the root cover every project below it. Without a root nothing
+    /// tells projects apart.
+    pub(super) fn tested_project_holds(&self, test_file: &Path, owner_file: &Path) -> bool {
+        self.root.as_deref().is_none_or(|root| {
+            super::verify_interpreter::nested_project_dir(root, &normalized_path(test_file))
+                .is_none_or(|project| owner_file.starts_with(project))
+        })
+    }
+
     /// The run's table-reader memo (#16975).
     pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
         &mut self.table_readers
@@ -3042,7 +3060,7 @@ pub(super) fn test_binds_bare_owner_name(test: &PythonTest, owner: &PythonOwner)
 ///
 /// Only affirmative evidence withholds the relation: the import's source must
 /// be exactly the module path of another workspace file that defines the same
-/// name ([`apply_rival_definition_modules`]), or name such a file from a
+/// name ([`apply_rival_modules_with_test_files`]), or name such a file from a
 /// directory above the test ([`own_directory_binds_rival`]). A facade or package that
 /// re-exports the name, an unresolved or third-party source, a source the
 /// owner's path could also be spelled as under an unknown import root
@@ -3055,6 +3073,17 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
         || owner.rival_definition_modules.is_empty()
         || test.file == owner.file
     {
+        return false;
+    }
+    if !test
+        .imports
+        .iter()
+        .any(|import| import.imported == owner.name)
+    {
+        return false;
+    }
+    let rivals = rivals_that_count(test, owner);
+    if rivals.is_empty() {
         return false;
     }
     let owner_paths = owner_module_paths(&owner.file);
@@ -3073,12 +3102,15 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     };
     let imports_name_from_rival = test.imports.iter().any(|import| {
         import.imported == owner.name
-            && (((owner
-                .rival_definition_modules
-                .contains(import.source_module.as_str())
-                || own_directory_binds_rival(owner, &import.source_module, &test.file))
+            && (((rivals.contains(&import.source_module.as_str())
+                || own_directory_binds_rival(&rivals, &import.source_module, &test.file))
                 && !may_be_owners_module(&import.source_module))
-                || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
+                || project_name_binds_rival_definition(
+                    owner,
+                    &rivals,
+                    &import.source_module,
+                    &test.file,
+                ))
     });
     // An import only counts as reaching the owner when it binds the owner's
     // name (or everything) from its module, or the test calls the owner
@@ -3101,17 +3133,36 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
         })
 }
 
+/// The module paths of the definitions that share the owner's name and count
+/// for `test`. One in a file named like a test counts only when the test can
+/// hand it no object of the workspace, for reading an attribute of such an
+/// object, adding it or printing it may run the owner (#20405).
+fn rivals_that_count<'o>(test: &PythonTest, owner: &'o PythonOwner) -> Vec<&'o str> {
+    let mut no_workspace_object = None;
+    owner
+        .rival_definition_modules
+        .iter_with_kind()
+        .filter(|(_, named_like_test)| {
+            !named_like_test
+                || *no_workspace_object.get_or_insert_with(|| {
+                    own_definitions::reads_no_workspace_object(test, &owner.name)
+                })
+        })
+        .map(|(path, _)| path)
+        .collect()
+}
+
 /// Whether `module` names, from a directory above `test_file`, another file
 /// that defines a function of the owner's name (#20822): the test
 /// `projects/orders/tests/test_charges.py` importing `charges` loads
 /// `projects/orders/charges.py` (or `projects/orders/src/charges.py`), never
 /// the same-named function of a sibling project.
-fn own_directory_binds_rival(owner: &PythonOwner, module: &str, test_file: &Path) -> bool {
+fn own_directory_binds_rival(rivals: &[&str], module: &str, test_file: &Path) -> bool {
     if module.is_empty() || module.starts_with('.') {
         return false;
     }
     let test_file = normalized_path(test_file);
-    owner.rival_definition_modules.iter().any(|rival| {
+    rivals.iter().any(|rival| {
         rival
             .strip_suffix(module)
             .and_then(|dir| dir.strip_suffix('.'))
@@ -3132,14 +3183,25 @@ fn path_is_below_dotted_dir(file: &str, dir: &str) -> bool {
 /// Records on each free-function or method owner the module paths of other
 /// workspace files defining a free function of the same name (#8759), the
 /// affirmative evidence [`bare_name_bound_to_other_module`] and
-/// [`method_named_only_on_other_modules`] need.
-pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
-    let index = RivalDefinitionIndex::from_owners(owners.iter());
+/// [`method_named_only_on_other_modules`] need. `test_definitions` are the
+/// functions of files named like a test that do their own work
+/// ([`own_definitions`]).
+pub(super) fn apply_rival_modules_with_test_files(
+    owners: &mut [PythonOwner],
+    test_definitions: &[PythonOwner],
+) {
+    let index = RivalDefinitionIndex::from_owners(owners.iter().chain(test_definitions));
     index.apply(owners);
 }
 
+/// [`apply_rival_modules_with_test_files`] where no file is named like a test.
+#[cfg(test)]
+pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
+    apply_rival_modules_with_test_files(owners, &[]);
+}
+
 /// Free-function definitions by name with their files' module paths, the
-/// cross-file input of [`apply_rival_definition_modules`]. Repo mode reads one
+/// cross-file input of [`apply_rival_modules_with_test_files`]. Repo mode reads one
 /// production file at a time, so it builds this once from the files its tests
 /// import names from (#13880 follow-up).
 type RivalDefinitionsByName = BTreeMap<String, FrozenRivalDefinitions>;
@@ -3162,25 +3224,44 @@ struct FreeFunctionDefinition {
 /// The rivals of one name, shared by every owner that has it.
 struct FrozenRivalDefinitions {
     for_functions: Arc<RivalDefinitionsForName>,
-    /// Without the files whose function may wrap the method. The same
-    /// allocation as `for_functions` when there are none.
+    /// Without the files whose function may wrap the method and those named
+    /// like a test. The same allocation as `for_functions` when there are none.
     for_methods: Arc<RivalDefinitionsForName>,
+}
+
+impl FreeFunctionDefinition {
+    /// Whether the file is named like a test (#20405).
+    fn is_named_like_test(&self) -> bool {
+        super::is_test_file(&self.file)
+            || self
+                .file
+                .file_name()
+                .is_some_and(|name| name == "conftest.py")
+    }
+
+    /// A file named like a test counts for functions only: the checks that
+    /// let it count ([`own_definitions`], `rivals_that_count`) are made for a
+    /// function the test imports, not for a method.
+    fn counts_for_methods(&self) -> bool {
+        !self.may_wrap_method && !self.is_named_like_test()
+    }
 }
 
 impl FrozenRivalDefinitions {
     fn new(defs: &[FreeFunctionDefinition]) -> Self {
-        let shared = |for_method: bool| {
+        let shared = |defs: &[&FreeFunctionDefinition]| {
             Arc::new(RivalDefinitionsForName {
                 entries: defs
                     .iter()
-                    .filter(|def| !(for_method && def.may_wrap_method))
                     .map(|def| (def.file.clone(), Arc::clone(&def.module_paths)))
                     .collect(),
+                named_like_test: defs.iter().map(|def| def.is_named_like_test()).collect(),
             })
         };
-        let for_functions = shared(false);
-        let for_methods = if defs.iter().any(|def| def.may_wrap_method) {
-            shared(true)
+        let for_functions = shared(&defs.iter().collect::<Vec<_>>());
+        let counted: Vec<_> = defs.iter().filter(|def| def.counts_for_methods()).collect();
+        let for_methods = if counted.len() < defs.len() {
+            shared(&counted)
         } else {
             Arc::clone(&for_functions)
         };

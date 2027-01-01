@@ -49,6 +49,10 @@ pub(super) fn guard_condition_holds(
     constants: &[PythonModuleConstant],
     owner_source: &str,
 ) -> Option<bool> {
+    // `if "k" in kwargs:` is settled when no code passes `k`.
+    if let Some(answer) = super::unpassed_keyword::holds(owner, condition, owner_source) {
+        return Some(answer);
+    }
     // A conditional expression changes when the whole condition is true, so
     // it is refused before any conjunct is read.
     if ["if", "else"]

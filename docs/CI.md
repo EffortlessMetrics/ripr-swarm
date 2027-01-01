@@ -135,7 +135,7 @@ A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
 `native-h-admission-v1` capability it produces H admission (metadata checks plus
-formatting and product-independent workflow and agent-skill checks, #17709). Without
+formatting and product-independent policy checks, #17709 and #22519). Without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
@@ -893,7 +893,12 @@ and single-platform CI was the root cause enabling both.
   institutionalize the #2337 drift it exists to catch. There is one required
   `cargo xtask` step, `windows-advisory-summary`, which validates the two run
   logs and their captured exit statuses; it is evidence validation, not a test
-  gate, and it fails the job when the evidence is missing or unusable.
+  gate, and it fails the job when the evidence is missing or unusable. It also
+  compares the failures with `policy/windows-known-failures.txt` (#19665): a
+  test that failed in both runs and is not on the list fails the job, and so
+  does a listed test that passed in both or that neither run started. The job
+  still gates no merge. Run a new failure down first; list it only with the
+  issue that owns the repair.
 - **Case-insensitive host controls (#18027).** Linux CI runs on a
   case-sensitive filesystem. There the Python control
   `python_case_variant_sibling` still passes if the analyzer probes the disk
@@ -1016,8 +1021,8 @@ and single-platform CI was the root cause enabling both.
   `cargo xtask windows-advisory-run`, which owns the cargo process tree (a Job
   Object on Windows). It streams output to the job log as it arrives and into
   the log file, ends the whole tree at its own deadline (40 minutes for the
-  `--no-default-features` unit targets and for each integration part, 15 for
-  its doctests, 70 for each workspace run), and on a timeout
+  `--no-default-features` unit targets, 60 for each of its integration parts,
+  15 for its doctests, 70 for each workspace run), and on a timeout
   names every test libtest reported as running for over 60 seconds with no
   result, so a stuck run points at a test. It records cargo's exit code in the
   status file (124 when it enforced the deadline, 127 when the command could
@@ -1486,8 +1491,10 @@ on the preview with the protected scanner before allocating the policy job
 on the admitted PR preview (#17709).
 It checks out the preview at depth two to verify its second parent, then runs
 `cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
-It checks workflow and agent-skill policy and test-file layout without
-restoring a product cache or building RIPR or native tests. Product-scoped G requires complete policy
+It checks workflow and agent-skill policy, test-file layout and the
+[changelog fragments and Unreleased entries](MERGE_FLOW.md#native-h-admission-and-g-qualification)
+without restoring a product cache or building RIPR or native tests.
+Product-scoped G requires complete policy
 and native file-policy coverage. Docs-only G retains its selected qualification.
 H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
 forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.
@@ -1793,15 +1800,24 @@ The legacy workflow's `Rust-only feature lane` job (#4252) runs the Rust-only
 feature set (#2400, #3128) on Linux:
 
 ```bash
-cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast
+cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci
+cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc
 ```
+
+The doctest step runs even when a test failed, because nextest runs no
+doctests. The job's limit is 60 minutes (#20634): with one test binary at a
+time, run 51703902944 needed 11m49s to build, 5.6 minutes of library tests and
+about 27 minutes of integration targets, and the former 45-minute limit
+cancelled it before the doctests finished. Under nextest, run 51725777519 took
+30.5 minutes; the `ci` profile ends a hung test only after 20 minutes, so the
+limit leaves room for that named diagnostic.
 
 It runs on manual dispatch or a validated frozen-subject call selecting
 `run_rust_only`. It is not a required check. The required run lints the
 Rust-only library with warnings denied (#14263, see
 [Clippy policy](CLIPPY_POLICY.md#required-feature-coverage)); it does not
 run the Rust-only tests. The Windows advisory lane runs the
-same command on Windows. The retained PR diff selector is legacy handling,
+same feature set on Windows with `cargo test`. The retained PR diff selector is legacy handling,
 not an active subscription: callable selection comes from explicit admitted
 inputs, and manual dispatch runs the lane unconditionally.
 The CI workflow also has an explicit MSRV job that sets

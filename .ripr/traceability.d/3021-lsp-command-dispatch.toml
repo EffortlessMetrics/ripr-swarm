@@ -1,0 +1,33 @@
+[[extend]]
+id = "RIPR-SPEC-0069"
+code = [
+  "crates/ripr/src/lsp/backend/command_handler/actionable_items.rs",
+  "crates/ripr/src/lsp/backend/command_handler/context.rs",
+  "crates/ripr/src/lsp/backend/command_handler/dispatch.rs",
+  "crates/ripr/src/lsp/backend/command_handler/workspace_status.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0077"
+code = [
+  "crates/ripr/src/lsp/backend/command_handler/dispatch.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0078"
+code = [
+  "crates/ripr/src/lsp/backend/command_handler/dispatch.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0081"
+code = [
+  "crates/ripr/src/lsp/backend/command_handler/dispatch.rs",
+  "crates/ripr/src/lsp/backend/command_handler/workspace_status.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0105"
+code = [
+  "crates/ripr/src/lsp/backend/command_handler/dispatch.rs",
+]

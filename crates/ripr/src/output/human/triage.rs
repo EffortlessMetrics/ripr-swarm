@@ -32,6 +32,7 @@ mod python_declaration;
 mod removal_action;
 mod repeats;
 mod top_gap_action;
+mod unparsed_file;
 
 /// A changed Python predicate that holds several relational comparisons, as
 /// the boundary analysis names it in the Missing check (`The changed predicate
@@ -712,7 +713,20 @@ pub(crate) fn render_human_triage(
     });
     // #20589: true once the `Removed code` block has named every finding.
     let mut removed_lines_listed = false;
+    // #23085: a file with a syntax error is fixed before any test is written.
+    let unparsed_step = triage
+        .selected
+        .and_then(|finding| unparsed_file::next_step(output, finding));
     match check_case {
+        NextActionCheckCase::TopGap | NextActionCheckCase::StaticLimited
+            if let Some(step) = unparsed_step =>
+        {
+            // The finding's own instruction would ask for a test too early.
+            let _ = digest
+                .as_mut()
+                .and_then(top_gap_action::take_next_step_line);
+            out.push_str(&step);
+        }
         NextActionCheckCase::TopGap
         | NextActionCheckCase::StaticLimited
         | NextActionCheckCase::PreviewAdvisory
@@ -2144,7 +2158,7 @@ fn repair_already_noticed(navigation: &crate::app::FindingNavigation) -> bool {
 /// True when the repair advisory on screen (if any) says there is no repair
 /// start for this finding. Refusals that name a route or a recovery
 /// (`SeveralBindingSeams`, `SeveralSpotsOnChangedLine`, `Ineligible`, `SeamLimit`, `ClassificationFailed`,
-/// `LookupBudgetSpent`,
+/// `LookupBudgetSpent`, `MovedLimit`,
 /// `GapRouteUnavailable`, `SeamRouteUnavailable`, `PathCommitUnsafe`, `ConfigUnreadable`,
 /// `SubdirectoryRoot` (the start runs from the Git top-level it names, #16428), and `NoBindingSeam` with seams
 /// in the file, which points at `ripr pilot`) must not sit beside "ripr has no
@@ -2155,6 +2169,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
         Some(
             RepairRouteRefusal::SeveralBindingSeams
                 | RepairRouteRefusal::SeveralSpotsOnChangedLine { .. }
+                | RepairRouteRefusal::MovedLimit(_)
                 | RepairRouteRefusal::Ineligible { .. }
                 | RepairRouteRefusal::SeamLimit
                 | RepairRouteRefusal::ClassificationFailed

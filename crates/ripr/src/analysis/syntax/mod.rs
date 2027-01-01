@@ -1,5 +1,6 @@
 mod adapter;
 mod bolero;
+mod closed_local_macros;
 pub(crate) mod constant_items;
 mod constant_return;
 pub(crate) mod external_docs;
@@ -47,6 +48,7 @@ pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
+pub(crate) use owner_pin::TRUSTED_ATTRIBUTE_CRATES;
 pub(crate) use owner_pin::attribute_ignores_test;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
@@ -93,6 +95,9 @@ pub(crate) mod ra;
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
 };
+pub(crate) use closed_local_macros::{
+    closed_local_macros, closed_visible_macros, macro_input_declares,
+};
 pub(crate) use generated_owner_macros::{
     ExpandedOwnerMacro, changed_owner_tail, expand_owner_macro_at,
     expand_owner_macro_with_invocation, generated_owner_invocation_start,
@@ -123,8 +128,8 @@ pub(crate) use name_scope::{
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
     WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_expression,
-    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal, share_parses,
-    string_literal_continuation_lines,
+    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal,
+    rust_source_has_syntax_error, share_parses, string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::awaited_wherever_named;

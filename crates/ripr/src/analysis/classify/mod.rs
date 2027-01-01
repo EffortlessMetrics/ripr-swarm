@@ -1,5 +1,7 @@
 mod absorbing_tail;
 mod activation;
+mod agreeing_sides;
+pub(in crate::analysis) use agreeing_sides::{SIDES_AGREE_AT_THE_LIMIT, sides_agree_at_the_limit};
 mod argument_fold;
 mod arm_selection;
 mod binding_return_flow;
@@ -62,6 +64,8 @@ mod generic_dispatch;
 #[cfg(test)]
 mod issue_21935_tests;
 pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
+mod equal_length_text;
+pub(in crate::analysis) use equal_length_text::compares_an_unmoved_length;
 mod helper_transfer;
 mod hop_polling;
 mod implicit_effect;
@@ -117,6 +121,7 @@ mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
 mod removed_owner_lines;
+mod returned_equality;
 mod reveal;
 mod self_copy_comparison;
 mod shared_owner_value;
@@ -149,6 +154,7 @@ mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 pub(in crate::analysis) use activation::assertion_call_leaves_before_line;
+pub(in crate::analysis) use activation::clamp_boundary_probe;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]
@@ -167,15 +173,17 @@ pub(in crate::analysis) use activation::{
     pushed_collection_compared_whole, pushed_literal_path, reached_test_views, reached_view_of,
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    returned_comparison_view, signature_parameters, test_binds_owner_type,
+    returned_comparison_view, returns_ordering_comparison, signature_parameters,
+    test_binds_owner_type,
 };
+pub(crate) use activation::{MovedLimitValues, moved_limit_values};
 pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
 };
 pub(in crate::analysis) use arm_selection::match_layout::read_layout;
 pub(in crate::analysis) use arm_selection::{
-    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
+    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_selector_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
     oracle_pins_owner_result, removed_exit_guard, shared_result_variants,
     unresolved_parameter_field_selector,
@@ -245,10 +253,15 @@ pub(in crate::analysis) use field_read_tail::{
     FieldReadTail, added_field_read_tail, adds_owner, has_namesake,
 };
 pub(in crate::analysis) use flow::{
-    diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
-    predicate_line_arms_all_agree, propagation_evidence_with_witness,
-    returned_tuple_holding_predicate, returns_bare_name_tail, same_line_arm_result_in,
+    changed_returned_variant, diff_flow_sinks, owner_returned_error_variant,
+    predicate_branch_side_effect_only_in_body, predicate_line_arms_all_agree,
+    propagation_evidence_with_witness, returned_tuple_holding_predicate,
+    returned_variant_compares_leniently, returns_bare_name_tail, same_line_arm_result_in,
 };
+
+pub(in crate::analysis) use owner_pin::declared_variants_compare_by_value;
+pub(in crate::analysis) use returned_equality::derived_equality_tells_variants_apart;
+
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
 };
@@ -314,7 +327,11 @@ pub(in crate::analysis) use owner_pin::constant_body::{
     changes_whole_boolean_body, returned_call_became_a_constant,
 };
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
+pub(in crate::analysis) use owner_pin::float_tail::{
+    FloatWidth, float_literal_value as float_literal,
+};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
+pub(in crate::analysis) use owner_pin::written_imports_reach_owner;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,
@@ -465,7 +482,9 @@ pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSynt
 
 pub(in crate::analysis) use related_tests::assertion_misses_parse_result;
 
-pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
+pub(in crate::analysis) use call_identity::{
+    call_sits_in_an_unsettled_macro, cfg_predicate, test_calls_the_owner_in_its_dependency,
+};
 pub(in crate::analysis) use related_tests::call_text_only_calls_free_function;
 pub(in crate::analysis) use related_tests::call_text_spells_bare_free_call;
 pub(in crate::analysis) use related_tests::free_function_call_text;
