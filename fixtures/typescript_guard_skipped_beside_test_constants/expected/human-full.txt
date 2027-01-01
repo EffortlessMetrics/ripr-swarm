@@ -52,7 +52,7 @@ Evidence
   - reach yes: 1 related test(s) found for owner `price`
   - infection no: No related test call enters `coupon === 'HALF'`: observed `price` calls: `(3, 'FULL')`
   - propagation unknown: TypeScript preview adapter does not yet model propagation
-  - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)
   - local flow reaches returned value: return total / 2; (line 4)
   - related test test/price.test.ts:6 price uses strong exact value oracle: assert.strictEqual(...)
@@ -89,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/input --diff <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/diff.patch --mode fast probe:src_price.ts:typescript_preview:70bcb6a2
   ripr context --root <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/input --diff <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/diff.patch --mode fast --at probe:src_price.ts:typescript_preview:70bcb6a2
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

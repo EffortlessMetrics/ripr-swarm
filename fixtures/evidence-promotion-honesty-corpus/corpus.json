@@ -63,6 +63,7 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-identical-inline-arms.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-proximity-local-other-function.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-proximity-other-function.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-error-variant-other-function.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-uncalled-sibling.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-unentered-if-branch.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-early-return-taken.json",
@@ -354,6 +355,34 @@
           "type": "unobserved_review_card",
           "seam_id": "1077a643e5ccaff8"
         }
+      ]
+    },
+    {
+      "id": "python_pytest_addopts_marker_deselected",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_pytest_addopts_marker_deselected",
+      "vector": "test_deselected_by_addopts_marker_expression_does_not_promote",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "static_unknown"}
+      ]
+    },
+    {
+      "id": "python_pytest_addopts_marker_selected",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_pytest_addopts_marker_selected",
+      "vector": "unmarked_test_beside_a_deselected_sibling_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
@@ -1489,6 +1518,20 @@
       ]
     },
     {
+      "id": "typescript_commonjs_factory_block_rebinding",
+      "language": "javascript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_commonjs_factory_block_rebinding",
+      "vector": "block_function_rebinds_the_exported_factory_name",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
+      ]
+    },
+    {
       "id": "typescript_vitest_unused_default_parameter",
       "language": "typescript",
       "tier": "pure",
@@ -1587,6 +1630,34 @@
           "kind": "exact_value",
           "strength": "strong"
         }
+      ]
+    },
+    {
+      "id": "typescript_returned_array_push_unentered",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_returned_array_push_unentered",
+      "vector": "unentered_branch_push_is_not_observed",
+      "probe_family": "side_effect",
+      "assertions": [
+        { "type": "must_not_report_clean" },
+        { "type": "expected_finding_count", "count": 1 },
+        { "type": "must_not_promote" },
+        { "type": "expected_class", "class": "weakly_exposed" }
+      ]
+    },
+    {
+      "id": "typescript_returned_array_push_var_rebinding",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_returned_array_push_var_rebinding",
+      "vector": "var_rebound_parameter_push_is_not_observed",
+      "probe_family": "side_effect",
+      "assertions": [
+        { "type": "must_not_report_clean" },
+        { "type": "expected_finding_count", "count": 1 },
+        { "type": "must_not_promote" },
+        { "type": "expected_class", "class": "weakly_exposed" }
       ]
     },
     {
@@ -7904,6 +7975,51 @@
       ]
     },
     {
+      "id": "py_function_local_annotation_no_behavior",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_noop_local_annotation",
+      "vector": "function_local_annotation_is_never_evaluated_so_the_edit_has_no_behavior_delta",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 0
+        },
+        {
+          "type": "must_disclose_scope"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        },
+        {
+          "type": "must_not_have_receipt_command"
+        },
+        {
+          "type": "must_not_promote"
+        }
+      ]
+    },
+    {
+      "id": "py_class_in_function_annotation_keeps_finding",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_local_annotation_class_in_function",
+      "vector": "class_body_inside_a_function_stores_its_annotations_so_the_edit_is_not_dropped",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:src/rows.py::Row"
+        }
+      ]
+    },
+    {
       "id": "py_cross_test_import_alias_not_borrowed",
       "language": "python",
       "tier": "pure",
@@ -11560,6 +11676,30 @@
         },
         {
           "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "typescript_vitest_assigned_strictness_edit",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_vitest_assigned_strictness_edit",
+      "vector": "an_assigned_equality_made_strict_is_not_tested_at_the_constant",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
           "class": "weakly_exposed"
         }
       ]
@@ -16085,6 +16225,48 @@
           "file": "src/lib.rs",
           "oracle_strength": "none",
           "relation_reason": "same_test_file"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_exposure_error_variant_other_function_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-error-variant-other-function.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/error-variant-other-function",
+      "vector": "repo_exposure_test_pinning_another_function_cannot_grade_an_error_variant_up",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::b",
+          "expression": "Err(E::Empty)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::c",
+          "expression": "Err(E::Empty)",
+          "grip_class": "strongly_gripped",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::b",
+          "expression": "Err(E::Empty)",
+          "test": "c_rejects_empty",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "assertion_target_affinity"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::c",
+          "expression": "Err(E::Empty)",
+          "test": "c_rejects_empty",
+          "file": "src/lib.rs",
+          "oracle_strength": "strong",
+          "relation_reason": "direct_owner_call"
         }
       ]
     },
@@ -21732,6 +21914,34 @@
         {
           "type": "maximum_class",
           "class": "no_static_path"
+        }
+      ]
+    },
+    {
+      "id": "rust_owner_pin_absolute_import_equal_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_pin_absolute_import_equal",
+      "vector": "an_absolute_import_and_a_discarded_path_do_not_add_a_second_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
         }
       ]
     },
@@ -29865,6 +30075,30 @@
       ]
     },
     {
+      "id": "typescript_unrun_callback_return",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_unrun_callback_return",
+      "vector": "a_return_inside_a_callback_that_filters_leave_unrun_is_not_observed_by_an_empty_result",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "typescript_unentered_guard_owner_named_in_comment",
       "language": "typescript",
       "tier": "pure",
@@ -29996,6 +30230,54 @@
         },
         {
           "type": "must_not_emit_repair_packet"
+        }
+      ]
+    },
+    {
+      "id": "typescript_entry_differential_other_branch",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_other_branch",
+      "vector": "an_exact_assertion_on_a_caller_that_never_enters_the_changed_helper_arm_does_not_credit_it",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "typescript_entry_differential_unregistered_suite",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_unregistered_suite",
+      "vector": "an_exact_assertion_in_a_describe_that_returns_before_registering_it_does_not_credit_the_changed_helper_arm",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
         }
       ]
     }

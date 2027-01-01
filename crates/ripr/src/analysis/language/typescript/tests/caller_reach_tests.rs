@@ -336,7 +336,10 @@ fn a_name_that_stands_for_something_else_leads_there() -> Result<(), String> {
         ("write-mixin", "class S { size(n: number) { return [n].map(width)[0]; } }\nObject.assign(S.prototype, { size: (n: number) => n });\nexport const persist = (n: number) => new S().size(n);", calls, &GAP),
         ("write-kept", "const old = util.size;\nutil.size = (n: number) => old(n);\nexport const persist = (n: number) => util.size(n);", calls, &UNKNOWN),
         ("write-same-name", "util.size = (n: number) => other.size(n);\nexport const persist = (n: number) => util.size(n);", calls, &GAP),
+        ("write-own-exports", "const exports = { size: wide };\nexports.size = (n: number) => n;\nexport const persist = (n: number) => exports.size(n);\nfunction wide(n: number) { return [n].map(width)[0]; }", calls, &GAP),
         ("write-twice", "const own = { size: () => [1].map(width)[0], size: () => 2 };\nexport const persist = (n: number) => own.size();", calls, &GAP),
+        ("attach-called", "function S() {}\nS.prototype.size = (n: number) => [n].map(width)[0];\nexport const persist = (n: number) => new S().size(n);", calls, &UNKNOWN),
+        ("attach-other", "function S() {}\nS.prototype.size = (n: number) => [n].map(width)[0];\nS.none = (n: number) => n;\nexport const persist = (n: number) => S.none(n);", calls, &GAP),
         // The member of another object, or of a parameter.
         ("join-other", "const own = { size: () => 0 };\nexport const persist = (n: number) => util.none() + own.size();", calls, &GAP),
         ("join-parameter", "export const persist = (n: any) => util.none() + n.size(1);", calls, &GAP),
@@ -405,6 +408,165 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
     Ok(())
 }
 
+/// `const r = lib.width(1)` around the tests is a value of the changed function
+/// under any of its names (#21293).
+#[test]
+fn a_value_of_an_alias_is_the_test_graphs_to_read() -> Result<(), String> {
+    let source =
+        format!("{CHANGED}export const same = width as any;\nexport default {{ width }};\n");
+    let import =
+        "import { expect, it } from \"vitest\";\nimport lib, { same } from \"../src/width\";\n";
+    for (code, checked, expected) in [
+        ("let r = lib.width(1);", "r", &GAP),
+        ("const o = { r: same(1) };", "o.r", &GAP),
+        ("const get = () => lib.width(1);", "get()", &UNKNOWN),
+        ("const get = () => same(1);", "get()", &UNKNOWN),
+    ] {
+        let test = format!("{import}{code}\nit(\"a\", () => {{ expect({checked}).toBe(2); }});\n");
+        let files = [
+            ("src/width.ts", source.as_str()),
+            ("test/width.test.ts", &test),
+        ];
+        assert_eq!(
+            &finding("alias-value", "src/width.ts", &files)?.class,
+            expected,
+            "{code}"
+        );
+    }
+    Ok(())
+}
+
+/// What `require` gives is the last value of each export (#21293).
+#[test]
+#[rustfmt::skip] // one row per line
+fn require_gives_the_last_value_of_each_export() -> Result<(), String> {
+    let named = "const { persist } = require(\"../src/persist\");\nit(\"a\", () => { expect(persist(1)).toBe(2); });\n";
+    let whole = "const m = require(\"../src/persist\");\nit(\"a\", () => { expect(m.persist(1)).toBe(2); });\n";
+    let below = "const { util } = require(\"../src/persist\");\nit(\"a\", () => { expect(util.persist(1)).toBe(2); });\n";
+    let called = "const persist = require(\"../src/persist\");\nit(\"a\", () => { expect(persist(1)).toBe(2); });\n";
+    for (label, exports, test, expected) in [
+        ("cjs-named", "exports.persist = wide;", named, &UNKNOWN),
+        ("cjs-named-whole", "exports.persist = wide;", whole, &UNKNOWN),
+        ("cjs-object-whole", "module.exports = { persist: wide, plain };", whole, &UNKNOWN),
+        ("cjs-function", "module.exports = wide;", called, &UNKNOWN),
+        ("cjs-attached", "module.exports = plain;\nmodule.exports.persist = wide;", whole, &UNKNOWN),
+        ("cjs-wraps", "exports.persist = wide;\nexports.persist = twice(exports.persist);", named, &UNKNOWN),
+        ("cjs-same-object", "exports.persist = wide;\nmodule.exports = exports;", named, &UNKNOWN),
+        ("cjs-void-first", "exports.persist = void 0;\nexports.persist = wide;", named, &UNKNOWN),
+        ("cjs-object-other", "module.exports = { wide, persist: plain };", whole, &GAP),
+        ("cjs-twice", "exports.persist = wide;\nexports.persist = plain;", named, &GAP),
+        ("cjs-member-again", "module.exports = { persist: wide };\nmodule.exports.persist = plain;", named, &GAP),
+        ("cjs-replaced", "exports.persist = wide;\nmodule.exports = { persist: plain };", named, &GAP),
+        ("cjs-detached", "module.exports = { persist: plain };\nexports.persist = wide;", named, &GAP),
+        ("cjs-nested", "exports.util = {};\nexports.util.persist = wide;\nexports.persist = plain;", named, &GAP),
+        ("cjs-chained", "exports = module.exports = {};\nexports.persist = wide;", named, &UNKNOWN),
+        ("cjs-chained-over", "exports.persist = wide;\nexports = module.exports = { persist: plain };", named, &GAP),
+        ("cjs-chained-names", "exports.wide = wide;\nexports.persist = exports.wide = plain;", named, &GAP),
+        ("cjs-chained-both", "module.exports = exports = { persist: wide };\nexports.persist = plain;", named, &GAP),
+        ("cjs-chained-add", "module.exports = exports = {};\nexports.persist = wide;", named, &UNKNOWN),
+        ("cjs-back", "exports.persist = plain;\nmodule.exports = { persist: wide };\nmodule.exports = exports;", named, &GAP),
+        ("cjs-or-set", "exports.persist = plain;\nexports.persist ||= wide;", named, &GAP),
+        ("cjs-below", "const util = { persist: wide };\nexports.util = util;\nexports.util.persist = plain;", below, &GAP),
+        ("cjs-below-object", "module.exports = { util: { persist: wide } };\nmodule.exports.util.persist = plain;", below, &GAP),
+        ("cjs-below-new", "exports.util = {};\nexports.util.persist = wide;", below, &UNKNOWN),
+        ("cjs-object-assign", "module.exports = { persist: wide };\nObject.assign(module.exports, { persist: plain });", named, &GAP),
+        ("cjs-reexport-over", "const base = require(\"./base\");\nmodule.exports = base;\nmodule.exports.persist = plain;", named, &GAP),
+        ("cjs-default-beside", "module.exports = plain;\nmodule.exports.default = wide;", called, &GAP),
+    ] {
+        let source = format!("const {{ width }} = require(\"./width\");\nconst wide = (n) => [n].map(width)[0];\nconst plain = (n) => n;\n{exports}\n");
+        let files = [
+            ("src/width.js", "function width(n) {\n  return n + 1;\n}\nmodule.exports = { width };\n"),
+            ("src/persist.js", &source),
+            ("src/base.js", "const { width } = require(\"./width\");\nmodule.exports = { persist: (n) => [n].map(width)[0] };\n"),
+            ("test/persist.test.js", test),
+        ];
+        assert_eq!(&finding(label, "src/width.js", &files)?.class, expected, "{label}");
+    }
+    Ok(())
+}
+
+/// `exports.width = (n) => ..`, as picomatch `lib/utils.js` writes its
+/// functions, is followed like a declaration (#20609).
+#[test]
+fn a_function_written_on_exports_is_followed() -> Result<(), String> {
+    let written = "exports.width = (n) => {\n  return n + 1;\n};\n";
+    let whole = "const u = require(\"./width\");\n";
+    let used = "exports.persist = (n) => [n].map(u.width)[0];\n";
+    let called = "exports.persist = (n) => u.width(n) * 2;\n";
+    for (label, after, persist, expected) in [
+        ("exports-fn", "", used, &UNKNOWN),
+        ("exports-fn-called", "", called, &UNKNOWN),
+        (
+            "exports-fn-other",
+            "exports.other = (n) => n;\n",
+            "exports.persist = (n) => u.other(n);\n",
+            &GAP,
+        ),
+    ] {
+        let width = format!("{written}{after}");
+        let persist = format!("{whole}{persist}");
+        let files = [
+            ("src/width.js", width.as_str()),
+            ("src/persist.js", persist.as_str()),
+            (
+                "test/persist.test.js",
+                "const { persist } = require(\"../src/persist\");\nit(\"a\", () => { expect(persist(1)).toBe(2); });\n",
+            ),
+        ];
+        let class = finding(label, "src/width.js", &files)?.class;
+        assert_eq!(&class, expected, "{label}");
+    }
+    Ok(())
+}
+
+/// `const { persist } = require(..)` takes a member of the object that
+/// `module.exports` is set to; a named import of an ES module does not take
+/// one of its default export.
+#[test]
+fn a_member_of_module_exports_is_read_by_name() -> Result<(), String> {
+    let test = "const { persist } = require(\"../src/persist\");\nit(\"persists\", () => {\n  expect(persist(1)).toBe(2);\n});\n";
+    let width = "function width(n) {\n  return n + 1;\n}\nmodule.exports = { width };\n";
+    let persist = "const { width } = require(\"./width\");\nconst persist = (n) => [n].map(width)[0];\nmodule.exports = { persist };\n";
+    reached(
+        "cjs-destructured",
+        "src/width.js",
+        &[
+            ("src/width.js", width),
+            ("src/persist.js", persist),
+            ("test/persist.test.js", test),
+        ],
+        "`test/persist.test.js` uses `persist`",
+    )?;
+    let other = "const { width } = require(\"./width\");\nconst persist = (n) => [n].map(width)[0];\nconst plain = (n) => n;\nmodule.exports = { persist: plain, wide: persist };\n";
+    let module = "import { width } from \"./width\";\nconst wide = (n: number) => [n].map(width)[0];\nexport const persist = (n: number) => n + 1;\nexport default { persist: wide };\n";
+    for (label, changed, file, source, test_file, test) in [
+        (
+            "cjs-other-member",
+            ("src/width.js", width),
+            "src/persist.js",
+            other,
+            "test/persist.test.js",
+            test,
+        ),
+        (
+            "esm-default-object",
+            ("src/width.ts", CHANGED),
+            "src/persist.ts",
+            module,
+            "test/persist.test.ts",
+            TEST_PERSIST,
+        ),
+    ] {
+        let finding = finding(
+            label,
+            changed.0,
+            &[changed, (file, source), (test_file, test)],
+        )?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
 /// The suite named after the changed module is the one worth opening.
 #[test]
 #[rustfmt::skip] // one call per line
@@ -417,6 +579,34 @@ fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {
     let local = format!("{TEST_PERSIST}it(\"is local\", () => {{\n  const persist = 1;\n  expect(persist).toBe(1);\n}});\n");
     let prefixed = [("src/persist.ts", source), devtools, ("test/persistAsync.test.ts", &local)];
     reached("reach-prefixed-suite", "src/persist.ts", &prefixed, "`test/persistAsync.test.ts` uses `persist`")
+}
+
+/// The suite of the changed module takes the export through the package, a
+/// few modules further than an unrelated test does (#23121), as with Vue's
+/// `Teleport.spec.ts` and `@vue/runtime-test`.
+#[test]
+#[rustfmt::skip] // one file or row per line
+fn the_suite_that_imports_through_the_package_is_preferred() -> Result<(), String> {
+    let source = "const width = (n: number) => (extra: number) => {\n  return n + 1;\n};\nexport const persist = [width].map((make) => make(1))[0];\n";
+    let through = |module: &str| TEST_PERSIST.replace("../src/persist", module);
+    let (suite, short) = (through("../src/testing"), ("test/devtools.test.ts", TEST_PERSIST));
+    let mut files = vec![
+        ("src/persist.ts", source),
+        ("src/index.ts", "export { persist } from \"./persist\";\n"),
+        ("src/testing.ts", "export * from \"./index\";\n"),
+        short,
+        ("test/persist.test.ts", suite.as_str()),
+    ];
+    reached("reach-package-suite", "src/persist.ts", &files, "`test/persist.test.ts` uses `persist`")?;
+    // The same way leads to a test of another name: the nearest one stays.
+    files[4].0 = "test/another.test.ts";
+    reached("reach-package-other", "src/persist.ts", &files, "`test/devtools.test.ts` uses `persist`")?;
+    // A suite of that name that only tests a user of the export is no suite of it.
+    let user = "import { persist } from \"./persist\";\nexport const user = (n: number) => persist(n);\n";
+    let of_user = TEST_PERSIST.replace("../src/persist", "../src/user").replace("persist }", "user }").replace("persist(1)", "user(1)");
+    files[4] = ("test/persist.test.ts", &of_user);
+    files.push(("src/user.ts", user));
+    reached("reach-package-user", "src/persist.ts", &files, "`test/devtools.test.ts` uses `persist`")
 }
 
 const HOOK: &str =
@@ -463,6 +653,263 @@ fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
     ] {
         let files = [("src/hook.ts", HOOK), ("test/hook.test.tsx", &renders(imports, declarations, body))];
         assert_eq!(finding(label, "src/hook.ts", &files)?.class, GAP, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_class_component_leads_to_what_its_methods_render() -> Result<(), String> {
+    let leaf = "import { useWidth } from \"./hook\";\nconst Leaf = () => <p>{useWidth(1)}</p>;\nexport default Leaf;\n";
+    let class = |superclass: &str, body: &str, rest: &str| {
+        format!(
+            "import React, {{ memo }} from \"react\";\nimport Leaf from \"./Leaf\";\nclass App extends {superclass} {{ {body} }}\n{rest}\n"
+        )
+    };
+    let renders_leaf = "render() { return <Leaf />; }";
+    let check = |label: &str, app: &str, import: &str, body: &str| {
+        finding(
+            label,
+            "src/hook.ts",
+            &[
+                ("src/hook.ts", HOOK),
+                ("src/Leaf.tsx", leaf),
+                ("src/App.tsx", app),
+                ("test/App.test.tsx", &renders(import, "", body)),
+            ],
+        )
+    };
+    let default = "import App from \"../src/App\";";
+    let whole = "import { Whole } from \"../src/App\";";
+    for (label, app, import, body) in [
+        (
+            "class-default",
+            class("React.Component", renders_leaf, "export default App;"),
+            default,
+            "render(<App />)",
+        ),
+        (
+            "class-generic",
+            class(
+                "Component<Props, State>",
+                renders_leaf,
+                "export default App;",
+            ),
+            default,
+            "render(<App />)",
+        ),
+        (
+            "class-own-base",
+            class("Shell", renders_leaf, "export default App;"),
+            default,
+            "render(<App />)",
+        ),
+        (
+            "class-memo",
+            class(
+                "React.PureComponent",
+                "mounted() { return <Leaf />; }",
+                "export const Whole = memo(App);",
+            ),
+            whole,
+            "render(<Whole />)",
+        ),
+        (
+            "class-wrapped",
+            class(
+                "React.Component",
+                renders_leaf,
+                "export const Whole = () => <main><App /></main>;",
+            ),
+            whole,
+            "render(<Whole />)",
+        ),
+    ] {
+        let finding = check(label, &app, import, body)?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+    }
+    let shadowed = "render() { const Leaf = () => <p>2</p>; return <Leaf />; }";
+    for (label, app) in [
+        (
+            "class-other-export",
+            class(
+                "React.Component",
+                "render() { return <p>2</p>; }",
+                "export const Other = () => <Leaf />;\nexport default App;",
+            ),
+        ),
+        (
+            "class-shadowed",
+            class("React.Component", shadowed, "export default App;"),
+        ),
+        // `render` of a base that is no component's.
+        (
+            "class-render-value",
+            class("Shell", "render() { return Leaf; }", "export default App;"),
+        ),
+        // Not React's `Component`.
+        (
+            "class-game-component",
+            class(
+                "GameComponent",
+                "draw() { return <Leaf />; }",
+                "export default App;",
+            ),
+        ),
+        // No framework calls a method of a plain class.
+        (
+            "class-plain",
+            class(
+                "Shell",
+                "draw() { return <Leaf />; }",
+                "export default App;",
+            ),
+        ),
+    ] {
+        let finding = check(label, &app, default, "render(<App />)")?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
+fn sized<'a>(size: &'a str, caller: &'a str, test: &'a str) -> [(&'a str, &'a str); 3] {
+    [
+        ("src/size.ts", size),
+        ("src/persist.ts", caller),
+        ("test/persist.test.ts", test),
+    ]
+}
+
+/// Cut down from ky, whose exported function calls `Ky.create(..)`, which
+/// runs `new Ky(..)` (#21371).
+#[test]
+fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), String> {
+    let created = "export class Size {\n  n: number;\n  static create(n: number) {\n    return new Size(n).n;\n  }\n  static other() {\n    return 0;\n  }\n  constructor(n: number) {\n    this.n = n;\n  }\n}\n";
+    let in_create = created.replace("return new Size(n).n;", "return n + 1;");
+    let in_constructor = created.replace(
+        "this.n = n;",
+        "if (n < 0) {\n  return n + 1;\n    }\n    this.n = n;",
+    );
+    let caller = "import { Size } from \"./size\";\nconst sized = (n: number) => Size.create(n);\nexport const persist = [sized][0];\nexport const isSize = (value: unknown) => value instanceof Size;\nexport const zero = () => Size.other();\n";
+    let persist = "`test/persist.test.ts` uses `persist`, whose code leads to it";
+    for (label, size, owner) in [
+        ("reach-static", &in_create, "`Size.create`"),
+        ("reach-constructor", &in_constructor, "`new Size`"),
+    ] {
+        reached(
+            label,
+            "src/size.ts",
+            &sized(size, caller, TEST_PERSIST),
+            persist,
+        )?;
+        reached(
+            label,
+            "src/size.ts",
+            &sized(size, caller, TEST_PERSIST),
+            owner,
+        )?;
+        // Naming the class, or another member of it, leads to neither.
+        for (tested, call, expected) in [("isSize", "isSize(1)", "false"), ("zero", "zero()", "0")]
+        {
+            let test = TEST_PERSIST
+                .replace("persist(1)", call)
+                .replace("{ persist }", &format!("{{ {tested} }}"))
+                .replace("toBe(2)", &format!("toBe({expected})"));
+            let other = finding(label, "src/size.ts", &sized(size, caller, &test))?;
+            assert_eq!(other.class, ExposureClass::NoStaticPath, "{label} {tested}");
+        }
+    }
+    Ok(())
+}
+
+/// Cut down from immer, whose suites call `enableMapSet()` once per file.
+#[test]
+fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(), String> {
+    let plugin = "const loaded: Array<(n: number) => number> = [];\nexport function enable() {\n  loaded.push((n: number) => {\n  return n + 1;\n  });\n}\nexport const persist = (n: number) => loaded[0](n);\n";
+    let test = |setup: &str| {
+        format!(
+            "import {{ expect, it, vi }} from \"vitest\";\nimport {{ enable, persist }} from \"../src/plugin\";\n{setup}\nit(\"persists\", () => {{\n  expect(persist(1)).toBe(2);\n}});\n"
+        )
+    };
+    let says = "`test/plugin.test.ts` calls `enable` for the whole file, outside any test.";
+    reached(
+        "reach-setup",
+        "src/plugin.ts",
+        &[
+            ("src/plugin.ts", plugin),
+            ("test/plugin.test.ts", &test("enable();")),
+        ],
+        says,
+    )?;
+    for (label, setup) in [
+        ("unreached-no-setup", ""),
+        ("unreached-other-setup", "persist(0);"),
+        ("unreached-setup-value", "console.log(enable);"),
+        (
+            "unreached-setup-mock",
+            "vi.mock(\"../src/plugin\", () => ({ enable: () => 0, persist: () => 2 }));\nenable();",
+        ),
+    ] {
+        let finding = finding(
+            label,
+            "src/plugin.ts",
+            &[
+                ("src/plugin.ts", plugin),
+                ("test/plugin.test.ts", &test(setup)),
+            ],
+        )?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
+/// A use of the class that renders nothing says nothing about its methods.
+#[test]
+#[rustfmt::skip] // one row per line
+fn a_class_component_counts_where_a_test_renders_it() -> Result<(), String> {
+    let source = "import React, { Component, memo } from \"react\";\nimport { width } from \"./width\";\nexport class App extends Component {\n  static label(n) { return n; }\n  other(n) { return n; }\n  componentDidMount() { this.load(); }\n  load() { return [1].map(width)[0]; }\n  render() { return <p>2</p>; }\n}\nexport const Memo = memo(App);\nexport const kinds = { App, Item: App };\nexport const Item = () => <p>2</p>;\nexport class Sub extends App { load() { return 1; } }\n";
+    let common = "const { width } = require(\"./width\");\nclass App extends Component { static label(n) { return n; } render() { return [1].map(width)[0]; } }\n";
+    let exported = format!("{common}exports.App = App;\n");
+    let object = format!("{common}module.exports = {{ App }};\n");
+    let import = "import { App, Memo, Sub, kinds } from \"../src/App\";\nimport * as m from \"../src/App\";\n";
+    let require = "const { App } = require(\"../src/App\");\nconst m = require(\"../src/App\");\n";
+    let part = format!("{import}const {{ Item }} = App;\n");
+    let whole = format!("{import}const Own = memo(App);\n");
+    for (source, import, expected, body) in [
+        (source, &*part, &GAP, "render(<Item />); expect(page()).toBe(2);"),
+        (source, &*whole, &UNKNOWN, "render(<Own />); expect(page()).toBe(2);"),
+        (source, import, &UNKNOWN, "render(<App />); expect(page()).toBe(2);"),
+        (source, import, &UNKNOWN, "render(React.createElement(App)); expect(page()).toBe(2);"),
+        (source, import, &UNKNOWN, "render(<m.App />); expect(page()).toBe(2);"),
+        (source, import, &UNKNOWN, "render(<Memo />); expect(page()).toBe(2);"),
+        (source, import, &UNKNOWN, "render(<kinds.App />); expect(page()).toBe(2);"),
+        (source, import, &GAP, "expect(App).toBeDefined();"),
+        (source, import, &GAP, "expect(new App({}).other(1)).toBe(1);"),
+        (source, import, &GAP, "expect({} instanceof App).toBe(false);"),
+        (source, import, &GAP, "const l = App.label(1); assert.equal(l, 1);"),
+        (source, import, &GAP, "const { Item } = App; render(<Item />); expect(page()).toBe(2);"),
+        (source, import, &GAP, "const Item = App.Item; render(<Item />); expect(page()).toBe(2);"),
+        (source, import, &GAP, "const Probe = () => <p>{App.label(1)}</p>; render(<Probe />); expect(page()).toBe(2);"),
+        (source, import, &GAP, "const Host = () => <ul><App.Item /></ul>; render(<Host />); expect(page()).toBe(2);"),
+        (source, import, &UNKNOWN, "const Host = () => <ul><App /></ul>; render(<Host />); expect(page()).toBe(2);"),
+        (source, import, &UNKNOWN, "render(<m.kinds.App />); expect(page()).toBe(2);"),
+        (source, import, &GAP, "render(<m.Item />); expect(page()).toBe(2);"),
+        (source, import, &GAP, "expect(m.App.label(1)).toBe(1);"),
+        (source, import, &GAP, "expect(kinds.App.label(1)).toBe(1);"),
+        (source, import, &GAP, "render(<Sub />); expect(page()).toBe(2);"),
+        (source, import, &GAP, "vi.spyOn(App.prototype, \"load\").mockReturnValue(3); render(<App />); expect(page()).toBe(2);"),
+        (source, import, &GAP, "App.prototype.load = vi.fn(); render(<App />); expect(page()).toBe(2);"),
+        (&exported, require, &UNKNOWN, "render(<App />); expect(page()).toBe(2);"),
+        (&exported, require, &GAP, "expect(App.label(1)).toBe(1);"),
+        (&object, require, &UNKNOWN, "render(<App />); expect(page()).toBe(2);"),
+        (&object, require, &UNKNOWN, "render(<m.App />); expect(page()).toBe(2);"),
+        (&object, require, &GAP, "expect(App.label(1)).toBe(1);"),
+        (&object, require, &GAP, "expect(m.App.label(1)).toBe(1);"),
+    ] {
+        let test = format!("{import}it(\"a\", () => {{ {body} }});\n");
+        let files = [("src/width.ts", CHANGED), ("src/App.jsx", source), ("test/App.test.jsx", &test)];
+        let finding = finding("class-rendered", "src/width.ts", &files)?;
+        assert_eq!(&finding.class, expected, "{body}\n{source}");
+        assert!(!finding.missing.iter().any(|line| line.contains("</>")), "{:?}", finding.missing);
     }
     Ok(())
 }

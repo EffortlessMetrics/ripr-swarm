@@ -84,12 +84,12 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
             }
             let pattern = literal_message_pattern(&assertion.text)?;
             let misses = |text: &str| {
-                pattern_is_literal(&pattern)
+                pattern_is_read(&pattern)
                     && pattern_reading(&pattern, text) == PatternReading::MissesText
             };
             let answering: Vec<usize> = others
                 .iter()
-                .filter(|(_, text)| pattern_is_literal(&pattern) && !misses(text))
+                .filter(|(_, text)| pattern_is_read(&pattern) && !misses(text))
                 .map(|(first, _)| *first)
                 .collect();
             let never = before.as_ref().is_some_and(|before| misses(&before.text));

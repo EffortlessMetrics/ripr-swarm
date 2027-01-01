@@ -1,12 +1,14 @@
 //! Select the first actionable gap or recovery from a gap decision ledger.
 
+use super::freshness::{edited_after_evidence, removed_since_evidence};
 use super::gap_repair::{is_first_run_repairable_gap, top_gap_from_record};
 use super::ledger_commands::{
     available_repo_exposure, regenerate_blocked_gap_ledger_command, regenerate_gap_ledger_command,
     regenerate_repo_exposure_command, relative_root_recovery,
     rerun_check_output_gap_ledger_command, uses_check_output_gap_ledger,
 };
-use super::options::FirstPrOptions;
+use super::options::{FirstPrOptions, PreviewChange};
+use super::review_cards::selected_head_is_live;
 use super::{
     CardFallback, CommandOutput, DEFAULT_REPO_EXPOSURE, DEFAULT_REPO_EXPOSURE_LATENCY_JSON,
     DEFAULT_REPO_EXPOSURE_LATENCY_REPORT, DEFAULT_ROOT, REPO_EXPOSURE_LATENCY_REPORT_COMMAND,
@@ -18,7 +20,6 @@ use crate::agent::command_specs::report_regeneration_command_spec_from_display;
 use crate::agent::loop_commands::{display_path, shell_arg};
 use crate::domain::EvidenceState;
 use serde_json::Value;
-use std::fs;
 use std::path::{Component, Path};
 
 pub(super) fn select_from_gap_ledger(
@@ -171,16 +172,36 @@ pub(super) fn select_from_gap_ledger(
         // caller-supplied ledger: never suggest rewriting that input.
         let supplied_ledger = options.gap_ledger_explicit && options.check_output.is_none();
         if (confirmed_record.is_some() || !supplied_ledger)
-            && let Some(edited) = check_output_evidence_predates_edit(root, options, &top_gap)
+            && let Some(change) = change_after_evidence(gap_ledger, root, options, &top_gap)
         {
+            // #21572: a caller's own ledger that `ripr` did not build from a
+            // repo-exposure report cannot be rebuilt from one: the command
+            // would overwrite their records with other ones.
+            if supplied_ledger
+                && !uses_check_output_gap_ledger(root, options)
+                && exposure_report_of(gap_ledger).is_none()
+            {
+                return Selection::blocked(
+                    "stale_artifact",
+                    format!(
+                        "The supplied gap decision ledger `{}` predates {change}; produce that ledger again the way it was made, then rerun first-pr to see whether the gap is still open.",
+                        display_path(Path::new(&options.gap_ledger))
+                    ),
+                    None,
+                );
+            }
             return Selection::blocked(
                 "stale_artifact",
                 format!(
-                    "The gap decision ledger predates the last edit to `{edited}`, so its repair instruction may already be done; refresh the evidence, then rerun first-pr to see whether the gap is still open."
+                    "The gap decision ledger predates {change}; refresh the evidence, then rerun first-pr to see whether the gap is still open."
                 ),
-                // The freshness check reads the check output's timestamp, so
+                // The freshness check reads the ledger input's timestamp, so
                 // the recovery must rewrite it, not only the ledger.
-                Some(rerun_check_output_gap_ledger_command(options)),
+                Some(if uses_check_output_gap_ledger(root, options) {
+                    rerun_check_output_gap_ledger_command(options)
+                } else {
+                    regenerate_blocked_gap_ledger_command(root, options)
+                }),
             );
         }
         if confirmed_record.is_none() {
@@ -190,7 +211,7 @@ pub(super) fn select_from_gap_ledger(
         }
         return Selection::TopGap(Box::new(top_gap));
     }
-    match review_card_repair_start(root, options) {
+    match review_card_repair_start(gap_ledger, root, options) {
         Ok(top_gap) => Selection::TopGap(Box::new(top_gap)),
         Err(CardFallback::Recover(selection)) => selection,
         Err(CardFallback::NoCard(note)) => {
@@ -219,6 +240,21 @@ pub(super) fn select_from_gap_ledger(
                 shell_arg(&options.command_root()),
                 shell_arg(&options.base)
             ));
+            // A ledger an earlier Rust run left behind did not read a
+            // preview-only change either.
+            let unread_code = match options.preview_change {
+                PreviewChange::None => false,
+                PreviewChange::BesideRust => true,
+                PreviewChange::Only => {
+                    string_path(gap_ledger, &["inputs", "source_kind"]).as_deref()
+                        != Some("check_output")
+                }
+            };
+            if unread_code {
+                reason.push_str(
+                    " This report read only the Rust files: the changed Python, TypeScript or JavaScript code is listed by that `ripr check` command alone.",
+                );
+            }
             // #7374: the printed regeneration chain mixes a repo-scoped
             // repo-exposure/gap-ledger artifact with a diff-scoped
             // review-cards artifact. On a local checkout where the work is
@@ -480,7 +516,7 @@ fn review_comments_report_empty_diff(root: &Path, options: &FirstPrOptions) -> b
 }
 
 pub(super) fn missing_gap_ledger_selection(root: &Path, options: &FirstPrOptions) -> Selection {
-    if uses_check_output_gap_ledger(root) {
+    if uses_check_output_gap_ledger(root, options) {
         return missing_gap_ledger_artifact(
             "gap_ledger",
             "Gap decision ledger",
@@ -647,38 +683,62 @@ fn repo_exposure_latency_report_command(root: &str) -> String {
     )
 }
 
-/// A check-output ledger (Python or TypeScript root) records no head or
-/// file identity, so after the operator edits the named test, first-pr would
-/// repeat the same repair from the old ledger on every run (onboarding
-/// Python walk, #4227). The selection is stale when the test file or changed
-/// source it names was modified after the evidence was written: the
-/// `--check-output` report when one is given (first-pr re-materializes the
-/// ledger from it on every run), otherwise the ledger itself. A missing file
-/// or unreadable timestamp is not treated as an edit.
-fn check_output_evidence_predates_edit(
+/// What happened to a file the selected gap names after the ledger was built,
+/// as the rest of the sentence "The gap decision ledger predates ...".
+fn change_after_evidence(
+    gap_ledger: &Value,
     root: &Path,
     options: &FirstPrOptions,
     top_gap: &TopGapSelection,
 ) -> Option<String> {
-    if !uses_check_output_gap_ledger(root) {
+    // Records for another revision may name files this worktree never had.
+    if let Some(removed) = removed_since_evidence(gap_ledger, root, top_gap)
+        && selected_head_is_live(root, options)
+    {
+        return Some(format!(
+            "the removal of `{removed}`, so its repair instruction may no longer apply"
+        ));
+    }
+    edited_file(gap_ledger, root, options, top_gap).map(|edited| {
+        format!("the last edit to `{edited}`, so its repair instruction may already be done")
+    })
+}
+
+/// Edit times are compared, not file contents: after the operator edits the
+/// named test, first-pr would repeat the same repair from the old ledger on every
+/// run (onboarding Python walk, #4227; Rust, #21572). The evidence is the
+/// input the ledger is built from together with the ledger, whichever is
+/// older: on a preview-language root the `--check-output` report when one is
+/// given (first-pr re-materializes the ledger from it on every run), and on a
+/// Rust root the repo-exposure report the ledger names.
+fn edited_file(
+    gap_ledger: &Value,
+    root: &Path,
+    options: &FirstPrOptions,
+    top_gap: &TopGapSelection,
+) -> Option<String> {
+    if uses_check_output_gap_ledger(root, options) {
+        let evidence = options
+            .check_output
+            .as_deref()
+            .unwrap_or(&options.gap_ledger);
+        return edited_after_evidence(root, &[evidence], top_gap);
+    }
+    // Records for another revision are not made stale by a worktree edit.
+    if !selected_head_is_live(root, options) {
         return None;
     }
-    let evidence = options
-        .check_output
-        .as_deref()
-        .unwrap_or(&options.gap_ledger);
-    let evidence_written = fs::metadata(resolve_path(root, evidence))
-        .and_then(|metadata| metadata.modified())
-        .ok()?;
-    [&top_gap.target_file, &top_gap.anchor_file]
-        .into_iter()
+    let exposure = exposure_report_of(gap_ledger);
+    let mut evidence = vec![options.gap_ledger.as_str()];
+    evidence.extend(exposure.as_deref());
+    edited_after_evidence(root, &evidence, top_gap)
+}
+
+/// The repo-exposure report a ledger says it was built from.
+fn exposure_report_of(gap_ledger: &Value) -> Option<String> {
+    (string_path(gap_ledger, &["inputs", "source_kind"]).as_deref() == Some("repo_exposure"))
+        .then(|| string_path(gap_ledger, &["inputs", "records"]))
         .flatten()
-        .find(|file| {
-            fs::metadata(resolve_path(root, file))
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|edited| edited > evidence_written)
-        })
-        .cloned()
 }
 
 fn ledger_reports_timeout(value: &Value) -> bool {
@@ -778,7 +838,11 @@ pub(super) fn root_mismatch(expected_root: &Path, expected_arg: &str, observed_r
     }
     let observed_path = Path::new(observed);
     if observed_path.is_absolute() {
-        return normalized_path(observed_path) != normalized_path(expected_root);
+        // The ledger records the canonical directory while the caller may have
+        // reached it by an alias: a symlink, a junction, or a Windows short
+        // name such as `RUNNER~1`. Only a different directory is a mismatch.
+        return normalized_path(observed_path) != normalized_path(expected_root)
+            && !crate::output::gap_source_subject::same_root(expected_root, observed_path);
     }
     true
 }

@@ -49,6 +49,10 @@ pub(super) fn guard_condition_holds(
     constants: &[PythonModuleConstant],
     owner_source: &str,
 ) -> Option<bool> {
+    // `if "k" in kwargs:` is settled when no code passes `k`.
+    if let Some(answer) = super::unpassed_keyword::holds(owner, condition, owner_source) {
+        return Some(answer);
+    }
     // A conditional expression changes when the whole condition is true, so
     // it is refused before any conjunct is read.
     if ["if", "else"]
@@ -606,7 +610,7 @@ fn pure_condition_mention(trimmed: &str, name: &str) -> bool {
 /// subscript or call (`.`, `[`, `(`) that could mutate the value
 /// (`not items.pop()` is not a pure test of `items`).
 fn strip_standalone_form(text: &str, form: &str) -> String {
-    let is_ident_char = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident_char = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
     while let Some(offset) = text[cursor..].find(form) {
@@ -636,8 +640,8 @@ fn is_plain_name(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !matches!(
             text,
             "None" | "True" | "False" | "not" | "and" | "or" | "in" | "is" | "lambda" | "await"

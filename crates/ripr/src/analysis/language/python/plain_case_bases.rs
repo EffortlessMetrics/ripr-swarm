@@ -49,6 +49,7 @@ use super::source_facts::parse_module_result;
 use super::test_activation::binding_count;
 use super::{PythonFramework, PythonTest};
 use crate::analysis::committed_source::read_text_at;
+use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -81,24 +82,30 @@ pub(super) fn drop_tests_of_plain_case_base_classes(
     sources: &HashMap<PathBuf, String>,
     root: &Path,
 ) {
+    // Only a test this pass can drop makes its file worth a parse.
     let files: BTreeSet<PathBuf> = tests
         .iter()
         .filter(|test| test.framework == PythonFramework::Unittest)
+        .filter(|test| {
+            test.qualified_name
+                .split_once('.')
+                .is_some_and(|(class, member)| !class.starts_with("Test") && !member.contains('.'))
+        })
         .map(|test| test.collected_file().to_path_buf())
         .collect();
-    let mut modules = Modules {
-        sources,
-        parsed: BTreeMap::new(),
-    };
+    // A test can reach every subclass of the plain base without spelling
+    // one (`for case in TestCase.__subclasses__(): case().test_price()`).
+    if files.is_empty() || sources.values().any(|text| text.contains("__subclasses__")) {
+        return;
+    }
+    let mut modules = Modules::with_parsed(sources, &files);
     let mut uncollected: BTreeSet<(PathBuf, String)> = BTreeSet::new();
     for file in files {
         for class in uncollected_classes(&file, &mut modules, root) {
             uncollected.insert((file.clone(), class));
         }
     }
-    // A test can reach every subclass of the plain base without spelling
-    // one (`for case in TestCase.__subclasses__(): case().test_price()`).
-    if uncollected.is_empty() || sources.values().any(|text| text.contains("__subclasses__")) {
+    if uncollected.is_empty() {
         return;
     }
     tests.retain(|test| {
@@ -120,22 +127,35 @@ struct Modules<'a> {
     parsed: BTreeMap<PathBuf, Option<Vec<Stmt>>>,
 }
 
-impl Modules<'_> {
+impl<'a> Modules<'a> {
+    /// The modules with `files`, which the caller is sure to ask for, already
+    /// parsed on every core.
+    fn with_parsed(sources: &'a HashMap<PathBuf, String>, files: &BTreeSet<PathBuf>) -> Self {
+        let parsed = files
+            .par_iter()
+            .map(|file| (file.clone(), top_level_statements(file, sources)))
+            .collect();
+        Self { sources, parsed }
+    }
+
     fn statements(&mut self, file: &Path) -> Option<&[Stmt]> {
         if !self.parsed.contains_key(file) {
-            let body = self.sources.get(file).and_then(|source| {
-                // A star import can bind any name after the fact.
-                if source.contains("import *") {
-                    return None;
-                }
-                match parse_module_result(file, source) {
-                    Ok(Mod::Module(module)) => Some(module.body),
-                    _ => None,
-                }
-            });
+            let body = top_level_statements(file, self.sources);
             self.parsed.insert(file.to_path_buf(), body);
         }
         self.parsed.get(file).and_then(|body| body.as_deref())
+    }
+}
+
+fn top_level_statements(file: &Path, sources: &HashMap<PathBuf, String>) -> Option<Vec<Stmt>> {
+    let source = sources.get(file)?;
+    // A star import can bind any name after the fact.
+    if source.contains("import *") {
+        return None;
+    }
+    match parse_module_result(file, source) {
+        Ok(Mod::Module(module)) => Some(module.body),
+        _ => None,
     }
 }
 
@@ -293,7 +313,7 @@ fn named_elsewhere(file: &Path, name: &str, sources: &HashMap<PathBuf, String>) 
         let mut hidden = PythonHiddenCode::new(text);
         text.match_indices(name).any(|(at, _)| {
             let end = at + name.len();
-            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
             if text[..at].chars().next_back().is_some_and(is_word)
                 || text[end..].chars().next().is_some_and(is_word)
             {
@@ -341,3 +361,6 @@ fn collection_option_above(file: &Path, sources: &HashMap<PathBuf, String>, root
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

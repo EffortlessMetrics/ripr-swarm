@@ -187,7 +187,7 @@ impl Bucket {
             Self::NewPolicyEligible => "New policy-eligible",
             Self::Acknowledged => "Acknowledged",
             Self::Suppressed => "Suppressed",
-            Self::StaleBaselineEntry => "Stale baseline entry",
+            Self::StaleBaselineEntry => "Baseline entries not confirmed",
             Self::InvalidBaselineEntry => "Invalid baseline entry",
             Self::MissingCurrentInput => "Missing current input",
         }
@@ -271,9 +271,11 @@ struct CurrentDecision {
     /// The id `ripr check` prints for the same gap. An entry written by
     /// `ripr baseline create --from-check` names the gap by it (#20363).
     check_gap_id: Option<String>,
+    moved_from_gap_id: Option<String>,
     /// The row records a seam the tests already catch, so it is not a gap an
     /// entry can still name (#20367).
     already_observed: bool,
+    open_ledger_gap: bool,
     path: Option<String>,
     line: Option<u64>,
     static_class: Option<String>,
@@ -581,6 +583,20 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     });
                 }
                 MatchResult::None => {
+                    // #21195: a failed gate run judged nothing, and that is
+                    // the reason whatever build made either side and whatever
+                    // recorded the entry.
+                    if current.current_gate_status.as_deref() == Some(GATE_STATUS_CONFIG_ERROR) {
+                        warnings.push(format!(
+                            "baseline entry {} is absent from current evidence but not evaluated: {FAILED_GATE_RUN_REASON}",
+                            baseline_record.identity.sort_key()
+                        ));
+                        items.push(not_evaluated_item(
+                            baseline_record,
+                            FAILED_GATE_RUN_REASON.to_string(),
+                        ));
+                        continue;
+                    }
                     // #21852: an entry recorded from a whole-repository check
                     // is judged by one, and by nothing else.
                     match check_absence(
@@ -707,6 +723,7 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
     });
 
     drop(absence_scope);
+    collapse_baseline_entry_warnings(&mut warnings);
     let delta = count_items(&items);
     BaselineDeltaReport {
         root: input.root,
@@ -1047,12 +1064,11 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
     };
     let schema_version = string_field(value.get("schema_version"));
     if schema_version.as_deref() != Some(SCHEMA_VERSION) {
+        let warning = unsupported_baseline_schema_version_warning(path, schema_version.as_deref());
         return BaselineParse {
             schema_version,
             unavailable: true,
-            warnings: vec![format!(
-                "required baseline input {path} has unsupported schema_version; expected {SCHEMA_VERSION}"
-            )],
+            warnings: vec![warning],
             ..BaselineParse::default()
         };
     }
@@ -1072,6 +1088,32 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
         };
     };
 
+    let mut parse_warnings = Vec::new();
+    if let Some(kind_value) = value.get("kind") {
+        match kind_value.as_str() {
+            Some(kind) if kind == crate::output::baseline::BASELINE_LEDGER_KIND => {}
+            Some(kind) => {
+                return BaselineParse {
+                    schema_version,
+                    unavailable: true,
+                    warnings: vec![unsupported_baseline_kind_warning(path, kind)],
+                    ..BaselineParse::default()
+                };
+            }
+            None => {
+                return BaselineParse {
+                    schema_version,
+                    unavailable: true,
+                    warnings: vec![unsupported_baseline_kind_warning(
+                        path,
+                        &kind_display(kind_value),
+                    )],
+                    ..BaselineParse::default()
+                };
+            }
+        }
+    }
+
     let mut entries = Vec::new();
     let mut invalid_items = Vec::new();
     for record in records {
@@ -1080,13 +1122,14 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
             None => invalid_items.push(invalid_baseline_item(record)),
         }
     }
+    entries = dedupe_baseline_records(path, entries, &mut parse_warnings);
 
     BaselineParse {
         schema_version,
         subject_analyzer_version: string_field(value.pointer("/subject/analyzer_version")),
         entries,
         invalid_items,
-        warnings: Vec::new(),
+        warnings: parse_warnings,
         unavailable: false,
         raw_entries: records.len(),
     }
@@ -1290,7 +1333,9 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
     Some(CurrentDecision {
         identity,
         check_gap_id: check_gap_id_from_value(value),
+        moved_from_gap_id: string_field(value.get("moved_from_gap_id")),
         already_observed: is_already_observed(value),
+        open_ledger_gap: is_open_ledger_gap(value),
         path,
         line,
         static_class,
@@ -1345,6 +1390,11 @@ fn build_current_indexes(decisions: &[CurrentDecision]) -> CurrentIndexes {
                 index,
             );
         }
+        push_index(
+            &mut indexes.canonical_gap_id,
+            decision.moved_from_gap_id.as_ref(),
+            index,
+        );
         push_index(
             &mut indexes.seam_id,
             decision.identity.seam_id.as_ref(),
@@ -1685,7 +1735,10 @@ fn matched_item(
 }
 
 fn current_matched_bucket(current: &CurrentDecision) -> Bucket {
-    if is_suppressed(current) {
+    // #21191: the ledger still lists the reviewed gap as open.
+    if current.open_ledger_gap {
+        Bucket::StillPresent
+    } else if is_suppressed(current) {
         Bucket::Suppressed
     } else if current.decision == "acknowledged" {
         Bucket::Acknowledged
@@ -1952,6 +2005,9 @@ fn comparable_path(path: &str) -> String {
     }
     rest.to_string()
 }
+
+/// Why no absent entry can be judged against a `config_error` decision (#21195).
+const FAILED_GATE_RUN_REASON: &str = "the current gate run did not complete (status `config_error`), so it evaluated no gaps; fix the configuration error that run reported, rerun `ripr gate evaluate` (or `ripr gate check`), then compare with the new decision";
 
 /// Whether a baseline entry absent from current evidence may be read as
 /// resolved (issue #9301 F2). Returns `Some(reason)` when it may not.
@@ -2809,6 +2865,28 @@ pub(super) fn is_already_observed(value: &Value) -> bool {
         == Some(crate::domain::EvidenceState::AlreadyObserved.as_str())
 }
 
+/// Whether a current gate decision is a gap ledger's record of a gap that is
+/// still open. The gate does not judge a whole-workspace ledger's records
+/// (`repo_scoped_not_pr_local`), so each reads `not_applicable`; that says
+/// nothing about the gap, which is neither suppressed nor closed (#21191).
+pub(super) fn is_open_ledger_gap(value: &Value) -> bool {
+    use crate::domain::EvidenceState;
+    let state = string_field(value.get("gap_state"));
+    let evidence = evidence_from_value(value);
+    string_field(value.get("decision")).as_deref() == Some("not_applicable")
+        && string_field(value.get("source")).as_deref() == Some("gap_decision_ledger")
+        && [
+            EvidenceState::Actionable,
+            EvidenceState::StaticLimitation,
+            EvidenceState::Unknown,
+        ]
+        .iter()
+        .any(|open| state.as_deref() == Some(open.as_str()))
+        && string_field(value.get("severity")).as_deref() != Some("off")
+        && !evidence.suppressed
+        && !evidence.configured_off
+}
+
 /// The current side's `check_gap_id` (#20363).
 pub(super) fn check_gap_id_from_value(value: &Value) -> Option<String> {
     string_field(value.get("check_gap_id"))
@@ -2828,6 +2906,219 @@ fn string_field(value: Option<&Value>) -> Option<String> {
 }
 
 pub(crate) use crate::output::path::display_path;
+
+pub(crate) fn stale_baseline_entry_bucket_title() -> &'static str {
+    Bucket::StaleBaselineEntry.title()
+}
+
+/// Recovery text appended to gate baseline refusals when the defect names a
+/// fixable ledger-shape problem (#20370).
+pub(crate) fn gate_baseline_document_recover_hint(defect: &str) -> Option<&'static str> {
+    if defect.contains("unsupported schema_version") {
+        Some(
+            "upgrade ripr to a release that supports this schema, or re-create the baseline with \
+             `ripr baseline create --from <gate-decision.json>` on the current ripr",
+        )
+    } else if defect.contains("field `kind`") || defect.contains("`kind:") {
+        Some(
+            "pass a gate baseline ledger (`kind: gate_baseline` with an `entries` array) from \
+             `ripr baseline create`, or edit `kind` to `gate_baseline`",
+        )
+    } else {
+        None
+    }
+}
+
+fn unsupported_baseline_schema_version_warning(path: &str, found: Option<&str>) -> String {
+    let found = found.unwrap_or("<missing>");
+    format!(
+        "required baseline input {path} has unsupported schema_version `{found}`; expected \
+         `{SCHEMA_VERSION}`; upgrade ripr to a release that supports this schema, or re-create the \
+         baseline with `ripr baseline create --from <gate-decision.json>` on the current ripr"
+    )
+}
+
+fn unsupported_baseline_kind_warning(path: &str, kind: &str) -> String {
+    let expected = crate::output::baseline::BASELINE_LEDGER_KIND;
+    format!(
+        "required baseline input {path} has unsupported kind `{kind}`; expected \
+         `{expected}`; pass a gate baseline ledger from `ripr baseline create`, or edit `kind` to \
+         `{expected}`"
+    )
+}
+
+/// The ledger entries without those that repeat an earlier one in full, by the
+/// rule of [`dedupe_baseline_records`], so that a report which counts entries
+/// counts the ones the delta compares.
+pub(super) fn unique_baseline_entries(entries: &[Value]) -> Vec<&Value> {
+    let mut kept_by_key = BTreeMap::<String, Vec<BaselineRecord>>::new();
+    entries
+        .iter()
+        .filter(|value| {
+            let Some(record) = baseline_record_from_value(value) else {
+                return true;
+            };
+            let kept = kept_by_key.entry(record.identity.sort_key()).or_default();
+            let repeats = kept.contains(&record);
+            if !repeats {
+                kept.push(record);
+            }
+            !repeats
+        })
+        .collect()
+}
+
+/// Drop an entry that repeats an earlier one in full, and say so. Entries that
+/// share only an identity stay: each covers a gap of its own (#20365).
+fn dedupe_baseline_records(
+    path: &str,
+    entries: Vec<BaselineRecord>,
+    warnings: &mut Vec<String>,
+) -> Vec<BaselineRecord> {
+    let mut deduped: Vec<BaselineRecord> = Vec::new();
+    let mut kept_by_key = BTreeMap::<String, Vec<usize>>::new();
+    let mut duplicate_keys = BTreeMap::<String, usize>::new();
+    for entry in entries {
+        let key = entry.identity.sort_key();
+        let kept = kept_by_key.entry(key.clone()).or_default();
+        if kept.iter().any(|at| deduped.get(*at) == Some(&entry)) {
+            *duplicate_keys.entry(key).or_insert(0) += 1;
+            continue;
+        }
+        kept.push(deduped.len());
+        deduped.push(entry);
+    }
+    if duplicate_keys.is_empty() {
+        return deduped;
+    }
+    let duplicate_rows: usize = duplicate_keys.values().sum();
+    let examples = duplicate_keys
+        .keys()
+        .take(3)
+        .map(|key| format!("`{key}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    warnings.push(format!(
+        "required baseline input {path} carries {duplicate_rows} duplicate entr{} for {} {}; only the first of each is used for matching",
+        if duplicate_rows == 1 { "y" } else { "ies" },
+        if duplicate_keys.len() == 1 { "identity" } else { "identities" },
+        examples,
+    ));
+    deduped
+}
+
+fn collapse_baseline_entry_warnings(warnings: &mut Vec<String>) {
+    collapse_analyzer_discontinuity_warnings(warnings);
+    collapse_warnings_matching(
+        warnings,
+        "is absent from current evidence but not evaluated:",
+        "are absent from current evidence but not evaluated in the current analysis scope",
+    );
+    collapse_warnings_matching(
+        warnings,
+        "matched current evidence by fallback path/line/static_class but canonical identity diverged",
+        "matched current evidence by fallback path/line/static_class but canonical identity diverged (treated as stale, not historical)",
+    );
+    collapse_warnings_matching(
+        warnings,
+        "current decisions by fallback path/line/static_class; treated as stale",
+        "matched multiple current decisions by fallback path/line/static_class and are treated as stale, not historical",
+    );
+    collapse_fallback_notice_warnings(warnings);
+}
+
+fn collapse_analyzer_discontinuity_warnings(warnings: &mut Vec<String>) {
+    let needle = "treated as stale identity discontinuity, not resolved debt";
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings
+        .drain(..)
+        .partition(|warning| warning.contains(needle));
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
+    let build_clause = analyzer_discontinuity_clause(first).unwrap_or_else(|| {
+        "the producing analyzer build changed (see the delta items for baseline and current builds)"
+            .to_string()
+    });
+    warnings.push(format!(
+        "{} baseline entries are absent from current evidence but {build_clause}; treated as stale identity discontinuity, not resolved debt; first: {example}",
+        matched.len()
+    ));
+}
+
+fn analyzer_discontinuity_clause(warning: &str) -> Option<String> {
+    let after_but = warning.split("but ").nth(1)?;
+    let clause = after_but
+        .split("; treated as stale identity discontinuity")
+        .next()?;
+    let clause = clause.trim();
+    if clause.is_empty() {
+        None
+    } else {
+        Some(clause.to_string())
+    }
+}
+
+fn collapse_fallback_notice_warnings(warnings: &mut Vec<String>) {
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings.drain(..).partition(|warning| {
+        warning.contains("matched current evidence by fallback path/line/static_class")
+            && !warning.contains(" but ")
+            && !warning.contains("current decisions by")
+    });
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
+    warnings.push(format!(
+        "{} baseline entries matched current evidence by fallback path/line/static_class; first: {example}",
+        matched.len()
+    ));
+}
+
+fn kind_display(value: &Value) -> String {
+    value.to_string()
+}
+
+fn collapse_warnings_matching(warnings: &mut Vec<String>, needle: &str, summary: &str) {
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings
+        .drain(..)
+        .partition(|warning| warning.contains(needle));
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first)
+        .unwrap_or_else(|| "see the delta items for identities".to_string());
+    warnings.push(format!(
+        "{} baseline entries {summary}; first: {example}",
+        matched.len()
+    ));
+}
+
+fn baseline_entry_identity_from_warning(warning: &str) -> Option<String> {
+    let rest = warning.strip_prefix("baseline entry ")?;
+    let identity = rest.split_whitespace().next()?;
+    Some(identity.to_string())
+}
 
 #[cfg(test)]
 mod tests;

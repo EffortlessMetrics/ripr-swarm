@@ -10,10 +10,12 @@ mod always_failing;
 mod fallible_check;
 mod literal_json;
 mod literal_range;
+mod panic_guard;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
 mod local_runner;
+mod never_runs;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -22,19 +24,22 @@ use literal_json::{
 mod macro_exit;
 mod ready_task;
 mod slice_table;
+mod table_rows;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
+pub(crate) use panic_guard::PanicGuard;
 pub(crate) use slice_table::{
     EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
     may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
 };
+use table_rows::row_array;
 mod process_readings;
 pub(crate) use process_readings::enable_process_assertion_readings;
 
 use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
-    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
-    use_tree_binds_name,
+    is_expect_test_comparison, slice_macro_call_text, slice_text,
+    std_macro_explicit_root_unrebound, std_macro_root_is_unrebound, use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -86,6 +91,9 @@ struct FunctionAssertions {
     comparison_clean: bool,
     assertions: BTreeMap<AssertionKey, Result<(), AssertionContextRefusal>>,
     macros: BTreeSet<String>,
+    /// #20216: the test's `if <call> { panic!(..) }` guards. Each one's
+    /// verdict is in `assertions` under its key.
+    panic_guards: Vec<PanicGuard>,
     /// Assertions of test-local check helpers this test calls on an eager
     /// path (#6482).
     helper_assertions: BTreeMap<AssertionKey, BorrowedAssertion>,
@@ -98,6 +106,12 @@ struct FunctionAssertions {
     /// The line of the first root statement that unconditionally ends the
     /// test run (#19595).
     unconditional_exit_line: Option<usize>,
+    /// #21834: the assertions of this test that never run, or whose failure
+    /// the test throws away ([`never_runs::unheard_part`]).
+    silent: BTreeSet<AssertionKey>,
+    /// #21834: the lines of the parts those assertions sit in. A line that a
+    /// call the test does run starts on is not one.
+    silent_lines: BTreeSet<usize>,
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
     /// of this test, judged apart from every other assertion.
     tolerance: Option<ToleranceFacts>,
@@ -321,6 +335,63 @@ impl OwnerPinAssertions {
             .as_ref()
     }
 
+    /// #21834: whether the test holds an assertion that never runs or whose
+    /// failure it throws away.
+    pub(crate) fn holds_silent_assertion(&self, function: (usize, usize, &str)) -> bool {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .is_some_and(|facts| !facts.silent.is_empty())
+    }
+
+    /// #21834: whether every spelling of `assertion` on its line never runs
+    /// or fails unheard, when the scan read the same function text.
+    pub(crate) fn assertion_is_silent(
+        &self,
+        function: (usize, usize, &str),
+        body: &str,
+        assertion: (usize, &str),
+    ) -> bool {
+        let Some(facts) = self
+            .functions
+            .get(&(function.0, function.1, function.2.to_string()))
+        else {
+            return false;
+        };
+        let fingerprint = BodyFingerprint::of(body);
+        let written = (assertion.0, assertion.1.to_string());
+        if facts.body == fingerprint {
+            return facts.silent.contains(&written);
+        }
+        facts
+            .aliased
+            .as_ref()
+            .filter(|form| form.body == fingerprint)
+            .is_some_and(|form| {
+                facts
+                    .silent
+                    .contains(form.keys.get(&written).unwrap_or(&written))
+            })
+    }
+
+    /// #21834: the lines of this test no assertion failure can be heard from,
+    /// when the scan read the same function text.
+    pub(crate) fn silent_lines(
+        &self,
+        function: (usize, usize, &str),
+        body: &str,
+    ) -> Option<&BTreeSet<usize>> {
+        let facts = self
+            .functions
+            .get(&(function.0, function.1, function.2.to_string()))?;
+        let fingerprint = BodyFingerprint::of(body);
+        (facts.body == fingerprint
+            || facts
+                .aliased
+                .as_ref()
+                .is_some_and(|form| form.body == fingerprint))
+        .then_some(&facts.silent_lines)
+    }
+
     /// #19595: the line of the first root statement of this test that
     /// unconditionally ends the run, when the scan read the same function text.
     pub(crate) fn unconditional_exit_line(
@@ -491,6 +562,24 @@ impl OwnerPinAssertions {
             .map_or(&[], |tolerance| tolerance.calls.as_slice())
     }
 
+    /// #20216: the `if <call> { panic!(..) }` guards of `function` as its
+    /// source spells them, when the scan read the same function text or its
+    /// alias-written form. Whether a guard runs is [`Self::refusal`]'s answer
+    /// for its key.
+    pub(crate) fn panic_guards(&self, function: (usize, usize, &str), body: &str) -> &[PanicGuard] {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .filter(|facts| {
+                let fingerprint = BodyFingerprint::of(body);
+                facts.body == fingerprint
+                    || facts
+                        .aliased
+                        .as_ref()
+                        .is_some_and(|form| form.body == fingerprint)
+            })
+            .map_or(&[], |facts| facts.panic_guards.as_slice())
+    }
+
     /// Whether some `use` or `extern crate` of the file binds `test`,
     /// whatever module holds it. For tests whose own module is not in the
     /// file's text.
@@ -603,9 +692,9 @@ pub(crate) struct MacroBindingSite {
     /// (#5695).
     pub(crate) scope_bytes: Option<(u32, u32)>,
     /// The binding cannot leave the crate whose module tree holds this file:
-    /// a private import, `#[macro_use] extern crate`, `#![no_implicit_prelude]`
-    /// or a non-exported definition. Exported definitions, `pub` imports,
-    /// opaque macro arguments and unparsed files may reach other crates.
+    /// a private import, `#[macro_use] extern crate`, `#![no_implicit_prelude]`,
+    /// a non-exported definition or an unparsed file. Exported definitions,
+    /// `pub` imports and opaque macro arguments may reach other crates.
     pub(crate) crate_local: bool,
     /// An unscoped private `use` glob: visible only in this file's module and
     /// the modules declared beneath it, even though `scope` is `None`. A
@@ -664,10 +753,13 @@ pub(crate) enum MacroBindingKind {
     /// A macro definition's body defines or imports the name, so each
     /// expansion may bind it; the text is the macro defined (#5991).
     MacroBody(String),
-    /// A macro definition's body carries `macro_use`, `no_implicit_prelude`
-    /// or a glob import from outside this crate, which each expansion may
-    /// apply (#5991).
+    /// A macro definition's body carries `macro_use` or `no_implicit_prelude`,
+    /// which each expansion may apply (#5991).
     BodyBindsAny { macro_name: String, binding: String },
+    /// A macro definition's body holds a glob import from outside this crate.
+    /// It binds what [`Self::ForeignGlob`] binds, wherever it expands: rustc
+    /// refuses a bare core prelude macro beside such a glob too (E0659, #23179).
+    BodyGlob { macro_name: String, binding: String },
 }
 
 impl MacroBindingKind {
@@ -685,6 +777,7 @@ impl MacroBindingKind {
                 | Self::ForeignGlob(_)
                 | Self::ArgumentAttribute { .. }
                 | Self::BodyBindsAny { .. }
+                | Self::BodyGlob { .. }
                 | Self::WrapperRedefinition(_)
         )
     }
@@ -693,7 +786,7 @@ impl MacroBindingKind {
     /// any name but the core prelude macros, which a glob cannot rebind at a
     /// bare call (#16060), so it is the one may-shadow-any site that does not.
     pub(crate) fn binds_every_trusted_name(&self) -> bool {
-        self.binds_any_name() && !matches!(self, Self::ForeignGlob(_))
+        self.binds_any_name() && !matches!(self, Self::ForeignGlob(_) | Self::BodyGlob { .. })
     }
 }
 
@@ -981,7 +1074,10 @@ pub(crate) fn macro_binding_candidates(source: &ast::SourceFile) -> MacroBinding
                 .and_then(|item| item.name())
                 .or_else(|| ast::MacroDef::cast(node.clone()).and_then(|item| item.name()))
                 .is_some_and(|name| trusted(name.text()).is_some());
-            if body.any.is_some() || body.binds_fragment.is_some() && trusted_name {
+            if body.any.is_some()
+                || body.glob.is_some()
+                || body.binds_fragment.is_some() && trusted_name
+            {
                 return MacroBindingCandidates::Any;
             }
             names.extend(body.names);
@@ -1500,7 +1596,11 @@ fn macro_binding_ambiguity_sets(
             kind: MacroBindingKind::Unparsed,
             scope: None,
             scope_bytes: None,
-            crate_local: false,
+            // Another crate takes a macro this file may export only through an
+            // import or a `#[macro_use] extern crate` of its own, which
+            // reports its own site, or a glob, which cannot rebind a core
+            // prelude macro (#23182).
+            crate_local: true,
             module_local: false,
         };
         let union: NamedMacroSites = trusted
@@ -1833,6 +1933,30 @@ fn macro_binding_sites_in_tree(
     // answered once per scan from the collected modules instead of a walk of
     // the whole tree per glob.
     let out_of_line_modules_resolved = std::cell::OnceCell::new();
+    // Whether every out-of-line module of this file resolves to an indexed
+    // file. `modules` holds every module of this file's tree in the same
+    // preorder.
+    let modules_resolved = || {
+        *out_of_line_modules_resolved.get_or_init(|| {
+            binding_free
+                .modules
+                .iter()
+                .cloned()
+                .filter_map(ast::Module::cast)
+                .filter(|module| module.item_list().is_none())
+                .all(|module| {
+                    module
+                        .mod_token()
+                        .zip(module.name())
+                        .is_some_and(|(token, name)| {
+                            let line = lines
+                                .get_or_init(|| LineIndex::new(source))
+                                .line(token.text_range().start());
+                            module_resolved(line, &format!("mod {};", name.text()))
+                        })
+                })
+        })
+    };
     let queries_logging = trusted
         .iter()
         .any(|name| LEVELED_LOGGING_MACROS.contains(name));
@@ -1919,7 +2043,8 @@ fn macro_binding_sites_in_tree(
         // including calls in modules declared below it in other files, so
         // the call-range confinement below would not hold there. Textual
         // scope never leaves the crate; an exported definition can reach
-        // another crate only through an import the calling file shows.
+        // another crate only through an import the calling file shows, which
+        // the audit of that call reads (#23182).
         if redefines_pass_through_wrapper(node) {
             let wrapper = ast::MacroRules::cast(node.clone())
                 .and_then(|item| item.name())
@@ -1929,7 +2054,7 @@ fn macro_binding_sites_in_tree(
             ambiguous.extend(all(
                 line_of(node),
                 MacroBindingKind::WrapperRedefinition(wrapper),
-                !is_exported_macro(node),
+                true,
             ));
         }
         let definition = ast::MacroRules::cast(node.clone())
@@ -1998,7 +2123,20 @@ fn macro_binding_sites_in_tree(
             // textual scope bounds it, and an exported macro or a
             // `#[macro_export]` in the body reaches other crates.
             let crate_local = !body.exports && !is_exported_macro(node);
-            for name in body.names {
+            let mut names_in_body = body.names;
+            if let Some(binding) = body.glob {
+                let kind = MacroBindingKind::BodyGlob {
+                    macro_name: macro_name.clone(),
+                    binding,
+                };
+                ambiguous.extend(
+                    all(line_of(node), kind, crate_local)
+                        .into_iter()
+                        .filter(|(name, _)| !is_core_prelude_macro(name)),
+                );
+                names_in_body.retain(|name| is_core_prelude_macro(name));
+            }
+            for name in names_in_body {
                 ambiguous.push((
                     name,
                     MacroBindingSite {
@@ -2022,11 +2160,18 @@ fn macro_binding_sites_in_tree(
                 .iter()
                 .any(|token| token.text().trim_start_matches("r#") == "no_implicit_prelude")
             {
-                ambiguous.extend(all(
-                    line_of(node),
-                    MacroBindingKind::NoImplicitPrelude,
-                    true,
-                ));
+                // It holds for the module that carries it and the modules
+                // below, all of them this file's own or its descendants
+                // (#23308).
+                let confined = modules_resolved();
+                ambiguous.extend(
+                    all(line_of(node), MacroBindingKind::NoImplicitPrelude, true)
+                        .into_iter()
+                        .map(|(name, mut site)| {
+                            site.module_local = confined;
+                            (name, site)
+                        }),
+                );
                 continue;
             }
             if words
@@ -2069,7 +2214,24 @@ fn macro_binding_sites_in_tree(
                             _ => false,
                         }
                     });
-                if standard_extern_crate {
+                // #21534: a registry crate whose exported macros were audited
+                // (`#[macro_use] extern crate anyhow;`) exports no trusted name,
+                // so it cannot rebind one. The manifest and lock must prove the
+                // package and an audited version; a renamed or attributed
+                // import keeps the refusal.
+                let audited_extern_crate = attr
+                    .syntax()
+                    .parent()
+                    .and_then(ast::ExternCrate::cast)
+                    .filter(|krate| krate.rename().is_none() && krate.attrs().count() == 1)
+                    .and_then(|krate| krate.name_ref())
+                    .and_then(|name| {
+                        crate::analysis::facts::drop_in::macro_use_exports_key(
+                            name.text().trim_start_matches("r#"),
+                        )
+                    })
+                    .is_some_and(|key| drop_in_verified(&key));
+                if standard_extern_crate || audited_extern_crate {
                     continue;
                 }
                 if !resolved {
@@ -2082,16 +2244,10 @@ fn macro_binding_sites_in_tree(
                         .syntax()
                         .parent()
                         .map_or_else(|| line_of(node), |parent| item_line(&parent, source));
-                    // `#[macro_use] extern crate` only imports into this crate. An
-                    // unresolved `#[macro_use] mod` may `#[macro_export]` its macros,
-                    // which other crates reach through a glob, so it stays
-                    // workspace-wide.
-                    let extern_crate = attr
-                        .syntax()
-                        .parent()
-                        .is_some_and(|parent| ast::ExternCrate::can_cast(parent.kind()));
-                    let mut sites =
-                        all(line, MacroBindingKind::MacroUse(item.clone()), extern_crate);
+                    // `#[macro_use] extern crate` only imports into this crate. A
+                    // macro that an unresolved `#[macro_use] mod` exports reaches
+                    // another crate as one of an unparsed file does (#23182).
+                    let mut sites = all(line, MacroBindingKind::MacroUse(item.clone()), true);
                     for (name, site) in &mut sites {
                         if let Some(krate) = literal_macro_use_crate(&attr, name) {
                             site.kind = MacroBindingKind::ExternMacroUse {
@@ -2128,10 +2284,7 @@ fn macro_binding_sites_in_tree(
             // An attribute in the arguments is only tokens to the parser,
             // but the expansion may apply it to an item (`wrap! {
             // #[no_implicit_prelude] mod tests; }`).
-            if let Some(attribute) = tokens.iter().find_map(|token| {
-                let word = token.text().trim_start_matches("r#");
-                matches!(word, "macro_use" | "no_implicit_prelude").then_some(word)
-            }) {
+            if let Some(attribute) = binding_attribute(&tokens) {
                 // The one exception (#5993): a verified registry
                 // `cfg_if::cfg_if!` emits its branch items as written, so a
                 // `#[macro_use] mod NAME;` there is that item written
@@ -2240,7 +2393,7 @@ fn macro_binding_sites_in_tree(
                         true,
                     ));
                 } else if !cfg_if_admitted {
-                    return all(
+                    ambiguous.extend(all(
                         line_of(node),
                         MacroBindingKind::ArgumentAttribute {
                             wrapper: path.syntax().text().to_string(),
@@ -2248,7 +2401,7 @@ fn macro_binding_sites_in_tree(
                         },
                         // The expansion may export what it defines.
                         false,
-                    );
+                    ));
                 }
             }
             // Every mention counts, a plain `assert_eq!(..)` included: to the
@@ -2347,7 +2500,7 @@ fn macro_binding_sites_in_tree(
         }
         if let Some(import) = ast::Use::cast(node.clone()) {
             let Some(tree) = import.use_tree() else {
-                return all(line_of(node), MacroBindingKind::Unparsed, false);
+                return all(line_of(node), MacroBindingKind::Unparsed, true);
             };
             let private = import.visibility().is_none();
             let root = tree
@@ -2468,30 +2621,7 @@ fn macro_binding_sites_in_tree(
                         // every out-of-line declaration must resolve to an
                         // indexed file; one that does not may lead to a test
                         // the module edges cannot place beneath this file.
-                        let confined = private
-                            && *out_of_line_modules_resolved.get_or_init(|| {
-                                // `modules` holds every module of this
-                                // file's tree in the same preorder.
-                                binding_free
-                                    .modules
-                                    .iter()
-                                    .cloned()
-                                    .filter_map(ast::Module::cast)
-                                    .filter(|module| module.item_list().is_none())
-                                    .all(|module| {
-                                        module.mod_token().zip(module.name()).is_some_and(
-                                            |(token, name)| {
-                                                let line = lines
-                                                    .get_or_init(|| LineIndex::new(source))
-                                                    .line(token.text_range().start());
-                                                module_resolved(
-                                                    line,
-                                                    &format!("mod {};", name.text()),
-                                                )
-                                            },
-                                        )
-                                    })
-                            });
+                        let confined = private && modules_resolved();
                         ambiguous.extend(
                             all(line, MacroBindingKind::ForeignGlob(path), private)
                                 .into_iter()
@@ -2687,19 +2817,16 @@ fn macro_binding_sites_in_tree(
             let tokens = tokens();
             // As for an untrusted wrapper: an attribute in the arguments may
             // be applied by the expansion to an item.
-            if let Some(attribute) = tokens.iter().filter(|_| !body_bound).find_map(|token| {
-                let word = token.text().trim_start_matches("r#");
-                matches!(word, "macro_use" | "no_implicit_prelude").then_some(word)
-            }) {
+            if !body_bound && let Some(attribute) = binding_attribute(&tokens) {
                 names.names_interact.set(true);
-                return all(
+                ambiguous.extend(all(
                     line_of(node),
                     MacroBindingKind::ArgumentAttribute {
                         wrapper: path.clone(),
                         attribute: attribute.to_string(),
                     },
                     false,
-                );
+                ));
             }
             // As for an untrusted wrapper: a macro whose only definition
             // shows an expansion that cannot bind a name stays transparent.
@@ -2743,6 +2870,19 @@ fn macro_binding_sites_in_tree(
     }
     ambiguous.extend(confined_sites);
     ambiguous
+}
+
+/// The attribute in a macro's arguments that may bring in another trusted
+/// macro. `no_implicit_prelude` goes first: it reaches every test, while
+/// `macro_use` in an expansion cannot shadow a standard macro (#23181).
+fn binding_attribute(tokens: &[SyntaxToken]) -> Option<&'static str> {
+    ["no_implicit_prelude", "macro_use"]
+        .into_iter()
+        .find(|attribute| {
+            tokens
+                .iter()
+                .any(|token| token.text().trim_start_matches("r#") == *attribute)
+        })
 }
 
 /// Whether every `macro_use` in a macro call's arguments is the whole of a
@@ -3027,7 +3167,7 @@ struct PassThroughNested {
 fn audited_pass_through_call(
     call: &ast::MacroCall,
     tree: &ast::TokenTree,
-    tokens: &[ra_ap_syntax::SyntaxToken],
+    tokens: &[SyntaxToken],
     known: &[&str],
 ) -> Option<(PassThroughCall, PassThroughNested)> {
     let path: String = call
@@ -3225,10 +3365,7 @@ fn pass_through_call_qualifier(before: impl Iterator<Item = ra_ap_syntax::Syntax
 /// std::os::unix::ffi::OsStrExt;`) and cannot redirect a nested call or
 /// attribute the confinement trusts by name. A rename (`use helper as
 /// prop_assert;`) or a glob can, so either keeps the call opaque.
-fn argument_uses_bind_no_trusted_name(
-    tokens: &[ra_ap_syntax::SyntaxToken],
-    known: &[&str],
-) -> bool {
+fn argument_uses_bind_no_trusted_name(tokens: &[SyntaxToken], known: &[&str]) -> bool {
     use ra_ap_syntax::SyntaxKind;
     tokens
         .iter()
@@ -3257,7 +3394,7 @@ fn argument_uses_bind_no_trusted_name(
 
 /// Whether every attribute among `tokens` (`#[..]` or `#![..]`) is a
 /// single-segment [`INERT_PASS_THROUGH_ATTRIBUTES`] name.
-fn arguments_carry_only_inert_attributes(tokens: &[ra_ap_syntax::SyntaxToken]) -> bool {
+fn arguments_carry_only_inert_attributes(tokens: &[SyntaxToken]) -> bool {
     use ra_ap_syntax::SyntaxKind;
     tokens
         .iter()
@@ -4235,7 +4372,7 @@ impl BindingFreeFileIndex {
 fn binding_free_local_wrapper(
     facts: &BindingFreeFileIndex,
     call: &ast::MacroCall,
-    argument_tokens: &[ra_ap_syntax::SyntaxToken],
+    argument_tokens: &[SyntaxToken],
     trusted: &[&str],
 ) -> bool {
     let Some(name) = bare_macro_name(call) else {
@@ -4432,7 +4569,7 @@ fn non_trivia_tokens(node: &SyntaxNode) -> Vec<ra_ap_syntax::SyntaxToken> {
 /// attribute outside [`INERT_ATTRIBUTES`], and no `!` other than a bare
 /// trusted `name!`. A unary `!` fails closed too: a `$b:tt` or a
 /// repetition can splice it after a name.
-fn inert_tokens(tokens: &[ra_ap_syntax::SyntaxToken], trusted: &[&str]) -> bool {
+fn inert_tokens(tokens: &[SyntaxToken], trusted: &[&str]) -> bool {
     use ra_ap_syntax::SyntaxKind::{BANG, COLON, COLON2, IDENT, L_BRACK, POUND};
     let word =
         |token: &ra_ap_syntax::SyntaxToken| token.text().trim_start_matches("r#").to_string();
@@ -4682,9 +4819,11 @@ pub(crate) fn literal_root_macro_exports(source: &str) -> BTreeMap<String, usize
 /// What a macro definition's body may bind wherever it expands (#5991).
 #[derive(Default)]
 struct MacroBodyBindings {
-    /// A word the expansion may apply to any name: `macro_use`,
-    /// `no_implicit_prelude`, or a glob `use` whose root is not this crate.
+    /// A word the expansion may apply to any name: `macro_use` or
+    /// `no_implicit_prelude`.
     any: Option<String>,
+    /// The first glob `use` whose root is not this crate.
+    glob: Option<String>,
     /// Trusted names the body defines (`macro_rules! assert_eq`, `macro
     /// assert_eq`) or imports (`use x::assert_eq;`, `use x::y as assert_eq;`).
     names: Vec<String>,
@@ -4709,7 +4848,7 @@ struct MacroBodyBindings {
 /// following `=>` or group is kept, so an unrecognized shape cannot hide a
 /// binding. A nested definition's own rules sit inside a transcriber and
 /// are read in full, which can only over-approximate.
-fn transcriber_tokens(tokens: &[ra_ap_syntax::SyntaxToken]) -> Vec<&ra_ap_syntax::SyntaxToken> {
+fn transcriber_tokens(tokens: &[SyntaxToken]) -> Vec<&ra_ap_syntax::SyntaxToken> {
     use ra_ap_syntax::SyntaxKind::{
         EQ, L_BRACK, L_CURLY, L_PAREN, R_ANGLE, R_BRACK, R_CURLY, R_PAREN,
     };
@@ -4807,6 +4946,7 @@ fn macro_body_bindings(
     let mut names: Vec<String> = Vec::new();
     let mut exports = false;
     let mut binds_fragment = None;
+    let mut glob = None;
     let mut add = |name: &str| {
         if trusted(name) && !names.iter().any(|known| known == name) {
             names.push(name.to_string());
@@ -4870,17 +5010,14 @@ fn macro_body_bindings(
                     word(start).filter(|word| matches!(*word, "crate" | "self" | "super"))
                 };
                 for at in start..end {
-                    if kind(at) == Some(STAR) && root.is_none() {
+                    if kind(at) == Some(STAR) && root.is_none() && glob.is_none() {
                         let path: String = tokens
                             .get(index + 1..end)
                             .unwrap_or_default()
                             .iter()
                             .map(|token| token.text())
                             .collect();
-                        return Some(MacroBodyBindings {
-                            any: Some(format!("use {path}")),
-                            ..MacroBodyBindings::default()
-                        });
+                        glob = Some(format!("use {path}"));
                     }
                     // A fragment that is the effective imported leaf names
                     // what the expansion imports: past the root
@@ -4909,6 +5046,7 @@ fn macro_body_bindings(
     }
     Some(MacroBodyBindings {
         any: None,
+        glob,
         names,
         exports,
         binds_fragment,
@@ -5169,7 +5307,7 @@ pub(crate) fn debug_assert_eq_calls(source: &str) -> Vec<(usize, String)> {
 }
 
 pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, false, None, false)
+    owner_pin_assertions_with_matches(source, trusted, false, None, &[], false)
 }
 
 /// [`owner_pin_assertions`] for a test file whose package enables
@@ -5182,14 +5320,25 @@ pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAs
 /// `assert!(matches!(..))`. A sole assertion can discriminate through an
 /// expected panic's inverted success condition. This establishes execution
 /// only, never a value pin.
+///
+/// `settled_crates` are the test crates whose name means the crate in every
+/// module of the workspace (#23036); see [`extern_crate_path_holds`].
 pub(crate) fn owner_pin_assertions_with_default_features(
     source: &str,
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    settled_crates: &[&'static str],
 ) -> OwnerPinAssertions {
     let read = || {
-        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+        owner_pin_assertions_with_matches(
+            source,
+            trusted,
+            matches_context,
+            default_features,
+            settled_crates,
+            true,
+        )
     };
     // #13754: a long-lived server reads each unchanged file once.
     process_readings::reading_through(
@@ -5198,6 +5347,7 @@ pub(crate) fn owner_pin_assertions_with_default_features(
         trusted,
         matches_context,
         default_features,
+        settled_crates,
         read,
     )
 }
@@ -5272,6 +5422,7 @@ fn owner_pin_assertions_with_matches(
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    settled_crates: &[&'static str],
     whole_file: bool,
 ) -> OwnerPinAssertions {
     let mut result = OwnerPinAssertions::default();
@@ -5295,14 +5446,20 @@ fn owner_pin_assertions_with_matches(
                         })
                 })
         });
-    let _extern_crate_scan = ExternCrateScan::enter();
+    let _extern_crate_scan = ExternCrateScan::enter(settled_crates);
     let _module_scan = scan_memo::ModuleScan::enter(
         super::native_host_items::is_native_host_test_build(default_features),
     );
     result.file_binds_test = file_binds_test_name(parse.tree().syntax());
     let lines = LineIndex::new(source);
     let empty_macros = local_empty_macros(parse.tree().syntax());
+    // Read once for the file, and only if a test calls an unread macro.
     let exiting_macros = std::cell::OnceCell::new();
+    let defines_exit = |name: &str| {
+        exiting_macros
+            .get_or_init(|| macro_exit::macros_defined_with_an_exit(parse.tree().syntax()))
+            .contains(name)
+    };
     let json_uses = literal_json_uses(&parse.tree());
     // A guard twin's discrimination assumes its `return Err(..)` is the
     // prelude variant: only then does a changed owner fail the test. A file
@@ -5422,20 +5579,8 @@ fn owner_pin_assertions_with_matches(
                     skip_closure_exits,
                 },
                 operand_try,
+                Some(&defines_exit),
             ) {
-                // #20465: a macro this file defines with an exit in its text.
-                let refusal = match refusal {
-                    AssertionContextRefusal::UnreadMacro(path)
-                        if exiting_macros
-                            .get_or_init(|| {
-                                macro_exit::macros_defined_with_an_exit(parse.tree().syntax())
-                            })
-                            .contains(macro_exit::last_segment(&path)) =>
-                    {
-                        AssertionContextRefusal::OpaqueMacro(path)
-                    }
-                    refusal => refusal,
-                };
                 if let AssertionContextRefusal::OpaqueMacro(ref path)
                 | AssertionContextRefusal::UnreadMacro(ref path) = refusal
                 {
@@ -5505,6 +5650,7 @@ fn owner_pin_assertions_with_matches(
                         skip_closure_exits: false,
                     },
                     operand_try,
+                    None,
                 )
                 .is_none()
                 && function.attrs().all(|attr| {
@@ -5640,6 +5786,26 @@ fn owner_pin_assertions_with_matches(
                 .or_default()
                 .push(call.syntax().clone());
         }
+        // #22844: `check("abc").unwrap();` as a whole statement is the check
+        // that the call succeeded. Extraction spells it without its `;`.
+        for call in function
+            .syntax()
+            .descendants()
+            .filter_map(ast::MethodCallExpr::cast)
+            .filter(is_unwrap_statement)
+        {
+            let range = call.syntax().text_range();
+            let assertion = (
+                lines.line(range.start()),
+                slice_text(source, range.start(), range.end())
+                    .trim()
+                    .to_string(),
+            );
+            candidates
+                .entry(assertion)
+                .or_default()
+                .push(call.syntax().clone());
+        }
         // RIPR-SPEC-0197: a terminal Err-return guard is the assertion twin
         // of its negated condition (RIPR-SPEC-0154), keyed by its `if` line
         // and condition as [`err_return_guard_key`] spells it.
@@ -5665,8 +5831,51 @@ fn owner_pin_assertions_with_matches(
                     .push(guard.syntax().clone());
             }
         }
+        // #20216: the same check written as `if !gate(100) { panic!(..) }`,
+        // under a key no assertion text can spell. Only a test's own body
+        // lends one.
+        let mut panic_guards = Vec::new();
+        if is_test_function(&function) {
+            for guard in function
+                .syntax()
+                .descendants()
+                .filter_map(ast::IfExpr::cast)
+            {
+                let line = lines.line(guard.syntax().text_range().start());
+                let Some(fact) = panic_guard::panic_guard(&guard, line) else {
+                    continue;
+                };
+                candidates
+                    .entry((fact.line, fact.key.clone()))
+                    .or_default()
+                    .push(guard.syntax().clone());
+                panic_guards.push(fact);
+            }
+        }
         let macros = invoked_macro_names(function.syntax());
         let first_return = first_execution_exit(&body, &function, &process_names);
+        let exit_start = unconditional_exit_start(&function, &process_names);
+        let mut silent = BTreeSet::new();
+        let mut silent_lines = BTreeSet::new();
+        for (key, calls) in &candidates {
+            let parts: Vec<_> = calls
+                .iter()
+                .map(|call| never_runs::unheard_part(call, &function, exit_start))
+                .collect();
+            if parts.iter().all(Option::is_some) {
+                silent.insert(key.clone());
+            }
+            for part in parts.into_iter().flatten() {
+                let first = lines.line(part.start());
+                let line_start = source
+                    .get(..usize::from(part.start()))
+                    .and_then(|before| before.rfind('\n'))
+                    .and_then(|at| TextSize::try_from(at + 1).ok())
+                    .unwrap_or_default();
+                let shared = never_runs::shares_its_first_line(part, &function, line_start);
+                silent_lines.extend(first + usize::from(shared)..=lines.line(part.end()));
+            }
+        }
         let mut assertions = admitted_assertions(candidates, &function, first_return);
         // RIPR-SPEC-0231 harness-compared return: a clean `#[test_case(..
         // => literal)]` function has no assertion macro, so the oracle the
@@ -5735,11 +5944,13 @@ fn owner_pin_assertions_with_matches(
                 comparison_clean,
                 assertions,
                 macros,
+                panic_guards,
                 helper_assertions,
                 helper_refusals,
                 aliased,
-                unconditional_exit_line: unconditional_exit_start(&function, &process_names)
-                    .map(|start| lines.line(start)),
+                unconditional_exit_line: exit_start.map(|start| lines.line(start)),
+                silent,
+                silent_lines,
                 tolerance,
                 branch_held,
             },
@@ -6517,8 +6728,7 @@ fn statements_diverge_at(
         .find_map(|statement| match statement {
             ast::Stmt::ExprStmt(statement) => statement
                 .expr()
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| divergence_point(&expression, function, process)),
+                .and_then(|expression| divergence_point(&expression, function, process)),
             // A `let` bound to a `todo!()`/`unimplemented!()` placeholder that
             // a later statement reads is left to the unfilled-placeholder
             // reading (RIPR-SPEC-0231), whose repair advice is more specific
@@ -6528,36 +6738,57 @@ fn statements_diverge_at(
                 .filter(|expression| {
                     !(is_placeholder_macro(expression) && binding_read_later(&statement))
                 })
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| match expression {
-                    ast::Expr::BlockExpr(_) => divergence_point(&expression, function, process),
-                    _ => statement.syntax().text_range().start(),
+                .and_then(|expression| {
+                    let point = divergence_point(&expression, function, process)?;
+                    Some(match expression {
+                        ast::Expr::BlockExpr(_) => point,
+                        _ => statement.syntax().text_range().start(),
+                    })
                 }),
             _ => None,
         })
         .or_else(|| {
             statements
                 .tail_expr()
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| divergence_point(&expression, function, process))
+                .and_then(|expression| divergence_point(&expression, function, process))
         })
 }
 
-/// Where a diverging `expression` stops the run: inside a plain block, the
-/// diverging statement itself, so a pin earlier in that block still counts
-/// as run (#19595).
+/// Where `expression` stops the run, if it always does: inside a plain block,
+/// the diverging statement itself, so a pin earlier in that block still counts
+/// as run (#19595). Each nested block is read once: asking first whether it
+/// diverges and then where would double the work at every level.
 fn divergence_point(
     expression: &ast::Expr,
     function: &ast::Fn,
     process: &StdProcessNames,
-) -> TextSize {
-    match expression {
-        ast::Expr::BlockExpr(block) => block
+) -> Option<TextSize> {
+    let start = expression.syntax().text_range().start();
+    let ast::Expr::BlockExpr(block) = expression else {
+        return (expression_diverges_itself(expression, function, process)
+            || operand_always_diverges(expression, process))
+        .then_some(start);
+    };
+    let inside = || {
+        block
             .stmt_list()
             .and_then(|statements| statements_diverge_at(&statements, function, process))
-            .unwrap_or_else(|| expression.syntax().text_range().start()),
-        _ => expression.syntax().text_range().start(),
+    };
+    if runs_in_order(block) {
+        inside().or_else(|| operand_always_diverges(expression, process).then_some(start))
+    } else {
+        operand_always_diverges(expression, process).then(|| inside().unwrap_or(start))
     }
+}
+
+/// #19595: a plain or `unsafe` block runs its statements in order, so one that
+/// diverges on its own ends the run. A labeled, `async`, `const` or `gen`
+/// block is its own control context.
+fn runs_in_order(block: &ast::BlockExpr) -> bool {
+    block.label().is_none()
+        && block.async_token().is_none()
+        && block.const_token().is_none()
+        && block.gen_token().is_none()
 }
 
 /// Whether a name `statement` binds is mentioned after it in its block.
@@ -6603,15 +6834,6 @@ fn is_placeholder_macro(expression: &ast::Expr) -> bool {
         .and_then(|path| path.segment())
         .and_then(|segment| segment.name_ref())
         .is_some_and(|name| name.text() == "todo" || name.text() == "unimplemented")
-}
-
-fn expression_diverges(
-    expression: &ast::Expr,
-    function: &ast::Fn,
-    process: &StdProcessNames,
-) -> bool {
-    expression_diverges_itself(expression, function, process)
-        || operand_always_diverges(expression, process)
 }
 
 /// #19988: whether `expression` holds a process exit or a `panic!`-family
@@ -6692,18 +6914,6 @@ fn expression_diverges_itself(
         ast::Expr::TryExpr(attempt) => attempt.expr().is_some_and(|operand| {
             always_fails(&operand) || bound_always_fails(&operand, function)
         }),
-        // #19595: a plain or `unsafe` block runs its statements in order, so
-        // one that diverges on its own ends the run. A labeled, `async`,
-        // `const` or `gen` block is its own control context.
-        ast::Expr::BlockExpr(block) => {
-            block.label().is_none()
-                && block.async_token().is_none()
-                && block.const_token().is_none()
-                && block.gen_token().is_none()
-                && block.stmt_list().is_some_and(|statements| {
-                    statements_diverge_at(&statements, function, process).is_some()
-                })
-        }
         _ => false,
     }
 }
@@ -7091,9 +7301,6 @@ fn hands_exit_through_pointer(
     else {
         return false;
     };
-    if node_cfg_disabled(call.syntax(), test.syntax()) {
-        return false;
-    }
     let Some(arguments) = call.arg_list() else {
         return false;
     };
@@ -7102,7 +7309,9 @@ fn hands_exit_through_pointer(
     let hands_exiting = arguments.args().any(|argument| {
         pointer_argument_path(&argument).is_some_and(|spelled| exiting.contains(&spelled))
     });
-    if !hands_exiting {
+    // The attribute reading walks every enclosing node's children, so only a
+    // call that hands a helper over asks for it.
+    if !hands_exiting || node_cfg_disabled(call.syntax(), test.syntax()) {
         return false;
     }
     let root = test
@@ -7770,7 +7979,7 @@ fn imported_exiting_helpers(
 /// Whether `tokens` hold a call of one of the `exiting` helpers: its name in
 /// call position (`name(`, `name::<T>(`, `(name)(`), not a method or a
 /// declaration of that name, and not a value or variable spelled the same.
-fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet<String>) -> bool {
+fn calls_exiting_helper(tokens: &[SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     calls_qualified_exiting_helper(tokens, exiting)
         || calls_exiting_unit_method(tokens, exiting)
         || tokens.iter().enumerate().any(|(at, token)| {
@@ -7809,7 +8018,7 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
 /// Whether the identifier at `at` continues a path: a `::` before it (or
 /// the split `:` `:` of a macro token tree) follows another segment. A
 /// leading `::` at the start of a path does not continue one.
-fn path_continues_at(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> bool {
+fn path_continues_at(tokens: &[SyntaxToken], at: usize) -> bool {
     let text_at = |index: usize| tokens.get(index).map(|token| token.text());
     let is_segment = |index: usize| {
         tokens
@@ -7831,10 +8040,7 @@ fn path_continues_at(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> bool {
 /// helper's module or type is declared (`m::f(..)`, `H::f::<T>(..)`), one of
 /// the path names in `exiting`. The path starts at the first segment: a
 /// longer path (`x::m::f`) or a method names another item.
-fn calls_qualified_exiting_helper(
-    tokens: &[ra_ap_syntax::SyntaxToken],
-    exiting: &BTreeSet<String>,
-) -> bool {
+fn calls_qualified_exiting_helper(tokens: &[SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     if !exiting.iter().any(|name| name.contains("::")) {
         return false;
     }
@@ -7880,10 +8086,7 @@ fn calls_qualified_exiting_helper(
 /// of an inherent `impl S`. The receiver must be a bare capitalized name, so
 /// a variable or module (`s.finish()`, `m.f()`) and a longer receiver
 /// (`x.S.finish()`, `m::S.finish()`) are not read.
-fn calls_exiting_unit_method(
-    tokens: &[ra_ap_syntax::SyntaxToken],
-    exiting: &BTreeSet<String>,
-) -> bool {
+fn calls_exiting_unit_method(tokens: &[SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     let text_at = |index: usize| tokens.get(index).map(|token| token.text());
     let ident_at = |index: usize| {
         tokens
@@ -8858,6 +9061,28 @@ fn sole_return_guard(function: &ast::Fn) -> Option<String> {
         .then(|| guard.condition())
         .flatten()
         .map(|condition| condition.syntax().text().to_string())
+}
+
+/// Whether `call` is `<operand>.unwrap()` or `<operand>.expect(..)` and all of
+/// its statement. An operand that runs statements of its own, as in
+/// `spawn(|| assert_eq!(..)).join().unwrap();`, is left to their own reading.
+fn is_unwrap_statement(call: &ast::MethodCallExpr) -> bool {
+    call.name_ref()
+        .is_some_and(|name| matches!(name.text(), "unwrap" | "expect"))
+        && call
+            .syntax()
+            .parent()
+            .and_then(ast::ExprStmt::cast)
+            .is_some_and(|statement| statement.semicolon_token().is_some())
+        && !call.syntax().descendants().any(|node| {
+            ast::ClosureExpr::can_cast(node.kind())
+                || ast::BlockExpr::can_cast(node.kind())
+                || ast::MacroCall::cast(node).is_some_and(|inner| {
+                    !inner.path().is_some_and(|path| {
+                        matches!(path.syntax().text().to_string().as_str(), "format" | "vec")
+                    })
+                })
+        })
 }
 
 /// The condition of `if <condition> { return Err(..); .. }` with no `else`:
@@ -9948,7 +10173,7 @@ fn is_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Whether an rstest attribute on `test` leaves each generated test running
@@ -10259,7 +10484,12 @@ struct ExternCrateScan {
     outermost: bool,
 }
 
-type ExternCrateAnswers = Vec<(SyntaxNode, String, bool)>;
+#[derive(Default)]
+struct ExternCrateAnswers {
+    /// The crates the workspace settled before the scan (#23036).
+    settled: Vec<&'static str>,
+    known: Vec<(SyntaxNode, String, bool)>,
+}
 
 thread_local! {
     static EXTERN_CRATE_ANSWERS: std::cell::RefCell<Option<ExternCrateAnswers>> =
@@ -10272,12 +10502,15 @@ thread_local! {
 }
 
 impl ExternCrateScan {
-    fn enter() -> Self {
+    fn enter(settled: &[&'static str]) -> Self {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             let mut answers = answers.borrow_mut();
             let outermost = answers.is_none();
             if outermost {
-                *answers = Some(Vec::new());
+                *answers = Some(ExternCrateAnswers {
+                    settled: settled.to_vec(),
+                    known: Vec::new(),
+                });
             }
             Self { outermost }
         })
@@ -10286,7 +10519,11 @@ impl ExternCrateScan {
     fn known(module: &SyntaxNode, krate: &str) -> Option<bool> {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             answers.borrow().as_ref().and_then(|answers| {
+                if answers.settled.contains(&krate) {
+                    return Some(true);
+                }
                 answers
+                    .known
                     .iter()
                     .find(|(node, name, _)| node == module && name == krate)
                     .map(|(_, _, holds)| *holds)
@@ -10297,7 +10534,9 @@ impl ExternCrateScan {
     fn record(module: &SyntaxNode, krate: &str, holds: bool) {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             if let Some(answers) = answers.borrow_mut().as_mut() {
-                answers.push((module.clone(), krate.to_string(), holds));
+                answers
+                    .known
+                    .push((module.clone(), krate.to_string(), holds));
             }
         });
     }
@@ -10327,7 +10566,7 @@ fn extern_crate_path_holds_uncached(module: &SyntaxNode, krate: &str) -> bool {
 
 /// Crates whose own attributes a module check may trust (see
 /// [`extern_crate_path_holds`]).
-const TRUSTED_ATTRIBUTE_CRATES: &[&str] = &[
+pub(crate) const TRUSTED_ATTRIBUTE_CRATES: &[&str] = &[
     "serial_test",
     "tokio",
     "async_std",
@@ -10718,6 +10957,7 @@ fn has_escape(
             skip_closure_exits: false,
         },
         OperandTry::MayLeave,
+        None,
     )
 }
 
@@ -10769,7 +11009,15 @@ fn operand_try_at(call: &SyntaxNode, body: &SyntaxNode, operand_try: OperandTry)
 }
 
 /// [`has_escape`] with `plain_nested` names also read as plain nested
-/// expansions in a macro operand.
+/// expansions in a macro operand. `defines_exit` says whether this file
+/// defines a macro of that name with an exit in its text (#20465); with it, a
+/// later such macro is named before an earlier unread one (#21552). A caller
+/// that only asks whether there is an escape passes `None` and stops at the
+/// first.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "eight independent scan inputs; the struct for the allowances already groups what belongs together"
+)]
 fn has_escape_among(
     body: &SyntaxNode,
     trusted: &[&str],
@@ -10778,13 +11026,15 @@ fn has_escape_among(
     plain_nested: &[&str],
     allowed: EscapeAllowances,
     operand_try: OperandTry,
+    defines_exit: Option<&dyn Fn(&str) -> bool>,
 ) -> Option<AssertionContextRefusal> {
-    body.descendants().find_map(|node| {
+    let mut first_unread: Option<AssertionContextRefusal> = None;
+    for node in body.descendants() {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
             // ambiguity is checked by the shared binding authority at admission.
             if resolves_empty_local(&call, empty) {
-                return None;
+                continue;
             }
             let path = call
                 .path()
@@ -10801,11 +11051,19 @@ fn has_escape_among(
                             .token_tree()
                             .is_some_and(|tree| literal_json_tree(&tree)))
             {
-                return Some(if macro_exit::call_shows_an_exit(&call) {
-                    AssertionContextRefusal::OpaqueMacro(path)
-                } else {
-                    AssertionContextRefusal::UnreadMacro(path)
-                });
+                if macro_exit::call_shows_an_exit(&call)
+                    || defines_exit
+                        .is_some_and(|defines_exit| defines_exit(macro_exit::last_segment(&path)))
+                {
+                    return Some(AssertionContextRefusal::OpaqueMacro(path));
+                }
+                if defines_exit.is_none() {
+                    return Some(AssertionContextRefusal::UnreadMacro(path));
+                }
+                if first_unread.is_none() {
+                    first_unread = Some(AssertionContextRefusal::UnreadMacro(path));
+                }
+                continue;
             }
             // Macro operands are opaque to AST descendant walks. Refuse
             // hidden exits and nested expansion, but not boolean negation.
@@ -10820,6 +11078,7 @@ fn has_escape_among(
             }) {
                 return Some(AssertionContextRefusal::MacroOperandExit(path));
             }
+            continue;
         }
 
         // Root returns are checked against the actual invocation's statement
@@ -10834,12 +11093,15 @@ fn has_escape_among(
             node.ancestors()
                 .any(|parent| ast::ClosureExpr::can_cast(parent.kind()))
         };
-        (!allowed.skip_closure_exits
+        if !allowed.skip_closure_exits
             && (ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()))
             && in_closure()
-            || ast::YieldExpr::can_cast(node.kind()))
-        .then_some(AssertionContextRefusal::ClosureExit)
-    })
+            || ast::YieldExpr::can_cast(node.kind())
+        {
+            return Some(AssertionContextRefusal::ClosureExit);
+        }
+    }
+    first_unread
 }
 
 /// Whether `node` holds anything the shared owner-pin escape authority
@@ -10963,14 +11225,12 @@ fn operand_tokens(tree: &ast::TokenTree) -> Vec<ra_ap_syntax::SyntaxToken> {
 
 /// Each `name!(`, `name![` or `name!{` inside an operand, with whether the
 /// name is unqualified (no `::` before it).
-fn nested_invocations(
-    tokens: &[ra_ap_syntax::SyntaxToken],
-) -> impl Iterator<Item = (&str, bool)> + '_ {
+fn nested_invocations(tokens: &[SyntaxToken]) -> impl Iterator<Item = (&str, bool)> + '_ {
     nested_invocation_sites(tokens).map(|(_, name, plain)| (name, plain))
 }
 
 fn nested_invocation_sites(
-    tokens: &[ra_ap_syntax::SyntaxToken],
+    tokens: &[SyntaxToken],
 ) -> impl Iterator<Item = (usize, &str, bool)> + '_ {
     tokens
         .windows(3)
@@ -10998,7 +11258,7 @@ fn nested_invocation_sites(
         })
 }
 
-fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Option<String> {
+fn qualified_matches_path(tokens: &[SyntaxToken], at: usize) -> Option<String> {
     let path = nested_path(tokens, at);
     matches!(
         path.as_str(),
@@ -11008,7 +11268,7 @@ fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Op
 }
 
 /// The path of the nested macro whose name is the token at `at`.
-fn nested_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> String {
+fn nested_path(tokens: &[SyntaxToken], at: usize) -> String {
     let prefix: Vec<_> = tokens[..at]
         .iter()
         .rev()
@@ -11198,7 +11458,7 @@ fn cfg_if_macro_use_modules(tree: &ast::TokenTree) -> Option<Vec<(TextSize, Stri
                     .text()
                     .trim_start_matches("r#")
                     .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
             {
                 return None;
             }
@@ -11249,10 +11509,15 @@ fn names_candidate_assertion(path: &str) -> bool {
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
-    path.rsplit("::")
-        .next()
-        .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
-        && std_macro_root_is_unrebound(&path, call.syntax())
+    let Some(leaf) = path.rsplit("::").next() else {
+        return false;
+    };
+    if !(STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf)) {
+        return false;
+    }
+    let unrooted = path.strip_prefix("::").unwrap_or(path.as_str());
+    matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
+        && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 
 /// Macros of the async test crates that yield a value and cannot leave the
@@ -11831,7 +12096,9 @@ pub(crate) fn dereferenced_identifier(argument: &str) -> &str {
         Some(rest)
             if !rest.is_empty()
                 && !rest.starts_with(|ch: char| ch.is_ascii_digit())
-                && rest.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
+                && rest
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_') =>
         {
             rest
         }
@@ -11853,7 +12120,30 @@ struct ForEachTable {
 /// `?`, `break`, `continue`, `yield`, inner closure or process exit that
 /// could end the test (or the closure) after the first call or row. Macro
 /// arguments are token trees, so the exits are also matched as tokens.
+///
+/// Every assertion under a closure asks this about the same body, so the last
+/// answer is kept.
 fn body_runs_to_completion(body: &ast::Expr) -> bool {
+    thread_local! {
+        static LAST_BODY: std::cell::RefCell<Option<(SyntaxNode, bool)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let known = LAST_BODY.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(read, _)| read == body.syntax())
+            .map(|(_, runs)| *runs)
+    });
+    known.unwrap_or_else(|| {
+        let runs = reads_no_early_end(body);
+        LAST_BODY.with(|last| last.replace(Some((body.syntax().clone(), runs))));
+        runs
+    })
+}
+
+fn reads_no_early_end(body: &ast::Expr) -> bool {
+    #[cfg(test)]
+    BODY_END_SCANS.with(|count| count.set(count.get() + 1));
     if body.syntax().descendants().any(|node| {
         matches!(
             node.kind(),
@@ -12223,84 +12513,6 @@ fn closure_call_rows(
     }
     let call = calls.first()?.clone();
     Some(ClosureCallRows { call, calls })
-}
-
-/// The array `table` iterates when `rows_hold` accepts it: written inline
-/// (`for row in [..]`, `&[..]`) or bound once by a plain `let` in the
-/// statement list that holds the loop and named nowhere else in the test.
-fn row_array(
-    table: &ast::ForExpr,
-    function: &ast::Fn,
-    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
-) -> Option<ast::ArrayExpr> {
-    let mut iterable = table.iterable()?;
-    while let ast::Expr::RefExpr(reference) = &iterable {
-        if reference.mut_token().is_some() || reference.raw_token().is_some() {
-            return None;
-        }
-        iterable = reference.expr()?;
-    }
-    match iterable {
-        ast::Expr::ArrayExpr(rows) => rows_hold(&rows).then_some(rows),
-        ast::Expr::PathExpr(path) => {
-            let name = path
-                .path()
-                .filter(|path| path.qualifier().is_none())
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .map(|name| name.text().to_string())?;
-            bound_rows(table, function, &name, rows_hold)
-        }
-        _ => None,
-    }
-}
-
-fn bound_rows(
-    table: &ast::ForExpr,
-    function: &ast::Fn,
-    name: &str,
-    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
-) -> Option<ast::ArrayExpr> {
-    let scope = table
-        .syntax()
-        .ancestors()
-        .find(|node| ast::StmtList::can_cast(node.kind()))?;
-    // The binding and the loop's iterable are the name's only two tokens:
-    // no shadowing, mutation, alias or second use can change the rows.
-    if name.starts_with("r#")
-        || function
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| token.text().trim_start_matches("r#") == name)
-            .count()
-            != 2
-    {
-        return None;
-    }
-    scope
-        .children()
-        .filter_map(ast::LetStmt::cast)
-        .filter(|binding| {
-            binding.syntax().text_range().end() <= table.syntax().text_range().start()
-                && binding.let_else().is_none()
-                && !binding
-                    .syntax()
-                    .children()
-                    .any(|node| ast::Attr::can_cast(node.kind()))
-                && matches!(
-                    binding.pat(),
-                    Some(ast::Pat::IdentPat(pattern))
-                        if pattern.mut_token().is_none()
-                            && pattern.ref_token().is_none()
-                            && pattern.at_token().is_none()
-                            && pattern.name().is_some_and(|bound| bound.text() == name)
-                )
-        })
-        .find_map(|binding| match binding.initializer() {
-            Some(ast::Expr::ArrayExpr(rows)) if rows_hold(&rows) => Some(rows),
-            _ => None,
-        })
 }
 
 /// The values a constant-row table gives `name` (RIPR-SPEC-0186, #5328):
@@ -12913,7 +13125,11 @@ impl RowTable {
     /// The table whose row pattern is held by `node`: the `for` itself, or
     /// the closure parameter of a `for_each` table.
     fn of(node: &SyntaxNode) -> Option<Self> {
-        if let Some(table) = ast::ForExpr::cast(node.clone()) {
+        let holder = match ast::RefPat::cast(node.clone()) {
+            Some(row) if row.mut_token().is_none() => node.parent()?,
+            _ => node.clone(),
+        };
+        if let Some(table) = ast::ForExpr::cast(holder) {
             return Some(Self::For(table));
         }
         let param = ast::Param::cast(node.clone())?;
@@ -12924,9 +13140,14 @@ impl RowTable {
         Some(Self::ForEach(closure))
     }
 
+    /// The row pattern, without the `&` of a table read by reference
+    /// (`for &(input, want) in &rows`).
     fn pat(&self) -> Option<ast::Pat> {
         match self {
-            Self::For(table) => table.pat(),
+            Self::For(table) => match table.pat()? {
+                ast::Pat::RefPat(row) if row.mut_token().is_none() => row.pat(),
+                row => Some(row),
+            },
             Self::ForEach(closure) => closure.param_list()?.params().next()?.pat(),
             // Each parameter is its own column; see `column_of_call_rows`.
             Self::Called(_) => None,
@@ -13402,7 +13623,7 @@ fn std_thread_item(path: &ast::PathExpr, function: &ast::Fn) -> Option<String> {
     };
     if !item
         .chars()
-        .all(|character| character.is_alphanumeric() || character == '_')
+        .all(|character| crate::analysis::is_name_letter(character) || character == '_')
     {
         return None;
     }
@@ -14150,11 +14371,21 @@ mod closure_invocation_tests;
 mod closure_call_rows_tests;
 
 #[cfg(test)]
+thread_local! {
+    static BODY_END_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod long_test_tests;
+
+#[cfg(test)]
 mod for_each_table_tests;
 
 #[cfg(test)]
 mod skipping_table_tests;
 
+#[cfg(test)]
+mod nested_exit_tests;
 #[cfg(test)]
 mod process_names_scan_tests;
 
@@ -14181,3 +14412,6 @@ mod scan_per_name_work_tests;
 
 #[cfg(test)]
 mod empty_macro_names_tests;
+
+#[cfg(test)]
+mod has_escape_among_tests;

@@ -1,8 +1,11 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 
-use super::{Modules, is_test_file, used_otherwise};
+use super::{MENTION_READS, Mentions, Modules, is_test_file, mark_other_uses, used_otherwise};
+use crate::analysis::diff::{ChangedFile, ChangedLine};
+use crate::analysis::language::python::admission::mentions_word;
+use crate::analysis::language::python::module_parse::uncached_module_parses;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const F: &str = "def f(n):\n    return n\n";
@@ -33,11 +36,13 @@ fn otherwise_beside(
     } else {
         Vec::new()
     };
+    let names: HashSet<&str> = tests.iter().map(|test| test.name.as_str()).collect();
     Ok(used_otherwise(
         file,
         source,
         owner,
         &tests,
+        Some(&names).filter(|names| !names.is_empty()),
         &Modules::of(&sources),
         raises_are_read,
     ))
@@ -286,4 +291,188 @@ fn another_modules_function_of_the_same_name_is_no_use() -> Result<(), String> {
     let own = "def f(n):\n    return n\n\n\nREG = [f]\n";
     assert!(!otherwise("report.py", own)?);
     Ok(())
+}
+
+fn line_at(line: usize) -> ChangedLine {
+    ChangedLine {
+        line,
+        text: "    return 1".to_string(),
+        new_side_line: line,
+    }
+}
+
+/// Names of the functions of `lib.py` marked after a change of its `added`
+/// and `removed` lines.
+fn marked(
+    lib: &str,
+    rest: &[(String, String)],
+    (added, removed): (&[usize], &[usize]),
+) -> Vec<String> {
+    let file = PathBuf::from("lib.py");
+    let mut sources: HashMap<PathBuf, String> = rest
+        .iter()
+        .map(|(file, source)| (PathBuf::from(file), source.clone()))
+        .collect();
+    sources.insert(file.clone(), lib.to_string());
+    let changed = ChangedFile {
+        path: file.clone(),
+        added_lines: added.iter().copied().map(line_at).collect(),
+        removed_lines: removed.iter().copied().map(line_at).collect(),
+    };
+    let mut owners = extract_owners(&file, lib);
+    mark_other_uses(&mut owners, std::iter::once(&changed), &sources, &[]);
+    owners
+        .iter()
+        .filter(|owner| owner.used_otherwise)
+        .map(|owner| owner.name.clone())
+        .collect()
+}
+
+/// More modules than the parse memo holds, and many changed functions they
+/// all mention: each module is parsed about once, not once a function
+/// (#21962).
+#[test]
+fn many_functions_read_a_large_workspace_once() -> Result<(), String> {
+    let names: Vec<String> = (0..12).map(|at| format!("job{at}")).collect();
+    let lib: String = names
+        .iter()
+        .map(|name| format!("def {name}(n):\n    return n\n"))
+        .collect();
+    let words = names.join(" ");
+    let mut rest: Vec<(String, String)> = (0..300)
+        .map(|at| {
+            (
+                format!("m{at}.py"),
+                format!("# {words}\ndef own{at}(a):\n    return a\n"),
+            )
+        })
+        .collect();
+    rest.push((
+        "table.py".to_string(),
+        "from lib import job3\nTABLE = [job3]\n".to_string(),
+    ));
+    let lines: Vec<usize> = (1..=lib.lines().count()).collect();
+    // The files are parsed on the pool's workers and counted per thread, so
+    // one worker sees them all.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .map_err(|error| format!("start a pool of one worker: {error}"))?;
+    let (names, parses) = pool.install(|| {
+        let before = uncached_module_parses();
+        let names = marked(&lib, &rest, (&lines, &[]));
+        (names, uncached_module_parses() - before)
+    });
+    assert_eq!(names, ["job3"]);
+    assert!(
+        (300..=310).contains(&parses),
+        "302 files for 12 functions took {parses} parses"
+    );
+    Ok(())
+}
+
+/// A function is asked about where a finding can belong to it: it holds a
+/// changed line, or a removed line stood just below its end.
+#[test]
+fn only_a_function_with_changed_lines_is_asked_about() {
+    let lib =
+        "@wrap\ndef one(n):\n    return n\n\n\ndef two(n):\n    return n\n\n# end\nLIMIT = 3\n";
+    let rest = [(
+        "table.py".to_string(),
+        "from lib import one, two\nTABLE = [one, two]\n".to_string(),
+    )];
+    let none: &[usize] = &[];
+    let both: &[&str] = &["one", "two"];
+    for (added, removed, wanted) in [
+        (&[3][..], none, &both[..1]),
+        (&[1], none, &both[..1]),
+        (&[7], none, &both[1..]),
+        (&[3, 7], none, both),
+        (&[10], none, &[]),
+        (none, &[3], &both[..1]),
+        // The end of `one`, then the end of `two` across a comment.
+        (none, &[4], &both[..1]),
+        (none, &[10], &both[1..]),
+        (none, &[7], both),
+        (none, none, &[]),
+    ] {
+        assert_eq!(
+            marked(lib, &rest, (added, removed)),
+            wanted,
+            "added {added:?}, removed {removed:?}"
+        );
+    }
+}
+
+/// One read of each file finds what a search per name finds.
+#[test]
+fn mentions_agree_with_a_search_per_name() {
+    let names = HashSet::from(["f", "go", "_f", "caf\u{e9}", "cafe\u{301}"]);
+    let texts = [
+        "f(1)",
+        "ff f_ _f 1f",
+        "x.go",
+        "f\u{e9} caf\u{e9}",
+        "cafe\u{301}()",
+        "cafe\u{301}s",
+        "",
+        "# go,f",
+    ];
+    let sources: HashMap<PathBuf, String> = texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| (PathBuf::from(format!("m{index}.py")), (*text).to_string()))
+        .collect();
+    let mentions = Mentions::of(&names, &sources);
+    for name in &names {
+        let mut found: Vec<&Path> = mentions.naming(name).collect();
+        let mut expected: Vec<&Path> = sources
+            .iter()
+            .filter(|(_, source)| mentions_word(source, name))
+            .map(|(file, _)| file.as_path())
+            .collect();
+        found.sort_unstable();
+        expected.sort_unstable();
+        assert!(!expected.is_empty(), "{name}");
+        assert_eq!(found, expected, "{name}");
+    }
+}
+
+/// A changed file with many functions reads each workspace file once.
+#[test]
+fn many_functions_read_each_file_once() {
+    let core =
+        "def f(n):\n    return n\n\n\ndef g(n):\n    return n\n\n\ndef h(n):\n    return n\n";
+    let sources: HashMap<PathBuf, String> = [
+        ("core.py", core),
+        ("reg.py", "from core import g\nREG = {\"g\": g}\n"),
+        (
+            "app.py",
+            "from core import f\n\n\ndef run():\n    return f(1)\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(file, source)| (PathBuf::from(file), source.to_string()))
+    .collect();
+    let mut owners = extract_owners(Path::new("core.py"), core);
+    let before = MENTION_READS.with(std::cell::Cell::get);
+    let parses_before = uncached_module_parses();
+    let changed = ChangedFile {
+        path: PathBuf::from("core.py"),
+        added_lines: (1..=core.lines().count()).map(line_at).collect(),
+        removed_lines: Vec::new(),
+    };
+    mark_other_uses(&mut owners, std::iter::once(&changed), &sources, &[]);
+    assert_eq!(
+        MENTION_READS.with(std::cell::Cell::get) - before,
+        sources.len()
+    );
+    // The files are parsed on the workers, not one after another here.
+    assert_eq!(uncached_module_parses(), parses_before);
+    let used: Vec<&str> = owners
+        .iter()
+        .filter(|owner| owner.used_otherwise)
+        .map(|owner| owner.name.as_str())
+        .collect();
+    assert_eq!(used, ["g"]);
 }

@@ -128,6 +128,35 @@ impl ChangedFile {
     /// removed line interrupts (`-a -b +x -c +y`) keeps the same-coordinate
     /// match, the first removed line recorded at each added line's own
     /// coordinate.
+    /// How many added and removed diff lines touch `start..=end` by new-side
+    /// line number.
+    pub(crate) fn diff_touch_counts_in_new_side_range(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> (usize, usize) {
+        let in_range =
+            |line: &ChangedLine| line.new_side_line >= start && line.new_side_line <= end;
+        let added = self
+            .added_lines
+            .iter()
+            .filter(|line| in_range(line))
+            .count();
+        let removed = self
+            .removed_lines
+            .iter()
+            .filter(|line| in_range(line))
+            .count();
+        (added, removed)
+    }
+
+    /// Exactly one added and one removed line inside the range — a
+    /// single-line replacement within it (#22314).
+    pub(crate) fn sole_line_replacement_in_new_side_range(&self, start: usize, end: usize) -> bool {
+        let (added, removed) = self.diff_touch_counts_in_new_side_range(start, end);
+        added == 1 && removed == 1
+    }
+
     pub(crate) fn aligned_counterparts(&self) -> BTreeMap<usize, &ChangedLine> {
         let mut pairs = BTreeMap::new();
         let added_at: BTreeMap<usize, &ChangedLine> = self
@@ -614,7 +643,7 @@ fn none_arm_return(text: &str) -> Option<String> {
 /// `name: value,` struct-literal field line; the one kind of line that may
 /// move within its literal without changing meaning.
 fn is_field_line(text: &str) -> bool {
-    let rest = text.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let rest = text.trim_start_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_');
     rest.len() < text.len() && rest.starts_with(": ") && text.ends_with(',')
 }
 
@@ -714,7 +743,7 @@ fn code_tokens(line: &str) -> Option<Vec<&str>> {
     let mut chars = line.char_indices().peekable();
     let mut token_start = None;
     while let Some((index, ch)) = chars.next() {
-        let is_word = ch.is_alphanumeric() || ch == '_' || ch == '$';
+        let is_word = crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
         if is_word {
             token_start.get_or_insert(index);
             continue;

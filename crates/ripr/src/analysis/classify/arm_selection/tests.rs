@@ -95,6 +95,381 @@ fn error_path_arm_probe_restores_the_removed_expression_on_one_arm_line() {
 }
 
 #[test]
+fn pattern_only_error_path_arm_probe_builds_a_match_arm_selector() {
+    let body = "fn from_str(s: &str) -> Result<Self, Self::Err> {\n    match s {\n        \"b\" | \"c\" => Err(Bad),\n        _ => Err(Bad),\n    }\n}";
+    let owner = self::owner(body, "from_str");
+    let mut probe = arm_probe("Err(Bad)", 3);
+    probe.family = ProbeFamily::ErrorPath;
+    probe.before = Some("Err(Bad)".to_string());
+    probe.after = Some("Err(Bad)".to_string());
+    let removed = crate::analysis::diff::ChangedLine {
+        line: 3,
+        new_side_line: 3,
+        text: "        \"b\" => Err(Bad),".to_string(),
+    };
+    let arm = pattern_only_error_path_arm_probe(&probe, &owner, Some(&removed));
+    assert_eq!(
+        arm.as_ref().map(|arm| arm.expression.as_str()),
+        Some("\"b\" | \"c\" =>")
+    );
+    assert_eq!(
+        arm.as_ref().and_then(|arm| arm.before.as_deref()),
+        Some("\"b\" =>")
+    );
+}
+
+#[test]
+#[cfg(feature = "lang-rust")]
+fn seeded_22314_error_path_selector_uses_diff_counterpart() -> Result<(), String> {
+    use crate::analysis::diff::parse_unified_diff;
+    use crate::analysis::probes::probes_for_file_with_relations;
+    use crate::analysis::rust_index::{
+        RaRustSyntaxAdapter, RustIndex, RustSyntaxAdapter, find_owner_function,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    const SOURCE: &str = "#[derive(Debug, PartialEq)]
+pub struct Bad;
+
+#[derive(Debug, PartialEq)]
+pub enum U {
+    A,
+}
+
+impl std::str::FromStr for U {
+    type Err = Bad;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            \"b\" | \"c\" => Err(Bad),
+            _ => Err(Bad),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pins_c() {
+        assert_eq!(\"c\".parse::<U>(), Err(Bad));
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,7 +10,7 @@ impl std::str::FromStr for U {
+     type Err = Bad;
+     fn from_str(s: &str) -> Result<Self, Self::Err> {
+         match s {
+-            \"b\" => Err(Bad),
++            \"b\" | \"c\" => Err(Bad),
+             _ => Err(Bad),
+         }
+     }
+ }
+";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, SOURCE)?;
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files: BTreeMap::from([(path.clone(), facts)]),
+        ..Default::default()
+    });
+    let changed = parse_unified_diff(DIFF)
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or("missing changed file")?;
+    let counterpart = changed.replaced_line_counterpart(13);
+    let probes = probes_for_file_with_relations(Path::new("."), &changed, &index, &[])
+        .into_iter()
+        .map(|seeded| seeded.probe)
+        .collect::<Vec<_>>();
+    let error_path = probes
+        .iter()
+        .find(|probe| probe.family == ProbeFamily::ErrorPath)
+        .ok_or("missing error_path probe")?;
+    let owner = find_owner_function(&index, &path, error_path.location.line)
+        .ok_or("missing from_str owner")?;
+    let selector_probe = error_path_selector_probe(error_path, owner, counterpart, Some(&changed))
+        .ok_or("error_path_selector_probe returned None")?;
+    let selector = ArmSelector::establish_with_diff(&selector_probe, owner, Some(&changed))
+        .ok_or("ArmSelector::establish returned None")?;
+    assert!(
+        !selector.assertion_selects("assert_eq!(\"c\".parse::<U>(), Err(Bad));"),
+        "input c moved from fallback to changed arm with same Err(Bad)"
+    );
+    assert!(
+        !crate::analysis::classify::owner_is_unique_beside_tests(owner, &index),
+        "fixture pins #20458 ambiguity beside embedded tests"
+    );
+    assert_eq!(
+        error_path.before.as_deref(),
+        Some("\"b\" => Err(Bad),"),
+        "diff seeds the removed arm line as the error_path before text"
+    );
+    assert!(
+        error_path_selector_probe(error_path, owner, None, Some(&changed)).is_some(),
+        "whole-arm before text can supply the old pattern without a diff counterpart"
+    );
+    assert!(
+        selector.pattern_only_edit_shares_fallback_error(),
+        "coincident _ => Err(Bad) fallback shares the changed arm error"
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-rust")]
+fn pattern_only_extension_scans_arms_until_catch_all() -> Result<(), String> {
+    use crate::analysis::diff::parse_unified_diff;
+    use crate::analysis::probes::probes_for_file_with_relations;
+    use crate::analysis::rust_index::{
+        RaRustSyntaxAdapter, RustIndex, RustSyntaxAdapter, find_owner_function,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    const SOURCE: &str = "#[derive(Debug, PartialEq)]
+pub enum E {
+    Bad,
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum U {
+    A,
+}
+
+impl std::str::FromStr for U {
+    type Err = E;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            \"b\" | \"c\" => Err(E::Bad),
+            \"c\" | \"d\" => Err(E::Other),
+            _ => Err(E::Bad),
+        }
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,7 +13,7 @@ impl std::str::FromStr for U {
+     type Err = E;
+     fn from_str(s: &str) -> Result<Self, Self::Err> {
+         match s {
+-            \"b\" => Err(E::Bad),
++            \"b\" | \"c\" => Err(E::Bad),
+             \"c\" | \"d\" => Err(E::Other),
+             _ => Err(E::Bad),
+         }
+     }
+ }
+";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, SOURCE)?;
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files: BTreeMap::from([(path.clone(), facts)]),
+        ..Default::default()
+    });
+    let changed = parse_unified_diff(DIFF)
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or("missing changed file")?;
+    let counterpart = changed.replaced_line_counterpart(16);
+    let probes = probes_for_file_with_relations(Path::new("."), &changed, &index, &[])
+        .into_iter()
+        .map(|seeded| seeded.probe)
+        .collect::<Vec<_>>();
+    let error_path = probes
+        .iter()
+        .find(|probe| probe.family == ProbeFamily::ErrorPath)
+        .ok_or("missing error_path probe")?;
+    let owner = find_owner_function(&index, &path, error_path.location.line)
+        .ok_or("missing from_str owner")?;
+    let selector_probe = error_path_selector_probe(error_path, owner, counterpart, Some(&changed))
+        .ok_or("error_path_selector_probe returned None")?;
+    let selector = ArmSelector::establish_with_diff(&selector_probe, owner, Some(&changed))
+        .ok_or("ArmSelector::establish returned None")?;
+    assert!(
+        !selector.pattern_only_edit_shares_fallback_error(),
+        "an intervening arm returning E::Other sits before the shared _ => Err(E::Bad) fallback"
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-rust")]
+fn pattern_only_shared_fallback_requires_sole_match_line_diff() -> Result<(), String> {
+    use crate::analysis::classify::arm_selection::sole_match_arm_line_diff;
+    use crate::analysis::diff::parse_unified_diff;
+    use crate::analysis::probes::probes_for_file_with_relations;
+    use crate::analysis::rust_index::{
+        RaRustSyntaxAdapter, RustIndex, RustSyntaxAdapter, find_owner_function,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    const SOURCE: &str = "#[derive(Debug, PartialEq)]
+pub enum E { Bad, Low }
+
+#[derive(Debug, PartialEq)]
+pub enum U { A }
+
+fn f(s: &str) -> Result<U, E> {
+    match s {
+        \"b\" | \"c\" => Err(E::Bad),
+        _ => Err(E::Bad),
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,7 @@ pub enum U { A }
+ fn f(s: &str) -> Result<U, E> {
+     match s {
+-        \"b\" => Err(E::Bad),
+-        \"c\" => Err(E::Low),
++        \"b\" | \"c\" => Err(E::Bad),
+         _ => Err(E::Bad),
+     }
+ }
+";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, SOURCE)?;
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files: BTreeMap::from([(path.clone(), facts)]),
+        ..Default::default()
+    });
+    let changed = parse_unified_diff(DIFF)
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or("missing changed file")?;
+    let probes = probes_for_file_with_relations(Path::new("."), &changed, &index, &[])
+        .into_iter()
+        .map(|seeded| seeded.probe)
+        .collect::<Vec<_>>();
+    let error_path = probes
+        .iter()
+        .find(|probe| probe.family == ProbeFamily::ErrorPath)
+        .ok_or("missing error_path probe")?;
+    let owner =
+        find_owner_function(&index, &path, error_path.location.line).ok_or("missing owner")?;
+    assert!(
+        !sole_match_arm_line_diff(&changed, owner, error_path.location.line),
+        "merging a neighbour arm must not count as a sole-line match edit"
+    );
+    let counterpart = changed.replaced_line_counterpart(error_path.location.line);
+    assert!(
+        error_path_selector_probe(error_path, owner, counterpart, Some(&changed)).is_none(),
+        "merging two arms must not build a pattern-only selector"
+    );
+    Ok(())
+}
+
+#[test]
+fn binding_pattern_fallback_terminates_shared_error_scan() -> Result<(), String> {
+    let body = "fn f(s: &str) -> Result<(), E> {\n    match s {\n        \"b\" | \"c\" => Err(E::Bad),\n        _other => Err(E::Bad),\n    }\n}";
+    let owner = self::owner(body, "f");
+    let mut probe = arm_probe("\"b\" | \"c\" =>", 3);
+    probe.before = Some("\"b\" =>".to_string());
+    let selector =
+        ArmSelector::establish(&probe, &owner).ok_or("ArmSelector::establish returned None")?;
+    assert!(
+        selector.pattern_only_edit_shares_fallback_error(),
+        "_other binding without a guard is a catch-all fallback"
+    );
+    Ok(())
+}
+
+#[test]
+fn arm_bodies_share_error_requires_positive_constructor_and_payload_match() {
+    assert!(arm_bodies_share_error("Err(Bad)", "Err(Bad),"));
+    assert!(!arm_bodies_share_error("Err(404)", "Err(400)"));
+    assert!(!arm_bodies_share_error("Err(404)", "Result::Err(400)"));
+}
+
+#[test]
+#[cfg(feature = "lang-rust")]
+fn pattern_only_error_path_probe_refuses_pattern_and_body_change() -> Result<(), String> {
+    use crate::analysis::diff::parse_unified_diff;
+    use crate::analysis::probes::probes_for_file_with_relations;
+    use crate::analysis::rust_index::{
+        RaRustSyntaxAdapter, RustIndex, RustSyntaxAdapter, find_owner_function,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    const SOURCE: &str = "#[derive(Debug, PartialEq)]
+pub enum E {
+    Bad,
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum U {
+    A,
+}
+
+impl std::str::FromStr for U {
+    type Err = E;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            \"b\" | \"c\" => Err(E::Bad),
+            _ => Err(E::Bad),
+        }
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,7 +13,7 @@ impl std::str::FromStr for U {
+     type Err = E;
+     fn from_str(s: &str) -> Result<Self, Self::Err> {
+         match s {
+-            \"b\" => Err(E::Other),
++            \"b\" | \"c\" => Err(E::Bad),
+             _ => Err(E::Bad),
+         }
+     }
+ }
+";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, SOURCE)?;
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files: BTreeMap::from([(path.clone(), facts)]),
+        ..Default::default()
+    });
+    let changed = parse_unified_diff(DIFF)
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or("missing changed file")?;
+    let counterpart = changed.replaced_line_counterpart(16);
+    let probes = probes_for_file_with_relations(Path::new("."), &changed, &index, &[])
+        .into_iter()
+        .map(|seeded| seeded.probe)
+        .collect::<Vec<_>>();
+    let error_path = probes
+        .iter()
+        .find(|probe| probe.family == ProbeFamily::ErrorPath)
+        .ok_or("missing error_path probe")?;
+    let owner = find_owner_function(&index, &path, error_path.location.line)
+        .ok_or("missing from_str owner")?;
+    assert!(
+        pattern_only_error_path_arm_probe(error_path, owner, counterpart).is_none(),
+        "pattern-only selector must not apply when the arm error body changed"
+    );
+    Ok(())
+}
+
+#[test]
 #[cfg(feature = "lang-rust")]
 fn field_selector_limit_refuses_ambiguous_or_computed_subjects() {
     let valid = "fn reason(lease: &Lease) -> u64 {\n    match lease.elapsed {\n        Some(ms) => ms,\n        None => 600,\n    }\n}";
@@ -1765,6 +2140,37 @@ fn an_earlier_arm_that_may_match_blocks_selection() -> Result<(), String> {
     assert!(selector.assertion_selects("assert_eq!(width(2), 20);"));
     // The changed line must start an arm of the enclosing match.
     assert!(ArmSelector::establish(&arm_probe("10", 4), &owner(plain, "width")).is_none());
+    Ok(())
+}
+
+/// #22773: a guard runs only for an input its pattern matches, and an unbraced
+/// `if` body needs no comma.
+#[test]
+fn an_earlier_guarded_arm_that_misses_does_not_block_selection() -> Result<(), String> {
+    let selects = |arms: &str, input: &str| -> Result<bool, String> {
+        let body =
+            format!("fn width(n: u8, on: bool) -> u8 {{\n    match n {{\n{arms}    }}\n}}\n");
+        let line = body
+            .lines()
+            .position(|line| line.contains("=> 20,"))
+            .ok_or("premise: no changed arm")?;
+        let changed = body.lines().nth(line).ok_or("premise: no line")?.trim();
+        let selector =
+            ArmSelector::establish(&arm_probe(changed, line + 1), &owner(&body, "width"))
+                .ok_or_else(|| format!("premise: unread arm in {arms}"))?;
+        Ok(selector.assertion_selects(&format!("assert_eq!(width({input}, true), 20);")))
+    };
+    let guarded = "        1 if on => 10,\n        _ => 20,\n";
+    assert!(selects(guarded, "2")?);
+    assert!(!selects(guarded, "1")?);
+    let bound = "        v if on => v,\n        _ => 20,\n";
+    assert!(!selects(bound, "2")?);
+    let constant = "        LIMIT if on => 10,\n        _ => 20,\n";
+    assert!(!selects(constant, "2")?);
+    let unbraced = "        1 => if on { 10 } else { 11 }\n        3 => 12,\n        _ => 20,\n";
+    assert!(selects(unbraced, "2")?);
+    assert!(!selects(unbraced, "1")?);
+    assert!(!selects(unbraced, "3")?);
     Ok(())
 }
 

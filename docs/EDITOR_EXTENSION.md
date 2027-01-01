@@ -127,6 +127,10 @@ The server enables TypeScript by default for such a project only one folder
 down, or two folders down under a workspace container such as `packages/`; for a
 deeper one, set `languages.enabled` in `ripr.toml` (#16340).
 
+A Python package added below the root while the editor is open, such as
+`libs/a/pyproject.toml`, turns Python on without a restart unless `ripr.toml`
+sets `languages.enabled` (#22083).
+
 Starting the server and enabling TypeScript are separate decisions. Without
 a root `ripr.toml`, a TypeScript project marker (`tsconfig.json`,
 `jsconfig.json`, `deno.json` or `deno.jsonc`) alone can enable TypeScript at
@@ -227,8 +231,9 @@ separate supply-chain boundary.
   `["lsp", "--stdio"]`.
 - `ripr.server.autoDownload`: automatically download a matching server when
   needed. Defaults to `true`.
-- `ripr.server.version`: pinned server version. Empty means match the extension
-  version.
+- `ripr.server.version`: pinned server version, in full, such as `0.11.0`. Empty
+  means match the extension version. Any other value (`latest`, `0.11`) starts no
+  managed server; ripr names the setting and says how to fix it.
 - `ripr.server.downloadBaseUrl`: the `https://` address of the folder that
   holds the ripr release files, for an internal mirror. Give the folder, not
   the manifest file. Empty uses GitHub Releases. A value that is not a plain
@@ -269,7 +274,11 @@ serves those five plus `ripr.gitTimeoutMs` and `ripr.refreshDeadlineMs` through
 user, workspace or folder setting sets them to a value other than `inherit`,
 so `ripr.toml` `[analysis]` and `[lsp]` values apply otherwise. Changing
 `ripr.enabled`, `ripr.server.*`, `ripr.check.mode`, or `ripr.baseRef` restarts
-the client so the next diagnostic refresh uses the new configuration.
+the client so the next diagnostic refresh uses the new configuration. A change
+made while such a restart is still starting the server is followed by one more
+restart, so the last value saved is the one in use. A window that is idle
+because it holds no project stays idle when one of these settings changes, or
+when a folder without a project is added to it.
 `ripr.trace.server` applies live. The server re-reads the other keys without a
 restart.
 
@@ -415,6 +424,7 @@ Top Repair Packet already has `Ctrl+Alt+P`).
 - `ripr: Start Repair - Copy Repair Command`
 - `ripr: Agent Handoff - Copy Packet Command`
 - `ripr: Agent Handoff - Copy Brief Command`
+- `ripr: Verify After Test - Copy Before Snapshot Command`
 - `ripr: Verify After Test - Copy After Snapshot Command`
 - `ripr: Verify After Test - Copy Verify Command`
 - `ripr: Review Result - Copy Result Record Command`
@@ -447,7 +457,7 @@ the Command Palette, each takes what the cursor line's Quick Fix offers (Open
 Best Related Test also accepts the line's CodeLens), asks which one when there
 are several, and says so when there is none.
 
-The code action `Inspect finding: copy context packet` includes `finding_id` and
+The code action `Inspect finding: copy details as JSON` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
 without re-running workspace analysis.
 
@@ -470,7 +480,9 @@ authority.
 When a current repair is available, the command offers the same actions exposed
 on the diagnostic: copy the first repair packet, copy the gap repair packet,
 open the best related test, copy the verify command, copy the receipt command,
-or copy a static-limit note. For an enabled repair start it runs the before
+or copy a static-limit note. On a TypeScript/JavaScript or Python finding that
+is ready for repair, it copies the repair instructions for an AI agent instead.
+For an enabled repair start it runs the before
 phase instead of only copying the command. When the server lists the start (or the repair
 packet) disabled, the command shows the server's reason instead. For example,
 while the production change is uncommitted it names the commit step to run
@@ -545,6 +557,11 @@ actions:
   for the selected seam.
 - `Agent handoff: copy brief command`: copies the `ripr agent brief --seam-id`
   command for the selected seam.
+- `Before adding the test: copy before-snapshot command`: copies the
+  `ripr pilot` command that writes `target/ripr/pilot/repo-exposure.json`, the
+  before snapshot the verify command reads. Run it before editing the test. On
+  a workspace past pilot's size limits, verify refuses the cut snapshot and
+  names how to regenerate it.
 - `Verify after test: copy after-snapshot command`: copies the
   `ripr check --format repo-exposure-json` after-snapshot command for the
   current mode.
@@ -591,15 +608,13 @@ artifact paths the operator cockpit and generated CI workflow use. If
 a diagnostic is stale and its `seam_id` no longer maps to the current analysis
 snapshot, the LSP does not emit agent-loop copy actions; refresh analysis first.
 
-Create `target/ripr/pilot` and `target/ripr/agent` before running a command that
-redirects into them. To run the copied chain by hand, you also need a before
-snapshot. Before editing the test, run the copied after-snapshot command with
-the output file changed to `target/ripr/pilot/repo-exposure.json` under the
-workspace root. Both snapshots must be taken with the same `--base`; `agent
-verify` rejects snapshots with different bases as incomparable, including a
-`ripr pilot` snapshot compared with a `--base` snapshot. The repair start
-(`ripr agent repair ... --phase before`, then `ripr continue`) takes both
-snapshots itself.
+To run the copied chain by hand, run the copied before-snapshot command before
+you edit the test. It writes `target/ripr/pilot/repo-exposure.json` and creates
+the directory the after-snapshot command writes into. Both snapshots must be
+taken with the same `--base`; `agent verify` rejects snapshots with different
+bases as incomparable, including a `ripr pilot` snapshot compared with a
+`--base` snapshot. The repair start (`ripr agent repair ... --phase before`,
+then `ripr continue`) takes both snapshots itself.
 
 ### Gap Cockpit Actions
 
@@ -848,8 +863,8 @@ ID: `gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:subtotal=
 **Fix instruction:** test location found — open the related test and check what it asserts
 
 ## Related Tests
-- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: assert_eq!(discounted_total(10_001), 9_501); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
-- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: assert_eq!(discounted_total(9_999), 9_999); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: `assert_eq!(discounted_total(10_001), 9_501)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: `assert_eq!(discounted_total(9_999), 9_999)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
 
 ## Weakness
 - Missing check value: subtotal == DISCOUNT_THRESHOLD
@@ -902,6 +917,7 @@ Recommended next move: Add an exact-value assertion for the equality boundary.
 ## Handoff, verify, and receipt commands
 - packet: `ripr agent packet --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-packet.json`
 - brief: `ripr agent brief --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-brief.json`
+- before snapshot (run before adding the test): `ripr pilot --root <root> --mode <mode>`
 - after snapshot: `ripr check --root <root> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
 - verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json`
 - receipt: `ripr agent receipt --root <root> --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`

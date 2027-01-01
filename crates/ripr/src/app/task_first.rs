@@ -7,6 +7,8 @@
 //! selection reuses the attempt inventory. Nothing here mints lifecycle,
 //! currentness, cage, or receipt facts: the attempt authority keeps those.
 
+mod unparsed_change;
+
 use std::path::Path;
 
 use crate::agent::artifact::current_git_head;
@@ -76,6 +78,9 @@ pub(crate) enum NoEligibleChange {
     AlreadyChecked,
     /// The changed Rust lines touch no code a repair can start on.
     NoRepairableCode,
+    /// The changed Rust lines are in a file with a syntax error, so no spot in
+    /// it could be read and no test can run yet (#23085).
+    Unparsed,
     /// A spot on the changed lines is still open but cannot start a repair;
     /// each reason says what it needs, so the next step is to write that test
     /// by hand (#12861).
@@ -466,7 +471,7 @@ fn opaque_reach_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<Stri
         format!(
             "a related test is `{}` ({}:{}), but ripr cannot show that it runs this code",
             test.test_name,
-            crate::analysis::stable_path_text(&test.file),
+            printed_path(&test.file),
             test.line
         )
     } else {
@@ -704,7 +709,7 @@ fn reaching_test_guidance(
         return Some(format!(
             "`{}` ({}:{}) calls this code, but ripr cannot show that its input reaches the changed branch. Check by hand that it does and asserts on the result there, and add a test input only if the existing one does not",
             test.test_name,
-            crate::analysis::stable_path_text(file),
+            printed_path(file),
             test.line
         ));
     }
@@ -734,7 +739,7 @@ fn reaching_test_guidance(
     Some(format!(
         "`{}` ({}:{}) calls this code, but ripr cannot follow the changed value to an assertion on it. Check by hand that it exercises the changed branch and asserts on its result, and add the assertion there",
         test.test_name,
-        crate::analysis::stable_path_text(file),
+        printed_path(file),
         test.line
     ))
 }
@@ -780,7 +785,7 @@ fn owner_call_absent_guidance(
     Some(format!(
         "ripr observed no direct test call of this code; the closest related test is `{}` ({}:{}). If it runs the changed code through a public call, add the assertion there, otherwise write a new test",
         test.test_name,
-        crate::analysis::stable_path_text(file),
+        printed_path(file),
         test.line
     ))
 }
@@ -878,7 +883,7 @@ pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> O
     Some(format!(
         "{} Related test: {}:{} {}",
         step,
-        crate::analysis::stable_path_text(&test.file),
+        printed_path(&test.file),
         test.line,
         test.test_name
     ))
@@ -1422,8 +1427,16 @@ fn resolve_repair_start_with_progress_uncached(
             .filter(|entry| !off_change(entry))
             .all(loop_header_range_bound_probe)
         && classified.iter().any(|entry| !off_change(entry));
+    let unparsed_files = match (&scope, diff.as_deref()) {
+        (Some(ChangeScope::TouchesNoSeam(_)), Some(files)) => {
+            unparsed_change::unparsed_changed_files(root, files)
+        }
+        _ => Vec::new(),
+    };
     let mut change = if all_changed_checked {
         NoEligibleChange::AlreadyChecked
+    } else if !unparsed_files.is_empty() {
+        NoEligibleChange::Unparsed
     } else if matches!(scope, Some(ChangeScope::TouchesNoSeam(_))) || loop_range_only_on_change {
         NoEligibleChange::NoRepairableCode
     } else if matches!(scope, Some(ChangeScope::TouchesSeams(_))) && open_on_change > 0 {
@@ -1489,6 +1502,7 @@ fn resolve_repair_start_with_progress_uncached(
                 ("spots", "are")
             };
             let lead = match &scope {
+                _ if !unparsed_files.is_empty() => String::new(),
                 Some(ChangeScope::TouchesNoSeam(lines)) => format!(
                     "your changed lines ({lines}) touch no code ripr can start a repair on, the same as `ripr check`; "
                 ),
@@ -1533,7 +1547,20 @@ fn resolve_repair_start_with_progress_uncached(
         }
         // A change on lines with no repairable code says so first, even when
         // no repairable spot elsewhere carries that lead (#11111 burn-down).
-        if (eligible_off_change == 0 || loop_range_only_on_change)
+        if !unparsed_files.is_empty() {
+            let (verb, them) = if unparsed_files.len() == 1 {
+                ("does", "it")
+            } else {
+                ("do", "them")
+            };
+            lead_reasons.insert(
+                0,
+                format!(
+                    "{} {verb} not parse, so ripr cannot read your changes in {them}",
+                    unparsed_files.join(", ")
+                ),
+            );
+        } else if (eligible_off_change == 0 || loop_range_only_on_change)
             && let Some(lines) = scope.as_ref().and_then(|scope| match scope {
                 ChangeScope::TouchesNoSeam(lines) => Some(lines.clone()),
                 ChangeScope::TouchesSeams(files) if loop_range_only_on_change => {
@@ -2250,6 +2277,12 @@ fn seam_reads_changed_const(
     }
 }
 
+/// A path as a refusal or selection line prints it: the stable spelling, kept
+/// on one line. Matching uses [`normalized_relative_path`], never this.
+fn printed_path(path: &Path) -> String {
+    crate::output::path::prose_path_text(&crate::analysis::stable_path_text(path))
+}
+
 fn normalized_relative_path(path: &Path) -> String {
     let text = crate::analysis::stable_path_text(path);
     text.strip_prefix("./").unwrap_or(&text).to_string()
@@ -2258,7 +2291,7 @@ fn normalized_relative_path(path: &Path) -> String {
 /// `the code at src/lib.rs:6 `acc``: where a refused seam is and its own code, so a
 /// whole-seam reason is never read as the verdict on another line.
 fn seam_label(entry: &crate::analysis::ClassifiedSeam) -> String {
-    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let file = printed_path(entry.seam.file());
     format!(
         "the code at {file}:{} `{}`",
         entry.seam.display_line(),
@@ -2286,7 +2319,8 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
     if !root.join(&crate_root).is_file() {
         return None;
     }
-    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let raw = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let source = crate::analysis::rust_source_text(raw.as_bytes()).text;
     let mut files = crate::analysis::governed_cfg_test_modules(&source)?
         .into_iter()
         .filter(|module| {
@@ -2301,10 +2335,7 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
             .find(|candidate| root.join(candidate).is_file())
         });
     let only = files.next()?;
-    files
-        .next()
-        .is_none()
-        .then(|| crate::analysis::stable_path_text(&only))
+    files.next().is_none().then(|| printed_path(&only))
 }
 
 /// The two-sentence refusal for a seam whose repair has no test file ripr can
@@ -2324,7 +2355,7 @@ pub(crate) fn no_test_route_refusal(
             "ripr did not start a repair for `{seam_id}`: it found no test file it can safely edit, and no gap with that id exists in the current code. Run `ripr check` to list the current findings, then write the test by hand or run `ripr agent stub --root {root_arg} --at FILE:LINE --kind KIND` with the location and kind it prints."
         );
     };
-    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let file = printed_path(entry.seam.file());
     let line = entry.seam.display_line();
     let inline: Vec<String> = source
         .and_then(crate::analysis::governed_cfg_test_modules)
@@ -2437,14 +2468,15 @@ pub(crate) fn no_test_route_refusal(
     // refuse this seam's shape. Without the source the answer is unknown and
     // the command stays, as before. So does it for a class the classified
     // lookup does not call a gap: the printed `--at ... --kind` form reads
-    // the file's shape and does not ask the class.
+    // the file's shape and does not ask the class; it is withheld when that
+    // shape would send `--at` to another line's seam (#11978).
     let stub_refuses = source.is_some_and(|text| {
         crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text, None)
             .is_err_and(|refusal| {
                 refusal.reason() != crate::analysis::test_stub::TestStubRefusal::NotAGap.reason()
             })
     });
-    if stub_refuses {
+    if stub_refuses || super::test_stub::stub_selector_is_off_target(root, &entry.seam, family) {
         format!(
             "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand {place}; no repair attempt was started."
         )
@@ -2466,7 +2498,7 @@ fn calling_test_place(root: &Path, entry: &crate::analysis::ClassifiedSeam) -> O
     Some(format!(
         "beside `{}` ({}:{}), which already calls this code",
         test.test_name,
-        crate::analysis::stable_path_text(file),
+        printed_path(file),
         test.line
     ))
 }
@@ -2646,7 +2678,7 @@ fn describe_candidate(
     entry: &crate::analysis::ClassifiedSeam,
     bound_root_display: &str,
 ) -> RepairCandidateNote {
-    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let file = printed_path(entry.seam.file());
     let code = collapsed_code(entry.seam.expression());
     RepairCandidateNote {
         location: format!("{file}:{}", entry.seam.display_line()),
@@ -3507,7 +3539,7 @@ impl RepairStartGate {
             .map(|entry| {
                 format!(
                     "{}:{}",
-                    crate::analysis::stable_path_text(entry.seam.file()),
+                    printed_path(entry.seam.file()),
                     entry.seam.display_line()
                 )
             })
@@ -3646,6 +3678,7 @@ pub(crate) fn held_external_test_start_file(
 /// one repair the focused test file holds the new test until it is
 /// committed, so the refusal says that is the usual cause (#15265).
 pub(crate) fn uncommitted_test_start_refusal_message(rerun: &str, file: &str) -> String {
+    let file = &crate::output::path::prose_path_text(file);
     start_refusal_with_next(
         &format!(
             "No repair attempt started. The test file `{file}` has uncommitted changes (after an earlier repair, usually the test it added). Commit or stash `{file}`, then run `{rerun}`. A repair adds tests to an existing test file only from its committed copy"
@@ -3659,6 +3692,7 @@ pub(crate) fn uncommitted_test_start_refusal_message(rerun: &str, file: &str) ->
 /// `rerun` is the start command to repeat, from
 /// [`crate::app::repair_attempt::seam_start_command`].
 pub(crate) fn uncommitted_start_refusal_message(rerun: &str, file: &str) -> String {
+    let file = &crate::output::path::prose_path_text(file);
     start_refusal_with_next(
         &format!(
             "No repair attempt started. Commit or stash `{file}`, then run `{rerun}`. A repair confined to its inline `#[cfg(test)]` module starts only from the committed file"
@@ -3721,6 +3755,7 @@ fn start_refusal_with_next(reason: &str, next: &str) -> String {
 /// `ripr repair`, the agent card and the MCP admission so every surface names
 /// the same cause (#11397).
 pub(crate) fn held_inline_reason(file: &str) -> String {
+    let file = crate::output::path::prose_path_text(file);
     format!("{HELD_INLINE_OPENING}{file}{HELD_INLINE_CLOSING}")
 }
 
@@ -3802,7 +3837,7 @@ pub(crate) fn repair_start_refusal_for_entry(
         format!(
             "`{}` ({}:{})",
             test.test_name,
-            file.to_string_lossy().replace('\\', "/"),
+            crate::output::path::prose_path_text(&file.to_string_lossy().replace('\\', "/")),
             test.line
         )
     });
@@ -4275,10 +4310,8 @@ fn repair_route_lookup(
             // preview authority's own reason names the finding's static
             // limit; a named advisory blocker is a different cause (#17693).
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: crate::output::typescript_preview_card::unactivated_typescript_input(
-                    finding,
-                )
-                .is_some(),
+                input_step: crate::output::typescript_preview_card::typescript_input_gap(finding)
+                    .map(|input| input.repair_refusal_step()),
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: from_static_limit
@@ -4305,7 +4338,7 @@ fn repair_route_lookup(
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: false,
+                input_step: None,
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: false,
@@ -4325,7 +4358,7 @@ fn repair_route_lookup(
         && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
     {
         return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-            missed_input: false,
+            input_step: None,
             language: crate::domain::LanguageId::Python.display_name().to_string(),
             reason: crate::output::human::plain_internal_wording(&reason),
             production_side_limit: false,
@@ -4348,7 +4381,7 @@ fn repair_route_lookup(
         {
             // An unplaced test input is a test-side limit, not production.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: false,
+                input_step: None,
                 language: language.to_string(),
                 reason,
                 production_side_limit: false,
@@ -4534,6 +4567,15 @@ fn repair_route_lookup(
         // same screen is the whole story and no advisory is added.
         return CheckRepairRoute::Silent;
     }
+    // #22981: the seam is read from the new line alone, so for a moved limit
+    // it asks for the new limit, which may not tell the two versions apart.
+    if matches!(
+        entry.seam.required_discriminator(),
+        crate::analysis::seams::RequiredDiscriminator::BoundaryValue { .. }
+    ) && let Some(values) = moved_limit(root, &gap_file, &output.findings, finding)
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::MovedLimit(values));
+    }
     // `ripr repair` confines a production-file target to its inline test
     // module and starts only from the committed file. Ask the edit cage's own
     // predicate so the check screen never offers a start the attempt refuses.
@@ -4586,6 +4628,26 @@ fn repair_route_lookup(
         uncommitted_target,
         uncommitted_files,
     })
+}
+
+/// [`crate::analysis::moved_limit_values`] of `finding`, read from the changed
+/// file `file` below `root`.
+fn moved_limit(
+    root: &Path,
+    file: &Path,
+    findings: &[crate::domain::Finding],
+    finding: &crate::domain::Finding,
+) -> Option<crate::analysis::MovedLimitValues> {
+    let bytes = std::fs::read(root.join(file)).ok();
+    let source = bytes
+        .as_deref()
+        .map(|bytes| crate::analysis::rust_source_text(bytes).text);
+    let only_change = !findings.iter().any(|other| {
+        other.id != finding.id
+            && other.probe.owner == finding.probe.owner
+            && other.probe.location.file == finding.probe.location.file
+    });
+    crate::analysis::moved_limit_values(finding, source.as_deref(), only_change)
 }
 
 /// The refusal for a commit step that would not record `uncommitted_files`
@@ -4672,6 +4734,7 @@ fn seam_start_uncommitted_files(
 }
 
 fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) -> String {
+    let item = crate::output::path::prose_path_text(item);
     let list = format!(
         "`ripr pilot --root {}`",
         shell_arg(&bound_root(&root.to_string_lossy()))
@@ -4893,8 +4956,20 @@ pub(crate) fn non_rust_repair_guidance(
         // `root_display` is shell-quoted for the message only.
         let mut names: Vec<&str> = Vec::new();
         let mut build_steps = String::new();
-        if crate::domain::rust_markers_at(root) {
+        if crate::domain::enablement_tip_keeps_rust(root) {
             names.push("rust");
+        }
+        // The list replaces detection, so a language that is on here already
+        // stays in it (#22768).
+        if let Ok(config) = crate::config::load_for_root(root) {
+            names.extend(
+                config
+                    .languages()
+                    .enabled()
+                    .iter()
+                    .filter(|id| **id != crate::domain::LanguageId::Rust)
+                    .map(crate::domain::LanguageId::as_str),
+            );
         }
         for entry in &off {
             // The TypeScript adapter also analyzes JavaScript files.
@@ -5237,6 +5312,8 @@ pub(crate) fn unknown_repair_item_is_terminal(item: &str) -> bool {
 /// already relative to its workspace root, passes `None` and so shares the
 /// cause text without an emitted root (#10718).
 pub(crate) fn unknown_repair_item_reason(root: Option<&Path>, item: &str) -> String {
+    // Often a path pasted from another report: echo it on one line.
+    let item = &crate::output::path::prose_path_text(item);
     if let Some(language) = non_rust_item_language(item) {
         return format!(
             "repair item `{item}` names no gap in the selected root: {}{}",
@@ -5283,13 +5360,14 @@ fn describe_ambiguous_seam(entry: &crate::analysis::ClassifiedSeam) -> String {
         "{} ({} `{expression}` in {}, line {})",
         entry.seam.id().as_str(),
         entry.seam.kind().as_str(),
-        entry.seam.owner(),
+        crate::output::path::prose_path_text(entry.seam.owner()),
         entry.seam.display_line()
     )
 }
 
 fn ambiguous_gap_item(root: &Path, item: &str, matches: &[&str]) -> String {
     const MAX_LISTED: usize = 8;
+    let item = crate::output::path::prose_path_text(item);
     let mut listed: Vec<&str> = matches.iter().take(MAX_LISTED).copied().collect();
     listed.sort_unstable();
     let mut message = format!(

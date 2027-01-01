@@ -67,6 +67,7 @@ pub(super) fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -876,7 +877,7 @@ fn open_limited_findings_over_the_cap_report_the_omitted_count() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more open findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more open findings not shown: src/lib.rs:15-16\n"),
         "{text}"
     );
 }
@@ -948,7 +949,7 @@ fn all_limited_records_cap_over_the_floor_and_count_the_rest() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more limited findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more limited findings not shown: src/lib.rs:15-16\n"),
         "{text}"
     );
     assert!(text.contains("\nlimits=no_static_path:7\n"), "{text}");
@@ -1284,7 +1285,10 @@ fn gap_lines_are_bounded_and_the_rest_is_counted_explicitly() {
         "{text}"
     );
     assert!(text.contains(" gaps=7 "), "{text}");
-    assert!(text.contains("\n+2 more gaps not shown;"), "{text}");
+    assert!(
+        text.contains("\n+2 more gaps not shown: src/lib.rs:6-7\n"),
+        "{text}"
+    );
     assert_eq!(
         text.matches("\nt1=").count(),
         1,
@@ -2284,7 +2288,29 @@ fn preview_limited_records_with_discriminators_cap_and_count_the_rest() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more limited findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more unconfirmed gaps not shown: src/lib.rs:15-16\n"),
+        "{text}"
+    );
+}
+
+/// #21275: hidden unconfirmed gaps, which the header counts, are not lumped
+/// with the hidden findings ripr could not judge at all.
+#[test]
+fn hidden_unconfirmed_gaps_are_named_apart_from_other_limited_findings() {
+    let mut findings: Vec<Finding> = (0..MIN_GAP_LINES + 1)
+        .map(|index| preview_weak_gap(&format!("probe:pv{index}"), 10 + index))
+        .collect();
+    let mut unreached = preview_weak_gap("probe:none", 40);
+    unreached.class = ExposureClass::NoStaticPath;
+    unreached.activation.missing_discriminators.clear();
+    findings.push(unreached);
+    let text = rendered(&output(findings));
+    assert!(text.contains(" unconfirmed_gaps=6 "), "{text}");
+    assert!(
+        text.contains(
+            "\n+1 more unconfirmed gaps not shown: src/lib.rs:15\n\
+             +1 more limited findings not shown: src/lib.rs:40\n"
+        ),
         "{text}"
     );
 }
@@ -2595,8 +2621,8 @@ fn check_agent_header_counts_a_listed_preview_gap_as_unconfirmed() -> Result<(),
         assert!(!text.contains("unconfirmed_gaps="), "{text}");
     }
 
-    // An incomplete analysis lists no limited records, so it counts no
-    // preview gaps.
+    // #21275: an incomplete analysis lists the record too, so it counts it,
+    // but it offers no repair start.
     let incomplete = render(
         &outcome_output(
             crate::analysis_outcome::AnalysisOutcomeKind::PartialWithLimitations,
@@ -2606,7 +2632,11 @@ fn check_agent_header_counts_a_listed_preview_gap_as_unconfirmed() -> Result<(),
         Some(&gap_route_drill_in("probe:a")),
         committed,
     );
-    assert!(!incomplete.contains("unconfirmed_gaps="), "{incomplete}");
+    assert!(
+        header(&incomplete).contains(" unconfirmed_gaps=1 "),
+        "{incomplete}"
+    );
+    assert!(!incomplete.contains("repairable="), "{incomplete}");
     Ok(())
 }
 
@@ -2723,7 +2753,10 @@ fn a_larger_diff_prints_more_gap_lines_and_counts_the_rest() {
     assert_eq!(budget, MAX_GAP_LINES);
     assert_eq!(text.matches("\nweakly_exposed|").count(), budget, "{text}");
     assert!(text.contains(" gaps=40 "), "{text}");
-    assert!(text.contains("\n+30 more gaps not shown;"), "{text}");
+    assert!(
+        text.contains("\n+30 more gaps not shown: src/lib.rs:11-40\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2764,7 +2797,7 @@ fn the_open_path_stays_at_the_floor_however_many_findings() {
         "{text}"
     );
     assert!(
-        text.contains("\n+7 more open findings not shown;"),
+        text.contains("\n+7 more open findings not shown: src/lib.rs:15-21\n"),
         "{text}"
     );
 }
@@ -3564,6 +3597,165 @@ fn human_note(output: &CheckOutput) -> String {
         .unwrap_or_default()
 }
 
+/// #20723: the selected finding names no unresolved edge, but most of the
+/// limited findings do. The terminal line states their shared cause and how
+/// many carry it, instead of the generic "cannot tell" line that reads the
+/// same when no test reaches the change at all.
+#[test]
+fn all_limited_stop_names_the_cause_most_findings_share() {
+    let mut plain = finding("probe:plain", ExposureClass::StaticUnknown, 3);
+    plain.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    // Confidence ranks before class, so the finding that names no edge is
+    // the selected one, as in the semver run this pins.
+    plain.confidence = 0.99;
+    let mut other_edge = analyzer_limited_no_path("probe:other", 9);
+    other_edge.evidence = vec![format!(
+        "{}entry `min_version` -> owner `next_above` through a transitive Rust helper path",
+        crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX
+    )];
+    // The smaller group comes first in finding order, so taking the first
+    // group instead of the largest would print the wrong cause.
+    let check = rendered(&output(vec![
+        plain.clone(),
+        other_edge,
+        analyzer_limited_no_path("probe:a", 7),
+        analyzer_limited_no_path("probe:b", 8),
+    ]));
+    let stop = check
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .unwrap_or_default();
+    assert!(
+        stop.starts_with(
+            "stop=2 of 4 remaining findings share one analyzer limit: Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `assert_match_all` -> owner `matches_caret`"
+        ),
+        "{check}"
+    );
+    assert!(
+        stop.ends_with("This limitation does not establish a missing test; 1 more names another untraced path; 1 other does not share it (`--format json` lists all); static advisory, not runtime proof"),
+        "{stop}"
+    );
+    assert!(!stop.contains("co-located test"), "{stop}");
+    // The rows and the drill-in lead with a finding the line is about, not
+    // with the selected finding that names no edge.
+    let first_row = check.lines().nth(1).unwrap_or_default();
+    assert!(first_row.ends_with("|id=probe:a"), "{check}");
+    let next = check
+        .lines()
+        .find(|line| line.starts_with("next="))
+        .unwrap_or_default();
+    assert!(next.ends_with(" probe:a"), "{check}");
+
+    // A small group still prints with its count: the generic co-located-test
+    // line would contradict that finding's own step (#17221).
+    let mut second_plain = plain.clone();
+    second_plain.id = "probe:plain2".to_string();
+    second_plain.probe.location.line = 4;
+    let mut third_plain = plain.clone();
+    third_plain.id = "probe:plain3".to_string();
+    third_plain.probe.location.line = 5;
+    let minority = rendered(&output(vec![
+        plain.clone(),
+        second_plain,
+        third_plain,
+        analyzer_limited_no_path("probe:a", 7),
+    ]));
+    assert!(
+        minority.contains(
+            "stop=1 of 4 remaining findings share one analyzer limit: Tests through the public API cannot close"
+        ) && minority.contains("; 3 others do not share it (`--format json` lists all)"),
+        "{minority}"
+    );
+    assert!(!minority.contains("co-located test"), "{minority}");
+
+    // A computed-arm limit is not an untraced path. Unselected, it joins no
+    // group and counts among the findings that do not share the cause.
+    let mut computed = analyzer_limited_no_path("probe:arm", 2);
+    computed.static_limit_kind = Some(StaticLimitKind::RustComputedArmInput);
+    computed.recommended_next_step = Some("the arm's own producer step".to_string());
+    let beside = rendered(&output(vec![
+        plain.clone(),
+        computed.clone(),
+        analyzer_limited_no_path("probe:a", 7),
+        analyzer_limited_no_path("probe:b", 8),
+    ]));
+    assert!(
+        beside.contains(
+            "stop=2 of 4 remaining findings share one analyzer limit: Tests through the public API cannot close"
+        ) && beside.contains("missing test; 2 others do not share it (`--format json` lists all)"),
+        "{beside}"
+    );
+    assert!(!beside.contains("another untraced path"), "{beside}");
+    assert!(!beside.contains("the arm's own producer step"), "{beside}");
+
+    // Selected, it keeps its own advice and no count.
+    computed.confidence = 1.0;
+    let mixed = rendered(&output(vec![
+        computed,
+        analyzer_limited_no_path("probe:a", 7),
+        analyzer_limited_no_path("probe:b", 8),
+    ]));
+    let stop = mixed
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .unwrap_or_default();
+    assert!(stop.contains("the arm's own producer step"), "{mixed}");
+    assert!(
+        !stop.contains(" remaining findings share one analyzer limit"),
+        "{mixed}"
+    );
+
+    // A preview gap that carries a missing discriminator keeps its row
+    // ahead of a group large enough to fill the row cap: the header counts
+    // it, so the body must list it.
+    let mut crowded = vec![plain.clone(), preview_weak_gap("probe:py", 30)];
+    for line in 10..16 {
+        crowded.push(analyzer_limited_no_path(&format!("probe:g{line}"), line));
+    }
+    let crowded = rendered(&output(crowded));
+    assert!(
+        crowded.contains("stop=6 of 8 remaining findings share one analyzer limit:"),
+        "{crowded}"
+    );
+    assert!(crowded.contains("|id=probe:py"), "{crowded}");
+    assert!(crowded.contains("|id=probe:g10"), "{crowded}");
+    // The same holds for a preview gap with no discriminator: the header
+    // still counts it as an unconfirmed gap.
+    let mut bare_py = preview_weak_gap("probe:barepy", 31);
+    bare_py.activation.missing_discriminators.clear();
+    let mut crowded_bare = vec![plain.clone(), bare_py];
+    for line in 10..16 {
+        crowded_bare.push(analyzer_limited_no_path(&format!("probe:g{line}"), line));
+    }
+    let crowded_bare = rendered(&output(crowded_bare));
+    assert!(
+        crowded_bare.contains("stop=6 of 8 remaining findings share one analyzer limit:"),
+        "{crowded_bare}"
+    );
+    assert!(crowded_bare.contains("id=probe:barepy"), "{crowded_bare}");
+    assert!(crowded_bare.contains("|id=probe:g10"), "{crowded_bare}");
+
+    // No finding names an edge: the generic line stays, unchanged.
+    let generic = rendered(&output(vec![plain]));
+    assert!(
+        generic.contains("stop=ripr cannot tell from reading the code whether tests would notice"),
+        "{generic}"
+    );
+
+    // Every limited finding carries the same edge: the line is true of each
+    // and takes no count.
+    let uniform = rendered(&output(vec![
+        analyzer_limited_no_path("probe:a", 7),
+        analyzer_limited_no_path("probe:b", 8),
+    ]));
+    assert!(
+        uniform.contains(
+            "stop=Tests through the public API cannot close this static-analysis limitation"
+        ),
+        "{uniform}"
+    );
+}
+
 #[test]
 fn analyzer_limitation_agent_and_human_surfaces_name_one_route() {
     let limited = analyzer_limited_no_path("probe:np", 7);
@@ -3658,6 +3850,17 @@ fn cross_language_owner_agent_surfaces_keep_the_producer_step() {
         assert!(text.lines().any(|line| line == expected), "{text}");
         assert!(!text.contains("co-located test"), "{text}");
     }
+
+    // Beside a finding that names no edge the step carries its count (#20723).
+    let mut plain = finding("probe:plain", ExposureClass::StaticUnknown, 3);
+    plain.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    let mixed = rendered(&output(vec![plain, exposed_owner]));
+    assert!(
+        mixed.contains(
+            "stop=1 of 2 remaining findings share one analyzer limit: Verify the external oracle rather than adding a same-language test; 1 other does not share it"
+        ),
+        "{mixed}"
+    );
 }
 
 /// #18998: when the producer names a direct test that ripr can read, the Note
@@ -3722,7 +3925,18 @@ fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
         "stop={}; static advisory, not runtime proof",
         step.trim_end_matches('.')
     );
-    assert_eq!(stops(&withheld), vec![expected.clone(), expected]);
+    assert_eq!(stops(&withheld), vec![expected.clone(), expected.clone()]);
+
+    // Selected beside findings that share an analyzer limit, it still names
+    // the assertion to check, not the cause of a group it is not in (#20723).
+    let mut leading = withheld.clone();
+    leading.confidence = 1.0;
+    let beside = rendered(&output(vec![
+        leading,
+        analyzer_limited_no_path("probe:a", 8),
+        analyzer_limited_no_path("probe:b", 9),
+    ]));
+    assert!(beside.lines().any(|line| line == expected), "{beside}");
 
     let mut control = withheld.clone();
     control.stop_reasons.clear();
@@ -3732,6 +3946,38 @@ fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
             "{stop}"
         );
     }
+}
+
+/// #21275: one unreadable test title makes a run incomplete. The rows are
+/// still the places to look, so they print, bounded, and the terminal says
+/// what they are worth.
+#[test]
+fn agent_incomplete_run_lists_its_limited_rows() -> Result<(), String> {
+    let findings = (1..=10)
+        .map(|line| finding(&format!("probe:{line}"), ExposureClass::StaticUnknown, line))
+        .collect();
+    let text = render(
+        &outcome_output(
+            crate::analysis_outcome::AnalysisOutcomeKind::PartialWithLimitations,
+            findings,
+        )?,
+        &RiprConfig::default(),
+        None,
+        CheckDiffProvenance::CommittedHistory,
+    );
+    let rows = text
+        .lines()
+        .filter(|line| line.starts_with("static_unknown|"))
+        .count();
+    assert_eq!(rows, MIN_GAP_LINES, "{text}");
+    assert!(text.contains("more limited findings not shown: "), "{text}");
+    assert!(
+        text.contains("\nstop=analysis incomplete; retained findings are advisory"),
+        "{text}"
+    );
+    assert!(!text.contains("\nopen="), "{text}");
+    assert!(!text.contains("\ndone="), "{text}");
+    Ok(())
 }
 
 /// An incomplete run still names the explain drill-in for the finding the
@@ -3768,3 +4014,36 @@ mod agent_suppression_policy_tests;
 
 /// #19556: changed files outside a nested `--root` on agent stdout.
 mod outside_root_tests;
+
+#[test]
+fn line_breaks_in_a_path_and_id_stay_inside_one_gap_row() {
+    let mut gap = weak_gap("probe:src_a\nZZMARK.rs:predicate:1", 3);
+    gap.probe.location = SourceLocation::new("src/a\nZZMARK.rs", 3, 1);
+    gap.related_tests = vec![RelatedTest {
+        name: "checks\nZZMARK".to_string(),
+        file: PathBuf::from("tests/a\nZZMARK.rs"),
+        line: 7,
+        oracle: Some("assert!(x)".to_string()),
+        oracle_kind: OracleKind::RelationalCheck,
+        oracle_strength: OracleStrength::Weak,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        role: Default::default(),
+        miss_support: None,
+    }];
+    let report = render(
+        &output(vec![gap]),
+        &RiprConfig::default(),
+        None,
+        CheckDiffProvenance::CommittedHistory,
+    );
+    assert!(
+        report.contains("t1=tests/a ZZMARK.rs:7 checks ZZMARK"),
+        "{report}"
+    );
+    assert!(
+        !report.lines().any(|line| line.starts_with("ZZMARK")),
+        "{report}"
+    );
+}

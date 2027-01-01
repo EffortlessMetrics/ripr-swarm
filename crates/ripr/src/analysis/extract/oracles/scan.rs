@@ -1,6 +1,8 @@
 use crate::analysis::facts::OracleFact;
 use crate::domain::{OracleKind, OracleStrength};
 
+mod guard_join;
+
 use super::arguments::{
     assertion_oracle_text, complete_block_body, delimited_contents_at, discarded_matcher_scrutinee,
     parenthesized_contents, starts_discarded_matcher_computation,
@@ -9,7 +11,8 @@ use super::classify::{classify_assertion, classify_assertion_with, without_unfil
 use super::pattern_admission::LazyDecls;
 use super::patterns::{
     ExpectErrForm, contains_macro_invocation, contains_named_enum_variant, has_argument_tokens,
-    is_custom_assertion_helper, is_inline_unwrap_err_error_assertion, is_mock_expectation_line,
+    is_bound_result_error_assertion, is_custom_assertion_helper,
+    is_inline_unwrap_err_error_assertion, is_mock_expectation_line,
     is_side_effect_observer_assertion, is_snapshot_assertion, is_unwrap_err_bound_error_assertion,
     next_expect_err_open, without_expect_err,
 };
@@ -27,6 +30,7 @@ pub(crate) fn extract_assertions_in(
     decls: &LazyDecls,
 ) -> Vec<OracleFact> {
     let bound_error_vars = unwrap_err_bound_variables(body);
+    let call_results = call_result_variables(body);
     // #14810: a local the body binds only to an unfilled placeholder macro
     // (`let expected: i32 = todo!(..)`) pins no expected value, so an
     // assertion compared with it earns no strong credit.
@@ -151,7 +155,8 @@ pub(crate) fn extract_assertions_in(
                 OracleKind::ExactValue | OracleKind::WholeObjectEquality
             ) && classification.strength == OracleStrength::Strong
                 && (is_unwrap_err_bound_error_assertion(&trimmed, &bound_error_vars)
-                    || is_inline_unwrap_err_error_assertion(&trimmed))
+                    || is_inline_unwrap_err_error_assertion(&trimmed)
+                    || is_bound_result_error_assertion(&trimmed, &call_results))
             {
                 classification.kind = OracleKind::ExactErrorVariant;
                 classification.strength = OracleStrength::Strong;
@@ -315,10 +320,9 @@ pub(crate) fn guarded_result_match_scan_with_shadow_authority(
             line_starts.push(index + 1);
         }
     }
-    for (offset, &line_start) in line_starts.iter().enumerate() {
-        let remainder = &masked[line_start..];
-        let indent = remainder.len() - remainder.trim_start().len();
-        let Some(rest) = remainder[indent..].strip_prefix("match ") else {
+    let statement_starts = next_code_offsets(&masked, &line_starts);
+    for (offset, &statement_start) in statement_starts.iter().enumerate() {
+        let Some(rest) = masked[statement_start..].strip_prefix("match ") else {
             continue;
         };
         let line_number = start_line + offset;
@@ -353,6 +357,26 @@ pub(crate) fn guarded_result_match_scan_with_shadow_authority(
         scan.oracles.push(oracle);
     }
     scan
+}
+
+/// For every line start, the offset of the first non-whitespace character at
+/// or after it (the end of the text when only whitespace is left). Read from
+/// the last line back, so a run of blank or masked comment lines is walked
+/// once, not once per line in it.
+fn next_code_offsets(masked: &str, line_starts: &[usize]) -> Vec<usize> {
+    let mut offsets = vec![masked.len(); line_starts.len()];
+    let mut below = masked.len();
+    let mut line_end = masked.len();
+    for (index, &line_start) in line_starts.iter().enumerate().rev() {
+        let line = &masked[line_start..line_end];
+        let indent = line.len() - line.trim_start().len();
+        if indent < line.len() {
+            below = line_start + indent;
+        }
+        offsets[index] = below;
+        line_end = line_start;
+    }
+    offsets
 }
 
 struct GuardedMatchShape {
@@ -2131,60 +2155,12 @@ where
     I: Iterator<Item = (usize, &'a str)>,
 {
     let mut statement = line.to_string();
-    collect_terminal_guard(&mut statement, &mut lines);
+    guard_join::collect_terminal_guard_header(&mut statement, &mut lines);
     let oracle = terminal_err_return_guard_oracle(&statement, line_number, placeholders)?;
-    let brace = terminal_guard_body_open(&statement).ok()??;
+    let brace = guard_join::terminal_guard_body_open(&statement).ok()??;
     let condition_end_line = line_number + statement[..brace].matches('\n').count();
     let tail = guard_condition_line_tail(&statement, brace).unwrap_or_default();
     Some((oracle, condition_end_line, tail))
-}
-
-/// Skip complete condition groups using the existing balanced argument owner.
-/// A brace-delimited macro (or negated block) belongs to the condition; its
-/// later ungrouped brace opens the guard body. Err means a group needs more
-/// source, never that a partial group establishes a body boundary.
-fn terminal_guard_body_open(statement: &str) -> Result<Option<usize>, ()> {
-    let masked = mask_comments_and_strings(statement);
-    let mut cursor = 0;
-    while let Some(offset) = masked[cursor..].find(['(', '[', '{']) {
-        let open = cursor + offset;
-        if masked.as_bytes()[open] == b'{' && !masked[..open].trim_end().ends_with('!') {
-            return Ok(Some(open));
-        }
-        let contents = delimited_contents_at(statement, open).ok_or(())?;
-        cursor = open + contents.len() + 2;
-    }
-    Ok(None)
-}
-
-/// Join this guard's groups, including a body opener on a later row, without
-/// changing the generic assertion joiner. Complete conditions may continue
-/// only through trivia to a body brace. Mask the joined text so raw strings
-/// and multiline comments cannot manufacture the next token.
-fn collect_terminal_guard<'a, I>(statement: &mut String, lines: &mut std::iter::Peekable<I>)
-where
-    I: Iterator<Item = (usize, &'a str)>,
-{
-    loop {
-        let next_requires_body = match terminal_guard_body_open(statement) {
-            Ok(Some(brace)) if delimited_contents_at(statement, brace).is_some() => return,
-            Ok(Some(_)) | Err(()) => false,
-            Ok(None) => true,
-        };
-        let Some((_, next_line)) = lines.peek() else {
-            return;
-        };
-        let candidate = format!("{statement}\n{}", next_line.trim());
-        if next_requires_body {
-            let masked = mask_comments_and_strings(&candidate);
-            let tail = masked[statement.len()..].trim_start();
-            if !tail.is_empty() && !tail.starts_with('{') {
-                return;
-            }
-        }
-        *statement = candidate;
-        let _ = lines.next();
-    }
 }
 
 /// Locate the actual first `return Err(` tokens, preserving source offsets.
@@ -2239,7 +2215,7 @@ pub(crate) fn terminal_err_return_guard_oracle(
     line_number: usize,
     placeholders: &std::collections::BTreeSet<String>,
 ) -> Option<OracleFact> {
-    let brace = terminal_guard_body_open(statement).ok()??;
+    let brace = guard_join::terminal_guard_body_open(statement).ok()??;
     let head = statement[..brace].trim();
     let condition = head.strip_prefix("if")?.trim();
     if condition.is_empty() {
@@ -2268,7 +2244,7 @@ fn err_return_guard_oracle<'a, I>(
 where
     I: Iterator<Item = (usize, &'a str)>,
 {
-    collect_terminal_guard(trimmed, lines);
+    guard_join::collect_terminal_guard(trimmed, lines);
     let equivalent_assertion = err_return_guard_assertion(trimmed)?;
     // #14882: lowered like the assertion twin it stands for (#14810).
     let classification = without_unfilled_expected(
@@ -2276,7 +2252,7 @@ where
         &equivalent_assertion,
         placeholders,
     );
-    let brace = terminal_guard_body_open(trimmed).ok()??;
+    let brace = guard_join::terminal_guard_body_open(trimmed).ok()??;
     let condition = trimmed[..brace].trim().strip_prefix("if")?.trim();
     let observed_tokens = extract_identifier_tokens(condition);
     Some(OracleFact {
@@ -2305,7 +2281,7 @@ where
 /// not a single assert twin, so it stays unrecognized rather than
 /// mis-twinned).
 fn err_return_guard_assertion(line: &str) -> Option<String> {
-    let brace = terminal_guard_body_open(line).ok()??;
+    let brace = guard_join::terminal_guard_body_open(line).ok()??;
     let condition = line[..brace].trim().strip_prefix("if")?.trim();
     let body = &line[brace + 1..];
     terminal_err_return_end(body)?;
@@ -2363,7 +2339,7 @@ fn err_return_guard_assertion(line: &str) -> Option<String> {
 pub(crate) fn err_return_guard_twin(text: &str) -> Option<(&str, String)> {
     let text = text.trim();
     let twin = err_return_guard_assertion(text)?;
-    let brace = terminal_guard_body_open(text).ok()??;
+    let brace = guard_join::terminal_guard_body_open(text).ok()??;
     let condition = text[..brace].trim().strip_prefix("if")?;
     // `if` must be the keyword, not the head of an identifier.
     if !condition.starts_with(char::is_whitespace) {
@@ -2456,6 +2432,14 @@ fn collect_owned_observer_statement<'a, I>(
 where
     I: Iterator<Item = (usize, &'a str)> + Clone,
 {
+    // Joining a block reads it to its end, and each nested block asks again.
+    // Only a `matches!` somewhere ahead can make the joined text a matcher.
+    if !admitted_observer
+        && !statement.contains("matches")
+        && !lines.clone().any(|(_, row)| row.contains("matches"))
+    {
+        return false;
+    }
     let mut candidate = statement.clone();
     let mut lookahead = lines.clone();
     collect_multiline_assertion(&mut candidate, &mut lookahead);
@@ -2505,6 +2489,49 @@ pub(crate) fn unwrap_err_bound_variables(body: &str) -> std::collections::BTreeS
         }
     }
     vars
+}
+
+/// Names `body` binds once, by `let <name> = <call>;`, to a call's own result
+/// (#20742), so `<name>.unwrap_err()` reads the error that call returned. A
+/// second `let` that mentions the name, a `mut` binding, an `Err(..)` or
+/// `Ok(..)` the test builds, and an adapter that can replace the error leave
+/// the name out.
+pub(crate) fn call_result_variables(body: &str) -> std::collections::BTreeSet<String> {
+    let masked = mask_comments_and_strings(body);
+    let mut bound = std::collections::BTreeMap::<String, bool>::new();
+    let mut patterns = Vec::new();
+    for (start, end) in split_statement_ranges(&masked) {
+        let Some(binding) = let_binding_substring(&masked[start..end]) else {
+            continue;
+        };
+        let pattern = binding.split('=').next().unwrap_or_default();
+        // Whole words, not `extract_identifier_tokens`: it drops short names
+        // such as `r`.
+        patterns.push(
+            pattern
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+                .collect::<Vec<_>>(),
+        );
+        if let Some((name, value)) = let_binding_parts(binding) {
+            let mutable = binding["let ".len()..].trim_start().starts_with("mut ");
+            bound.insert(
+                name.to_string(),
+                !mutable && super::patterns::is_owner_call_result(value),
+            );
+        }
+    }
+    bound
+        .into_iter()
+        .filter(|(name, admitted)| {
+            *admitted
+                && patterns
+                    .iter()
+                    .filter(|words| words.contains(&name.as_str()))
+                    .count()
+                    == 1
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// Names `body` binds in a `let` whose every visible initializer is a diverging
@@ -2699,18 +2726,24 @@ fn collect_closure_parameters(masked: &str, out: &mut std::collections::BTreeSet
 }
 
 fn collect_match_arm_bindings(masked: &str, out: &mut std::collections::BTreeSet<String>) {
-    let mut search = 0;
-    while let Some(rel) = masked[search..].find("=>") {
-        let idx = search + rel;
-        search = idx + 2;
-        let before = &masked[..idx];
-        let start = before
-            .rfind([';', '{', '}', ','])
-            .map(|p| p + 1)
-            .unwrap_or(0);
-        let pattern = before[start..].trim();
-        let pattern = pattern.split(" if ").next().unwrap_or(pattern);
-        out.extend(pattern_binding_names(pattern));
+    let bytes = masked.as_bytes();
+    let mut arm_start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b';' | b'{' | b'}' | b',' => {
+                arm_start = index + 1;
+                index += 1;
+            }
+            b'=' if bytes.get(index + 1) == Some(&b'>') => {
+                let pattern = masked[arm_start..index].trim();
+                let pattern = pattern.split(" if ").next().unwrap_or(pattern);
+                out.extend(pattern_binding_names(pattern));
+                index += 2;
+                arm_start = index;
+            }
+            _ => index += 1,
+        }
     }
 }
 

@@ -48,7 +48,9 @@ pub(in crate::analysis::language::python) fn owner_with(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -66,9 +68,11 @@ pub(in crate::analysis::language::python) fn owner_with(
         class_facts: Default::default(),
         foreign_writes: Default::default(),
         version_conditional: false,
+        conditional: Default::default(),
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -592,7 +596,8 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
         ("pytest.collection(__test__ = False)", next),
     ] {
         // An absent diagnosis reads as "" and fails the cause prefix below.
-        let missing = super::collection_control_missing("test_price", control).unwrap_or_default();
+        let missing =
+            super::collection_control_missing("test_price", control, None).unwrap_or_default();
         assert!(missing.starts_with(cause), "{control}: {missing}");
         assert!(
             missing.contains("test_price") && missing.contains(detail),
@@ -601,7 +606,7 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
     }
     for decorator in ["pytest.mark.skip", "custom.wrapper", "pytest.collection"] {
         assert_eq!(
-            super::collection_control_missing("test_price", decorator),
+            super::collection_control_missing("test_price", decorator, None),
             None
         );
     }

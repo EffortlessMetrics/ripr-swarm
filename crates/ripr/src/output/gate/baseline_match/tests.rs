@@ -31,18 +31,60 @@ fn unchanged(canonical: &str, seam_id: &str, expression: &str, line: u64) -> Gat
 }
 
 fn entry(canonical: Option<&str>, seam_id: Option<&str>, fallback: Option<&str>) -> Value {
-    json!({"identity": {
-        "canonical_gap_id": canonical,
+    entry_at(canonical, seam_id, fallback, None)
+}
+
+fn entry_at(
+    canonical: Option<&str>,
+    seam_id: Option<&str>,
+    fallback: Option<&str>,
+    path: Option<&str>,
+) -> Value {
+    json!({
+        "identity": {
+            "canonical_gap_id": canonical,
+            "seam_id": seam_id,
+            "source_id": seam_id.map(|seam_id| format!("ripr-review-{seam_id}")),
+            "fallback": fallback,
+        },
+        "path": path,
+        "review": {"owner": null},
+    })
+}
+
+fn rust_card(
+    file: &str,
+    owner: &str,
+    canonical: Option<&str>,
+    seam_id: &str,
+    expression: &str,
+    line: u64,
+) -> Value {
+    json!({
+        "id": format!("ripr-review-{seam_id}"),
         "seam_id": seam_id,
-        "source_id": seam_id.map(|seam_id| format!("ripr-review-{seam_id}")),
-        "fallback": fallback,
-    }})
+        "canonical_gap_id": canonical,
+        "kind": "predicate_boundary",
+        "owner": owner,
+        "grip_class": "weakly_gripped",
+        "seam": {"file": file, "line": line, "expression": expression},
+        "placement": {"path": file, "line": line},
+    })
 }
 
 fn matches(candidates: &[GateCandidate], entries: &[Value]) -> Vec<BaselineMatch> {
+    matches_at(std::path::Path::new("."), candidates, entries)
+}
+
+fn matches_at(
+    root: &std::path::Path,
+    candidates: &[GateCandidate],
+    entries: &[Value],
+) -> Vec<BaselineMatch> {
     match_baseline(
         candidates,
         &baseline_index_from_value(&json!({"entries": entries})),
+        &BaselineRelocationContext::from_root(root),
     )
 }
 
@@ -210,4 +252,269 @@ fn a_card_for_another_language_has_no_check_gap_id() {
     python["seam"]["file"] = json!("src/lib.py");
     let python = candidate_from_guidance_item("comments", &python, false);
     assert_eq!(python.check_gap_id, None);
+}
+
+#[test]
+fn a_moved_rust_check_gap_keeps_its_baseline_entry_without_rehashing_canonical_ids()
+-> Result<(), String> {
+    // #20369: canonical ids still carry the file-qualified owner; relocation
+    // joins on the file-agnostic `gap:rust:` key only after the owner leaves
+    // the recorded file at the evaluated head.
+    use crate::analysis::language::rust_gap_id_for_seam_shape;
+    use crate::analysis::seams::SeamKind;
+    use std::fs;
+
+    const EXPRESSION: &str = "distance > 10";
+    let old_check = rust_gap_id_for_seam_shape(
+        "src/lib.rs",
+        "src/lib.rs::clip_distance",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+    let new_check = rust_gap_id_for_seam_shape(
+        "src/metrics.rs",
+        "src/metrics.rs::clip_distance",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+    assert_ne!(old_check, new_check);
+
+    let root = std::env::temp_dir().join(format!("ripr-20369-move-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    fs::write(root.join("src/lib.rs"), "pub fn other() {}\n").map_err(|error| error.to_string())?;
+    fs::write(
+        root.join("src/metrics.rs"),
+        "pub fn clip_distance(x: u32) -> u32 { if x > 10 { x } else { 0 } }\n",
+    )
+    .map_err(|error| error.to_string())?;
+
+    let baseline = [entry_at(
+        Some(old_check.as_str()),
+        None,
+        Some("src/lib.rs:5:weakly_exposed"),
+        Some("src/lib.rs"),
+    )];
+    let moved = candidate_from_guidance_item(
+        "comments",
+        &rust_card(
+            "src/metrics.rs",
+            "src/metrics.rs::clip_distance",
+            Some("gap:new-hash"),
+            "seam-moved",
+            EXPRESSION,
+            1,
+        ),
+        false,
+    );
+    assert_eq!(moved.check_gap_id.as_deref(), Some(new_check.as_str()));
+    assert_eq!(
+        matches_at(&root, &[moved], &baseline),
+        [BaselineMatch::Identity]
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn a_second_rust_gap_with_the_same_short_owner_blocks_while_the_first_remains() -> Result<(), String>
+{
+    use crate::analysis::language::rust_gap_id_for_seam_shape;
+    use crate::analysis::seams::SeamKind;
+    use std::fs;
+
+    const EXPRESSION: &str = "amount == threshold";
+    let check_a = rust_gap_id_for_seam_shape(
+        "src/a.rs",
+        "src/a.rs::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+    let check_c = rust_gap_id_for_seam_shape(
+        "src/c.rs",
+        "src/c.rs::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+
+    let root = std::env::temp_dir().join(format!("ripr-20369-dup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    fs::write(
+        root.join("src/a.rs"),
+        "pub fn fee(amount: u32, threshold: u32) -> u32 { if amount >= threshold { amount - 5 } else { amount } }\n",
+    )
+    .map_err(|error| error.to_string())?;
+    fs::write(
+        root.join("src/c.rs"),
+        "pub fn fee(amount: u32, threshold: u32) -> u32 { amount }\n",
+    )
+    .map_err(|error| error.to_string())?;
+
+    let baseline = [entry_at(
+        Some(check_a.as_str()),
+        None,
+        Some("src/a.rs:3:weakly_exposed"),
+        Some("src/a.rs"),
+    )];
+    let at_a = candidate_from_guidance_item(
+        "comments",
+        &rust_card(
+            "src/a.rs",
+            "src/a.rs::fee",
+            Some("gap:a"),
+            "seam-a",
+            EXPRESSION,
+            1,
+        ),
+        false,
+    );
+    let at_c = candidate_from_guidance_item(
+        "comments",
+        &rust_card(
+            "src/c.rs",
+            "src/c.rs::fee",
+            Some("gap:c"),
+            "seam-c",
+            EXPRESSION,
+            1,
+        ),
+        false,
+    );
+    assert_eq!(at_a.check_gap_id.as_deref(), Some(check_a.as_str()));
+    assert_eq!(at_c.check_gap_id.as_deref(), Some(check_c.as_str()));
+    assert_eq!(
+        matches_at(&root, &[at_a, at_c], &baseline)
+            .iter()
+            .map(BaselineMatch::is_new)
+            .collect::<Vec<_>>(),
+        vec![false, true]
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn an_impl_function_that_stays_blocks_a_new_gap_in_another_file() -> Result<(), String> {
+    use crate::analysis::language::rust_gap_id_for_seam_shape;
+    use crate::analysis::seams::SeamKind;
+    use std::fs;
+
+    const EXPRESSION: &str = "amount == threshold";
+    let check_a = rust_gap_id_for_seam_shape(
+        "src/a.rs",
+        "src/a.rs::impl A::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+    let check_c = rust_gap_id_for_seam_shape(
+        "src/c.rs",
+        "src/c.rs::impl A::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+    assert_ne!(check_a, check_c);
+
+    let root = std::env::temp_dir().join(format!("ripr-20369-impl-dup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    fs::write(
+        root.join("src/a.rs"),
+        "struct A;\nimpl A { pub fn fee(amount: u32, threshold: u32) -> u32 { if amount >= threshold { amount - 5 } else { amount } } }\n",
+    )
+    .map_err(|error| error.to_string())?;
+    fs::write(
+        root.join("src/c.rs"),
+        "struct A;\nimpl A { pub fn fee(amount: u32, threshold: u32) -> u32 { amount } }\n",
+    )
+    .map_err(|error| error.to_string())?;
+
+    let baseline = [entry_at(
+        Some(check_a.as_str()),
+        None,
+        Some("src/a.rs:3:weakly_exposed"),
+        Some("src/a.rs"),
+    )];
+    let at_c = candidate_from_guidance_item(
+        "comments",
+        &rust_card(
+            "src/c.rs",
+            "src/c.rs::impl A::fee",
+            Some("gap:c"),
+            "seam-c",
+            EXPRESSION,
+            2,
+        ),
+        false,
+    );
+    assert_eq!(
+        matches_at(&root, &[at_c], &baseline),
+        [BaselineMatch::New(NewGap::Unlisted)]
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn a_missing_recorded_file_allows_relocating_the_gap() -> Result<(), String> {
+    use crate::analysis::language::rust_gap_id_for_seam_shape;
+    use crate::analysis::seams::SeamKind;
+    use std::fs;
+
+    const EXPRESSION: &str = "amount == threshold";
+    let old_check = rust_gap_id_for_seam_shape(
+        "src/a.rs",
+        "src/a.rs::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+    let new_check = rust_gap_id_for_seam_shape(
+        "src/b.rs",
+        "src/b.rs::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .ok_or_else(|| "rust gap id".to_string())?;
+
+    let root = std::env::temp_dir().join(format!("ripr-20369-missing-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    fs::write(
+        root.join("src/b.rs"),
+        "pub fn fee(amount: u32, threshold: u32) -> u32 { if amount >= threshold { amount - 5 } else { amount } }\n",
+    )
+    .map_err(|error| error.to_string())?;
+
+    let baseline = [entry_at(
+        Some(old_check.as_str()),
+        None,
+        Some("src/a.rs:1:weakly_exposed"),
+        Some("src/a.rs"),
+    )];
+    let moved = candidate_from_guidance_item(
+        "comments",
+        &rust_card(
+            "src/b.rs",
+            "src/b.rs::fee",
+            Some("gap:b"),
+            "seam-b",
+            EXPRESSION,
+            1,
+        ),
+        false,
+    );
+    assert_eq!(moved.check_gap_id.as_deref(), Some(new_check.as_str()));
+    assert_eq!(
+        matches_at(&root, &[moved], &baseline),
+        [BaselineMatch::Identity]
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
 }

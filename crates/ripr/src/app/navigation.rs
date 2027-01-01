@@ -238,6 +238,7 @@ pub(crate) fn path_commit_unsafe(
     };
     let reasons = hazards
         .iter()
+        .map(|(file, hazard)| (crate::output::path::prose_path_text(file), hazard))
         .map(|(file, hazard)| match hazard {
             PathCommitHazard::StagedDiffers => format!(
                 "`{file}` has staged changes that differ from its working copy (a commit naming it would replace them with the working copy)"
@@ -415,11 +416,11 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
-        /// The observed TypeScript calls skip the changed input.
-        missed_input: bool,
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
+        /// A source-backed TypeScript input to try before changing an assertion.
+        input_step: Option<&'static str>,
         /// The finding reads `static_unknown` with no structured static limit:
         /// its Next step says whether a test notices the change is not
         /// established and asks for a hand check, so the line must not ask for
@@ -473,6 +474,10 @@ pub(crate) enum RepairRouteRefusal {
     SeveralSpotsOnChangedLine {
         spots: Vec<String>,
     },
+    /// The changed line moved a limit (`total >= 100` to `total >= 200`), and
+    /// `ripr repair` reads only the new line (#22981). It would ask for a test
+    /// at the new limit, which does not tell the two versions apart.
+    MovedLimit(crate::analysis::MovedLimitValues),
     /// The finding itself is `exposed`: the related tests already notice the
     /// change, so there is nothing to repair whatever the seam view says
     /// (#10702).
@@ -604,14 +609,14 @@ impl RepairRouteRefusal {
             Self::PreviewPacketNotComplete {
                 language,
                 reason,
-                missed_input,
+                input_step,
                 exposure_not_established,
                 ..
             } => {
                 let action = if language == "Python" {
                     "follow the Safe next action above"
-                } else if *missed_input {
-                    "add the missing input described in the Next step above"
+                } else if let Some(step) = input_step {
+                    step
                 } else if *exposure_not_established {
                     "whether a test notices this change is not established, so check it by hand \
                      as the Next step above says before adding or strengthening a test"
@@ -692,6 +697,20 @@ impl RepairRouteRefusal {
                     spots.len()
                 )
             }
+            Self::MovedLimit(values) => format!(
+                "no repair start offered: this change moved a limit, and `ripr repair` reads only \
+                 the new line, so it would ask for a test at {new}, which does not tell the old \
+                 line from the new one; {next}",
+                new = values.new_limit,
+                next = match values.asked {
+                    Some(asked) => format!(
+                        "write the test with {asked} instead, then rerun `ripr check`"
+                    ),
+                    None => "the function returns the same result with the old and the new \
+                             limit for every input, so no test can"
+                        .to_string(),
+                },
+            ),
             Self::FindingAlreadyExposed => "no repair start offered: nothing to repair here; \
                  the related tests already notice this change (exposed)"
                 .to_string(),
@@ -816,6 +835,13 @@ pub(crate) struct FindingNavigation {
 /// The ` --was CONDITION` a stub command ends with, or nothing.
 pub(crate) fn stub_was_args(was: Option<&str>) -> String {
     was.map_or_else(String::new, |was| format!(" --was {}", shell_arg(was)))
+}
+
+/// True when `token` can be pasted into a shell command unquoted.
+fn shell_safe_token(token: &str) -> bool {
+    !token
+        .chars()
+        .any(|c| c.is_whitespace() || "'\"`$\\;&|<>()*?[]{}!#~".contains(c))
 }
 
 impl FindingNavigation {
@@ -991,6 +1017,22 @@ impl FindingNavigation {
             shell_arg(seam_id),
             stub_was_args(was)
         )
+    }
+
+    /// The manual stub route MCP refusal guidance prints (#11622).
+    pub(crate) fn agent_stub_refusal_command(
+        &self,
+        stub_route: Option<&(String, usize, &str)>,
+        stub_seam_id: Option<&str>,
+        was: Option<&str>,
+    ) -> Option<String> {
+        match (stub_route, stub_seam_id) {
+            (Some(_), Some(id)) if shell_safe_token(id) => Some(self.stub_seam_command(id, was)),
+            (Some((file, line, family)), None) if shell_safe_token(file) => {
+                Some(self.stub_command(file, *line, family, was))
+            }
+            _ => None,
+        }
     }
 
     /// The `ripr check --json` command that lists finding ids for the same

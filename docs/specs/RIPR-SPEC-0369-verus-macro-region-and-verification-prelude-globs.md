@@ -267,6 +267,14 @@ a glob only: an explicit `use std::concat;` keeps its import site, since in a
 `#![no_std]` target a glob may supply a module named `std`. The
 assertion-family imports keep the #15263 reading.
 
+The same holds for a glob import in the body of a `macro_rules!` or `macro`
+(`use num::*;` in tracing-core's `impl_one_value!`, #23179): rustc gives E0659
+for the glob an expansion writes, whether the macro is invoked at the crate
+root, inside a module the expansion creates or inside a function. The body
+reports what a written glob reports, wherever the macro may expand. A
+`macro_use`, a `no_implicit_prelude`, a `macro_rules!` and an import by name in
+the same body keep their own sites.
+
 The rule does not reach a scope under `#[no_implicit_prelude]`, where a glob
 does bind the name without error; that attribute reports its own site for
 every trusted name. An explicit import, a `macro_rules!` definition, a
@@ -307,11 +315,12 @@ arguments only into generated function bodies, closures and expressions:
   `core::pin::pin!`): it places its argument in an expression,
   `Pin { __pointer: &mut { $value } }`. It ships with the toolchain, so it
   needs no locked-version audit.
-- `tokio::select!` (tokio 1.54.1 `src/macros/select.rs`): branch patterns,
-  futures, `if` preconditions, handlers and the `else` arm are captured as
-  `pat`, `expr` and `block` fragments and placed in a `match`, a tuple and
-  `if` conditions; the `mod __tokio_select_util` it emits receives only the
-  branch count.
+- `tokio::select!` (`src/macros/select.rs` of every tokio release from 1.0.0
+  to 1.55.1): branch patterns, futures, `if` preconditions, handlers and the
+  `else` arm are captured as `pat`, `expr` and `block` fragments and placed in
+  a `match`, a tuple and `if` conditions; the module it emits (`util`, `__tokio_select_util` since
+  1.18.0) receives only the branch count. Since 1.55.0 a branch may carry a
+  `#[cfg(..)]`, whose tokens go back into a `cfg` attribute.
 
 A wrapper whose expansion changes between releases is trusted only at the
 locked versions it was read at. The drop-in authority checks the nearest
@@ -321,7 +330,7 @@ code's `AUDITED_WRAPPER_VERSIONS`:
 
 | Wrapper | Audited lock package and version |
 | --- | --- |
-| tokio::select! | tokio 1.54.1 |
+| tokio::select! | tokio 1.0.0, 1.0.1, 1.0.2, 1.0.3, 1.1.0, 1.1.1, 1.2.0, 1.3.0, 1.4.0, 1.5.0, 1.5.1, 1.6.0, 1.6.1, 1.6.2, 1.6.3, 1.6.4, 1.7.0, 1.7.1, 1.7.2, 1.7.3, 1.8.0, 1.8.1, 1.8.2, 1.8.3, 1.8.4, 1.8.5, 1.9.0, 1.10.0, 1.10.1, 1.11.0, 1.12.0, 1.13.0, 1.13.1, 1.14.0, 1.14.1, 1.15.0, 1.16.0, 1.16.1, 1.17.0, 1.18.0, 1.18.1, 1.18.2, 1.18.3, 1.18.4, 1.18.5, 1.18.6, 1.19.0, 1.19.1, 1.19.2, 1.20.0, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21.0, 1.21.1, 1.21.2, 1.22.0, 1.23.0, 1.23.1, 1.24.0, 1.24.1, 1.24.2, 1.25.0, 1.25.1, 1.25.2, 1.25.3, 1.26.0, 1.27.0, 1.28.0, 1.28.1, 1.28.2, 1.29.0, 1.29.1, 1.30.0, 1.31.0, 1.32.0, 1.32.1, 1.33.0, 1.34.0, 1.35.0, 1.35.1, 1.36.0, 1.37.0, 1.38.0, 1.38.1, 1.38.2, 1.39.0, 1.39.1, 1.39.2, 1.39.3, 1.40.0, 1.41.0, 1.41.1, 1.42.0, 1.42.1, 1.43.0, 1.43.1, 1.43.2, 1.43.3, 1.43.4, 1.44.0, 1.44.1, 1.44.2, 1.45.0, 1.45.1, 1.46.0, 1.46.1, 1.47.0, 1.47.1, 1.47.2, 1.47.3, 1.47.4, 1.47.5, 1.48.0, 1.49.0, 1.50.0, 1.51.0, 1.51.1, 1.51.2, 1.51.3, 1.51.4, 1.51.5, 1.51.6, 1.51.7, 1.51.8, 1.52.0, 1.52.1, 1.52.2, 1.52.3, 1.52.4, 1.53.0, 1.53.1, 1.53.2, 1.53.3, 1.53.4, 1.53.5, 1.54.0, 1.54.1, 1.54.2, 1.55.0, 1.55.1 |
 
 Inside such a body a `use` or a non-exported `macro_rules!` binds only within
 the call's own text. So the argument site of such a call is scoped to the

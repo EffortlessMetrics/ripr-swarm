@@ -565,8 +565,45 @@ enum WorkflowReceiptRead {
     Parsed(Value),
 }
 
+/// A report an earlier `ripr` run left for status to repeat. One that Git
+/// tracks came with the repository, not from a run here, so it reads as absent
+/// (#17514).
 fn read_repository_status_text(root: &Path, relative: &str) -> Option<String> {
-    crate::bounded_input::read_repository_artifact(root.join(relative)).ok()
+    let path = root.join(relative);
+    let text = crate::bounded_input::read_repository_artifact(&path).ok()?;
+    status_report_is_local(&path).then_some(text)
+}
+
+/// Whether Git tracks nothing in the directory of `report`. An answer Git
+/// cannot give counts as no.
+fn status_report_is_local(report: &Path) -> bool {
+    report
+        .parent()
+        .is_some_and(|directory| matches!(crate::git::tracked_files_under(directory), Ok(false)))
+}
+
+/// Says why status does not use a `ripr pilot` summary that is there.
+fn tracked_pilot_summary_warning(root: &Path) -> Option<AgentStatusWarning> {
+    let path = root.join(PILOT_SUMMARY_ARTIFACT);
+    (path.is_file() && !status_report_is_local(&path)).then(|| AgentStatusWarning {
+        kind: "pilot_summary_not_local".to_string(),
+        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+        message: "status does not use the last `ripr pilot` summary, because Git tracks files in its directory or could not say whether it does; keep `target/` out of Git (`git rm -r --cached target/ripr`), then rerun `ripr pilot`"
+            .to_string(),
+    })
+}
+
+/// Whether `command` is the repair start `ripr pilot` writes: one command with
+/// a root, a seam id and nothing else.
+fn is_pilot_repair_start(command: &str) -> bool {
+    use crate::agent::command_specs::rendered_shell_arg;
+    command
+        .strip_prefix("ripr agent repair --root ")
+        .and_then(|rest| rest.strip_suffix(" --phase before"))
+        .and_then(|rest| rest.rsplit_once(" --seam-id "))
+        .is_some_and(|(root, seam)| {
+            rendered_shell_arg(root).is_some() && rendered_shell_arg(seam).is_some()
+        })
 }
 
 fn read_pilot_summary_text(root: &Path) -> Option<String> {
@@ -1634,6 +1671,16 @@ fn select_next_command(
     )
 }
 
+/// The root a pilot rerun names after a pilot that analyzed nothing: a root
+/// inside a Cargo package analyzes nothing again, so the rerun names the root
+/// plain `ripr check` resolves from there (#20825).
+fn pilot_rerun_root(root: &Path, root_display: &str) -> String {
+    crate::analysis::rust_subdirectory_of_cargo_package(root).map_or_else(
+        || root_display.to_string(),
+        |enclosing| crate::path_text::human_path(&enclosing.analysis_root),
+    )
+}
+
 /// Where `ripr pilot` writes its summary by default, relative to the root.
 const PILOT_SUMMARY_ARTIFACT: &str = "target/ripr/pilot/pilot-summary.json";
 const PILOT_REPO_EXPOSURE_ARTIFACT: &str = "target/ripr/pilot/repo-exposure.json";
@@ -1670,7 +1717,7 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
     let command = summary
         .pointer("/next/repair_command")
         .and_then(Value::as_str)
-        .filter(|command| command.starts_with("ripr agent repair "))
+        .filter(|command| is_pilot_repair_start(command))
         .map(str::to_string)?;
     // Pilot records `next.repair_command` for its first ranked seam, so that
     // seam's producer-owned id (not the command text) is the gate's subject.
@@ -2572,6 +2619,7 @@ fn legacy_next_command(
 ) -> Option<AgentStatusCommand> {
     let first = missing_commands.first()?;
     let Some(seam) = seam else {
+        warnings.extend(tracked_pilot_summary_warning(root));
         if let Some(PilotRepairStart { command, seam_id }) = pilot_repair_command(root) {
             // #8766: the recorded pilot start was decided when pilot ran; it
             // is repeated only while the repair gate still admits its seam.
@@ -2605,7 +2653,7 @@ fn legacy_next_command(
                     "the last `ripr pilot` run: {} {} To rerun: `{}`",
                     not_analyzed.markdown_verdict(),
                     not_analyzed.next_step(),
-                    pilot_select_command(root_display)
+                    pilot_select_command(&pilot_rerun_root(root, root_display))
                 ),
             });
             // Pilot's other-language routes still apply.
@@ -2766,6 +2814,24 @@ fn legacy_next_command(
                 ),
             });
             return None;
+        }
+        // #20825: a root inside a Cargo package analyzes nothing, so pilot
+        // there ranks nothing. Name the root plain `ripr check` resolves, by
+        // the owner `check`, `init` and `doctor` ask.
+        if let Some(enclosing) = crate::analysis::rust_subdirectory_of_cargo_package(root) {
+            let analysis_root = crate::path_text::human_path(&enclosing.analysis_root);
+            return Some(AgentStatusCommand {
+                step: "select_seam".to_string(),
+                artifact: "target/ripr/pilot".to_string(),
+                reason: format!(
+                    "no repair gap is known yet, and the selected root is inside the {} at {}, which analyzes nothing as a root; `ripr pilot` at {} inspects the workspace and selects the gap to repair. Afterwards run `ripr status --root {}`, which reads what that pilot writes",
+                    enclosing.noun(),
+                    crate::path_text::human_path(&enclosing.package_root),
+                    analysis_root,
+                    shell_arg(&analysis_root)
+                ),
+                command: pilot_select_command(&analysis_root),
+            });
         }
         return Some(AgentStatusCommand {
             step: "select_seam".to_string(),
@@ -3130,7 +3196,10 @@ pub(crate) fn render_agent_status_markdown(report: &AgentStatusReport) -> String
         for warning in &report.warnings {
             rendered.push_str(&format!(
                 "- {}: {} (`{}`)\n",
-                warning.kind, warning.message, warning.artifact
+                warning.kind,
+                // One warning is one row; the JSON field keeps the raw text.
+                crate::output::path::prose_path_text(&warning.message),
+                warning.artifact
             ));
         }
     }

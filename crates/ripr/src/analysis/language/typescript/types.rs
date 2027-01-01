@@ -55,11 +55,13 @@ pub(crate) struct TypeScriptOwner {
     pub(crate) class_default_export: bool,
     /// Statically bound property names through which a default import can call this owner
     /// (RIPR-SPEC-0243 rule 5). Empty when the export object or binding is unresolved.
+    /// `api.run` is the key `run` of an object exported as `api` (#22827).
     pub(crate) default_object_keys: Vec<String>,
     /// Other members of the same default object whose declaration could
     /// replace this owner before the test calls it (uses `this`, `require`,
     /// `exports`, a relative import, ...). A test that calls any of them as
-    /// `local.sibling(...)` gets no rule-5 credit for this owner.
+    /// `local.sibling(...)` gets no rule-5 credit for this owner. Written as
+    /// the keys are.
     #[serde(default)]
     pub(crate) default_object_unsafe_siblings: Vec<String>,
     /// `true` when the owner is the whole value of a CommonJS
@@ -110,7 +112,46 @@ pub(crate) struct TypeScriptOwner {
     pub(crate) source_text: Option<String>,
 }
 
+/// The object that `import x from` binds.
+pub(crate) const DEFAULT_OBJECT: &str = "default";
+
+/// How `default_object_keys` spells `key` of the exported `object`: no static
+/// key holds a dot.
+pub(crate) fn exported_key(object: &str, key: &str) -> String {
+    if object == DEFAULT_OBJECT {
+        key.to_owned()
+    } else {
+        format!("{object}.{key}")
+    }
+}
+
+/// The object and the key of one entry.
+fn object_and_key(entry: &str) -> (&str, &str) {
+    entry.split_once('.').unwrap_or((DEFAULT_OBJECT, entry))
+}
+
 impl TypeScriptOwner {
+    /// The exported objects that hold this owner, each with its key.
+    pub(crate) fn object_keys(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.default_object_keys
+            .iter()
+            .map(|entry| object_and_key(entry))
+    }
+
+    /// The keys through which a default import can call this owner.
+    pub(crate) fn default_keys(&self) -> impl Iterator<Item = &str> {
+        self.object_keys()
+            .filter(|(object, _)| *object == DEFAULT_OBJECT)
+            .map(|(_, key)| key)
+    }
+
+    /// The members of those objects that may replace this owner.
+    pub(crate) fn unsafe_siblings(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.default_object_unsafe_siblings
+            .iter()
+            .map(|entry| object_and_key(entry))
+    }
+
     /// The 1-indexed line `source_text` starts on. `start_line` is the
     /// declaration's first line, which for an arrow owner can be the line
     /// before the arrow (`export const dir =` then `(n) => ...`), so a
@@ -420,7 +461,8 @@ pub(crate) struct TypeScriptTest {
     /// Locals the test body declares as `const name = <module>.get(X)` (or
     /// `await <module>.resolve(X)`) from a NestJS testing module the same
     /// body compiles, each paired with `X` (#18085 body form; read by
-    /// `nest_testing_module::body_receivers`). Each name is bound once in
+    /// `nest_testing_module::body_receivers`), or takes from a function of the
+    /// file that builds an `X` (`class_helpers`, #22417). Each name is bound once in
     /// the callback and written only at its declaration.
     #[serde(default)]
     pub(crate) testing_module_receivers: Vec<(String, String)>,
@@ -460,15 +502,20 @@ pub(crate) struct TypeScriptTest {
     /// after the call hold other statements, not the assertion. `None` for a
     /// test written out in the file.
     pub(crate) factory_call_line: Option<usize>,
+    /// #22352: vitest/jest `beforeEach`/`beforeAll` top-level statements in
+    /// registration order across this test's describe chain, when imported
+    /// from a trusted runner; read for exported object-literal replacement.
+    #[serde(default)]
+    pub(crate) runner_setup_hook_bodies: Vec<String>,
     /// RIPR-SPEC-0246 rule 7: the body source of every synchronous mocha
     /// `before`/`beforeEach`/`beforeAll` hook in this test's describe chain
     /// (the file's top level and each enclosing `describe`), outermost first.
     /// Recorded only for a file with mocha provenance (a `mocha` import or a
     /// mocha-style assertion import, and no jest/vitest signal) whose hook
-    /// identifier is the runner's global. A hook that is `async`, a
-    /// generator, takes a parameter (`done`), has an expression body, or
-    /// returns is not recorded. Internal: it feeds one abstention and never a
-    /// relation or credit.
+    /// identifier is the runner's global. A hook that is `async`, a generator,
+    /// takes a parameter (`done`), has an expression body, or returns is not
+    /// recorded. Internal: it feeds one abstention and never a relation or
+    /// credit.
     pub(crate) setup_hook_bodies: Vec<String>,
     /// #10438: the unevaluated `if` condition(s), outermost first and joined
     /// with `&&`, that this test's registration sits under (a platform or
@@ -479,6 +526,12 @@ pub(crate) struct TypeScriptTest {
     /// `typescript_conditional_registration` limitation. `None` for a test
     /// registered unconditionally.
     pub(crate) conditional_registration: Option<String>,
+    /// The body as the test file spells it, when a pass over the extracted
+    /// tests rewrote `body_text` (RIPR-SPEC-0243 rule 30). Rules that find a
+    /// test's text in its file read [`TypeScriptTest::file_body`]. Never
+    /// stored: the pass runs after the fact cache is read.
+    #[serde(skip)]
+    pub(crate) file_body_text: Option<String>,
 }
 
 impl TypeScriptTest {
@@ -505,6 +558,11 @@ impl TypeScriptTest {
 }
 
 impl TypeScriptTest {
+    /// The body text as it occurs in the test file.
+    pub(crate) fn file_body(&self) -> &str {
+        self.file_body_text.as_deref().unwrap_or(&self.body_text)
+    }
+
     /// Use the same call spelling for relation discovery and for confirming
     /// an imported alias or reading call arguments after that discovery.
     pub(crate) fn execution_body(&self) -> &str {
@@ -1320,6 +1378,10 @@ pub(crate) struct TypeScriptAssertion {
     /// Byte offset of the selected actual argument in the original test file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) observed_start: Option<u32>,
+    /// Byte length of that argument in the file when it differs from
+    /// [`observed_expression`] (substituted table rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_file_len: Option<u32>,
     /// The matcher argument as source text when it is a concrete literal
     /// (RIPR-SPEC-0085 §PR5). `None` for dynamic/non-literal arguments.
     pub(crate) expected_value_or_variant: Option<String>,

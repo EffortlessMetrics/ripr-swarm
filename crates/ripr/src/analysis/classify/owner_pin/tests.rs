@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 mod json_construction;
 mod module_local_glob;
+mod namesake_field_getter;
 mod retention_parity;
 /// #16400: only a plain module path before `name(` is stripped for the
 /// closed "neither version returns this" reading.
@@ -92,6 +93,7 @@ fn module_shadow_exempts_only_the_owners_nearest_module() -> Result<(), String> 
 }
 
 mod glob_prelude_macros;
+mod issue_21935_std_rooted_scope;
 mod nested_json_pass_through;
 mod rebound_integer_memo;
 mod shared_macro_scan;
@@ -1255,7 +1257,10 @@ fn an_inline_constructor_types_the_receiver_like_a_binding() {
 fn only_plain_pub_use_statements_can_export_to_another_crate() {
     let source = "pub use fastscore::score;\npub(crate) use other::score;\nuse private::score;\n// pub use commented::score;\npub  use  spaced::*;\nfn republish() {}\n";
     assert_eq!(
-        public_use_statements(source),
+        public_use_ranges(source)
+            .into_iter()
+            .map(|range| &source[range])
+            .collect::<Vec<_>>(),
         ["use fastscore::score", "use  spaced::*"]
     );
     let lib = "pub mod a;\npub use self::a::score;\n";
@@ -1477,7 +1482,7 @@ fn single_walk_library_may_export_other(index: &RustIndex, owner_root: &Path, na
         .collect();
     index.files().iter().any(|(path, facts)| {
         target_root(path, index, &src_dirs).as_deref() == Some(owner_root)
-            && public_use_statements(&facts.source)
+            && relative_reexport::library_public_uses(&facts.source, path == owner_root, || false)
                 .iter()
                 .any(|statement| {
                     (contains_as_whole_word(statement, name) || statement.contains('*'))
@@ -1523,10 +1528,10 @@ fn library_export_summary_answers_match_the_single_walk_on_a_multi_file_library(
             &[("score", false), ("rebate", false), ("LIMIT", true)],
         ),
         (
-            // No `crate`/`self`/`super` root: not provably local, fails closed.
+            // The module declared beside the re-export is its first segment.
             "re-export through a bare module path",
             "pub use m::score;\n",
-            &[("score", true), ("rebate", false), ("LIMIT", true)],
+            &[("score", false), ("rebate", false), ("LIMIT", true)],
         ),
         (
             "re-export of a foreign item",
@@ -3885,6 +3890,21 @@ fn serial_test_locks_keep_the_pin_and_other_attributes_refuse_it() {
         "#[::serial_test::serial]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
         // A local `tokio` matters only to a module that uses tokio's attribute.
         "mod tokio {}\n#[test]\n#[serial_test::serial]",
+        // No source of the workspace gives the crate's name to anything else. A
+        // `serial_test` that one of these brought in would not compile beside the
+        // attribute (E0659), so they leave it the crate (#23036).
+        "use crate::common::*;\n#[test]\n#[serial_test::serial]",
+        "bring!();\n#[test]\n#[serial_test::serial]",
+        "#[my_macros::emit_mod]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
+        "#[derive(my_macros::EmitMod)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
+        "#[cfg_attr(all(), my_macros::emit_mod)]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
+        "use my_macros::serial;\n#[serial]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
+        "use my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
+        "use my_macros::emit_mod as derive;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
+        "use serial_test::serial;\nuse my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial]",
+        "extern crate my_macros as Debug;\n#[test]\n#[serial_test::serial]",
+        "use super::*;\nuse serial_test::serial;\n#[test]\n#[serial]",
+        "use serial_test::serial;\nuse my_macros::*;\n#[test]\n#[serial]",
     ] {
         let tests = format!(
             "use demo::weight;\n{attributes}\nfn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
@@ -3923,26 +3943,9 @@ fn serial_test_locks_keep_the_pin_and_other_attributes_refuse_it() {
         "use my_macros as serial_test;\n#[test]\n#[serial_test::serial]",
         "extern crate my_macros as serial_test;\n#[test]\n#[serial_test::serial]",
         "extern crate my_macros as serial_test;\n#[test]\n#[::serial_test::serial]",
-        // A glob, an item macro or an attribute or derive macro may bring
-        // one.
-        "use crate::common::*;\n#[test]\n#[serial_test::serial]",
-        "bring!();\n#[test]\n#[serial_test::serial]",
-        "#[my_macros::emit_mod]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
-        "#[derive(my_macros::EmitMod)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
-        "#[cfg_attr(all(), my_macros::emit_mod)]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
-        "use my_macros::serial;\n#[serial]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
-        // An import can rebind a prelude derive or `derive` itself.
-        "use my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
-        "use my_macros::emit_mod as derive;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
-        "use serial_test::serial;\nuse my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial]",
-        "extern crate my_macros as Debug;\n#[test]\n#[serial_test::serial]",
-        // The bare import's `serial_test` must be the crate too, and an
-        // out-of-line module's `super::*` may bring another one.
-        "use super::*;\nuse serial_test::serial;\n#[test]\n#[serial]",
+        // The bare import's `serial_test` must be the crate too.
         "mod serial_test { pub use my_macros::serial; }\nuse serial_test::serial;\n#[test]\n#[serial]",
         "extern crate my_macros as serial_test;\nuse serial_test::serial;\n#[test]\n#[serial]",
-        // A foreign glob may also bind the owner name.
-        "use serial_test::serial;\nuse my_macros::*;\n#[test]\n#[serial]",
         "use serial_test::serial as _;\n#[test]\n#[serial]",
         "use serial_test::*;\n#[test]\n#[serial]",
     ] {
@@ -4110,6 +4113,9 @@ fn an_actix_test_runtime_runs_an_async_test_body_and_other_shapes_refuse() {
         "#[::actix_web::test]",
         "#[actix_web::test]\n#[serial_test::serial]",
         "extern crate actix_rt;\n#[actix_rt::test]",
+        // A shadowed `actix_web` elsewhere in the module leaves `actix_rt` the
+        // crate: an `actix_rt` it emitted would not compile here (E0659, #23036).
+        "mod actix_web { pub use other::test; }\n#[actix_web::test]\nstruct Decoy;\n#[actix_rt::test]",
     ] {
         let tests = format!(
             "use demo::weight;\n{attributes}\nasync fn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
@@ -4122,8 +4128,6 @@ fn an_actix_test_runtime_runs_an_async_test_body_and_other_shapes_refuse() {
         // A local `actix_rt` / `actix_web` shadows the crate.
         "mod actix_rt { pub use other::test; }\n#[actix_rt::test]",
         "use other as actix_web;\n#[actix_web::test]",
-        // The other crate's attribute elsewhere in the module must hold too.
-        "mod actix_web { pub use other::test; }\n#[actix_web::test]\nstruct Decoy;\n#[actix_rt::test]",
         "#[actix_rt::test]\n#[ignore]",
     ] {
         let tests = format!(
@@ -4160,6 +4164,13 @@ fn a_tokio_test_runtime_runs_an_async_test_body_and_other_async_tests_refuse() {
         "#[tokio::test(flavor = \"current_thread\", start_paused = true)]",
         "#[tokio::test]\n#[serial_test::serial]",
         "extern crate tokio;\n#[tokio::test]",
+        // No source of the workspace gives the crate's name to anything else. A
+        // `tokio` that one of these brought in would not compile beside the
+        // attribute (E0659), so they leave it the crate (#23036).
+        "mod serial_test { pub use other::serial; }\n#[serial_test::serial]\nfn helper() {}\n#[tokio::test]",
+        "use other::case;\n#[case]\nfn decoy() {}\n#[tokio::test]",
+        "#[case]\nfn decoy() {}\n#[tokio::test]",
+        "#[case::row]\nstruct Decoy;\n#[tokio::test]\n#[serial_test::serial]",
     ] {
         let tests = format!(
             "use demo::weight;\n{attributes}\nasync fn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
@@ -4176,22 +4187,8 @@ fn a_tokio_test_runtime_runs_an_async_test_body_and_other_async_tests_refuse() {
         // A local `tokio` shadows the crate.
         "mod tokio { pub use other::test; }\n#[tokio::test]",
         "use other as tokio;\n#[tokio::test]",
-        // A shadowed serial_test lock elsewhere in the module may emit `tokio`.
-        "mod serial_test { pub use other::serial; }\n#[serial_test::serial]\nfn helper() {}\n#[tokio::test]",
         "mod tokio { pub use other::test; }\n#[tokio::test]\n#[serial_test::serial]",
         "#[tokio::test]\n#[ignore]",
-    ] {
-        let tests = format!(
-            "use demo::weight;\n{attributes}\nasync fn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
-        );
-        assert!(weight_admitted(&tests).is_empty(), "{tests}");
-    }
-    // A bare `#[case]` that no `#[rstest]` consumes is an unknown attribute
-    // macro, which may emit a `tokio` or `serial_test` module.
-    for attributes in [
-        "use other::case;\n#[case]\nfn decoy() {}\n#[tokio::test]",
-        "#[case]\nfn decoy() {}\n#[tokio::test]",
-        "#[case::row]\nstruct Decoy;\n#[tokio::test]\n#[serial_test::serial]",
     ] {
         let tests = format!(
             "use demo::weight;\n{attributes}\nasync fn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
@@ -4739,7 +4736,8 @@ fn serial_test_locks_resolve_in_the_tests_own_module() {
     let shadowed = "use demo::weight;\nmod serial_test { pub use my_macros::serial; }\nmod tests {\nuse super::*;\nuse serial_test::serial;\n#[test]\n#[serial]\nfn weighs() {\n    assert_eq!(weight(4), 12);\n}\n}\n";
     assert!(weight_admitted(shadowed).is_empty(), "{shadowed}");
     let rebound = "use demo::weight;\nuse my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\nmod tests {\nuse super::*;\n#[test]\n#[serial_test::serial]\nfn weighs() {\n    assert_eq!(weight(4), 12);\n}\n}\n";
-    assert!(weight_admitted(rebound).is_empty(), "{rebound}");
+    // A `serial_test` that derive emitted would not compile here (#23036).
+    assert_eq!(weight_admitted(rebound).len(), 1, "{rebound}");
     // `#[macro_use]` can rebind `Debug` with no import; the file-wide
     // macro-binding scan refuses it.
     let macro_use = "#[macro_use]\nextern crate my_macros;\nuse demo::weight;\nmod tests {\nuse super::*;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]\nfn weighs() {\n    assert_eq!(weight(4), 12);\n}\n}\n";
@@ -6319,15 +6317,22 @@ fn an_unresolvable_path_attribute_or_lexical_fallback_disables_root_routing() {
         TargetRoots::new(&unknown).root(Path::new(TESTS), &unknown),
         None
     );
-    let mut fallback = index(&[(LIB, WEIGHT_LIB), (TESTS, tests)]);
-    let mut facts = summarize_file(PathBuf::from("src/other.rs"), String::new());
-    facts.used_lexical_fallback = true;
-    fallback.insert_file_only(PathBuf::from("src/other.rs"), facts);
-    fixture_execution_contexts(&mut fallback);
-    assert_eq!(
-        TargetRoots::new(&fallback).root(Path::new(TESTS), &fallback),
-        None
-    );
+    // #23182: only one that may mount another file leaves a file unplaced.
+    for (source, root) in [
+        ("fn broken( {\nmod child;", None),
+        ("fn broken( {\nmod inner {}", Some(PathBuf::from(TESTS))),
+    ] {
+        let mut fallback = index(&[(LIB, WEIGHT_LIB), (TESTS, tests)]);
+        let mut facts = summarize_file(PathBuf::from("src/other.rs"), source.to_string());
+        facts.used_lexical_fallback = true;
+        fallback.insert_file_only(PathBuf::from("src/other.rs"), facts);
+        fixture_execution_contexts(&mut fallback);
+        assert_eq!(
+            TargetRoots::new(&fallback).root(Path::new(TESTS), &fallback),
+            root,
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -6534,6 +6539,15 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
     ] {
         assert_eq!(weight_refusal(tests, &[other]), None, "{other:?}");
     }
+    // #23182: what an unresolved `#[macro_use] mod` or a file that does not
+    // parse exports reaches this crate only through an import here.
+    for other in ["#[macro_use]\nmod generated;", "fn broken( {"] {
+        assert_eq!(
+            weight_refusal(tests, &[("benches/b.rs", other)]),
+            None,
+            "{other}"
+        );
+    }
     // Exported or re-exported bindings, and files ripr cannot place in a
     // recognized target root, still reach every test.
     for other in [
@@ -6542,8 +6556,6 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
             "#[macro_export] macro_rules! assert_eq { ($a:expr, $b:expr) => {} }",
         ),
         ("benches/b.rs", "pub use other::assert_eq;"),
-        // An unresolved `#[macro_use] mod` may `#[macro_export]` its macros.
-        ("benches/b.rs", "#[macro_use]\nmod generated;"),
         ("src/tests/b.rs", "#[macro_use]\nextern crate bencher;"),
         ("src/other.rs", "#[macro_use]\nextern crate bencher;"),
     ] {
@@ -6577,6 +6589,8 @@ fn a_wrapped_macro_use_extern_crate_stays_in_its_crate() {
         "wrap! { #[macro_use] extern crate bencher; }",
         "wrap! { #[cfg(test)] #[macro_use] #[doc(hidden)] extern crate bencher; pub mod client; }",
         "wrap! { #[r#macro_use] extern crate one; #[macro_use] extern crate two; }",
+        // The open bracket keeps the file from parsing (#23182).
+        "wrap! { #[macro_use] #[doc(hidden) extern crate bencher; }",
     ] {
         assert_eq!(
             weight_refusal(tests, &[("benches/b.rs", other)]),
@@ -6597,7 +6611,6 @@ fn a_wrapped_macro_use_extern_crate_stays_in_its_crate() {
         "wrap! { #[cfg_attr(all(), macro_use)] extern crate bencher; }",
         "wrap! { #[macro_use(assert_eq)] extern crate bencher; }",
         "wrap! { macro_use extern crate bencher; }",
-        "wrap! { #[macro_use] #[doc(hidden) extern crate bencher; }",
         "wrap! { #[macro_use] }",
         "wrap! { #![no_implicit_prelude] #[macro_use] extern crate bencher; }",
         // The rest of the arguments are still judged.
@@ -7932,6 +7945,16 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in [(4, weight(4))] {{ {pin} }}"),
         format!("for (x, want) in [(4, Wrap::of(12))] {{ {pin} }}"),
         format!("for (x, want) in [({{ 4 }}, 12), (FOUR + 1, 15), (ROWS[0], 12)] {{ {pin} }}"),
+        // #21476: the same rows written another way.
+        format!("for (x, want) in vec![(4, 12)] {{ {pin} }}"),
+        format!("let cases = vec![(1, 3), (4, 12)];\nfor (x, want) in cases {{ {pin} }}"),
+        format!("let cases: Vec<(u32, u32)> = vec![(4, 12)];\nfor (x, want) in &cases {{ {pin} }}"),
+        format!("let cases: &[(u32, u32)] = &[(4, 12)];\nfor &(x, want) in cases {{ {pin} }}"),
+        format!("let cases = [(4, 12)];\nfor &(x, want) in cases.iter() {{ {pin} }}"),
+        format!("let cases = vec![(4, 12)];\nfor (x, want) in cases.into_iter() {{ {pin} }}"),
+        format!("for &(x, want) in [(4, 12)].iter() {{ {pin} }}"),
+        format!("const CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"),
+        format!("static CASES: &[(u32, u32)] = &[(4, 12)];\nfor &(x, want) in CASES {{ {pin} }}"),
         // A range of integer literals holding at least one value runs its
         // body too (#17829); its names are never constant rows.
         format!("for x in 0..4 {{ let want = x * 3; {pin} }}"),
@@ -7940,6 +7963,7 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         assert_eq!(refusal(&admitted), None, "{admitted}");
     }
     let zero = conditional("a `for` loop, which may run zero times");
+    let mut otherwise = Vec::new();
     for refused in [
         // May be empty, or its length is not visible.
         format!("let cases: [(u32, u32); 0] = [];\nfor (x, want) in cases {{ {pin} }}"),
@@ -7949,8 +7973,26 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for x in 4..0 {{ let want = x * 3; {pin} }}"),
         format!("for x in 0..limit() {{ let want = x * 3; {pin} }}"),
         format!("for x in (0..4).rev() {{ let want = x * 3; {pin} }}"),
-        format!("for (x, want) in vec![(4, 12)] {{ {pin} }}"),
         format!("for (x, want) in [(4, 12)].iter().skip(1) {{ {pin} }}"),
+        // #21476: another way to write the table, with no row to run.
+        format!("for (x, want) in vec![] {{ {pin} }}"),
+        format!("for (x, want) in vec![(4, 12); 0] {{ {pin} }}"),
+        format!("for (x, want) in vec![#[cfg(any())] (4, 12)] {{ {pin} }}"),
+        format!("for (x, want) in vec![(4, exit(1))] {{ {pin} }}"),
+        format!("let cases = &[(4, 12)][1..];\nfor (x, want) in cases {{ {pin} }}"),
+        format!("let cases = [(4, 12)];\nfor (x, want) in &cases[1..] {{ {pin} }}"),
+        format!(
+            "let mut cases = vec![(4, 12)];\ncases.clear();\nfor (x, want) in cases {{ {pin} }}"
+        ),
+        format!("let mut cases = vec![(4, 12)];\nfor (x, want) in cases.drain(..) {{ {pin} }}"),
+        format!("let mut cases = [(4, 12)];\nfor (x, want) in cases.iter_mut() {{ {pin} }}"),
+        format!("for (x, want) in [(4, 12)].iter().filter(|row| row.0 > 9) {{ {pin} }}"),
+        format!(
+            "static mut CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"
+        ),
+        format!(
+            "#[cfg(any())]\nconst CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"
+        ),
         format!("for (x, want) in [] {{ {pin} }}"),
         // A row that exits the process ends the test before the loop starts.
         format!("for (x, want) in [(4, std::process::exit(0))] {{ {pin} }}"),
@@ -7977,8 +8019,14 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in &mut [(4, 12)] {{ {pin} }}"),
         format!("'rows: for (x, want) in [(4, 12)] {{ {pin} }}"),
     ] {
-        assert_eq!(refusal(&refused), zero, "{refused}");
+        let found = refusal(&refused);
+        if found != zero {
+            otherwise.push((refused, found));
+        }
     }
+    assert!(otherwise.is_empty(), "{otherwise:#?}");
+    // A macro other than `vec!` may write any rows.
+    assert!(refusal(&format!("for (x, want) in rows![(4, 12)] {{ {pin} }}")).is_some());
     assert_eq!(
         refusal(&format!(
             "for (x, want) in [(4, 12), (0, 0)] {{ if x == 0 {{ continue; }} {pin} }}"
@@ -8056,6 +8104,51 @@ fn a_macro_binding_refusal_points_at_its_site() {
             &index
         ),
         None
+    );
+}
+
+/// #8629: the search for a definition the parser never indexed reads every
+/// source. Its answer is kept per function and call kind, and one function's
+/// answer is not another's.
+#[test]
+fn unindexed_rivals_are_searched_once_per_function_and_call_kind() {
+    let index = index(&[
+        (
+            LIB,
+            "pub fn weight() -> i32 { 1 }\npub fn height() -> i32 { 2 }\n",
+        ),
+        (
+            "src/made.rs",
+            "macro_rules! make { () => { fn weight(&self) -> i32 { 3 } fn height() -> i32 { 4 } } }\n",
+        ),
+    ]);
+    let (weight, height) = (owner(&index, "weight"), owner(&index, "height"));
+    for _ in 0..3 {
+        assert!(!other_definition_competes(
+            weight,
+            &index,
+            CallKind::Bare,
+            None
+        ));
+        assert!(other_definition_competes(
+            weight,
+            &index,
+            CallKind::Method,
+            None
+        ));
+        assert!(other_definition_competes(
+            height,
+            &index,
+            CallKind::Bare,
+            None
+        ));
+    }
+    assert_eq!(
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        3
     );
 }
 
@@ -14711,8 +14804,9 @@ fn a_macro_body_that_binds_a_trusted_name_makes_it_ambiguous() {
         // Words that may bring in any name.
         "macro_rules! m { () => { #[macro_use] extern crate other; }; }\nm!();\n",
         "macro_rules! m { () => { #![no_implicit_prelude] }; }\nm!();\n",
-        "macro_rules! m { () => { use other::*; }; }\nm!();\n",
-        "macro_rules! m { ($k:ident) => { use $k::*; }; }\nm!(other);\n",
+        // Beside a glob, a name still counts.
+        "macro_rules! m { () => { use other::{prelude::*, assert_eq}; }; }\nm!();\n",
+        "macro_rules! m { () => { use other::*; #[macro_use] extern crate more; }; }\nm!();\n",
         // A trusted-named macro whose body imports its caller's name, as a
         // whole tree.
         "macro_rules! vec { ($n:ident) => { use $n; }; }\nvec!(assert_eq);\n",
@@ -14739,8 +14833,12 @@ fn a_macro_body_that_binds_a_trusted_name_makes_it_ambiguous() {
         assert!(refused(other), "{other}");
     }
     // A test-generating macro whose body only calls `assert_eq!`, renames it
-    // away, or glob-imports this crate binds nothing.
+    // away, or glob-imports this crate binds nothing. A foreign glob leaves a
+    // core prelude macro alone: rustc refuses the bare call beside a glob that
+    // offers another one (#23179).
     for other in [
+        "macro_rules! m { () => { use other::*; }; }\nm!();\n",
+        "macro_rules! m { ($k:ident) => { use $k::*; }; }\nm!(other);\n",
         "macro_rules! m { ($n:ident) => { mod $n { use super::*; #[test] fn t() { assert_eq!(1, 1); } } }; }\nm!(one);\n",
         "macro_rules! m { () => { use other::assert_eq as _; use $crate::prelude::*; use self::x::*; }; }\nm!();\n",
         "macro_rules! m { () => { use other::assert_eq as check; }; }\nm!();\n",
@@ -14775,7 +14873,7 @@ fn a_private_macro_bodys_any_binding_stays_in_its_own_target() {
     // macro keeps its binding.
     let exported = (
         "benches/b.rs",
-        "#[macro_export]\nmacro_rules! m { () => { use other::*; }; }\nm!();\n",
+        "#[macro_export]\nmacro_rules! m { () => { #[macro_use] extern crate other; }; }\nm!();\n",
     );
     assert!(matches!(
         weight_refusal(tests, &[exported]),
@@ -14783,7 +14881,9 @@ fn a_private_macro_bodys_any_binding_stays_in_its_own_target() {
             AssertionContextRefusal::MacroBinding(_)
         ))
     ));
-    let own = format!("macro_rules! m {{ () => {{ use other::*; }}; }}\nm!();\n{tests}");
+    let own = format!(
+        "macro_rules! m {{ () => {{ #[macro_use] extern crate other; }}; }}\nm!();\n{tests}"
+    );
     assert!(matches!(
         weight_refusal(&own, &[]),
         Some(AssertionRefusal::Syntax(
@@ -14822,14 +14922,15 @@ fn a_macro_body_site_names_the_macro_and_its_reach() {
         sites("macro_rules! f { () => { #[macro_export] macro_rules! write { () => {} } }; }\n"),
         vec![("write".to_string(), body("f"), false)]
     );
-    // A glob from a fragment root may import anything, and a private
-    // macro's reach stops at its own crate, like a direct glob's would; the
-    // exported twin reaches other crates.
+    // A glob from a fragment root may import anything but a core prelude
+    // macro (#23179), and a private macro's reach stops at its own crate, like
+    // a direct glob's would; the exported twin reaches other crates.
     let any = sites("macro_rules! h { ($k:ident) => { use $k::*; }; }\n");
-    assert_eq!(any.len(), trusted.len());
+    let names: Vec<&str> = any.iter().map(|(name, _, _)| name.as_str()).collect();
+    assert_eq!(names, ["vec", "format", "dbg"]);
     assert!(any.iter().all(|(_, kind, crate_local)| {
         *kind
-            == MacroBindingKind::BodyBindsAny {
+            == MacroBindingKind::BodyGlob {
                 macro_name: "h".to_string(),
                 binding: "use $k::*".to_string(),
             }

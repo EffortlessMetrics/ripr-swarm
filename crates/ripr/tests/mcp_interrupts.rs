@@ -39,6 +39,40 @@ fn pidfd_reaped(info: &str, pid: u32) -> Result<bool, String> {
     }
 }
 
+#[test]
+fn pidfd_reaped_fdinfo_parser() -> Result<(), String> {
+    const PID: u32 = 12_345;
+
+    let reaped = |info: &str| pidfd_reaped(info, PID);
+    let expect_reaped = |info: &str| match reaped(info) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("expected reaped fdinfo: {info:?}")),
+        Err(error) => Err(error),
+    };
+    let expect_live = |info: &str| match reaped(info) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(format!("expected live or zombie fdinfo: {info:?}")),
+        Err(error) => Err(error),
+    };
+    let expect_malformed = |info: &str| match reaped(info) {
+        Err(_) => Ok(()),
+        Ok(value) => Err(format!(
+            "expected malformed fdinfo to be refused, got {value}: {info:?}"
+        )),
+    };
+
+    expect_reaped("Pid:\t-1\n")?;
+    expect_live(&format!("Pid:\t{PID}\n"))?;
+    expect_live("pos:\t0\nflags:\t02000002\nmnt_id:\t35\nPid:\t12345\n")?;
+    expect_malformed("flags:\t0\n")?;
+    expect_malformed(&format!("Pid:\t{}\n", PID + 1))?;
+    expect_malformed("Pid:\t-1")?;
+    expect_malformed("Pid:\tnot-a-pid\n")?;
+    expect_malformed(&format!("Pid:\t{PID} \n"))?;
+    expect_malformed(&format!("Pid:\t{PID}\nPid:\t-1\n"))?;
+    Ok(())
+}
+
 struct PinnedProcess {
     pid: u32,
     descriptor: OwnedFd,
@@ -777,8 +811,10 @@ fn fixture(root: &Path, control: &Path) -> Result<(), String> {
     // are no polling helper processes to become unrecorded descendants.
     let script = format!(
         r#"#!/bin/sh
+stage=diff
+if [ -f "$RIPR_INTERRUPT_CONTROL/stage" ]; then IFS= read -r stage < "$RIPR_INTERRUPT_CONTROL/stage"; fi
 for arg in "$@"; do
-  if [ "$arg" = diff ] && [ -f "$RIPR_INTERRUPT_CONTROL/mode" ] && mkdir "$RIPR_INTERRUPT_CONTROL/claimed" 2>/dev/null; then
+  if [ "$arg" = "$stage" ] && [ -f "$RIPR_INTERRUPT_CONTROL/mode" ] && mkdir "$RIPR_INTERRUPT_CONTROL/claimed" 2>/dev/null; then
     trap '' INT TERM
     printf '%s\n' "$$" > "$RIPR_INTERRUPT_CONTROL/primary"
     sh -c 'trap "" INT TERM; printf "%s\n" "$$" > "$RIPR_INTERRUPT_CONTROL/descendant"; exec sleep 600' &
@@ -1016,38 +1052,46 @@ impl Harness {
         // git tree is terminated and reaped by the product, the attempt
         // settles as failed (cancelled) with the last-good snapshot kept, a
         // following status reports it, and the same session recovers.
-        arm(&self.control, "block")?;
-        session.begin_refresh("cancel", json!({}))?;
-        self.trees.push(FixtureTree {
-            primary: pin_marker(&self.control, "primary", &session.process.pinned)?,
-            descendant: None,
-        });
-        let tree = self.trees.last_mut().ok_or("cancel tree missing")?;
-        tree.descendant = Some(pin_marker(&self.control, "descendant", &tree.primary)?);
-        let cancelled_at = Instant::now();
-        session.cancel("cancel")?;
-        tree.require_product_settlement()?;
-        let status = session.settled_status("cancel")?;
-        if cancelled_at.elapsed() > REAP_BUDGET + Duration::from_secs(2) {
-            return Err("cancel did not abort the analysis within its bound".into());
+        // #20782: the `git status` that chooses the source of a refresh without
+        // `source` runs under the same cancellation as the analysis.
+        for (id, stage) in [("cancel", "diff"), ("cancel-probe", "status")] {
+            std::fs::write(self.control.join("stage"), format!("{stage}\n"))
+                .map_err(|error| error.to_string())?;
+            arm(&self.control, "block")?;
+            session.begin_refresh(id, json!({}))?;
+            self.trees.push(FixtureTree {
+                primary: pin_marker(&self.control, "primary", &session.process.pinned)?,
+                descendant: None,
+            });
+            let tree = self.trees.last_mut().ok_or("cancel tree missing")?;
+            tree.descendant = Some(pin_marker(&self.control, "descendant", &tree.primary)?);
+            let cancelled_at = Instant::now();
+            session.cancel(id)?;
+            tree.require_product_settlement()?;
+            let status = session.settled_status(id)?;
+            if cancelled_at.elapsed() > REAP_BUDGET + Duration::from_secs(2) {
+                return Err("cancel did not abort the analysis within its bound".into());
+            }
+            if status["attempt_state"] != "failed"
+                || status.pointer("/last_failure/code") != Some(&json!("analysis_failed"))
+                || !status
+                    .pointer("/last_failure/detail")
+                    .and_then(Value::as_str)
+                    .is_some_and(|detail| detail.contains("cancelled"))
+                || status
+                    .pointer("/last_known_good/snapshot_id")
+                    .and_then(Value::as_str)
+                    != Some(baseline.as_str())
+            {
+                return Err(format!(
+                    "status did not report the cancelled {stage} attempt: {status}"
+                ));
+            }
+            for name in ["mode", "stage"] {
+                std::fs::remove_file(self.control.join(name)).map_err(|error| error.to_string())?;
+            }
+            successful_snapshot(&session.refresh(&format!("{id}-recovery"), json!({}))?)?;
         }
-        if status["attempt_state"] != "failed"
-            || status.pointer("/last_failure/code") != Some(&json!("analysis_failed"))
-            || !status
-                .pointer("/last_failure/detail")
-                .and_then(Value::as_str)
-                .is_some_and(|detail| detail.contains("cancelled"))
-            || status
-                .pointer("/last_known_good/snapshot_id")
-                .and_then(Value::as_str)
-                != Some(baseline.as_str())
-        {
-            return Err(format!(
-                "status did not report the cancelled attempt: {status}"
-            ));
-        }
-        std::fs::remove_file(self.control.join("mode")).map_err(|error| error.to_string())?;
-        successful_snapshot(&session.refresh("cancel-recovery", json!({}))?)?;
         // Control: a cancellation naming another request stops nothing; the
         // refresh commits unchanged.
         arm(&self.control, "early")?;

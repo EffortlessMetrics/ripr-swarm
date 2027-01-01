@@ -26,7 +26,7 @@ use super::repair_route::{
 use super::seams::{RepoSeam, RequiredDiscriminator, SeamKind};
 use super::syntax::fn_signature::{
     OwnerContainer, OwnerParam, OwnerReceiver, OwnerSignature, field_init_is_returned,
-    identifier_offsets, owner_signature_at, single_comparison, single_logical,
+    identifier_offsets, logical_chain_op, owner_signature_at, single_comparison, single_logical,
 };
 use super::syntax::{
     GovernedCfgTestModule, governed_cfg_test_modules, has_test_attribute,
@@ -160,6 +160,8 @@ pub(crate) enum TestStubRefusal {
     OwnerGenericImpl,
     ParameterUnsupported,
     FormatterParameter,
+    /// #22540: the changed line is only text of the command-line help.
+    HelpText,
     NoReturnValue,
     OpaqueReturn,
     OutOfLineTestModule,
@@ -196,6 +198,7 @@ impl TestStubRefusal {
             Self::OwnerGenericImpl => "owner_generic_impl",
             Self::ParameterUnsupported => "parameter_unsupported",
             Self::FormatterParameter => "formatter_parameter",
+            Self::HelpText => "help_text",
             Self::NoReturnValue => "no_return_value",
             Self::OpaqueReturn => "opaque_return",
             Self::OutOfLineTestModule => "out_of_line_test_module",
@@ -246,6 +249,9 @@ impl TestStubRefusal {
             }
             Self::FormatterParameter => {
                 "a parameter is a `&mut fmt::Formatter`, which a test cannot build, and the text the owner writes leaves only through it; call the owner from a small type's `Display::fmt` in the test and assert on the formatted string"
+            }
+            Self::HelpText => {
+                "the changed line holds only help text for a command-line argument, which shows up in the printed help and not in a value a test of this function would compare"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -529,7 +535,23 @@ fn rust_test_stub_for_target(
     let body = match was.and_then(|was| {
         separating::compare(seam, &signature, source, was).map(|compared| (was, compared))
     }) {
-        None => body_for(SeamInputs::Boundary { replaces: false })?,
+        // #17454: inputs copied from an existing test may be the ones under
+        // which both operators return the same value (`threshold = 100` for a
+        // boundary at `amount = 0`). That says nothing about other inputs, so
+        // the stub is written without the copy and the parameter stays a
+        // fill-in; only a result that holds without copied values refuses.
+        None => {
+            let boundary = |copies| {
+                body_for(SeamInputs::Boundary {
+                    replaces: false,
+                    copies,
+                })
+            };
+            match boundary(true) {
+                Err(TestStubRefusal::SameBoundaryOutput) => boundary(false)?,
+                other => other?,
+            }
+        }
         Some((_, separating::Comparison::Same)) => return Err(TestStubRefusal::SameCondition),
         Some((was, separating::Comparison::Differ(choices))) => {
             // The first input whose result differs, or is not known. A choice
@@ -563,7 +585,10 @@ fn rust_test_stub_for_target(
                     }
                     Siblings::Leave => match choice {
                         Some(separation) => SeamInputs::Separate(separation),
-                        None => SeamInputs::Boundary { replaces: true },
+                        None => SeamInputs::Boundary {
+                            replaces: true,
+                            copies: false,
+                        },
                     },
                 };
                 let needs_was = matches!(inputs, SeamInputs::Separate(_));
@@ -607,7 +632,7 @@ fn rust_test_stub_for_target(
             break;
         }
         let rendered = render_test_fn(seam, &signature, &candidate, &body, &indent);
-        if scope_contains_test_fn(&scope, &rendered, &candidate) {
+        if scope_contains_test_fn(&scope, seam, &rendered, &candidate) {
             matched = Some((candidate, rendered));
             break;
         }
@@ -635,7 +660,7 @@ fn rust_test_stub_for_target(
                 break;
             }
             let rendered = render_test_fn(seam, &signature, &earlier, &body, &indent);
-            if scope_contains_test_fn(&scope, &rendered, &earlier) {
+            if scope_contains_test_fn(&scope, seam, &rendered, &earlier) {
                 matched = Some((earlier, rendered));
                 break;
             }
@@ -717,6 +742,57 @@ fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
     package_edition(root, &manifest, &package) == Some(2015)
 }
 
+/// Whether the package that compiles `file` (relative to `root`) is
+/// positively on edition 2018 or later, whichever manifest above the file
+/// owns it (#21740). Every manifest at or above the file that declares a
+/// package must agree, because the nearest one need not be the one that
+/// compiles the file: a nested manifest may belong to a directory the outer
+/// crate mounts as a module. A legacy `[project]` table, a manifest that
+/// cannot be read or parsed, no package at all, an edition that does not
+/// resolve, or a target with an older `edition` of its own is `false`.
+pub(crate) fn owning_package_is_2018_or_later(root: &Path, file: &Path) -> bool {
+    let mut found_package = false;
+    for dir in file.ancestors().skip(1) {
+        let manifest = dir.join("Cargo.toml");
+        if !root.join(&manifest).exists() {
+            continue;
+        }
+        let Some(parsed) = crate::bounded_input::read_metadata_toml(root.join(&manifest))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+        else {
+            return false;
+        };
+        if parsed.contains_key("project") {
+            return false;
+        }
+        let Some(package) = parsed.get("package").and_then(toml::Value::as_table) else {
+            continue;
+        };
+        let targets_are_modern = ["lib", "bin", "test", "example", "bench"]
+            .iter()
+            .filter_map(|kind| parsed.get(*kind))
+            .flat_map(|target| match target {
+                toml::Value::Array(targets) => targets.iter().collect(),
+                target => vec![target],
+            })
+            .filter_map(|target| target.get("edition"))
+            .all(|edition| {
+                edition
+                    .as_str()
+                    .and_then(|year| year.parse::<u32>().ok())
+                    .is_some_and(|year| year >= 2018)
+            });
+        if !targets_are_modern
+            || !package_edition(root, &manifest, package).is_some_and(|year| year >= 2018)
+        {
+            return false;
+        }
+        found_package = true;
+    }
+    found_package
+}
+
 /// Whether the uniqueness scope already holds an actual `#[test]` function
 /// identical to `rendered` — same `name`, same rendered text, modulo line
 /// endings and indentation. Parser-backed (#8990 review X2): a copy of the
@@ -724,22 +800,34 @@ fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
 /// comment and string text never counts; only parsed `#[test]` fn items in
 /// the scope compare. `false` when the parse unit does not parse cleanly, so
 /// an unparseable scope never claims a write it cannot verify.
-fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> bool {
+fn scope_contains_test_fn(
+    scope: &StubScope<'_>,
+    seam: &RepoSeam,
+    rendered: &str,
+    name: &str,
+) -> bool {
     let Some(parse) = parse_clean_source_file(scope.parse_unit) else {
         return false;
     };
     let expected = normalize_test_fn_text(rendered);
     // A previous ripr wrote an earlier prompt for this same test. Match
     // those complete renderings too so --write preserves an existing stub.
-    let previous: Vec<String> = if expected.contains(PREDICATE_CHANGE_HINT) {
-        PREVIOUS_PREDICATE_CHANGE_HINTS
-            .iter()
-            // Every prompt in the stub: one per mutable output.
-            .map(|hint| expected.replace(PREDICATE_CHANGE_HINT, hint))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let mut previous: Vec<String> = whole_chain_prompt(seam, &expected)
+        .into_iter()
+        .chain(beside::without_asks(&expected))
+        .collect();
+    if expected.contains(PREDICATE_CHANGE_HINT) {
+        // Every prompt in the stub: one per mutable output.
+        let endings: Vec<String> = std::iter::once(&expected)
+            .chain(&previous)
+            .flat_map(|text| {
+                PREVIOUS_PREDICATE_CHANGE_HINTS
+                    .iter()
+                    .map(|hint| text.replace(PREDICATE_CHANGE_HINT, hint))
+            })
+            .collect();
+        previous.extend(endings);
+    }
     parse
         .tree()
         .syntax()
@@ -975,7 +1063,8 @@ fn pick_test_module<'m>(
 enum SeamInputs<'a> {
     /// The changed comparison's own boundary. `replaces` says that it tells
     /// the change from a known old condition, so the results are compared.
-    Boundary { replaces: bool },
+    /// `copies` lets the other inputs come from an existing test.
+    Boundary { replaces: bool, copies: bool },
     /// #21814: values off the boundary where the old condition differs.
     Separate(&'a Separation),
 }
@@ -1175,30 +1264,36 @@ fn stub_body(
                 .unwrap_or_else(|| format!("arg{}", index + 1))
         })
         .collect();
-    let reused = (seam.kind() == SeamKind::PredicateBoundary
-        && !boundary.is_empty()
-        // A copied argument can make both versions return the same.
-        && matches!(inputs, SeamInputs::Boundary { replaces: false })
-        && matches!(path_scope, PathScope::ChildModule))
-    .then(|| {
-        let open: Vec<String> = bindings
-            .iter()
-            .filter(|binding| {
-                !boundary.iter().any(|(name, _)| name == *binding)
-                    && pushed.as_ref().is_none_or(|(name, _)| name != *binding)
-            })
-            .cloned()
-            .collect();
-        reused_inputs::reused_inputs(
-            signature,
-            &bindings,
-            &open,
-            &boundary,
-            seam.byte_offset(),
-            scope,
-        )
-    })
-    .flatten();
+    // A copied argument can make both versions return the same, so a stub that
+    // tells the change from a known old condition copies none.
+    let copies = matches!(
+        inputs,
+        SeamInputs::Boundary {
+            replaces: false,
+            copies: true
+        }
+    );
+    let reused = (copies && seam.kind() == SeamKind::PredicateBoundary && !boundary.is_empty())
+        .then(|| {
+            let open: Vec<String> = bindings
+                .iter()
+                .filter(|binding| {
+                    !boundary.iter().any(|(name, _)| name == *binding)
+                        && pushed.as_ref().is_none_or(|(name, _)| name != *binding)
+                })
+                .cloned()
+                .collect();
+            let owner = reused_inputs::OwnerSite {
+                source,
+                seam_offset: seam.byte_offset(),
+                integration_crate: match path_scope {
+                    PathScope::ChildModule => None,
+                    PathScope::Integration(crate_name) => Some(crate_name),
+                },
+            };
+            reused_inputs::reused_inputs(signature, &bindings, &open, &boundary, &owner, scope)
+        })
+        .flatten();
     let input_setup = reused.as_ref().map(|reused| {
         let values = reused
             .values
@@ -1225,8 +1320,13 @@ fn stub_body(
             // existing test already calls with literals) builds the
             // receiver; only the inline test module sees private items.
             // Its state may decide another part of a compared condition.
-            let decides = !matches!(inputs, SeamInputs::Boundary { replaces: false })
-                && logical_extent(seam, source).is_some_and(|(is_part, _)| is_part);
+            let decides = !matches!(
+                inputs,
+                SeamInputs::Boundary {
+                    replaces: false,
+                    ..
+                }
+            ) && logical_extent(seam, source).is_some_and(|(is_part, _)| is_part);
             let construction = (matches!(path_scope, PathScope::ChildModule) && !decides)
                 .then(|| {
                     receiver::receiver_construction(
@@ -1483,10 +1583,39 @@ fn stub_body(
     match variant {
         _ if !asserts_return => {}
         Some(pattern) => {
-            lines.push(format!(
-                "assert!(matches!(actual, Err({pattern})), \"expected Err({})\");",
-                escape(&pattern)
-            ));
+            let path = pattern.strip_suffix(" { .. }").unwrap_or(&pattern);
+            let payload = match seam.required_discriminator() {
+                RequiredDiscriminator::ErrorVariant { variant } => {
+                    error_payload::payload(seam.expression(), variant)
+                }
+                _ => None,
+            };
+            // #20742: a variant check passes for any payload. Private fields
+            // of an error struct can be written only from a child module.
+            let whole = payload
+                .as_ref()
+                .filter(|_| {
+                    matches!(path_scope, PathScope::ChildModule)
+                        && matches!(
+                            value_traits(&return_type, source),
+                            ValueTraits::PartialEqAndDebug
+                        )
+                })
+                .and_then(|payload| payload.fill_in(path));
+            if let Some((value, labels)) = whole {
+                lines.push(format!("assert_eq!(actual, Err({value}));"));
+                fill_ins.extend(labels);
+            } else {
+                lines.push(format!(
+                    "assert!(matches!(actual, Err({pattern})), \"expected Err({})\");",
+                    escape(&pattern)
+                ));
+                if let Some(payload) = payload {
+                    let label = payload.unchecked_label(path);
+                    lines.push(format!("todo!(\"{}\");", escape(&label)));
+                    fill_ins.push(label);
+                }
+            }
         }
         // A value seam, or an error seam whose variant is not a nameable
         // path: assert the whole value the developer writes.
@@ -1505,8 +1634,10 @@ fn stub_body(
                         &written_inputs,
                         matches!(path_scope, PathScope::ChildModule),
                         match inputs {
-                            SeamInputs::Boundary { replaces: false } => Replaced::Unknown,
-                            SeamInputs::Boundary { replaces: true } => Replaced::AtBoundary,
+                            SeamInputs::Boundary {
+                                replaces: false, ..
+                            } => Replaced::Unknown,
+                            SeamInputs::Boundary { replaces: true, .. } => Replaced::AtBoundary,
                             SeamInputs::Separate(separation) => Replaced::By(&separation.old),
                         },
                     )
@@ -1806,7 +1937,7 @@ fn value_name(value: &str) -> &str {
 /// Whether `binding` is still the owner's parameter where the comparison at
 /// `offset` reads it (no `mut`, rebinding, assignment or local item of the
 /// name before it), and `value`, when it names something rather than being
-/// a literal, is not an item or binding of the owner's own body. Fails
+/// a literal, is not an item, import or binding of the owner's own body. Fails
 /// closed when the source does not parse or no `fn` holds the offset.
 fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) -> bool {
     let Some(parse) = parse_clean_source_file(source) else {
@@ -1914,7 +2045,8 @@ fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) 
                     })
             })
     };
-    stable(binding) && (literal || stable(value))
+    stable(binding)
+        && (literal || (stable(value) && !match_inputs::only_a_body_glob_names(&owner, value)))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
@@ -2420,7 +2552,7 @@ fn input_hint(
         RequiredDiscriminator::MatchArmTaken { arm } if !arm.trim().is_empty() => {
             format!(" so the `{}` arm runs", one_line(arm))
         }
-        _ => String::new(),
+        _ => beside::ask(source, seam, binding),
     }
 }
 
@@ -2503,6 +2635,7 @@ fn boundary_condition(seam: &RepoSeam, condition: Option<&Condition>) -> Option<
         .map(Condition::text)
         .or_else(|| relational_boundary(seam))
         .or_else(|| logical_split(seam))
+        .or_else(|| logical_chain(seam))
 }
 
 /// The input condition that tells a relational boundary from its neighbor.
@@ -2621,6 +2754,38 @@ fn logical_split(seam: &RepoSeam) -> Option<String> {
         one_line(logical.rhs.trim()),
         logical.op
     ))
+}
+
+/// #22540: the inputs a longer chain (`a || b || c`, `a || b && c`) needs.
+/// Which part changed is not in the seam, but inputs that merely satisfy the
+/// whole chain can do so through another part, and then the test does not
+/// notice the change. The parts are those of the outermost connective.
+fn logical_chain(seam: &RepoSeam) -> Option<String> {
+    if seam.kind() != SeamKind::PredicateBoundary {
+        return None;
+    }
+    let op = logical_chain_op(seam.expression())?;
+    let (others, hiding) = if op == "||" {
+        ("false", "true")
+    } else {
+        ("true", "false")
+    };
+    Some(format!(
+        "only the changed part of the `{op}` condition decides: every other part is {others} (a {hiding} one hides the change)"
+    ))
+}
+
+/// `rendered` as an earlier ripr wrote it, when its prompts named the whole
+/// chain instead of the part that decides.
+fn whole_chain_prompt(seam: &RepoSeam, rendered: &str) -> Option<String> {
+    let RequiredDiscriminator::BoundaryValue { description } = seam.required_discriminator() else {
+        return None;
+    };
+    let now = escape(&logical_chain(seam)?);
+    let whole = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    rendered
+        .contains(&now)
+        .then(|| rendered.replace(&now, &escape(&whole)))
 }
 
 /// " for `a`, `b` and `c`": the inputs a return-value test chooses, or
@@ -3118,8 +3283,38 @@ fn line_indent(source: &str, offset: usize) -> String {
         .collect()
 }
 
+/// `text` on one line, without its comments: joined into a line, a `//`
+/// comment reads as code and hides what follows it (#22540).
 fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let code = without_comments(text);
+    code.as_deref()
+        .unwrap_or(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `text` without its comments, or `None` when it has none or is no
+/// expression. The parser decides: `"https://x"` holds no comment.
+fn without_comments(text: &str) -> Option<String> {
+    if !text.contains("//") && !text.contains("/*") {
+        return None;
+    }
+    if let Some(condition) = text.trim_start().strip_prefix("if ") {
+        return without_comments(condition).map(|code| format!("if {code}"));
+    }
+    let expression = parse_clean_expression(text.trim())?;
+    Some(
+        expression
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .map(|token| match token.kind() {
+                SyntaxKind::COMMENT => " ".to_string(),
+                _ => token.text().to_string(),
+            })
+            .collect(),
+    )
 }
 
 fn escape(text: &str) -> String {
@@ -3129,10 +3324,12 @@ fn escape(text: &str) -> String {
         .replace('}', "}}")
 }
 
+mod beside;
 mod boundary_reads;
+mod error_payload;
 mod expected_value;
-pub(in crate::analysis) use expected_value::condition_value;
 use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};
+pub(in crate::analysis) use expected_value::{TEXT_METHODS, condition_value_with_text_methods};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;

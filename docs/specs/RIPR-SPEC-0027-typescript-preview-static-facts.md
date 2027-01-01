@@ -94,6 +94,15 @@ Owners the adapter must recognise:
 - `function` declarations (`function name(...) { ... }`)
 - arrow functions assigned to a `const`/`let` (`const name = (...) => { ... }`)
 - class declarations and class methods
+- arrow functions written as an instance field of a top-level class
+  (`handle = (...) => { ... }`, also `#handle`), read as a method of that
+  class. Only in an ES module, and only when the field is the one function the
+  name can hold: a `static`, decorated, `declare` or computed field, a name the
+  class declares twice, and a field that the file assigns again (`x.handle =`,
+  `this[key] =`, `Object.assign(this, ...)`) yield no owner and stay named by
+  `typescript_owner_extraction_partial`. Such a field is a
+  caller and a callee of the class's other members like a method, and what
+  stands after the arrow of a one-line field is the value it returns
 - exported and default-exported variants of the above
 - top-level CommonJS assignment exports whose value is a function or arrow
   (#4545): `exports.NAME = ...` and `module.exports.NAME = ...` (owner
@@ -319,6 +328,11 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- a `*.test-d.*` or `*.spec-d.*` type test (`tsd`, Vitest `--typecheck`) is a
+  test file, so an edit inside one gives no finding (#8536). It is compiled and
+  never run, so it is not a related test of a runtime change (#21818): with a
+  running test beside it only that test is named, and with type tests alone the
+  finding is `no_static_path`.
 - files that only a type checker reads (#21412) are not test files, and a
   change in one gets no finding because nothing runs it. They are sources under
   tsd's default directory `test-d/` and the common variants (`test-dts/`,
@@ -461,7 +475,7 @@ the entry must pass every identity gate a direct or imported owner call does.
 The relation is `helper_owner_call` with `medium` confidence and is admitted
 only when no owner-call, import-call, receiver, class-method, module-observer,
 or re-export relation exists, so it never mixes with a relation that calls the
-owner. Reach only through entries is never `exposed`. When the strongest
+owner. Reach only through entries is never `exposed`, with one exception below. When the strongest
 related oracle is exact, the entry's own code may or may not carry the owner's
 effect to the assertion, so the finding is `static_unknown` (reach `yes`,
 stop reason `propagation_evidence_unknown`, no repair packet) rather than an
@@ -471,6 +485,18 @@ names the entries the related tests call (#9290). An entry exported as
 default is recorded under the name `default` only, so the line names it by the
 file that exports it ("the default export of `src/v3.ts`"), or as the module's default
 export when it is in the owner's own module (#18993).
+
+The exception (#20531) is an edit of the literal in `const NAME = <literal>;`
+read by an exported synchronous function or arrow of the same module whose body
+is one returned expression over plain required parameters and `NAME`. That
+expression is evaluated on the literal call arguments with the old and with the
+new value. When an exact assertion on the whole result holds for exactly one of
+the two, the finding is `exposed`. When every strong assertion of every related
+test is evaluated this way and none tells the values apart, the finding is
+`weakly_exposed` and asks for an input that does. A mock in the test file, a
+default or destructured parameter, another module value in the expression, a
+non-literal argument or expected value, or a shadowed import keeps
+`static_unknown`.
 
 A test is related to an owner only when the test references the owner. When
 no owner-call, import-call, receiver, class-method, module-observer, or
@@ -570,10 +596,8 @@ properties, `async`/generator, export shape, and body or initializer text. A
 line with a decorator, a constructor line, and a method line in a file that
 uses decorators keep their probe: under `emitDecoratorMetadata` decorated
 parameter and return types are emitted as runtime metadata. Return types, parameter and variable annotations, optional
-markers, generic parameter lists, and `this` parameters are ignored. Type
-syntax inside an expression (`as`, `satisfies`, generic call arguments) and
-multi-line signature fragments are not compared this way and keep their probe,
-except as the next paragraph says.
+markers, generic parameter lists, and `this` parameters are ignored. The next
+two paragraphs cover lines that are only part of a signature or a type.
 
 The same holds for a line inside a type that is wrapped over several lines
 (`Omit<`, the key list, `>`), when the whole line belongs to an erased type both
@@ -582,6 +606,20 @@ version does not parse, keep the finding. The finding also stays when code in th
 top-level statement changed on a line that gets no finding: when
 `} = { k: 4 },` becomes `},`, the default is gone and the type's line is the
 only one that can say so.
+
+A changed block of a TypeScript file whose old and new lines differ only in
+erased type syntax produces no probe either, whatever number of lines the
+signature or type takes (#20445). The old and the new file are both parsed
+whole, and type annotations, the `?` of an optional parameter, type parameter
+declarations, and `as`, `satisfies` and `!` on an expression are dropped. The
+code left on the block's lines must then be equal, so a union member on its
+own line counts and a default value beside a changed type does not. Inside a
+function's signature the line breaks and the trailing comma may also differ,
+because a longer type makes a formatter wrap it. Every probe is kept in a
+statement where other code changed without a finding of its own, in a
+JavaScript file, in a file with a decorator on either side, when a side does
+not parse, and when only the type arguments of a call changed
+(`make<A>()` to `make<B>()`): compiler plugins turn those into runtime values.
 
 The opening line of a new function, method, or arrow owner (an added line with
 no removed counterpart, starting an owner whose span holds another added,
@@ -593,6 +631,23 @@ probe. The same holds for a signature wrapped over several added lines
 holds, and a line that is a whole parameter with a default value
 (`limit = 10,`) keeps its probe while the other lines lose theirs (#21212). A
 default value that spans lines keeps every line of the signature probed.
+
+An added line that replaced nothing gets no finding of its own when all it
+holds is one of these (#21212):
+
+- type syntax: an annotation, a type parameter list, a type alias, an
+  interface, or a function without a body. A file with a decorator keeps
+  these findings, because decorator metadata can emit types;
+- static JSX (tags, text and literal attributes) below the first line of an
+  element whose first line is also new;
+- the opening of a statement whose content starts on a later line, when the
+  next line that still holds code is new too: `return (`, `const total =`,
+  `} else {`, `=> {`. When that code is old, the new line moved it, and keeps
+  its finding. An empty value (`[]`, `{}`, `() => []`) is not an opening.
+
+The first line of a new element, every line with an expression or a spread
+attribute, and every added parameter keep their finding. A file that does not
+parse, or whose line differs from the diff, keeps all of them.
 
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
@@ -657,6 +712,10 @@ name nor the callee of a call, and no `eval` or `super` appears. A `then` or
 a related test that reads a stored key (a `.key` member, a quoted key, a
 renaming destructure) keep the recursive reading. An owner that hands `this` to
 another function also keeps it, because that function is not followed.
+Two mentions run nothing and do not count: the name of a function declared inside
+the owner (`return function bodyLimit(c, next) { .. }`), and the only argument of
+`assertInInjectionContext(..)` imported from `@angular/core`, which reads the name
+for its error text (#20486).
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
@@ -889,16 +948,77 @@ A destructured parameter (`f({ d })`) is not read, so a test that passes the
 input through one still reads weak.
 The boundary is withheld, and the change reads weak, when no input is left, for
 a `.length`, for two values that both come from the call, and when another line
-of the file was also edited. A `typeof` comparison, a returned equality
-(`return a == null`), one inside a larger returned value
-(`return a ?? (b == null ? 1 : 2)`, also when it spans lines) and one in the
-value of an assignment or a parameter default (`r = d == null ? 1 : 2`) keep
-the reading they have without this rule, so a test at the written constant can
-still earn credit there.
-As for every other boundary, code after the comparison is not read: when it
+of the file was also edited. A `typeof` comparison keeps the reading it has
+without this rule.
+
+The rule holds wherever the compared value goes (#22229): a condition, a
+returned value (`return d == null`, `` return `${d == null ? 1 : 2}` ``) and an
+assigned value or object property (`r = d == null ? 1 : 2`, also when the
+comparison stands on a line of its own). A test may read the property the value is
+returned in (`expect(f(undefined).kind)`) in place of the whole result, and the same
+property of a local that holds the result, where the reading without this rule
+credits that local; a sibling property (`f(undefined).other`) earns nothing.
+The property is known for object and array literals and for a write such as
+`r.kind = d == null` with a later `return r`. These earn no credit there, also when
+a test passes the input:
+
+- a read of the property when the object is returned inside a call, a spread or
+  `?:` (`Object.freeze({ kind: d == null })`, `{ ...r, a: 1 }`), when a return below
+  the comparison gives anything else but a plain value such as `null`, or as part
+  of a larger asserted expression (`f(undefined).kind + 1`);
+- an array element after a spread, a property of a returned part of the object
+  (`r.a.b = d == null; return r.a;`), the outer target of a chained write
+  (`q.z = r.kind = ..`), and a property of what a returned function returns;
+- a function with another parameter that is destructured with a default inside;
+- a declaration of a local by a comparison (`const r = d == null;`), which reads weak
+  as before, and one with `let` or `var` whose comparison stands on its own line;
+- a value joined with `&&` or `||`, except when the equality is itself a
+  clause of the whole returned value or arrow body, on one line
+  (`return e || d == null;`); a clause that wraps it (`e || (d == null ? 1 : 2)`),
+  a group of clauses, a call or a template around it is not read;
+- a method or getter of an object literal;
+- a comparison after a `?.` in the same chain (`y?.f(d == null)`), or in the default of a destructured name;
+- the default of a parameter (for an inner function, its call can replace it);
+- a comparison in an inner function (`rows.filter((r) => r.v == null)`,
+  `new Promise((done) => done(d == null))`) or a class field, of a local or of a destructured
+  parameter;
+- a value or a constant that the condition rule does not read either (`d.a.b`,
+  `d[key]`, `-1`);
+- a compared value under a cast, `!` or parentheses (`(d as any) == null`), and an
+  equality that is itself split over two lines;
+- a template inside a template, a generator, and a line on which two equalities
+  changed.
+
+A returned equality of two values and no constant (`return a == b`) keeps the
+reading it has without this rule; an assigned one is withheld, as in a condition.
+An equality in the argument of a call that is only made for its effect
+(`log(d == null)`) keeps the reading it has without this rule.
+
+As for every other boundary, code after the comparison is not read, also in the
+same expression (a comma, an index, a later spread): when it
 gives the input the same result on both versions
 (`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
 `crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
+
+Two parameters compared with each other (#22428) are read by a separate rule,
+since "two values that both come from the call" name no boundary above. When
+the changed line is the whole returned expression `a == b` of two parameters
+and the edit only makes it strict or loose (either direction, `!=` too), an
+`exposed` reading needs an observed call whose two literal arguments are
+loosely and not strictly equal: `null` and `undefined`, or a number, a string
+and a boolean whose plain-decimal values agree (`1` and `"1"`, `0` and `""`,
+`true` and `"1"`). Two values of the same kind (`f(1, 1)`, `f("x", "x")`)
+answer alike on both versions, so the reading is `weakly_exposed` and the
+finding names such a pair. Parentheses and a cast around a literal
+(`"1" as any`, `<any>"1"`, `x satisfies T`, `x!`) are read through. A hex,
+octal, `Infinity` or escaped spelling, a non-literal or missing argument and a
+spread are not read and earn no credit, and no call is a witness when the
+function writes either parameter (`a = String(a);`), since the comparison then
+reads other values than the call passes.
+`crates/ripr/tests/typescript_strictness_pair.rs` checks these readings, with
+the fixtures `typescript_strictness_pair_equal_values` (weak) and
+`typescript_uvu_suite_runs` (`dequal(1, "1")`, exposed; its #11137 corpus row
+is the stay-exposed control).
 
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
@@ -1030,7 +1150,9 @@ boundary without changing the guards (#4104 E):
   the bare name and `(` must fit in 512 bytes and contain only
   `<number>` and ordinary whitespace. The call must have one safe
   decimal integer literal, optionally asserted as `number` below.
-  The general generic call scan retains its single-line restriction.
+  The general generic call scan reads a wrapped argument list like one on
+  a single line (#23023); the name, the type arguments and the opening
+  parenthesis must still share a line there.
   Parentheses may group the whole generic call, as in
   `const r = (pick<number>(2))`. The bounded scan and the parser must
   agree on where the value arguments start. The parser must confirm
@@ -1185,6 +1307,13 @@ boundary without changing the guards (#4104 E):
   It asks to run the related tests on both versions before adding one. A
   boundary on a parameter keeps the unreadable test, which may be the one
   that passes the boundary value.
+- **Boundary on an inner function's parameter** (#23009): a comparison may read
+  a parameter of a function inside the owner (`match(kind)` in a factory or a
+  composable `make`). No call argument of the owner is that parameter, so the
+  missing line and the next step say so in the same way as for a computed
+  local, and no repair packet is offered. The class stays `weakly_exposed`. A
+  function passed straight to a call (`items.filter((n) => n > 3)`) keeps the
+  boundary text, since its argument may come from an argument of the owner.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two
@@ -1215,7 +1344,8 @@ boundary without changing the guards (#4104 E):
   when all of these hold, and otherwise the line keeps its previous reading.
   - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
     string literal and no other argument.
-  - `X` on both sides is one of `Error`, `TypeError`, `RangeError`,
+  - `X` on both sides is the project's own class whose message ripr can work
+    out (RIPR-SPEC-0243, #23134), or one of `Error`, `TypeError`, `RangeError`,
     `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
     whose first argument is the message. Neither the owner's module nor the
     test file declares, imports or assigns that name anywhere, and the owner's
@@ -1224,8 +1354,9 @@ boundary without changing the guards (#4104 E):
     semicolon, spacing, parenthesis, escape or `new`-only respelling, a
     `cause` or other argument edit, and an edit of both message and class give
     no credit.
-  - The owner is a declared function or a block-bodied arrow function, neither
-    `async` nor a generator, every parameter is a plain identifier (no
+  - The owner is a declared function, a block-bodied arrow function, or a
+    method or constructor of a top-level class (#23159), not a
+    generator, every parameter is a plain identifier (no
     destructuring, default, rest or `this`), and no function declaration in
     the body reuses a parameter name.
   - The `if` is a direct statement of the body. Before it there are only
@@ -1241,7 +1372,10 @@ boundary without changing the guards (#4104 E):
   - One related exact error assertion calls the owner, and nothing else, with
     literal arguments that provably make the changed condition hold and take
     no earlier exit. The call is wrapped in `() => ...`, or in an `async`
-    arrow for a rejection matcher.
+    arrow for a rejection matcher. An `async` owner rejects and never throws at
+    the call, so only a rejection matcher counts for it, on the call itself or
+    on an arrow that returns it (`expect(load(-1)).rejects`,
+    `assert.rejects(() => load(-1), ...)`), not on a block body.
   - That same assertion passes on exactly one of the old and new errors:
     - a string payload is a substring of the message;
     - a class payload names one of the built-ins above and is read as
@@ -1261,8 +1395,16 @@ boundary without changing the guards (#4104 E):
   refuses, and neither `typescript_error_message_pin` nor
   `typescript_error_class_pin`. A line that keeps its previous reading carries
   no such fact and gets no packet, as before.
-  Receiver calls, methods, `const` function expressions and variable arguments
-  are not read. A comment naming the owner does not count as a second use in
+  A method is called on an object the test builds from the class, in the check
+  or before it, or on the class when it is `static`. Three things refuse it:
+  the class is decorated or assigns the method itself (`this.add = ..`); the
+  test hands the object to a function other than `expect`; or the object is
+  built inside the checked call and that could throw too, because of a base
+  class, a field or constructor that does more than store values, a setter, or
+  an argument that is no literal. A changed constructor is called as
+  `new C(..)`, and the fields of its class only store values.
+  Object-literal methods, getters, setters, `const` function expressions and
+  variable arguments are not read. A comment naming the owner does not count as a second use in
   the guard-entry rule, for either spelling.
   `crates/ripr/tests/typescript_inline_guard_throw.rs` checks these rules.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check

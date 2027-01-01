@@ -78,6 +78,27 @@ fn a_check_helper_that_may_skip_or_change_the_comparison_is_refused() {
 }
 
 #[test]
+fn a_check_helper_refuses_loop_jumps_in_assertion_arguments() {
+    // The jumps here are macro tokens. The loop itself has no jump
+    // expression for the helper's ordinary syntax scan to find.
+    let helper = HELPER.replace(
+        "    assert_eq!",
+        r#"    for c in text.chars() {
+        assert!(match c { 'h' => true, other => other.is_ascii_lowercase() });
+    }
+    assert_eq!"#,
+    );
+    assert_each_edit(
+        &helper,
+        false,
+        &[
+            ("'h' => true", "'h' => break"),
+            ("'h' => true", "'h' => continue"),
+        ],
+    );
+}
+
+#[test]
 fn a_check_helper_keeps_its_credit_beside_unrelated_code() {
     assert_each_edit(
         HELPER,
@@ -207,6 +228,23 @@ fn only_a_plain_test_that_runs_the_assertion_counts() {
 }
 
 #[test]
+fn quoted_delimiters_stay_inside_the_owner_argument() {
+    let direct = r#"#[test] fn t() { assert_eq!(port("http").ok(), None); }"#;
+    // Counting the literal parentheses would hide the real argument
+    // separator or turn the comma in the string into a separator.
+    assert_each_edit(
+        direct,
+        true,
+        &[
+            ("http", "("),
+            ("http", "),"),
+            ("http", r#"\"),"#),
+            ("http", r#"\\"#),
+        ],
+    );
+}
+
+#[test]
 fn a_direct_owner_call_passes_only_values() {
     let direct =
         |text: &str| parse_expression(text).is_some_and(|call| is_direct_owner_call(&call, "port"));
@@ -292,6 +330,17 @@ fn an_owner_with_a_second_reading_is_refused() {
         assert!(parsed(&edited).is_some(), "premise: it parses: {edited}");
         assert_eq!(line(&edited), None, "{edited}");
     }
+}
+
+#[test]
+fn moving_the_parse_type_preserves_generic_arguments_on_the_receiver() -> Result<(), String> {
+    let canonical = |line: &str| {
+        canonical_try_statement(line).ok_or_else(|| format!("missing try statement for {line}"))
+    };
+    let call = canonical("let n = prefix::<2>(s).parse::<u16>()?;")?;
+    assert_eq!(call, canonical("let n: u16 = prefix::<2>(s).parse()?;")?);
+    assert_ne!(call, canonical("let n: u16 = prefix::<1>(s).parse()?;")?);
+    Ok(())
 }
 
 #[test]

@@ -87,6 +87,39 @@ pub(super) fn pushed_element_may_compare_leniently(literal: &str, index: &RustIn
     !defined
 }
 
+/// #21796: whether `==` on the enum of the returned `variant` path may take
+/// two variants for one value: it is hand-written, a declaration of that name
+/// does not derive `PartialEq` itself (a macro, an alias or a renamed trait
+/// may write it), or the enum is not declared in the workspace and is not
+/// std's comparison `Ordering`. A bare `Self` is read as `self_type`.
+pub(super) fn returned_variant_may_compare_leniently(
+    variant: &str,
+    self_type: Option<&str>,
+    index: &RustIndex,
+) -> bool {
+    let spelled = match (variant.strip_prefix("Self::"), self_type) {
+        (Some(name), Some(self_type)) => format!("{self_type}::{name}"),
+        _ => variant.to_string(),
+    };
+    if !pushed_element_may_compare_leniently(&spelled, index) {
+        return element_type_names(&spelled).is_none_or(|element| {
+            !super::returned_equality::every_declaration_derives_equality(&element.type_name, index)
+        });
+    }
+    let std_ordering = matches!(spelled.rsplit("::").nth(1), Some("Ordering"))
+        && matches!(
+            spelled.rsplit("::").next(),
+            Some("Less" | "Equal" | "Greater")
+        )
+        && !index.files().values().any(|facts| {
+            super::owner_pin::source_declares_or_aliases_type(
+                facts.data().source.as_ref(),
+                "Ordering",
+            )
+        });
+    !std_ordering
+}
+
 /// The element type a pushed literal builds, and its variant when the literal
 /// is `Enum::Variant { .. }`.
 struct ElementType {
@@ -113,6 +146,12 @@ fn element_type_names(literal: &str) -> Option<ElementType> {
         type_name,
         variant: types.get(1).map(|variant| (*variant).to_string()),
     })
+}
+
+/// Whether the workspace writes `PartialEq` by hand for `ty`, borrowed or not.
+pub(in crate::analysis) fn compares_by_hand(ty: &str, index: &RustIndex) -> bool {
+    let name = ty.trim_start_matches(['&', ' ']);
+    handwritten_partial_eq_types(index).contains(name)
 }
 
 /// Self-type names of every hand-written `impl PartialEq .. for T` in the
@@ -166,12 +205,12 @@ fn item_parts<'a>(source: &'a str, name: &str) -> Option<ItemParts<'a>> {
             let before_ok = source[..at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             let after = &source[at + needle.len()..];
             let after_ok = after
                 .chars()
                 .next()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             if !before_ok || !after_ok {
                 return None;
             }
@@ -225,7 +264,7 @@ fn generic_parameters(generics: &str) -> Vec<String> {
     let mut word = String::new();
     let mut previous = ' ';
     for ch in inner.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             if segment_start {
                 word.push(ch);
             }
@@ -269,7 +308,7 @@ fn field_type_paths(item: &ItemParts<'_>) -> Vec<String> {
             let entry = entry.trim_start();
             // The variant name is the entry's first identifier.
             let payload = entry
-                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .map_or("", |end| &entry[end..]);
             // `= DISCRIMINANT` follows any payload, outside its delimiters.
             let mut depth = 0usize;
@@ -386,7 +425,7 @@ fn type_paths(text: &str) -> Vec<String> {
     };
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             word.push(ch);
             continue;
         }
@@ -452,14 +491,14 @@ fn import_shadows(index: &RustIndex, name: &str) -> bool {
             let starts_word = masked[..at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             if !starts_word {
                 return false;
             }
             let statement = masked[at + 4..].split(';').next().unwrap_or("");
             use_leaves(statement).iter().any(|leaf| {
                 let root = leaf
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .find(|word| !word.is_empty())
                     .unwrap_or("");
                 let aliased_to_name = leaf
@@ -578,7 +617,7 @@ fn skip_generics(text: &str) -> &str {
 }
 
 fn identifiers(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .map(str::to_string)
 }

@@ -125,6 +125,7 @@ fn revisions(working_tree: bool) -> crate::analysis::AnalyzedRevisions {
         loaded_diff_origin: None,
         head_commit: Some("5d6e7f8a9b0c".to_string()),
         working_tree,
+        ..Default::default()
     }
 }
 
@@ -188,6 +189,80 @@ fn working_tree_read_warns_on_untracked_files_and_describes_its_range() {
     assert!(
         committed.contains("`origin/main...HEAD` has no analyzable changed files"),
         "{committed}"
+    );
+}
+
+/// #20437: a working-tree read that related a test from an untracked file
+/// says the test was read and counts, and keeps the "not analyzed" warning
+/// for the untracked files it did not read.
+#[test]
+fn working_tree_read_names_untracked_test_files_it_related() {
+    let mut output = output_with_unknown_finding();
+    output.base = Some("origin/main".to_string());
+    output.findings[0]
+        .related_tests
+        .push(crate::domain::RelatedTest {
+            name: "big".to_string(),
+            file: PathBuf::from("tests/new.rs"),
+            line: 3,
+            oracle: None,
+            oracle_kind: crate::domain::OracleKind::Unknown,
+            oracle_strength: crate::domain::OracleStrength::Weak,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: crate::domain::RelatedTestRole::Contributing,
+        });
+    output.untracked_working_tree_source_paths =
+        vec!["tests/new.rs".to_string(), "src/extra.rs".to_string()];
+    output.analyzed_revisions = Some(revisions(true));
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "::warning title=ripr untracked tests read::Tests in untracked files (tests/new.rs) were read and may count toward these results, but Git does not hold them: run `git add <path>` before you commit"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "::warning title=ripr untracked files not analyzed::Untracked files (src/extra.rs) are not in the working-tree diff"
+        ),
+        "{rendered}"
+    );
+    // A kept test that asserts nothing about the change was read, and only
+    // "may count" is true of it.
+    let new_test = output.findings[0].related_tests.len() - 1;
+    output.findings[0].related_tests[new_test].miss =
+        Some(crate::domain::RelatedTestMiss::AssertionNotObserving);
+    let hedged = render(&output);
+    assert!(
+        hedged.contains("(tests/new.rs) were read and may count toward these results"),
+        "{hedged}"
+    );
+    // More related tests matched than were kept: the other files are not
+    // called unread.
+    output.findings[0].related_tests_matched_total = Some(12);
+    let capped = render(&output);
+    assert!(
+        capped.contains(
+            "::warning title=ripr untracked files not analyzed as changed code::Untracked files (src/extra.rs)"
+        ) && capped.contains(
+            "Note that a test there may still count toward these results, because not every related test is kept."
+        ),
+        "{capped}"
+    );
+    output.findings[0].related_tests_matched_total = None;
+
+    // Control: with no related test in it, the file is only "not analyzed".
+    output.findings[0].related_tests.clear();
+    let plain = render(&output);
+    assert!(!plain.contains("untracked tests read"), "{plain}");
+    assert!(
+        plain.contains(
+            "Untracked files (tests/new.rs, src/extra.rs) are not in the working-tree diff"
+        ),
+        "{plain}"
     );
 }
 
@@ -775,6 +850,7 @@ fn render_uses_notice_for_exposed_and_default_message_without_stop_reason() {
             superseded_alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
+            base_file: None,
         }],
         preview_language_advisories: Vec::new(),
         language_runs: Vec::new(),
@@ -861,6 +937,7 @@ fn weak_signal_output() -> CheckOutput {
             superseded_alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
+            base_file: None,
         }],
         preview_language_advisories: Vec::new(),
         language_runs: Vec::new(),
@@ -1898,6 +1975,7 @@ fn output_with_unknown_finding() -> CheckOutput {
             superseded_alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
+            base_file: None,
         }],
         preview_language_advisories: Vec::new(),
         language_runs: Vec::new(),
@@ -2271,6 +2349,7 @@ fn render_normalizes_backslash_location_path_to_forward_slash() {
             superseded_alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
+            base_file: None,
         }],
         preview_language_advisories: Vec::new(),
         language_runs: Vec::new(),
@@ -2371,5 +2450,39 @@ fn infection_unknown_without_established_reach_annotates_as_notice() {
     assert!(
         commands[0].starts_with("::warning file=src/lib.rs,line=34,"),
         "{rendered}"
+    );
+}
+
+/// #21856: GitHub workflow commands cannot point at the human-only not-credited
+/// note; the annotation must name the skipping statement itself.
+#[test]
+fn github_annotation_inlines_not_credited_reason() {
+    const GUARDED_SKIP_REASON: &str = "the assertion is inside a block that an earlier `if std::env::var(\"SKIP_FEES\").is_ok() { return; }` can skip";
+    const NOT_CREDITED_REFERRER_STEP: &str = "ripr did not credit the `assert_eq!` in fees at src/lib.rs:10; the \"not credited\" note says why. That shape can keep the assertion from checking the change: move the check before the conditional return or onto a path that always runs.";
+    let mut output = weak_signal_output();
+    let finding = &mut output.findings[0];
+    finding.class = ExposureClass::ReachableUnrevealed;
+    finding.ripr.reveal.observe = stage(
+        StageState::No,
+        crate::domain::ASSERTION_CONTEXT_UNESTABLISHED,
+    );
+    finding.recommended_next_step = Some(NOT_CREDITED_REFERRER_STEP.to_string());
+    finding.evidence = vec![format!(
+        "{}{}",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX,
+        format!("`assert_eq!` in fees at src/lib.rs:10: {GUARDED_SKIP_REASON}")
+    )];
+    let rendered = render(&output);
+    let commands = finding_annotation_commands(&rendered);
+    assert_eq!(commands.len(), 1, "{rendered}");
+    let annotation = commands[0];
+    // Workflow commands use `::` only around the property block; the message
+    // may contain Rust paths such as `std::env::var` (#22197).
+    let rest = annotation.strip_prefix("::").unwrap_or(annotation);
+    let data = rest.split_once("::").map_or("", |(_, data)| data);
+    assert!(data.contains("SKIP_FEES"), "{annotation}");
+    assert!(
+        !data.contains("\"not credited\" note says why"),
+        "{annotation}"
     );
 }

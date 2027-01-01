@@ -10,7 +10,9 @@ use crate::config::language_detection::is_skipped_walk_dir_name;
 use std::path::{Path, PathBuf};
 
 mod unreadable;
+mod walk_prune;
 pub(crate) use unreadable::refuse_unreadable_dir_over_changed_path;
+pub(crate) use walk_prune::clear_command_walk_prune_cache;
 
 const DEFAULT_IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -319,7 +321,15 @@ pub(crate) fn discover_rust_files_tolerating_unreadable(
     let mut out = Vec::new();
     let mut unreadable = Vec::new();
     let adapter = RustAdapter;
-    visit(root, root, &adapter, &mut out, &mut unreadable)?;
+    let prune = walk_prune::WalkPrune::shared(root);
+    visit(
+        root,
+        root,
+        &adapter,
+        &mut out,
+        &mut unreadable,
+        prune.as_ref(),
+    )?;
     out.sort();
     unreadable.sort();
     Ok((out, unreadable))
@@ -442,8 +452,11 @@ pub(crate) fn limitations_for_unreadable_unchanged_paths(
 /// vendor, example and generated files are counted, so a result is a presence
 /// signal and may include non-production files (fail-closed).
 pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
-    let mut out = discover_routed_language_files(root);
+    let prune = walk_prune::WalkPrune::shared(root);
+    let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
+    visit_classified(root, root, &mut out, &route, false, prune.as_ref());
     out.retain(|(language, _)| *language != LanguageId::Rust);
+    out.sort_by(|a, b| a.1.cmp(&b.1));
     out
 }
 
@@ -455,8 +468,9 @@ pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, P
 /// files (Rust included) are counted, so the Rust count is a presence signal
 /// that may include non-production files (fail-closed).
 pub(crate) fn discover_routed_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
-    visit_classified(root, root, &mut out, &route, false);
+    visit_classified(root, root, &mut out, &route, false, prune.as_ref());
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
 }
@@ -506,7 +520,7 @@ pub(crate) fn is_python_test_path(relative: &Path) -> bool {
     let Some(stem) = name.strip_suffix(".py") else {
         return false;
     };
-    if stem.starts_with("test_") || stem.ends_with("_test") || stem == "tests" || stem == "test" {
+    if has_python_test_name(stem) {
         return true;
     }
     relative
@@ -519,10 +533,16 @@ pub(crate) fn is_python_test_path(relative: &Path) -> bool {
         })
 }
 
+/// Whether the file name itself says the file holds Python tests. A `.py`
+/// below `tests/` with another name can be a helper, a data file or a corpus.
 fn is_named_python_test(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.starts_with("test_") || stem.ends_with("_test"))
+        .is_some_and(has_python_test_name)
+}
+
+fn has_python_test_name(stem: &str) -> bool {
+    stem.starts_with("test_") || stem.ends_with("_test") || stem == "tests" || stem == "test"
 }
 
 /// Count Python test files in the workspace with a bounded, no-follow walk that
@@ -532,14 +552,20 @@ fn is_named_python_test(path: &Path) -> bool {
 /// a claim that none exist. A directory or entry the walk could not read makes
 /// the count a lower bound, like the cap. A cancelled walk is an error, not a
 /// partial count.
+///
+/// Files named as tests are counted alone when any were seen: `tests/` can hold
+/// thousands of corpus or helper modules that are not tests (#22546). A repository
+/// with no such name keeps the count of every `.py` below `tests/` or `test/`.
 /// Used only to name, in human output, that a Rust change may be covered by
 /// tests ripr does not link to Rust.
 pub(crate) fn discover_python_test_files(
     root: &Path,
 ) -> Result<Option<UnlinkedPythonTests>, String> {
-    let mut count = 0usize;
+    let mut named = 0usize;
+    let mut unnamed = 0usize;
     let mut example: Option<PathBuf> = None;
     let mut visited = 0usize;
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut stack = vec![root.to_path_buf()];
     let mut capped = false;
     'walk: while let Some(dir) = stack.pop() {
@@ -568,14 +594,22 @@ pub(crate) fn discover_python_test_files(
             };
             if kind.is_dir() {
                 let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if !DEFAULT_IGNORED_DIRS.contains(&name) && !PYTHON_VENDOR_DIRS.contains(&name) {
+                let relative = path.strip_prefix(root).unwrap_or(&path);
+                if !DEFAULT_IGNORED_DIRS.contains(&name)
+                    && !PYTHON_VENDOR_DIRS.contains(&name)
+                    && !prune.skip_directory(relative, &path)
+                {
                     stack.push(path);
                 }
             } else if kind.is_file() {
                 let relative = path.strip_prefix(root).unwrap_or(&path);
                 if is_python_test_path(relative) {
-                    count += 1;
-                    // Prefer a `test_*.py` / `*_test.py` example over a helper
+                    if is_named_python_test(relative) {
+                        named += 1;
+                    } else {
+                        unnamed += 1;
+                    }
+                    // Prefer an example named as a test over a helper
                     // such as `tests/__init__.py`, then the smallest path.
                     let better = example.as_ref().is_none_or(|current| {
                         (!is_named_python_test(relative), relative)
@@ -592,7 +626,7 @@ pub(crate) fn discover_python_test_files(
         return Ok(None);
     };
     Ok(Some(UnlinkedPythonTests {
-        count,
+        count: if named > 0 { named } else { unnamed },
         example,
         at_least: capped,
     }))
@@ -613,6 +647,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> (Vec<(&'static str, PathBuf)>, bool) {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
     let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
@@ -622,6 +657,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
         &unanalyzed_source_language,
         &|_| false,
         &mut budget,
+        prune.as_ref(),
     );
     out.sort_by(|a, b| a.1.cmp(&b.1));
     (out, budget.partial)
@@ -636,6 +672,7 @@ pub(crate) fn discover_preview_language_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> Vec<(LanguageId, PathBuf)> {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
     let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
@@ -645,6 +682,7 @@ pub(crate) fn discover_preview_language_files_bounded(
         &route,
         &is_skipped_walk_dir_name,
         &mut budget,
+        prune.as_ref(),
     );
     out.retain(|(language, _)| *language != LanguageId::Rust);
     out.sort_by(|a, b| a.1.cmp(&b.1));
@@ -678,6 +716,7 @@ fn visit_bounded<T>(
     classify: &dyn Fn(&Path) -> Option<T>,
     skip_dir: &dyn Fn(&str) -> bool,
     budget: &mut EntryBudget,
+    prune: &walk_prune::WalkPrune,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -697,13 +736,15 @@ fn visit_bounded<T>(
         let path = entry.path();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
             if DEFAULT_IGNORED_DIRS.contains(&name)
                 || skip_dir(name)
                 || is_vendored_dir(&path, name)
+                || prune.skip_directory(relative, &path)
             {
                 continue;
             }
-            visit_bounded(root, &path, out, classify, skip_dir, budget);
+            visit_bounded(root, &path, out, classify, skip_dir, budget, prune);
         } else if let Some(class) = classify(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push((class, relative));
@@ -721,6 +762,7 @@ fn visit_bounded<T>(
 /// Rust or preview-language file there still counts, as routed discovery
 /// still reads it.
 pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
+    let prune = walk_prune::WalkPrune::shared(root);
     fn inspectable(path: &Path, in_vendored: bool) -> bool {
         RustAdapter.accepts_path(path)
             || route(path).is_some_and(|language| {
@@ -734,7 +776,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
             })
             || (!in_vendored && unanalyzed_source_language(path).is_some())
     }
-    fn walk(dir: &Path, in_vendored: bool) -> bool {
+    fn walk(root: &Path, dir: &Path, in_vendored: bool, prune: &walk_prune::WalkPrune) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return false;
         };
@@ -748,8 +790,15 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
             };
             if kind.is_dir() {
                 let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let relative = path.strip_prefix(root).unwrap_or(&path);
                 if !DEFAULT_IGNORED_DIRS.contains(&name)
-                    && walk(&path, in_vendored || is_vendored_dir(&path, name))
+                    && !prune.skip_directory(relative, &path)
+                    && walk(
+                        root,
+                        &path,
+                        in_vendored || is_vendored_dir(&path, name),
+                        prune,
+                    )
                 {
                     return true;
                 }
@@ -759,7 +808,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
         }
         false
     }
-    walk(root, false)
+    walk(root, root, false, prune.as_ref())
 }
 
 fn visit_classified<T>(
@@ -768,6 +817,7 @@ fn visit_classified<T>(
     out: &mut Vec<(T, PathBuf)>,
     classify: &dyn Fn(&Path) -> Option<T>,
     skip_vendored: bool,
+    prune: &walk_prune::WalkPrune,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -782,12 +832,14 @@ fn visit_classified<T>(
         let path = entry.path();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
             if DEFAULT_IGNORED_DIRS.contains(&name)
                 || (skip_vendored && is_vendored_dir(&path, name))
+                || prune.skip_directory(relative, &path)
             {
                 continue;
             }
-            visit_classified(root, &path, out, classify, skip_vendored);
+            visit_classified(root, &path, out, classify, skip_vendored, prune);
         } else if let Some(class) = classify(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push((class, relative));
@@ -801,6 +853,7 @@ fn visit(
     adapter: &RustAdapter,
     out: &mut Vec<PathBuf>,
     unreadable: &mut Vec<UnreadableDir>,
+    prune: &walk_prune::WalkPrune,
 ) -> Result<(), String> {
     let entries = match crate::analysis::committed_source::read_dir_at(dir) {
         Ok(entries) => entries,
@@ -837,10 +890,11 @@ fn visit(
         // regular files are sources, as in the Python and TypeScript reads.
         let file_type = entry.file_type().ok();
         if file_type.is_some_and(|kind| kind.is_dir()) {
-            if DEFAULT_IGNORED_DIRS.contains(&name) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            if DEFAULT_IGNORED_DIRS.contains(&name) || prune.skip_directory(relative, &path) {
                 continue;
             }
-            visit(root, &path, adapter, out, unreadable)?;
+            visit(root, &path, adapter, out, unreadable, prune)?;
         } else if file_type.is_some_and(|kind| kind.is_file()) && adapter.accepts_path(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push(relative);
@@ -851,3 +905,7 @@ fn visit(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "discover/walk_prune_tests.rs"]
+mod walk_prune_tests;

@@ -24,6 +24,7 @@ Shared evidence and guidance
   E8 [findings 1, 3]: source enum variant value DecodeError::InvalidChar at line 24
   E9 [findings 1, 3]: source function argument value c = '5' at line 24
   E10 [findings 1, 3]: source function argument value idx = 2 at line 24
+  N1 [findings 1, 3]: The related test `a_digit_reports_its_index` already asserts an exact `DecodeError::InvalidChar` error, but ripr could not confirm that the changed line returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose error changes when you undo it, and assert that error
 
 Finding 1: WARNING ./src/lib.rs:13
   id: probe:src_lib.rs:error_path:8b238431
@@ -43,7 +44,7 @@ Evidence
 Weakness
   - No exact error variant discriminator was detected
 Next step
-  - Assert the exact error variant or payload instead of only is_err()
+  shared guidance: N1
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_variant_field_pattern_sole_builder_credited/input --diff <cwd>/fixtures/rust_variant_field_pattern_sole_builder_credited/diff.patch --mode fast probe:src_lib.rs:error_path:8b238431
@@ -96,7 +97,7 @@ Evidence
 Weakness
   - No strong discriminator was detected
 Next step
-  - Add a test input that reaches the changed error path and assert the exact error variant it returns
+  shared guidance: N1
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_variant_field_pattern_sole_builder_credited/input --diff <cwd>/fixtures/rust_variant_field_pattern_sole_builder_credited/diff.patch --mode fast probe:src_lib.rs:return_value:4de80eb2

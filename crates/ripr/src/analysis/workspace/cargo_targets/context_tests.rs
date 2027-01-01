@@ -180,3 +180,37 @@ fn context_for_files_collects_declared_targets_from_disk() -> Result<(), String>
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// #8629: a package can declare hundreds of test programs, so listing them
+/// again for every source file took seconds of each check.
+#[test]
+fn context_for_files_lists_each_package_once() -> Result<(), String> {
+    let dir = unique_workspace("package-once-ctx");
+    let mut rust_files = Vec::new();
+    for package in ["a", "b"] {
+        for folder in ["src", "tests"] {
+            std::fs::create_dir_all(dir.join(package).join(folder)).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!(
+                "[package]\nname='{package}'\nversion='0.1.0'\n[[test]]\nname='t'\npath='tests/t.rs'\n"
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        for file in ["src/lib.rs", "src/one.rs", "src/two.rs", "tests/t.rs"] {
+            std::fs::write(dir.join(package).join(file), "").map_err(|e| e.to_string())?;
+            rust_files.push(PathBuf::from(package).join(file));
+        }
+    }
+    let before = PACKAGE_DECLARATIONS.with(std::cell::Cell::get);
+    let context = context_for_files(&dir, rust_files.iter().map(PathBuf::as_path));
+    let declared = PACKAGE_DECLARATIONS.with(std::cell::Cell::get) - before;
+    assert_eq!(
+        context.declared_test_targets,
+        BTreeSet::from([PathBuf::from("a/tests/t.rs"), PathBuf::from("b/tests/t.rs")])
+    );
+    assert_eq!(declared, 2, "eight files of two packages");
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

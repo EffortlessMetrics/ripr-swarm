@@ -236,6 +236,101 @@ fn dropped_refresh_guard_ends_active_and_queued_progress_exactly_once() -> Resul
 }
 
 #[test]
+fn dropped_refresh_guard_marks_retained_lenses_stale() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        use crate::lsp::lens::lens_view_identity;
+        use crate::lsp::state::{AnalysisSnapshot, HarnessFactsOnSnapshot, RefreshMetadata};
+        use std::collections::BTreeMap;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        *backend
+            .code_lens_refresh_support
+            .lock()
+            .map_err(|error| format!("refresh support lock poisoned: {error}"))? = true;
+        let snapshot_id = "snapshot:cancelled-guard-stale".to_string();
+        let snapshot = AnalysisSnapshot {
+            root: PathBuf::from("/workspace"),
+            rust_consumed_sources: Default::default(),
+            input_identity: None,
+            base: Some("main".to_string()),
+            mode: crate::app::Mode::Draft,
+            refresh: RefreshMetadata {
+                snapshot_id: Some(snapshot_id.clone()),
+                ..RefreshMetadata::default()
+            },
+            findings: Vec::new(),
+            analysis_outcome: None,
+            diagnostic_profile: LspAnalysisConfig::default().diagnostic_profile,
+            classified_seams: Vec::new(),
+            repair_card_candidate_seams: None,
+            gap_artifacts: Vec::new(),
+            gap_artifact_rejections: Vec::new(),
+            harness_facts: HarnessFactsOnSnapshot::NotRegistered,
+            diagnostics_by_uri: BTreeMap::new().into(),
+            diagnostic_uri_index: None,
+            delivery_selection: None,
+            seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
+            partial_scope: None,
+            component_outcomes: Vec::new(),
+            out_of_scope_test_file_findings: 0,
+            owner_opt_out_findings: 0,
+            unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
+            untracked_routed_paths: Vec::new(),
+            open_untracked_paths: Default::default(),
+            language_view: None,
+            rust_diagnostic_origins: Default::default(),
+            start_here: None,
+        };
+        let retained = Arc::new(snapshot);
+        *backend
+            .latest_analysis
+            .lock()
+            .map_err(|error| format!("latest analysis lock poisoned: {error}"))? =
+            Some(Arc::clone(&retained));
+        let decision = backend.refresh.scheduler.request(
+            PathBuf::from("/workspace"),
+            LspAnalysisConfig::default(),
+            1,
+            0,
+            RefreshScope::Interactive,
+            RefreshReason::DidSave,
+        );
+        let RefreshDecision::Start(request) = &decision else {
+            return Err(format!("expected Start decision, got {decision:?}"));
+        };
+        {
+            let _guard = RefreshCancellationGuard::new(backend, request.as_ref().clone());
+        }
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let marked = backend.retained_lens_stale_snapshot_id_for_test();
+        if marked.as_deref() != Some(snapshot_id.as_str()) {
+            return Err(format!(
+                "cancelled refresh must mark retained lenses stale: expected {snapshot_id:?}, got {marked:?}"
+            ));
+        }
+        let current = lens_view_identity(&retained);
+        if backend.last_requested_lens_view_identity() != Some(current.clone().into_stale()) {
+            return Err("the stale lens view must be the last one noted".to_string());
+        }
+        if !backend.note_lens_view_for_refresh(current) {
+            return Err("a current view after the stale one must count as a change".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end() -> Result<(), String> {
     // #1972: a test-armed token stands in for the physical deadline timer
     // (a real millisecond-overrun through the full loop needs a selected
@@ -340,6 +435,63 @@ fn deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end() -> Re
             return Err(format!(
                 "scheduler must be idle after the dropped attempt, got {next:?}"
             ));
+        }
+        Ok(())
+    })
+}
+
+/// A client can cancel `ripr.refresh` while its first status is still being
+/// sent. The scheduler must be free afterwards, or every later refresh waits
+/// behind an attempt that never runs.
+#[test]
+fn a_refresh_dropped_before_its_first_status_is_sent_frees_the_scheduler() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        let request = |revision| {
+            backend.refresh.scheduler.request(
+                PathBuf::from("/workspace"),
+                LspAnalysisConfig::default(),
+                revision,
+                0,
+                RefreshScope::Interactive,
+                RefreshReason::DidSave,
+            )
+        };
+        let decision = request(1);
+        if !matches!(decision, RefreshDecision::Start(_)) {
+            return Err(format!("expected Start decision, got {decision:?}"));
+        }
+
+        // Fill the client channel without draining it, so the status send
+        // stays pending.
+        let pending = Duration::from_millis(50);
+        let mut saturated = false;
+        for _ in 0..64 {
+            let send = backend
+                .client
+                .log_message(tower_lsp_server::ls_types::MessageType::INFO, "fill");
+            if tokio::time::timeout(pending, send).await.is_err() {
+                saturated = true;
+                break;
+            }
+        }
+        if !saturated {
+            return Err("precondition: client channel never backed up".to_string());
+        }
+        // The timeout drops the refresh, as `$/cancelRequest` does.
+        let drive = backend.refresh.drive(backend, decision);
+        if tokio::time::timeout(pending, drive).await.is_ok() {
+            return Err("precondition: the refresh must still be waiting".to_string());
+        }
+
+        let next = request(2);
+        if !matches!(next, RefreshDecision::Start(_)) {
+            return Err(format!("the next refresh must start, got {next:?}"));
         }
         Ok(())
     })

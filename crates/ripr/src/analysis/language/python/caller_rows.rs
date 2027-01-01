@@ -26,6 +26,7 @@ use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion
 use super::forwarder_rows::{PythonForwarder, imported_forwarder_candidates};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, contains_call_name, helper_owner_call_candidates,
+    module_bindings_enumerated,
 };
 use crate::domain::{OracleStrength, OwnerKind};
 
@@ -46,7 +47,12 @@ pub(super) fn forwarded_caller_candidates<'a>(
     owner_source: &str,
     focus: &PythonAssertionFocus,
 ) -> Vec<PythonRelatedCandidate<'a>> {
-    if owner.owner_kind != Some(OwnerKind::Function) || !owner.class_path.is_empty() {
+    // A star import or a dynamic writer may bind the owner's or the forwarder's
+    // name again; such a caller lists its tests (#21238) but passes no input.
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || !module_bindings_enumerated(owner)
+    {
         return Vec::new();
     }
     let mut found: Vec<PythonRelatedCandidate<'a>> =
@@ -81,6 +87,30 @@ pub(super) fn forwarded_caller_candidates<'a>(
         }
     }
     found
+}
+
+/// Whether `test` may check what `caller` returns: a strong assertion calls
+/// it, or no assertion does and another one is strong (`got = show(9)`, then
+/// `assert got == "<large>"`).
+pub(super) fn may_check_caller(
+    test: &PythonTest,
+    caller: &str,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let called = |text: &str| {
+        forwarder_call_names(caller, test)
+            .iter()
+            .any(|name| contains_call_name(text, name))
+    };
+    strong_assertion_calls(test, caller, focus)
+        || (!test
+            .assertions
+            .iter()
+            .any(|assertion| called(&assertion.gate_text))
+            && test
+                .assertions
+                .iter()
+                .any(|assertion| assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()))
 }
 
 /// The names a test calls `forwarder` by: the bare name and any

@@ -65,6 +65,12 @@ fn rival_module_paths_filter_the_owner_file_at_read_time() -> Result<(), String>
             .map(str::to_string)
             .collect();
         assert_eq!(actual, expected, "rival paths for {file}");
+        let with_kind: Vec<String> = owner
+            .rival_definition_modules
+            .iter_with_kind()
+            .map(|(path, _)| path.to_string())
+            .collect();
+        assert_eq!(with_kind, expected, "rival paths with kind for {file}");
         for path in owner_module_paths(Path::new(file)) {
             assert!(
                 !owner.rival_definition_modules.contains(path.as_str()),
@@ -153,6 +159,36 @@ fn index_apply_matches_legacy_filtering_for_duplicate_module_paths() -> Result<(
             .map(str::to_string)
             .collect();
         assert_eq!(before_paths, after_paths);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_shares_the_table_unless_a_rival_may_wrap_it() -> Result<(), String> {
+    let method = "class Encoder:\n    def encode(self, x):\n        return x\n";
+    let plain = "def encode(x):\n    return x\n";
+    let wrapper = "def encode(x):\n    return Encoder().encode(x)\n";
+    for (api, method_rivals, shares) in [(plain, true, true), (wrapper, false, false)] {
+        let mut owners = extract_owners(Path::new("pkg/enc.py"), method);
+        owners.extend(extract_owners(Path::new("pkg/api.py"), api));
+        owners.extend(extract_owners(Path::new("lib/other.py"), plain));
+        apply_rival_definition_modules(&mut owners);
+        let find = |name: &str, file: &str| {
+            owners
+                .iter()
+                .find(|owner| owner.qualified_name == name && owner.file == Path::new(file))
+                .map(|owner| &owner.rival_definition_modules)
+                .ok_or_else(|| format!("missing {name} in {file}"))
+        };
+        let encoder = find("Encoder.encode", "pkg/enc.py")?;
+        let other = find("encode", "lib/other.py")?;
+        assert_eq!(encoder.contains("pkg.api"), method_rivals, "{api}");
+        assert!(encoder.contains("lib.other"), "{api}");
+        assert!(other.contains("pkg.api"), "{api}");
+        let (Some(for_method), Some(for_function)) = (encoder.shared(), other.shared()) else {
+            return Err(format!("expected shared tables: {api}"));
+        };
+        assert_eq!(Arc::ptr_eq(for_method, for_function), shares, "{api}");
     }
     Ok(())
 }

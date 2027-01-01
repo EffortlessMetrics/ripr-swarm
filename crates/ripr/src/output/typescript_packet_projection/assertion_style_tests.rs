@@ -1,10 +1,13 @@
 //! Tests for spelling a TypeScript repair shape in the related test's own
 //! assertion style (#17346).
 
-use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
+use super::AssertionStyle::{self, Ava, Chai, Matcher, NodeAssert, NodeTestContext};
+use crate::domain::ProbeFamily;
+
 use super::{
-    RelatedCheck, is_rejection_assertion, oracle_text_reads_structure, respell, respell_awaited,
-    respell_beside, respell_rejection, style_of_assertion,
+    RelatedCheck, changed_return_reads_structure, is_rejection_assertion,
+    oracle_text_reads_structure, respell, respell_awaited, respell_beside, respell_rejection,
+    style_of_assertion,
 };
 
 #[test]
@@ -591,12 +594,125 @@ fn a_structure_is_compared_as_one() {
 }
 
 #[test]
+fn changed_return_reads_structure_for_unambiguous_structure_lines() {
+    for expression in [
+        "    b: n + 2,",
+        "return new Map([[n, n + 2]]);",
+        "return Array.of(n, n + 2);",
+        "return Object.assign({}, { a: n + 2 });",
+        "return { a: n }",
+        "return [n, n + 2]",
+        "return Object.fromEntries([])",
+    ] {
+        let family = if expression.contains(':') && !expression.starts_with("return") {
+            ProbeFamily::FieldConstruction
+        } else {
+            ProbeFamily::ReturnValue
+        };
+        assert!(
+            changed_return_reads_structure(expression, &family),
+            "{expression}"
+        );
+    }
+    for expression in [
+        "return out;",
+        "return count",
+        "return a === b;",
+        "return `hi ${n}`;",
+        "return a + \"x\";",
+        "return !flag;",
+        "return a > 0;",
+    ] {
+        assert!(
+            !changed_return_reads_structure(expression, &ProbeFamily::ReturnValue),
+            "{expression}"
+        );
+    }
+    for expression in [
+        "cart.dirty = false;",
+        "text = value === null ? \"none\" : \"some\";",
+    ] {
+        assert!(
+            !changed_return_reads_structure(expression, &ProbeFamily::FieldConstruction),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn type_check_implies_structural_equality_beside_ambiguous_returns() {
+    let shape = "expect(mk(1)).toBe(expected)";
+    let type_oracle = |style: AssertionStyle| RelatedCheck {
+        text: match style {
+            Chai => "expect(...).to.be.instanceof(Object)",
+            _ => "expect(...).toBeInstanceOf(Object)",
+        },
+        expected: None,
+        reads_a_structure: false,
+    };
+    for (style, spelled) in [
+        (Matcher, "expect(mk(1)).toEqual(expected)"),
+        (Chai, "expect(mk(1)).to.deep.equal(expected)"),
+    ] {
+        let check = type_oracle(style);
+        assert_eq!(
+            respell_beside(shape, style, Some(check)),
+            spelled,
+            "return out"
+        );
+    }
+    for (style, spelled) in [
+        (Matcher, "expect(mk(1)).toEqual(expected)"),
+        (NodeAssert, "assert.deepStrictEqual(mk(1), expected)"),
+        (Ava, "t.deepEqual(mk(1), expected)"),
+        (Chai, "expect(mk(1)).to.deep.equal(expected)"),
+    ] {
+        let check = RelatedCheck {
+            reads_a_structure: true,
+            ..type_oracle(style)
+        };
+        assert_eq!(
+            respell_beside(shape, style, Some(check)),
+            spelled,
+            "return new Map"
+        );
+    }
+}
+
+#[test]
+fn primitive_returns_keep_identity_beside_primitive_checks() {
+    let shape = "expect(load(1)).toBe(expected)";
+    let greater = RelatedCheck {
+        text: "expect(...).toBeGreaterThan(0)",
+        expected: None,
+        reads_a_structure: false,
+    };
+    for expression in [
+        "return n + 2;",
+        "return count",
+        "return a === b;",
+        "return `hi ${n}`;",
+    ] {
+        assert!(
+            !changed_return_reads_structure(expression, &ProbeFamily::ReturnValue),
+            "{expression}"
+        );
+        assert_eq!(
+            respell_beside(shape, Matcher, Some(greater)),
+            shape,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
 fn oracle_text_reads_structure_recognizes_structural_matchers() {
     for text in [
         "expect(...).toContain(...)",
         "expect(...).toMatchObject(...)",
         "expect(...).toHaveProperty(...)",
         "expect(...).toStrictEqual(...)",
+        "expect(...).toBeInstanceOf(...)",
         "assert.deepStrictEqual(...)",
         "t.deepEqual(...)",
         "expect(...).to.deep.equal(...)",

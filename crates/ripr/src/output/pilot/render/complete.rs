@@ -14,7 +14,9 @@ use crate::output::evidence_record::RepairStartVeto;
 use crate::output::human::terminal_safe;
 use crate::output::json::escape as json_escape;
 use crate::output::markdown::{PowershellForm, code_span, powershell_form};
-use crate::output::path::{display_path, display_path_text, human_path, prose_path_text};
+use crate::output::path::{
+    LineBreakNames, display_path, display_path_text, human_path, prose_path_text,
+};
 use crate::output::pilot::commands::{
     PilotCommands, python_card_first_pr_command, repair_edit_scope, repair_inline_target_file,
     repair_start_command,
@@ -29,7 +31,7 @@ use crate::output::pilot::{
     PilotLanguageRoutes, PilotPythonFirstUse, PilotSummaryContext, RUST_EXCLUDED_GUIDANCE,
     RustNotAnalyzed,
 };
-use crate::output::python_repair_card::PythonRepairCard;
+use crate::output::python_repair_card::{NO_VERIFIED_COMMAND, PythonRepairCard};
 
 /// The actual ranking order, stated once and shared by both constants
 /// through the macro so the header and the note cannot drift at compile
@@ -862,6 +864,21 @@ fn render_pilot_summary_md_with_target(
     top: &[&ClassifiedSeam],
     prerequisite: RepairPrerequisite<'_>,
 ) -> String {
+    // The body returns from many places; every one of them passes here.
+    line_break_names(classified, context.root).keep_on_one_line(render_pilot_summary_md_unescaped(
+        classified,
+        context,
+        top,
+        prerequisite,
+    ))
+}
+
+fn render_pilot_summary_md_unescaped(
+    classified: &[ClassifiedSeam],
+    context: PilotSummaryContext<'_>,
+    top: &[&ClassifiedSeam],
+    prerequisite: RepairPrerequisite<'_>,
+) -> String {
     let actionable_total = actionable_total(classified);
     let commands = PilotCommands::new(context);
     let actionable_scope = if language_scope_is_partial(context) {
@@ -1155,7 +1172,7 @@ fn render_pilot_summary_md_with_target(
     let routes = next_language_routes(context, top.is_empty(), withheld);
     let python_card = python_top_repair_card(context.python_first_use).filter(|_| top.is_empty());
     let python_first_pr = python_card_first_pr_command(context.root);
-    let python_verify = python_card.map(PythonRepairCard::verify_display);
+    let python_verify = python_card.and_then(PythonRepairCard::one_line_verify_display);
     let markdown_commit = match prerequisite.start_step {
         Some(StartStep::Commit(commit, subject)) => Some((commit.clone(), *subject)),
         _ => None,
@@ -1204,29 +1221,33 @@ fn render_pilot_summary_md_with_target(
                     "{} `{}` in `{}` (test files only)",
                     capitalized(repair_action_label(&card.repair_action)),
                     card.suggested_test_name,
-                    card.suggested_test_file
+                    card.line_break_names.spell_in(&card.suggested_test_file)
                 );
+                let (run_check, its) = if python_verify.is_some() {
+                    ("run the card's verify command".to_string(), "its")
+                } else {
+                    (
+                        format!("run a project test ({NO_VERIFIED_COMMAND})"),
+                        "the card's",
+                    )
+                };
                 match card.receipt_command.as_ref() {
                     Some(receipt) => {
                         out.push_str(&format!(
-                            "{edit}, then run the card's verify command and its receipt command:\n\n"
+                            "{edit}, then {run_check} and {its} receipt command:\n\n"
                         ));
-                        vec![
-                            python_verify.as_ref().unwrap_or(&card.verify_command),
-                            receipt,
-                        ]
+                        python_verify.iter().chain([receipt]).collect()
                     }
                     None => {
                         out.push_str(&format!(
-                            "Run `ripr first-pr` before the test edit: it names this gap's receipt command (run any regeneration command it prints first). Then {} `{}` in `{}` (test files only), run the card's verify command, and run that receipt command:\n\n",
+                            "Run `ripr first-pr` before the test edit: it names this gap's receipt command (run any regeneration command it prints first). Then {} `{}` in `{}` (test files only), {run_check}, and run that receipt command:\n\n",
                             repair_action_label(&card.repair_action),
                             card.suggested_test_name,
-                            card.suggested_test_file
+                            card.line_break_names.spell_in(&card.suggested_test_file)
                         ));
-                        vec![
-                            &python_first_pr,
-                            python_verify.as_ref().unwrap_or(&card.verify_command),
-                        ]
+                        std::iter::once(&python_first_pr)
+                            .chain(python_verify.as_ref())
+                            .collect()
                     }
                 }
             }
@@ -1423,12 +1444,21 @@ fn render_pilot_terminal_with_target(
     top: &[&ClassifiedSeam],
     prerequisite: RepairPrerequisite<'_>,
 ) -> String {
-    terminal_safe(render_pilot_terminal_unescaped(
-        classified,
-        context,
-        top,
-        prerequisite,
+    terminal_safe(line_break_names(classified, context.root).keep_on_one_line(
+        render_pilot_terminal_unescaped(classified, context, top, prerequisite),
     ))
+}
+
+/// The repository names a pilot report can quote that hold a line break.
+fn line_break_names(classified: &[ClassifiedSeam], root: &std::path::Path) -> LineBreakNames {
+    let mut names = LineBreakNames::default();
+    for entry in classified {
+        names.add_path(root, entry.seam.file());
+        for test in &entry.evidence.related_tests {
+            names.add_path(root, &test.file);
+        }
+    }
+    names
 }
 
 fn render_pilot_terminal_unescaped(
@@ -1819,13 +1849,16 @@ fn render_pilot_terminal_unescaped(
             "{} {} in {} (test files only): {}",
             repair_action_label(&card.repair_action),
             card.suggested_test_name,
-            card.suggested_test_file,
+            card.line_break_names.spell_in(&card.suggested_test_file),
             card.suggested_assertion
         );
+        let verify = card
+            .one_line_verify_display()
+            .unwrap_or_else(|| format!("run a project test ({NO_VERIFIED_COMMAND})"));
         out.push_str("Next, in order:\n");
         if let Some(receipt) = card.receipt_command.as_deref() {
             out.push_str(&format!("  1. {edit}\n"));
-            out.push_str(&format!("  2. {}\n", card.verify_display()));
+            out.push_str(&format!("  2. {verify}\n"));
             out.push_str(&format!("  3. {receipt}\n"));
         } else {
             out.push_str(&format!(
@@ -1833,7 +1866,7 @@ fn render_pilot_terminal_unescaped(
                 python_card_first_pr_command(context.root)
             ));
             out.push_str(&format!("  2. {edit}\n"));
-            out.push_str(&format!("  3. {}\n", card.verify_display()));
+            out.push_str(&format!("  3. {verify}\n"));
             out.push_str("  4. run the receipt command step 1 printed\n");
         }
         return out;
@@ -1958,7 +1991,7 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
             "No gap was found in the files ripr could read, but the Rust files listed above were not checked and may hold gaps: split them as described, then rerun `ripr pilot`.\n",
         ),
         None if !unparsed_rust_files(context).is_empty() => out.push_str(
-            "No gap was found in the files ripr could read, but the Rust files listed above do not parse and may hold gaps: fix them, then rerun `ripr pilot`.\n",
+            "No gap was found in the files ripr could read, but the Rust files listed above do not parse and may hold gaps: if `cargo check` fails on them, fix them, then rerun `ripr pilot`.\n",
         ),
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
@@ -3197,7 +3230,8 @@ fn push_declined_rust_files_md(out: &mut String, declined: &[crate::analysis::De
     }
     out.push_str("## Rust Files Declined By A Parse Limit\n\n");
     for file in declined.iter().take(10) {
-        out.push_str(&format!("- `{}`: {}\n", declined_path(file), file.reason));
+        let path = prose_path_text(&declined_path(file));
+        out.push_str(&format!("- `{path}`: {}\n", file.reason));
     }
     if declined.len() > 10 {
         out.push_str(&format!("- and {} more\n", declined.len() - 10));
@@ -3214,7 +3248,8 @@ fn push_declined_rust_files_terminal(
     }
     out.push_str("Rust files declined by a parse limit:\n");
     for file in declined.iter().take(10) {
-        out.push_str(&format!("  {}: {}\n", declined_path(file), file.reason));
+        let path = prose_path_text(&declined_path(file));
+        out.push_str(&format!("  {path}: {}\n", file.reason));
     }
     if declined.len() > 10 {
         out.push_str(&format!("  and {} more\n", declined.len() - 10));
@@ -3237,7 +3272,7 @@ fn naming_skip_recovery(context: PilotSummaryContext<'_>) -> Option<&str> {
         .and_then(|routes| routes.naming_skip_recovery.as_deref())
 }
 
-const UNPARSED_RUST_GUIDANCE: &str = "ripr could not parse these files, so it checked no code in them and this run is not a complete result. Run `cargo check` to see the syntax error, fix it, then rerun `ripr pilot`.";
+const UNPARSED_RUST_GUIDANCE: &str = "ripr could not parse these files, so it checked no code in them and this run is not a complete result. Run `cargo check`: if it shows a syntax error too, fix it, then rerun `ripr pilot`. If it passes, ripr cannot read this Rust syntax yet.";
 
 fn portable_path(path: &std::path::Path) -> String {
     crate::terminal_text::terminal_safe(path.to_string_lossy().replace('\\', "/"))
@@ -3271,7 +3306,8 @@ fn push_unparsed_rust_files_md(out: &mut String, unparsed: &[std::path::PathBuf]
     }
     out.push_str("## Rust Files That Do Not Parse\n\n");
     for path in unparsed.iter().take(10) {
-        out.push_str(&format!("- {}\n", code_span(&portable_path(path))));
+        let path = prose_path_text(&portable_path(path));
+        out.push_str(&format!("- {}\n", code_span(&path)));
     }
     if unparsed.len() > 10 {
         out.push_str(&format!("- and {} more\n", unparsed.len() - 10));
@@ -3285,7 +3321,7 @@ fn push_unparsed_rust_files_terminal(out: &mut String, unparsed: &[std::path::Pa
     }
     out.push_str("Rust files that do not parse:\n");
     for path in unparsed.iter().take(10) {
-        out.push_str(&format!("  {}\n", portable_path(path)));
+        out.push_str(&format!("  {}\n", prose_path_text(&portable_path(path))));
     }
     if unparsed.len() > 10 {
         out.push_str(&format!("  and {} more\n", unparsed.len() - 10));
@@ -3943,17 +3979,18 @@ fn push_python_first_use_md(out: &mut String, first_use: &PilotPythonFirstUse) {
 }
 
 fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("- Top Python repairable gap:\n");
     out.push_str(&format!("  - Gap: `{}`\n", card.canonical_gap_id));
     out.push_str(&format!("  - Repair action: `{}`\n", card.repair_action));
     out.push_str(&format!("  - Changed owner: `{}`\n", card.changed_owner));
     out.push_str(&format!(
         "  - Changed behavior: {}\n",
-        card.changed_behavior
+        one_line(&card.changed_behavior)
     ));
     out.push_str(&format!(
         "  - Current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         "  - Missing discriminator: `{}`\n",
@@ -3961,7 +3998,7 @@ fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
     ));
     out.push_str(&format!(
         "  - Recommended test shape: {}\n",
-        card.recommended_test_shape
+        one_line(&card.recommended_test_shape)
     ));
     out.push_str(&format!(
         "  - Suggested assertion: {}\n",
@@ -3969,9 +4006,13 @@ fn push_python_repair_card_md(out: &mut String, card: &PythonRepairCard) {
     ));
     out.push_str(&format!(
         "  - Suggested test target: `{}` in `{}`\n",
-        card.suggested_test_name, card.suggested_test_file
+        card.suggested_test_name,
+        one_line(&card.suggested_test_file)
     ));
-    out.push_str(&format!("  - Verify: `{}`\n", card.verify_display()));
+    match card.one_line_verify_display() {
+        Some(verify) => out.push_str(&format!("  - Verify: `{verify}`\n")),
+        None => out.push_str(&format!("  - Verify: {NO_VERIFIED_COMMAND}\n")),
+    }
     if let Some(command) = card.receipt_command.as_deref() {
         out.push_str(&format!("  - Receipt: `{command}`\n"));
     } else {
@@ -4004,14 +4045,18 @@ fn push_python_first_use_terminal(out: &mut String, first_use: &PilotPythonFirst
 }
 
 fn push_python_repair_card_terminal(out: &mut String, card: &PythonRepairCard) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("  language: python (preview)\n");
     out.push_str(&format!("  gap: {}\n", card.canonical_gap_id));
     out.push_str(&format!("  repair action: {}\n", card.repair_action));
     out.push_str(&format!("  changed owner: {}\n", card.changed_owner));
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        one_line(&card.changed_behavior)
+    ));
     out.push_str(&format!(
         "  current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         // #4381: the label comes from the shared gap-vocabulary authority.
@@ -4023,11 +4068,19 @@ fn push_python_repair_card_terminal(out: &mut String, card: &PythonRepairCard) {
         "  recommended repair: {} {} in {}\n",
         repair_action_label(&card.repair_action),
         card.suggested_test_name,
-        card.suggested_test_file
+        one_line(&card.suggested_test_file)
     ));
-    out.push_str(&format!("  test shape: {}\n", card.recommended_test_shape));
+    out.push_str(&format!(
+        "  test shape: {}\n",
+        one_line(&card.recommended_test_shape)
+    ));
     out.push_str(&format!("  assertion: {}\n", card.suggested_assertion));
-    out.push_str(&format!("  verify: {}\n", card.verify_display()));
+    out.push_str(&format!(
+        "  verify: {}\n",
+        card.one_line_verify_display()
+            .as_deref()
+            .unwrap_or(NO_VERIFIED_COMMAND)
+    ));
     if let Some(command) = card.receipt_command.as_deref() {
         out.push_str(&format!("  receipt: {command}\n"));
     } else {

@@ -1734,6 +1734,30 @@ fn validation_rejects_unregistered_static_limit_kind() {
     );
 }
 
+/// The ledger this same build writes for a TypeScript project must load; the
+/// refusal told the user to upgrade ripr.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn validation_accepts_the_static_limits_the_ledger_writes_for_typescript() -> Result<(), String> {
+    use crate::output::gap_decision_ledger::{
+        TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND, TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND,
+    };
+    for kind in [
+        TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND,
+        TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND,
+    ] {
+        let mut artifact = preview_gap_ledger();
+        artifact["records"][0]["language"] = json!("typescript");
+        artifact["records"][0]["static_limit_kind"] = json!(kind);
+        validate_gap_artifact(
+            &artifact,
+            &context(&[LanguageId::Rust, LanguageId::TypeScript]),
+        )
+        .map_err(|error| format!("{kind}: {error:?}"))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn static_limit_validation_accepts_go_wire_values_and_rejects_aliases() {
     let mut artifact = json!({"records": [{}]});

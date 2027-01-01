@@ -3,6 +3,7 @@
 use super::artifacts::{
     ArtifactReadError, read_json, string_from_sources, string_path, u64_from_sources,
 };
+use super::freshness::{edited_after_evidence, removed_since_evidence};
 use super::options::FirstPrOptions;
 use super::selection::{Selection, TopGapSelection};
 use super::{
@@ -41,6 +42,7 @@ pub(super) enum CardFallback {
 }
 
 pub(super) fn review_card_repair_start(
+    gap_ledger: &Value,
     root: &Path,
     options: &FirstPrOptions,
 ) -> Result<TopGapSelection, CardFallback> {
@@ -50,7 +52,7 @@ pub(super) fn review_card_repair_start(
         Ok(report) => report,
         // Seam cards come from Rust seam analysis; a preview-language root
         // has no seam-level route to name.
-        Err(ArtifactReadError::Missing) if uses_check_output_gap_ledger(root) => {
+        Err(ArtifactReadError::Missing) if uses_check_output_gap_ledger(root, options) => {
             return Err(CardFallback::NoCard(None));
         }
         Err(ArtifactReadError::Missing) => {
@@ -112,6 +114,33 @@ pub(super) fn review_card_repair_start(
             continue;
         }
         if let Some(top_gap) = top_gap_from_review_card(card, options) {
+            // #21572: the cards record the revision range, not the files, so
+            // after the named test is edited they would offer the finished
+            // repair again. Cards for another revision are not made stale by
+            // a worktree edit. #22826: the gap ledger beside them does record
+            // the files, so it tells that a named one is gone.
+            let change = removed_since_evidence(gap_ledger, root, &top_gap)
+                .map(|removed| {
+                    format!("the removal of `{removed}`, so the repair they name may no longer apply")
+                })
+                .or_else(|| {
+                    edited_after_evidence(root, &[path.as_str()], &top_gap).map(|edited| {
+                        format!(
+                            "the last edit to `{edited}`, so the repair they name may already be done"
+                        )
+                    })
+                });
+            if let Some(change) = change
+                && selected_head_is_live(root, options)
+            {
+                return Err(CardFallback::Recover(Selection::blocked(
+                    "stale_artifact",
+                    format!(
+                        "The review cards at `{path}` predate {change}; refresh them, then rerun first-pr to see whether the gap is still open."
+                    ),
+                    Some(seam_route),
+                )));
+            }
             return Ok(top_gap);
         }
         // Only a card with a real changed-line placement counts. A
@@ -141,14 +170,13 @@ pub(super) fn review_card_repair_start(
         if !selected_head_is_live(root, options) {
             return Err(CardFallback::Recover(Selection::blocked("blocked_artifact", "The selected revision has a changed-line static limitation. Check out that revision to inspect its changed behavior and tests.".to_string(), None)));
         }
-        return Err(CardFallback::Recover(Selection::blocked_with_reason(
-            "blocked_artifact",
+        return Err(CardFallback::Recover(Selection::manual_review(
             "changed_gaps_without_repair_start",
             format!(
-                "{}:{}: {} Inspect the changed behavior and its tests before selecting a repair.",
+                "{}:{}: {}. Inspect the changed behavior and its tests before selecting a repair.",
                 row["file"].as_str().unwrap_or_default(),
                 row["line"],
-                digest::limitation_label(row)
+                digest::limitation_label(row).trim_end_matches('.')
             ),
             Some(format!(
                 "ripr check --root {} --base {} --format human-full",
@@ -174,8 +202,7 @@ pub(super) fn review_card_repair_start(
         // missing check and its by-hand route, so stopping here would be a
         // false all-clear. Hand over that one command instead.
         let places = changed_line_gaps_without_start.join(", ");
-        return Err(CardFallback::Recover(Selection::blocked_with_reason(
-            "blocked_artifact",
+        return Err(CardFallback::Recover(Selection::manual_review(
             "changed_gaps_without_repair_start",
             format!(
                 "The review cards in `{path}` report {} weak or unrevealed changed-line finding(s) at {places}, but none carries a machine repair start, so first-pr cannot say `no actionable gap`. Read them with the one command below: it names the missing check and the by-hand route for each.",
@@ -300,7 +327,7 @@ pub(super) fn review_comments_regeneration_command(
     root: &Path,
     options: &FirstPrOptions,
 ) -> String {
-    if uses_check_output_gap_ledger(root) {
+    if uses_check_output_gap_ledger(root, options) {
         return format!(
             "ripr review-comments --root {} --base {} --head {} --gap-ledger {} --out {}",
             shell_arg(&options.command_root()),
@@ -418,7 +445,7 @@ fn card_is_unrepaired_changed_line_gap(card: &Value) -> bool {
 /// Whether the selected head is the live `HEAD`, the only case where a bare
 /// `ripr check --base <base>` (which analyzes the worktree) reads the same
 /// change first-pr was asked about.
-fn selected_head_is_live(root: &Path, options: &FirstPrOptions) -> bool {
+pub(super) fn selected_head_is_live(root: &Path, options: &FirstPrOptions) -> bool {
     let resolve = |revision: &str| {
         let commit = format!("{revision}^{{commit}}");
         run_git(

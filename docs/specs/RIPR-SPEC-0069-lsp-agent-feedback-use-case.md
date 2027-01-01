@@ -112,7 +112,8 @@ The server advertises these eight commands in the LSP initialize response
 Client commands are negotiated separately (RIPR-SPEC-0129 and
 RIPR-SPEC-0143). For example, the VS Code client registers
 `ripr.copyContext`, `ripr.copyAgentPacketCommand`,
-`ripr.copyAgentBriefCommand`, `ripr.copyAfterSnapshotCommand`,
+`ripr.copyAgentBriefCommand`, `ripr.copyBeforeSnapshotCommand`,
+`ripr.copyAfterSnapshotCommand`,
 `ripr.copyAgentVerifyCommand`, `ripr.copyAgentReceiptCommand`,
 `ripr.copySuggestedAssertion`, `ripr.copyTargetedTestBrief` and
 `ripr.openRelatedTest`. The client advertises its supported set through
@@ -470,9 +471,11 @@ the only word about a live finding:
   `count` 0. `test` is set only when the two snapshots show that test is
   new for the finding (#21624): it has no row (same file and name) in the
   previous snapshot, and a row in the new one that is not proximity-only,
-  carries an oracle and records no miss. A name is given when there is
-  exactly one such test, or when there are several and the witness-selected
-  test is one of them. No name is given when either snapshot lists fewer
+  carries an oracle, records no miss, and alone could read `exposed`
+  (strong or medium oracle strength; not weak, smoke, or unknown). A name
+  is given when there is exactly one such test, or when there are several
+  and the witness-selected test is one of them. No name is given when either
+  snapshot lists fewer
   rows than its matched total. A test that was already related is never
   named, also when its assertion was strengthened, because row contents can
   follow the finding's class; a renamed test reads as new. The text states

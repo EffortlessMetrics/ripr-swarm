@@ -219,7 +219,7 @@ pub(in crate::app) fn location_selector_needs_syntax_hint(selector: &str) -> boo
                 .is_ok_and(|number| number > 0 && line == number.to_string()))
 }
 
-pub(in crate::app) fn selector_matches_location(selector: &str, finding: &Finding) -> bool {
+pub(crate) fn selector_matches_location(selector: &str, finding: &Finding) -> bool {
     // Match the spelling renderers show (stable text, %XX for invalid
     // bytes), not a lossy re-render that a raw-byte path could never
     // type into (#3609).
