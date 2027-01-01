@@ -27,6 +27,8 @@ GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
 # #20606: PR evidence left the gates job for its own job in the same workflow.
 EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
 EVIDENCE_STEP = "PR evidence"
+# #20606: the Perl library tests left the evidence job for their own job.
+PERL = "Ripr Rust Small on GitHub Hosted / Perl library tests"
 PERL_STEP = "Perl adapter library tests (lang-perl)"
 TESTS = "Ripr Rust Small tests on GitHub Hosted"
 SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
@@ -294,8 +296,6 @@ def judge(run, jobs, result):
         require(not (SHARDS & jobs.keys()), "mixed_packed_and_parallel_layout")
         require_ordered_steps(jobs[PACKED], PACKED_STEPS)
         require_ordered_steps(jobs.get(VERIFY, {}), VERIFY_STEPS)
-        # #20418: the Perl library tests run in the evidence job, not beside the tests.
-        require_ordered_steps(jobs.get(EVIDENCE, {}), (PERL_STEP,))
         required = {GATES, VERIFY, PACKED}
         skipped = {DOCS}
     else:
@@ -309,6 +309,18 @@ def judge(run, jobs, result):
         if EVIDENCE in jobs or not legacy and [step.get("conclusion") for step in inline] != ["success"]:
             require(not legacy and not inline, "mixed_evidence_generation")
             required.add(EVIDENCE)
+        # The Perl library tests have their own job. A run without it is an
+        # earlier generation only if one producer shows the green step: the
+        # evidence job (#20418) or, before that, test shard 1. A retired-route
+        # layout predates both rules.
+        inline = [(name, step.get("conclusion")) for name in (EVIDENCE, *sorted(SHARDS))
+                  for step in jobs.get(name, {}).get("steps") or [] if step.get("name") == PERL_STEP]
+        if PERL in jobs:
+            require(not legacy and not inline, "mixed_perl_generation")
+            required.add(PERL)
+        elif not legacy:
+            require([conclusion for _, conclusion in inline] == ["success"],
+                    "missing_or_failed_perl_library_tests")
     # The routed workflow added both failure stops together. Green runs from
     # that generation include both skipped rows; earlier runs have neither.
     if not FAILURE_STOPS.isdisjoint(jobs):
