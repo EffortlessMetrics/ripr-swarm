@@ -5248,7 +5248,46 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
         }
         lines
     };
-    lines_for(assertion, chosen)
+    let mut lines = lines_for(assertion, chosen);
+    // #23792: tests that check and hold the same are told apart only by line,
+    // name and path. When their files would give a different repair, none of
+    // those may pick it, so no repair is offered.
+    let content = super::related_tests::test_content_key(chosen.test);
+    let mut twins = tied
+        .iter()
+        .filter(|(_, candidate)| !std::ptr::eq(*candidate, chosen))
+        .filter(|(_, candidate)| super::related_tests::test_content_key(candidate.test) == content)
+        .peekable();
+    if twins.peek().is_some() {
+        let repair_inputs = |mut lines: Vec<String>, test: &TypeScriptTest| {
+            lines.retain(|line| !line.starts_with("typescript_oracle_evidence_ref: "));
+            let mut imports: Vec<String> = test
+                .imports_in_file
+                .iter()
+                .filter(|import| test.body_text.contains(import.local.as_str()))
+                .map(|import| format!("{} from {}", import.local, import.source))
+                .collect();
+            imports.sort();
+            lines.extend(imports);
+            if let Some(root) = workspace_root {
+                lines.extend(
+                    super::package::resolve_package_discovery(&test.file, root).evidence_lines(),
+                );
+            }
+            lines
+        };
+        let expected = repair_inputs(lines.clone(), chosen.test);
+        if twins.any(|(assertion, candidate)| {
+            repair_inputs(lines_for(assertion, candidate), candidate.test) != expected
+        }) {
+            lines.push(
+                "typescript_tied_repair_unsettled: tests with the same check give different \
+                 repairs"
+                    .to_string(),
+            );
+        }
+    }
+    lines
 }
 
 /// The tests whose assertion ties for the metadata, in candidate order.

@@ -2220,6 +2220,12 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
              agent: the strong borrowed assertion is not confirmed to observe the changed effect"
                 .to_string(),
         )
+    } else if evidence_value(finding, "typescript_tied_repair_unsettled: ").is_some() {
+        Some(
+            "tests with the same check would give different repairs, so none of them is \
+             handed to an agent"
+                .to_string(),
+        )
     } else {
         target_shape.packet_ineligibility_reason().or_else(|| {
             let owner = callable.unwrap_or("the changed function");
