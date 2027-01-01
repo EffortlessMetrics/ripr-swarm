@@ -431,3 +431,114 @@ fn a_helper_test_beside_an_unresolved_object_call_stays_unknown() -> Result<(), 
     );
     Ok(())
 }
+
+/// The one finding for the changed line of a component `Price` under a test
+/// file holding `helpers` at the top level and `tests` below them.
+fn component_finding(helpers: &str, tests: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-test-helper-link-render-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"devDependencies":{"vitest":"*","@testing-library/react":"*","@testing-library/jest-dom":"*"}}"#,
+    )?;
+    write_file(
+        root,
+        "src/Price.tsx",
+        "export function Price({ value }: { value: number }) {\n  return <span>{value * 2}</span>;\n}\n",
+    )?;
+    write_file(
+        root,
+        "test/Price.test.tsx",
+        &format!(
+            "import {{ render, screen }} from '@testing-library/react';\nimport {{ test, expect }} from 'vitest';\nimport {{ Price }} from '../src/Price';\n\n{helpers}\n\n{tests}\n"
+        ),
+    )?;
+    write_file(
+        root,
+        "change.diff",
+        "diff --git a/src/Price.tsx b/src/Price.tsx\n--- a/src/Price.tsx\n+++ b/src/Price.tsx\n@@ -1,3 +1,3 @@\n export function Price({ value }: { value: number }) {\n-  return <span>{value * 3}</span>;\n+  return <span>{value * 2}</span>;\n }\n",
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("missing findings: {report}"))?;
+    assert_eq!(findings.len(), 1, "one changed owner: {report}");
+    let finding = findings.first().ok_or("missing finding")?.clone();
+    // Fixture construction: the changed line is the component's return.
+    assert_eq!(finding["probe"]["file"], "src/Price.tsx", "{finding}");
+    assert_eq!(finding["probe"]["line"], 2, "{finding}");
+    Ok(finding)
+}
+
+/// A helper-linked test that renders what the helper returns is named only:
+/// its page is not worked out (RIPR-SPEC-0471), so the finding is not
+/// `exposed` by it, alone or beside a test linked another way.
+#[test]
+fn a_helper_test_that_renders_the_component_earns_no_credit() -> Result<(), String> {
+    let named = "test('is a component', () => {\n  expect(typeof Price).toBe('function');\n});";
+    let beside_nothing = component_finding("", named)?;
+    assert_ne!(
+        beside_nothing["classification"], "exposed",
+        "{beside_nothing}"
+    );
+    // Fixture construction: the same test with a direct render is worked out,
+    // so the cases below would be read if the link lent its test.
+    let direct = component_finding(
+        "",
+        "test('shows', () => {\n  render(Price({ value: 1 }));\n  expect(screen.getByText('2')).toBeInTheDocument();\n});",
+    )?;
+    assert_eq!(direct["classification"], "exposed", "{direct}");
+    for helper in [
+        "const setUp = (v: number) => Price({ value: v });",
+        "const setUp = (v: number) => <div>{Price({ value: v })}</div>;",
+    ] {
+        for shown in [
+            "test('shows', () => {\n  render(setUp(1));\n  expect(screen.getByText('2')).toBeInTheDocument();\n});",
+            "test('shows', () => {\n  const { container } = render(setUp(1));\n  expect(container.textContent).toBe('2');\n});",
+        ] {
+            let alone = component_finding(helper, shown)?;
+            assert_eq!(related(&alone), ["shows"], "{helper} {shown}: {alone}");
+            assert_eq!(
+                alone["classification"], "static_unknown",
+                "{helper} {shown}: {alone}"
+            );
+            assert_eq!(
+                alone["stop_reasons"],
+                serde_json::json!(["transitive_reach_unresolved"]),
+                "{helper} {shown}: {alone}"
+            );
+            let beside = component_finding(helper, &format!("{shown}\n\n{named}"))?;
+            assert_eq!(
+                beside["classification"], beside_nothing["classification"],
+                "{helper} {shown}: {beside}"
+            );
+        }
+    }
+    Ok(())
+}

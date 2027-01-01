@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_test_helper_link.rs|Command::new|2|typescript-preview|#23750: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures to check that a test linked through a one-expression helper of its own file is named and earns no credit; no shell, network, or user-repository mutation.

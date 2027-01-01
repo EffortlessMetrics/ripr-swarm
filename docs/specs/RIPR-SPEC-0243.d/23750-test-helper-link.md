@@ -39,7 +39,9 @@ number of such tests, their files (three at most, then a count) and the first
 test with its line. Beside a test that calls the function itself, the helper
 tests are not listed and that test keeps its reading. Beside a call of a
 default object's member that already reads unknown, the finding keeps that
-reading. The link says that the helper leads to the function, not that it
+reading. The page a helper-linked test renders is not worked out
+(RIPR-SPEC-0471 leaves such a test out), so `render(h(1))` with an exact
+query earns no reading either. The link says that the helper leads to the function, not that it
 runs: a call of the helper in an inner function the test never calls, and a
 call of the function in a callback the helper never runs, still link the test.
 

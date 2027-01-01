@@ -1,0 +1,14 @@
+# Registers the test helper link tests (#23750) under the RIPR-SPEC-0243 addendum.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_test_helper_link.rs::a_test_that_calls_a_one_expression_helper_is_named_and_earns_no_credit",
+  "crates/ripr/tests/typescript_test_helper_link.rs::a_helper_called_with_type_arguments_links_the_test",
+  "crates/ripr/tests/typescript_test_helper_link.rs::every_test_that_calls_the_helper_is_linked_and_no_other",
+  "crates/ripr/tests/typescript_test_helper_link.rs::a_helper_that_is_not_one_expression_over_the_owner_links_nothing",
+  "crates/ripr/tests/typescript_test_helper_link.rs::a_direct_test_keeps_its_reading_beside_a_helper_test",
+  "crates/ripr/tests/typescript_test_helper_link.rs::a_helper_test_beside_another_heuristic_link_earns_no_credit",
+  "crates/ripr/tests/typescript_test_helper_link.rs::the_helper_names_the_hook_by_its_import",
+  "crates/ripr/tests/typescript_test_helper_link.rs::a_helper_test_beside_an_unresolved_object_call_stays_unknown",
+  "crates/ripr/tests/typescript_test_helper_link.rs::a_helper_test_that_renders_the_component_earns_no_credit",
+]

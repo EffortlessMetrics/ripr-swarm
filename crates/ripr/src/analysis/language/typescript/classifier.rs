@@ -19868,6 +19868,11 @@ fn ts_render_reading<'a>(
     use render_run::TestAnswer;
     let mut tests: Vec<&'a TypeScriptTest> = Vec::new();
     for candidate in candidates {
+        // #23750: a test linked through a helper of its file is named only.
+        // Its page is not worked out, so it earns no reading here.
+        if candidate.relation == TypeScriptRelationKind::TestHelperCall {
+            continue;
+        }
         if !tests.iter().any(|test| std::ptr::eq(*test, candidate.test)) {
             tests.push(candidate.test);
         }
