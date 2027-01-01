@@ -868,6 +868,7 @@ fn classify_change_for_owner_inner<'a>(
         Some(memo) => memo.marked_if_run_again(owner, owners, owner_source),
         None => super::owner_reentry::marked_if_run_again(owner, owners, owner_source),
     };
+    let site_owner = owner;
     let owner = run_again.as_ref().unwrap_or(owner);
     // Bare-variable annotation-only suppression at MODULE SCOPE only (#1289):
     // Python does not enforce type annotations at runtime at module scope, so a
@@ -3215,19 +3216,55 @@ fn classify_change_for_owner_inner<'a>(
         message_pin_gap.or_else(|| argparse_edit::unread_error_text(argparse_site));
     // #23798: message text behind a receiver that only the wider fixture
     // reading resolves stays uncredited until an assertion is read to check
-    // it (#23803).
-    let message_pin_gap = message_pin_gap.or_else(|| {
-        static_limit.is_none().then(|| {
-            message_pin::fixture_text::python_fixture_message_text_gap(
-                line_text,
-                old_line_text,
-                owner,
-                owner_source,
-                line,
-                &related_candidates,
-            )
-        })?
-    });
+    // it (#23803). Credit the other tests earn without that reading stays:
+    // the finding is read once more with the wider-reading tests set aside,
+    // and the hold applies only when that reading is not `exposed`.
+    let wider_reading = |test: &PythonTest| {
+        test.fixture_defs
+            .iter()
+            .any(|def| def.isolated_on_request || def.test_module_writes_late)
+    };
+    let second_reading = failed.iter().any(|test| wider_reading(test));
+    let fixture_text_hold =
+        (message_pin_gap.is_none() && static_limit.is_none() && !second_reading)
+            .then(|| {
+                message_pin::fixture_text::python_fixture_message_text_gap(
+                    line_text,
+                    old_line_text,
+                    owner,
+                    owner_source,
+                    line,
+                    &related_candidates,
+                )
+            })
+            .flatten()
+            .filter(|_| {
+                let set_aside: Vec<&PythonTest> = failed
+                    .iter()
+                    .copied()
+                    .chain(all_tests.iter().filter(|test| wider_reading(test)))
+                    .collect();
+                !classify_with_mock_siblings(
+                    ChangeSite {
+                        file,
+                        line,
+                        owner: site_owner,
+                        old_guard: None,
+                        deleted_membership: None,
+                    },
+                    line_text,
+                    old_line_text,
+                    owners,
+                    all_tests,
+                    no_behavior,
+                    owner_source,
+                    None,
+                    None,
+                    &set_aside,
+                )
+                .is_some_and(|finding| finding.class == ExposureClass::Exposed)
+            });
+    let message_pin_gap = message_pin_gap.or(fixture_text_hold);
     // Recorded-container reader gate (#16010): a rewritten
     // `self.name.append(..)` or `NAME.append(..)` is observed only by a test
     // that reads the container or calls something that reads it. A pin on

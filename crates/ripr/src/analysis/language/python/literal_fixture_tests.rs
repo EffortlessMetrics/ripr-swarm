@@ -635,6 +635,13 @@ fn a_fixture_the_test_does_not_request_leaves_the_literal_fixture_read() -> Resu
             TEST.to_string(),
         ),
         (
+            "a plain helper asks by a computed name",
+            format!(
+                "{conftest}\n\ndef load(request):\n    request.getfixturevalue(\"pri\" + \"med\")\n\n\n@pytest.fixture(autouse=True)\ndef _setup(request):\n    load(request)\n"
+            ),
+            TEST.to_string(),
+        ),
+        (
             "hook that names it",
             format!(
                 "{conftest}\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.fixturenames.insert(0, \"primed\")\n"
@@ -747,5 +754,42 @@ fn message_text_behind_the_wider_fixture_reading_stays_weakly_exposed() -> Resul
             .iter()
             .any(|missing| missing.contains("only changes the text"))
     );
+    Ok(())
+}
+
+/// #23798: the message hold leaves the credit a test earns without the wider
+/// fixture reading. The finding is read once more with the wider-reading
+/// tests set aside; `exposed` there stands the hold down.
+#[test]
+fn the_message_hold_keeps_credit_earned_without_the_wider_reading() -> Result<(), String> {
+    let shop = "class Account:\n    def __init__(self, balance):\n        self.balance = balance\n\n    def deposit(self, amount):\n        if amount < 0:\n            raise ValueError(\"amount is below zero\")\n        self.balance += amount\n        return self.balance\n";
+    let through_fixture =
+        "def test_deposit_through_fixture(account):\n    assert account.deposit(50) == 150\n";
+    let own = format!(
+        "import pytest\n\nfrom shop import Account\n\nMESSAGE = \"is negative\"\n\n\ndef test_negative_amount():\n    with pytest.raises(ValueError, match=MESSAGE):\n        Account(1).deposit(-1)\n\n\n{through_fixture}"
+    );
+    let conftest = format!("{CONFTEST}{PRIMED}");
+    let classify = |test: &str| {
+        let (owners, tests) = workspace(&[
+            ("shop/__init__.py", shop),
+            ("tests/conftest.py", &conftest),
+            ("tests/test_shop.py", test),
+        ]);
+        classify_change_with_source(
+            Path::new("shop/__init__.py"),
+            7,
+            "            raise ValueError(\"amount is below zero\")",
+            Some("            raise ValueError(\"amount is negative\")"),
+            &owners,
+            &tests,
+            Some(shop),
+        )
+        .ok_or_else(|| "the changed raise line must classify".to_string())
+    };
+    assert_eq!(
+        classify(through_fixture)?.class,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(classify(&own)?.class, ExposureClass::Exposed);
     Ok(())
 }

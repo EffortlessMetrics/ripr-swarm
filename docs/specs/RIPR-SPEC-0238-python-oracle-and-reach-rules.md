@@ -1444,7 +1444,10 @@ This order is the existing behavior and is normative:
   of a scope file, and the test (module-level, undecorated) does not spell
   it. Every other scope rule still holds, and a pytest inifile at or above
   the test that spells `usefixtures` or a `-p module` option keeps the
-  limit. This applies to each
+  limit, and so does a file read for fixtures that spells
+  `getfixturevalue`, `fixturenames`, `funcargs` or `_fixturemanager`
+  anywhere: a plain helper can ask for a fixture by a name no fixture body
+  shows. This applies to each
   fixture shape this limit resolves. A test module that names a dynamic
   namespace writer does not keep the limit for a literal owner fixture of
   another file when the file, with the following two forms blanked, names
@@ -1462,18 +1465,19 @@ This order is the existing behavior and is normative:
   `weakly_exposed` when the line belongs to the arguments of a `raise`, to
   the message of an `assert`, or to an assignment whose name the owner
   reads only in those places (the name is spelled nowhere else in the
-  owner but as the target of a plain assignment). The hold stands down when a related test can be the one that
-  checks the text. Only a test whose body spells `raises`, `except`,
-  `caplog`, `capsys`, `capfd` or `warns` can be. Such a test counts when it
-  takes no workspace fixture, spells `raises` or `except`, and spells
-  `str(`, `repr(`, `.args`, `.message` or a capture fixture (it builds its
-  receiver itself, so the finding keeps the reading it had), or when it
-  spells a literal that one version
-  of the text contains and the other does not, a literal that holds one
-  version (of four characters or more) and not the other, a `match=`
-  pattern that reads the two versions differently (for a test that takes
-  no workspace fixture, also one that cannot be read), or a
-  triple-quoted line that holds the old text. Tests rarely check message
+  owner but as the target of a plain assignment). The hold stands down when the
+  finding reads `exposed` with every test that takes a receiver through
+  either narrowed reading set aside, so credit the other tests earn by
+  themselves stays. It also stands down when a related test whose body
+  spells `raises`, `except`, `caplog`, `capsys`, `capfd` or `warns` spells,
+  on a line that checks something (`assert`, `match`, `raises`, `warns`,
+  `==`, `!=`, ` in `, `startswith`, `endswith`, `str(`, `repr(`, `.args`,
+  `.message` or a capture fixture), a literal that one version of the text
+  contains and the other does not or a literal that holds one version (of
+  four characters or more) and not the other, or spells a `match=` pattern
+  that reads the two versions differently, or a triple-quoted line that
+  holds the old text. A message name spelled inside a string literal is no
+  read of it, and `name += ...` continues the message. Tests rarely check message
   text (#23803), and the readings that decide whether one does are not yet
   sound for receivers that arrive through a fixture. A triple-quoted or
   backslash-continued literal on the changed line is not held.

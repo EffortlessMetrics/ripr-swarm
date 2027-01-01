@@ -942,6 +942,47 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
     type Scope = (bool, Option<Vec<String>>, Vec<(PathBuf, PythonImport)>);
     let mut cache: BTreeMap<(PathBuf, PathBuf, String), Scope> = BTreeMap::new();
     let mut late_writers: BTreeMap<PathBuf, bool> = BTreeMap::new();
+    // For the on-request reading (#23798): which fixtures spell each word,
+    // and whether any file read for fixtures spells a request walk. A plain
+    // helper can ask for a fixture by a name no fixture body shows
+    // (`request.getfixturevalue(kind + "_account")`).
+    let all_defs: Vec<&PythonFixtureDef> = defs_by_file.values().flatten().collect();
+    let spelled_by = std::cell::OnceCell::new();
+    let spelled_by = || {
+        spelled_by.get_or_init(|| {
+            let mut index: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+            for (at, other) in all_defs.iter().enumerate() {
+                for word in other
+                    .body_text
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
+                    .filter(|word| !word.is_empty())
+                {
+                    let ids = index.entry(word).or_default();
+                    if ids.last() != Some(&at) {
+                        ids.push(at);
+                    }
+                }
+            }
+            index
+        })
+    };
+    let request_walk_spelled = std::cell::OnceCell::new();
+    let request_walk_spelled = || {
+        *request_walk_spelled.get_or_init(|| {
+            side_by_file.keys().chain(defs_by_file.keys()).any(|file| {
+                read_source(file).is_some_and(|source| {
+                    [
+                        "getfixturevalue",
+                        "fixturenames",
+                        "funcargs",
+                        "_fixturemanager",
+                    ]
+                    .iter()
+                    .any(|walk| source.contains(walk))
+                })
+            })
+        })
+    };
     let mut monkeypatch_scopes = BTreeMap::new();
     let mut monkeypatch_files = BTreeMap::new();
     let mut client_patch_cache: BTreeMap<(PathBuf, PathBuf, String), bool> = BTreeMap::new();
@@ -1128,6 +1169,7 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                     let on_request = (isolated
                         && tool_untouched
                         && !spellers.is_empty()
+                        && !request_walk_spelled()
                         && spellers.iter().all(|speller| {
                             !speller.autouse
                                 && !speller.extra_decorators
@@ -1138,10 +1180,11 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                                 && !mentions_identifier(&def.body_text, &speller.name)
                                 // A fixture of any file can be brought into
                                 // the scope by an alias or a plugin option.
-                                && defs_by_file.values().flatten().all(|other| {
-                                    (other.file == speller.file
-                                        && other.binding == speller.binding)
-                                        || !mentions_identifier(&other.body_text, &speller.name)
+                                && spelled_by().get(speller.name.as_str()).is_none_or(|ids| {
+                                    ids.iter().all(|&at| {
+                                        all_defs[at].file == speller.file
+                                            && all_defs[at].binding == speller.binding
+                                    })
                                 })
                                 && std::iter::once(test_file.clone())
                                     .chain(conftest_chain(&test_file))
@@ -1172,11 +1215,12 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
             // and a decorated test is not read.
             def.isolated_on_request = !isolated
                 && on_request.is_some_and(|names| {
-                    module_level
-                        && decorators.is_empty()
-                        && names
-                            .iter()
-                            .all(|name| !mentions_identifier(body_text, name))
+                    module_level && decorators.is_empty() && {
+                        let words: std::collections::BTreeSet<&str> = body_text
+                            .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
+                            .collect();
+                        names.iter().all(|name| !words.contains(name.as_str()))
+                    }
                 });
             def.isolated = isolated || def.isolated_on_request;
             def.scope_imports = scope_imports;

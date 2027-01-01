@@ -71,33 +71,14 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
         if !captures(test) {
             return false;
         }
-        // A test that takes no fixture builds its receiver itself, so it
-        // keeps the reading it had when it reads the text of what it
-        // caught in any way.
-        let own_receiver = test.fixture_defs.is_empty();
-        if own_receiver
-            && ["raises", "Raises", "except"]
-                .iter()
-                .any(|word| test.body_text.contains(word))
-            && [
-                "str(", "repr(", ".args", ".message", "caplog", "capsys", "capfd",
-            ]
-            .iter()
-            .any(|word| test.body_text.contains(word))
-        {
-            return true;
-        }
         test.assertions.iter().any(|assertion| {
             literal_message_pattern(&assertion.text).is_some_and(|pattern| {
-                let (before, after) = (
-                    pattern_reading(&pattern, &old_message),
-                    pattern_reading(&pattern, &new_message),
-                );
-                before != after || (own_receiver && before == PatternReading::Unknown)
+                pattern_reading(&pattern, &old_message) != pattern_reading(&pattern, &new_message)
             })
         }) || test
             .body_text
             .lines()
+            .filter(|line| CHECK_WORDS.iter().any(|word| line.contains(word)))
             .any(|line| match code_and_literals(line) {
                 Some((_, literals)) => literals.iter().any(|literal| tells_apart(literal)),
                 // A line the scanner does not read (a triple-quoted literal)
@@ -120,6 +101,28 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
         matches_neither_only: true,
     })
 }
+
+/// What a line that checks text spells. A literal elsewhere in a test (a
+/// call argument, a docstring) says nothing about the message.
+const CHECK_WORDS: [&str; 17] = [
+    "assert",
+    "match",
+    "raises",
+    "Raises",
+    "warns",
+    "==",
+    "!=",
+    " in ",
+    "startswith",
+    "endswith",
+    "str(",
+    "repr(",
+    ".args",
+    ".message",
+    "caplog",
+    "capsys",
+    "capfd",
+];
 
 /// A message-text edit: the statement kind and the old and the new content of
 /// each string literal that changed.
@@ -225,8 +228,18 @@ fn message_text_only_edit(
     let statement = match at_line? {
         Stmt::Raise(_) if in_region(literal_at) => "raise",
         Stmt::Assert(_) if in_region(literal_at) => "assert",
-        Stmt::Assign(assign) => {
-            let [Expr::Name(name)] = assign.targets.as_slice() else {
+        stmt @ (Stmt::Assign(_) | Stmt::AugAssign(_)) => {
+            let target = match stmt {
+                Stmt::Assign(assign) => match assign.targets.as_slice() {
+                    [target] => target,
+                    _ => return None,
+                },
+                Stmt::AugAssign(assign) if matches!(assign.op, ast::Operator::Add) => {
+                    assign.target.as_ref()
+                }
+                _ => return None,
+            };
+            let Expr::Name(name) = target else {
                 return None;
             };
             let name = name.id.as_str();
@@ -235,11 +248,15 @@ fn message_text_only_edit(
             let base = usize::from(function_range.start());
             let mut reads = 0;
             for at in identifier_starts(function, name) {
+                if inside_literal(function, at) {
+                    continue;
+                }
+                let rest = function[at + name.len()..].trim_start_matches(' ');
                 if in_region(base + at) {
                     reads += 1;
-                } else if !function[at + name.len()..]
-                    .trim_start_matches(' ')
-                    .strip_prefix('=')
+                } else if !rest
+                    .strip_prefix("+=")
+                    .or_else(|| rest.strip_prefix('='))
                     .is_some_and(|rest| !rest.starts_with('='))
                 {
                     // Anything but another plain assignment of the name.
@@ -302,6 +319,27 @@ fn owner_body<'a>(
         }
     }
     None
+}
+
+/// Whether offset `at` of `text` sits inside a single-line string literal:
+/// the quotes its line opens before it are not all closed.
+fn inside_literal(text: &str, at: usize) -> bool {
+    let line_start = text[..at].rfind('\n').map_or(0, |found| found + 1);
+    let mut open: Option<char> = None;
+    let mut chars = text[line_start..at].chars();
+    while let Some(c) = chars.next() {
+        match open {
+            Some(_) if c == '\\' => {
+                chars.next();
+            }
+            Some(quote) if c == quote => open = None,
+            Some(_) => {}
+            None if c == '#' => return false,
+            None if c == '"' || c == '\'' => open = Some(c),
+            None => {}
+        }
+    }
+    open.is_some()
 }
 
 /// Start offsets of every whole-word occurrence of `name` in `text`.
