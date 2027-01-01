@@ -16365,6 +16365,30 @@ fn classify_resolved_owner_once(
             owner.name, change.reason
         )];
     }
+    // #23845 (RIPR-SPEC-0243, Effect-wrapped owner result): after the stages
+    // that can credit a related test's assertion, so none restores it.
+    if verdict.class == ExposureClass::Exposed
+        && super::wrapped_effect_result::effect_wrapper_hides_owner_value(
+            &probe_shape.family,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.input_not_shown = true;
+        verdict.next_step = Some(format!(
+            "TypeScript preview advisory: compare the value `Effect.runSync` or `Effect.runPromise` returns for `{}` itself. No repair packet is emitted.",
+            owner.name
+        ));
+        verdict.missing = vec![format!(
+            "The related assertions on `{}` do not compare the value its Effect produces: it passes through an `Effect` function that can change it, or only the tag of its outcome is read, and ripr does not run Effect programs, so they may pass on both versions.",
+            owner.name
+        )];
+    }
     // #20723: reach only through same-module callers is decided when the
     // module evaluates on a test's literal inputs and the assertion tells the
     // changed line from its absence.
