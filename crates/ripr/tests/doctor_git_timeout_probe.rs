@@ -89,7 +89,7 @@ fn run(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
 fn fixture(label: &str) -> Result<Fixture, String> {
     let scratch =
         std::env::temp_dir().join(format!("ripr-git-timeout-{label}-{}", std::process::id()));
-    // A run that was killed can leave this directory behind, and its FIFO
+    // A run that was interrupted can leave this directory behind, and its FIFO
     // would block the `git add` below.
     if let Ok(()) = std::fs::remove_dir_all(&scratch) {}
     let mut fixture = Fixture {
@@ -203,7 +203,7 @@ fn processes_working_in(root: &Path, keep: Option<u32>) -> Vec<(u32, String)> {
         .collect()
 }
 
-/// A killed process stays listed for a moment under load, so this polls.
+/// A terminated process stays listed for a moment under load, so this polls.
 #[cfg(target_os = "linux")]
 fn assert_nothing_left_in(root: &Path, keep: Option<u32>) -> Result<(), String> {
     let started = Instant::now();
