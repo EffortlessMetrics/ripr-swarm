@@ -33,6 +33,7 @@ tests = [
   "crates/ripr/src/analysis/syntax/library_modules/tests.rs::only_the_test_root_can_replace_the_harness",
   "crates/ripr/tests/module_directory.rs::a_tool_directory_keeps_existing_routes_outside_its_exclusion",
   "crates/ripr/tests/module_directory.rs::a_second_test_route_preserves_existing_evidence_only",
+  "crates/ripr/tests/module_directory.rs::a_test_path_needs_an_active_parent_and_valid_spelling",
   "crates/ripr/tests/module_directory.rs::a_second_test_route_checks_the_leaf_and_every_directory",
   "crates/ripr/tests/module_directory.rs::a_test_path_cannot_add_its_children_to_the_production_walk",
   "crates/ripr/tests/module_directory.rs::a_production_only_module_cannot_supply_or_host_a_test",
@@ -48,6 +49,7 @@ id = "RIPR-SPEC-0005"
 tests = [
   "crates/ripr/tests/module_directory.rs::a_declared_module_preserves_the_producers_inline_test_target",
   "crates/ripr/tests/module_directory.rs::switched_off_unit_tests_do_not_receive_proposals",
+  "crates/ripr/tests/module_directory.rs::proposed_tests_need_a_test_build_even_under_a_custom_root",
 ]
 code = [
   "crates/ripr/src/analysis/new_test_target.rs",

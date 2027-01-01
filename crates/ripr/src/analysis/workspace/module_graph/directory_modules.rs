@@ -42,17 +42,20 @@ pub(in crate::analysis::workspace) fn is_directory_layout(dir: &Path) -> bool {
     ) || crate::analysis::language::is_generated_directory(dir)
 }
 
+/// A proposed test needs its own ordinary test route even for a deeper
+/// file or a source target/ that the walk already enters.
 pub(crate) fn excludes_new_tests(root: &Path, file: &Path) -> bool {
-    directory_restricts(root, file, |member| !member.ordinary_test_route())
-}
-
-pub(crate) fn excludes_existing_tests(root: &Path, file: &Path) -> bool {
-    directory_restricts(root, file, |member| member.test == TestRoute::Absent)
+    file.ancestors().skip(1).any(|dir| {
+        is_directory_layout(dir)
+            && directory_modules(root, dir)
+                .get(file)
+                .is_some_and(|member| !member.ordinary_test_route())
+    })
 }
 
 /// Each exclusion must be crossed separately. A test in an examples/
 /// directory cannot authorize a surrounding fixtures/ directory.
-fn directory_restricts(root: &Path, file: &Path, excludes: impl Fn(&Member) -> bool) -> bool {
+pub(crate) fn excludes_existing_tests(root: &Path, file: &Path) -> bool {
     file.ancestors().skip(1).any(|dir| {
         let excluded = match dir.file_name().and_then(|name| name.to_str()) {
             Some("target") => {
@@ -71,7 +74,7 @@ fn directory_restricts(root: &Path, file: &Path, excludes: impl Fn(&Member) -> b
         excluded
             && directory_modules(root, dir)
                 .get(file)
-                .is_some_and(&excludes)
+                .is_some_and(|member| member.test == TestRoute::Absent)
     })
 }
 
@@ -376,10 +379,14 @@ fn preserve_existing_tests(
             &entry,
             Some(&known),
             |file| {
-                (!file.starts_with(dir) || known.contains(file))
-                    && file
-                        .strip_prefix(floor)
-                        .is_ok_and(|path| is_regular_source_below_root(root, path))
+                file.strip_prefix(floor).is_ok_and(|path| {
+                    // A parent can already be active while its child needs
+                    // a second route. Only requested endpoints are updated.
+                    (!file.starts_with(dir)
+                        || known.contains(file)
+                        || files.get(path).is_some_and(Member::ordinary_test_route))
+                        && is_regular_source_below_root(root, path)
+                })
             },
             Some(dir),
             ModuleBuild::ExistingTest,

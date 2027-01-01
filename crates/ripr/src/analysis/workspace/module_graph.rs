@@ -2790,11 +2790,12 @@ fn declared_modules(
                                 LibraryModulePath::Default(stem) => {
                                     dir.starts_with(stem) || stem.starts_with(dir)
                                 }
-                                // The existing-test pass can follow a literal only to
-                                // an independently admitted production file.
+                                // Compare identity here. declared_module_file validates
+                                // the original spelling before following any "..".
                                 LibraryModulePath::Literal(file) => {
                                     matches!(build, ModuleBuild::ExistingTest)
-                                        && requested.is_some_and(|known| known.contains(file))
+                                        && requested
+                                            .is_some_and(|known| known.contains(&lexical(file)))
                                 }
                             }
                         })

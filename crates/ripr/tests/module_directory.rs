@@ -748,6 +748,84 @@ fn a_second_test_route_preserves_existing_evidence_only() -> Result<(), String> 
 }
 
 #[test]
+fn a_test_path_needs_an_active_parent_and_valid_spelling() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.write("src/lib.rs", &format!("{AFTER}\npub mod examples;\n"))?;
+    f.write(
+        "src/examples/mod.rs",
+        "#[cfg(not(test))]\npub mod child;\n#[cfg(test)]\n#[path=\"child.rs\"]\nmod checks;\n",
+    )?;
+    let file = "src/examples/child.rs";
+    f.write(file, &test("crate::rate"))?;
+    let report = f.check("src/lib.rs")?;
+    let witness = &report["findings"][0]["related_tests"][0];
+    assert_eq!(witness["file"], file);
+    assert_eq!(witness["name"], "pins");
+
+    for (dir, runs) in [("benches", true), ("bridge", true), ("absent", false)] {
+        let f = Fixture::new()?;
+        f.write("src/bridge/marker.txt", "present")?;
+        f.write(
+            "src/lib.rs",
+            &format!(
+                "{AFTER}\n#[cfg(not(test))]\npub mod benches;\n#[cfg(test)]\n\
+             #[path=\"{dir}/../benches/mod.rs\"]\nmod checks;\n"
+            ),
+        )?;
+        f.write("src/benches/mod.rs", &test("crate::rate"))?;
+        let report = f.check("src/lib.rs")?;
+        let rows = report["findings"][0]["related_tests"]
+            .as_array()
+            .ok_or("missing tests")?;
+        assert_eq!(rows.len(), usize::from(runs), "{dir} {rows:?}");
+        if runs {
+            assert_eq!(rows[0]["file"], "src/benches/mod.rs");
+            assert_eq!(rows[0]["name"], "pins");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn proposed_tests_need_a_test_build_even_under_a_custom_root() -> Result<(), String> {
+    for name in ["examples", "benches", "target"] {
+        for (gate, disabled) in [("", false), ("#[cfg(not(test))]\n", false), ("", true)] {
+            let f = Fixture::new()?;
+            let file = format!("my_src/{name}/checks/mod.rs");
+            let settings = if disabled { "test=false\n" } else { "" };
+            f.write(
+                "Cargo.toml",
+                &format!("{MANIFEST}[lib]\npath='my_src/lib.rs'\n{settings}"),
+            )?;
+            f.write("my_src/lib.rs", &format!("{gate}pub mod {name};\n"))?;
+            f.write(
+                "tests/it.rs",
+                "#[test]\nfn unrelated() { assert_eq!(1+2,3); }\n",
+            )?;
+            f.write(&format!("my_src/{name}.rs"), "pub mod checks;\n")?;
+            f.write(
+                &file,
+                &format!(
+                    "{}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n",
+                    AFTER.trim_start_matches("pub ")
+                ),
+            )?;
+            let repo = f.repo()?;
+            let seam = &repo["seams"][0];
+            assert_eq!(seam["file"], file);
+            let proposed = &seam["evidence_record"]["recommendation"]["recommended_test"];
+            if gate.is_empty() && !disabled {
+                assert_eq!(proposed["file"], file);
+                assert_eq!(proposed["name"], "rate_boundary_test");
+            } else {
+                assert!(proposed.is_null(), "{file} {proposed}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_second_test_route_checks_the_leaf_and_every_directory() -> Result<(), String> {
     let f = Fixture::new()?;
     let file = "src/examples/mod.rs";
