@@ -45,6 +45,86 @@ fn inventory_output_cleanup_survives_a_missing_report() -> Result<(), String> {
     Ok(())
 }
 
+// RIPR-SPEC-0245 / #6562: price.test.ts imports only a/price. Changing 2 * 5
+// to 2 * 6 breaks toBe(10). The same edit shape in b/price never reaches it.
+fn check_vitest_price_owners(repo: &Path, doc: &Value) -> Result<(), String> {
+    let corpus = "fixtures/typescript-verdict-corpus";
+    let subject = "authored-ts-vitest-hostile";
+    for (case, owner, shape, state) in [
+        (
+            "hostile-same-name-imported-module",
+            "src/a/price.ts",
+            "vitest_same_name_imported_module",
+            "discriminated",
+        ),
+        (
+            "hostile-same-name-unimported-module",
+            "src/b/price.ts",
+            "vitest_same_name_other_module",
+            "not_discriminated",
+        ),
+    ] {
+        let source = format!("{corpus}/cases/{case}.json");
+        let bytes = fs::read(repo.join(&source)).map_err(|e| format!("{source}: {e}"))?;
+        let raw: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{source}: {e}"))?;
+        if raw["subject_id"] != subject
+            || raw["anchor"] != serde_json::json!({"file": owner, "line": 2})
+            || raw["truth"]["test_command"] != "npx vitest run"
+            || raw["truth"]["state"] != state
+        {
+            return Err(format!("{case} no longer judges {owner}:2 under Vitest"));
+        }
+        let ids = doc["source_artifacts"][&source]
+            .as_array()
+            .ok_or_else(|| format!("missing citations for {source}"))?;
+        let truth_id = format!("{source}#truth");
+        let run_id = format!("{source}#truth/mutants");
+        let label = &doc["artifacts"][&truth_id];
+        if label["provenance"] != format!("{corpus}/subjects/{subject}.json")
+            || label["concept_families"] != serde_json::json!(["arithmetic_constant", shape])
+            || label["truth_authority"] != format!("runtime_mutant_kill: \"{state}\"")
+        {
+            return Err(format!("wrong Vitest judgment for {case} at {owner}:2"));
+        }
+        let runtime = &doc["artifacts"][&run_id]["runtime_evidence_authority"];
+        if !runtime
+            .as_str()
+            .is_some_and(|s| s.starts_with("npx vitest run ("))
+        {
+            return Err(format!("missing Vitest runtime evidence for {case}"));
+        }
+        let observed_id = format!("{source}#labeling_observation");
+        let golden = format!("{corpus}/expected/rows/{case}.json");
+        let adapt = "adapt_as_language_pack";
+        let witness = "retain_as_linked_runtime_evidence";
+        let output = "retain_as_output_contract_only";
+        let links = [
+            (&truth_id, &source, "verdict_label", adapt),
+            (&run_id, &source, "verdict_runtime_witness", witness),
+            (&observed_id, &source, "labeling_observation", output),
+            (&golden, &golden, "golden_output", output),
+        ];
+        if ids.len() != links.len() {
+            return Err(format!("unexpected citations for {source}: {ids:?}"));
+        }
+        for (id, path, kind, disposition) in links {
+            let row = &doc["artifacts"][id];
+            if !ids.iter().any(|entry| entry == id)
+                || row["artifact_id"] != *id
+                || row["path"] != *path
+                || row["disposition"] != disposition
+                || row["source"] != source
+                || row["language"] != "typescript"
+                || row["artifact_kind"] != kind
+                || (kind != "verdict_label" && row["truth_authority"] != "unknown")
+            {
+                return Err(format!("{id} lost its role or owner for {case}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn retained_owners_keep_truth_output_runtime_and_approximations_separate() -> Result<(), String> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -69,6 +149,7 @@ fn retained_owners_keep_truth_output_runtime_and_approximations_separate() -> Re
     let artifacts = doc["artifacts"]
         .as_object()
         .ok_or("missing artifact owners")?;
+    check_vitest_price_owners(repo, &doc)?;
     // A source and its golden keep the language of the changed paths.
     for (name, language) in [
         ("javascript_commonjs_entered_branch", "javascript"),
