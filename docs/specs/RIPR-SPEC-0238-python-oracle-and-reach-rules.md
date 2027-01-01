@@ -1465,7 +1465,8 @@ This order is the existing behavior and is normative:
   owner). The hold stands down when a related test can be the one that
   checks the text. Only a test whose body spells `raises`, `except`,
   `caplog`, `capsys`, `capfd` or `warns` can be. Such a test counts when it
-  takes no fixture at all (it builds its receiver itself, so the finding
+  takes no fixture at all and spells `str(`, `repr(`, `.args`, `.message`
+  or a capture fixture (it builds its receiver itself, so the finding
   keeps the reading it had), or when it spells a literal that one version
   of the text contains and the other does not, a literal that holds one
   version (of four characters or more) and not the other, a `match=`

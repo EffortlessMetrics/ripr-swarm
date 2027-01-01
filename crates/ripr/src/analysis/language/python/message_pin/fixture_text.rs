@@ -72,8 +72,16 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
             return false;
         }
         // A test that takes no fixture builds its receiver itself, so it
-        // keeps the reading it had.
-        if test.fixture_defs.is_empty() && test.fixtures.is_empty() {
+        // keeps the reading it had when it reads the text of what it
+        // caught in any way.
+        if test.fixture_defs.is_empty()
+            && test.fixtures.is_empty()
+            && [
+                "str(", "repr(", ".args", ".message", "caplog", "capsys", "capfd",
+            ]
+            .iter()
+            .any(|word| test.body_text.contains(word))
+        {
             return true;
         }
         test.assertions.iter().any(|assertion| {
