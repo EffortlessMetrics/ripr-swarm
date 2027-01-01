@@ -1916,6 +1916,9 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
   - Rows. The card and the verify command take the first tied row. The oracle
     metadata takes the last tied test in that row's file (#21728), so both
     come from one file. They can be different tests of that file.
+    An `exposed` finding whose witness is in another file than the first row
+    moves the witness row first, so the card, the verify command and the
+    metadata name the test that separates the two versions.
   - Tests with the same check and the same body differ only in what their
     files bring. When the repair read from each differs (the observed call,
     the callable or its import binding, the promise facts, the imports the

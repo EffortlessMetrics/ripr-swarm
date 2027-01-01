@@ -17515,7 +17515,10 @@ fn classify_resolved_owner_once(
         // unchecked promise assertion must not become its oracle (#22431).
         (refusal.get().is_some()
             || (checks.is_some() && separating_observer == Some(index))
-            || argument_witnesses.callback_observer == Some(index))
+            || argument_witnesses.callback_observer == Some(index)
+            // #23792: the card's file is the one the verify command runs, so
+            // it must be the witness's, wherever the tied files sort.
+            || related.first().is_some_and(|first| first.file != row.file))
         .then_some(index)
     } else if callback_runner_unknown
         && class == ExposureClass::StaticUnknown
