@@ -6415,6 +6415,104 @@ configuration, an unread `paths`) spelled like a declared dependency or a
 builtin; and a loader reached under another name with a non-relative
 specifier. A `.catch` handler that only fulfilling inputs reach is not read.
 
+### Class value-alias receivers (#20687)
+
+A module may publish its class under a second name: `export const Box =
+BoxImpl` (also behind `as T`, `satisfies T`, `x!` or parentheses), `export {
+BoxImpl as Box }`, `const Box = BoxImpl; export { Box }`, or either form as the
+default export. A test's direct import of that name reads as the import of
+`BoxImpl`, so it relates to `BoxImpl`'s members exactly as a test of a plain
+class export does. `export const of = BoxImpl.of`, listed or default included,
+is read as the static factory itself. A listed or default alias of a function
+is not followed.
+
+This lends reach only: assertion strength is read as for the plain export.
+Only a single stable `const` hop counts. A `let` alias, an alias of an alias, a
+call or conditional initializer, a type-only export, another class or a
+subclass, a rebound, shadowed or mocked name and a same-named export of another
+module stay unrelated. A namespace import, a CommonJS export of the alias and a
+direct named import of a function alias are not followed.
+
+The patch scans key on the class's own name, so the reach this mapping adds is
+withheld for a class when a loaded module replaces a member through one of its
+aliases (casts, `!`, parentheses and `satisfies` aside):
+
+- an assignment, update or `delete` whose target is a member of the alias or of
+  its `prototype`;
+- `Object.assign`, `Object.defineProperty`, `Object.defineProperties`,
+  `Object.setPrototypeOf` or `Reflect.set`, `defineProperty`, `deleteProperty`,
+  `setPrototypeOf` with the alias or its `prototype` as the first argument;
+- the same writes through a second name the module gives the alias, its
+  `prototype`, an instance's prototype or a namespace holding it (`const P =
+  Box.prototype`, `const { prototype } = Box`, `const m = await
+  import('./box')`);
+- a spy or stub call (`spyOn`, `stub`, `replaceGetter`, `replaceSetter`,
+  `replaceProperty`, `mock.method`, `replace` with a third argument) whose first
+  argument is the alias or its `prototype`, or a namespace and whose second
+  names the alias;
+- `eval`, in the declaring module or in a module that imports the alias.
+
+Where an import cannot be traced, the write is judged by name, as the
+loaded-module scan judges a binding it cannot follow. That covers a bundler
+alias (`@`, `@box`, `~box` from `resolve.alias`), a package name, any other
+specifier that resolves to no source read, and a barrel over one of these. The
+reach is withheld when the write goes through a binding whose local name or
+imported name, or a member read on the way, is the class, one of its aliases or
+the declaring module's own second name of it (`const Box = BoxImpl; export
+default Box`), or a computed member of a namespace. A name that resolves to a
+module which declares it and imports nothing is another value.
+
+Runner setup files and test helpers count. A `*.test.*` or `*.spec.*` file that
+registers tests and whose name no source spells (`./other.test`) is left to the
+in-file replacement scans, which read that file's own run. Every other file
+that registers tests is read like any module: a shared suite, a setup file with
+`it(..)`, a test file another one imports.
+
+Reading a member (`in`, `.name`, `.constructor.name`), constructing, holding
+the class in an object or array, passing it as an argument and loading its
+module replace nothing and refuse nothing.
+
+Refusing never takes away reach that does not come from this mapping: a
+re-export barrel over `export const Box = BoxImpl` or `export { BoxImpl as Box
+}` resolved to the class before it, and still does whatever another module does
+with the alias.
+
+Only the writes listed above are seen. Each of the following can read `exposed`
+although the test cannot notice the edit, and reads the same for a plain class
+export:
+
+- the alias handed to a function that replaces a member, where the
+  handed-object scan (#23001) does not see it (`patch(Box)` called outside the
+  test file, a function the calling module declares itself, a decorator-style
+  `d(Box)`, an IIFE argument, a parameter default), returned from a function
+  (`get().twice = fake`) or passed through a promise `.then`, or taken out
+  of a holder (`all.Box.of = fake`, `const [C] = [Box]`, `for (const C of
+  [Box])`, `[Box].forEach(..)`, a class field `this.t`, `globalThis.Box`);
+- a replacement through `__defineGetter__`, a destructured `defineProperty`, a
+  second name of `Reflect` or `spyOn`, `Object.assign.call`,
+  `Object['assign']`, `vi['spyOn']`, `vi.spyOn.call` or `.apply`, spread spy
+  arguments (`vi.spyOn(...args)`) or a write through `vi.mocked(Box)`;
+- a prototype reached through `vi.importActual`, `jest.requireActual`,
+  `super.prototype`, or `Object.getPrototypeOf` of an instance another module or
+  a static factory built;
+- a spy that replaces a factory, so that what it returns never runs the changed
+  method;
+- a spy in the declaring module on the class's own name
+  (`vi.spyOn(BoxImpl, 'twice')`), which no alias rule reads;
+- a computed `require()` or `import()` specifier;
+- a bundler alias that names a `*.test.*` file without spelling its name, when
+  that file patches the class and registers tests.
+
+Two pre-existing readings are unchanged and differ from a plain class export: a
+re-export barrel over `export const Box = BoxImpl` or `export { BoxImpl as Box
+}` with a spy or stub on a static (the loaded-module scan compares the spied
+holder's name with the class's own), and the same barrel over `export const f =
+impl` with a spy in the test file.
+
+`export const of = BoxImpl.of` holds whatever `of` is when the module runs, so
+it is a factory only while the declaring module makes no such write through
+`BoxImpl` or a second name of it, and calls no `eval`.
+
 ## Required Evidence
 
 - Each Problem table row reads as the acceptance examples state, in JSON
@@ -8336,6 +8434,8 @@ keys); do not take the next number.
   and resolved entries are asserted before any class. Fixtures
   `ts_cross_module_reach_chain` and `ts_cross_module_reach_shadowed` pin the
   production `check` output.
+- #20687: `tests/class_value_alias_tests.rs` (aliased exports relate like a
+  plain class export; names that may not hold the class stay unrelated).
 
 - #21732 (rule 31): `crates/ripr/tests/typescript_wait_for.rs` pins the
   credited spellings against the same assertion outside `waitFor`, and each
@@ -8534,6 +8634,11 @@ keys); do not take the next number.
   `tests/class_helper_tests.rs`.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
+- #20687: `ReExportIndex::class_export_alias` in
+  `crates/ripr/src/analysis/language/typescript/related_tests.rs`, the alias
+  facts in `export_value_alias.rs` and the static factory alias in
+  `instance_factories.rs`, with the alias-use refusal in
+  `related_tests/class_alias_uses.rs`.
 
 ## Metrics
 

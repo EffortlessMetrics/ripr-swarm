@@ -33,7 +33,8 @@
 //!
 //! - it is the only top-level declaration of its name: a plain (not async, not
 //!   generator) function declaration that is never assigned, or a `const`
-//!   binding of a plain arrow or function expression;
+//!   binding of a plain arrow or function expression, or of one of the class's
+//!   static factories (`export const of = BoxImpl.of;`);
 //! - it is exported (directly, by `export { local as exported }`, as the
 //!   default export, named or anonymous, or as a CommonJS module's one whole
 //!   export);
@@ -56,6 +57,7 @@
 //! same checks (an imported, called or member base refuses, because its
 //! constructor could return another object or define the member on `this`).
 
+use super::related_tests::class_alias_uses::classes_the_module_may_patch;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,11 +97,20 @@ pub(crate) fn assign_instance_factories(
     let mut declared_counts: BTreeMap<&str, usize> = BTreeMap::new();
     // `local -> exported names` and whether an export named the default.
     let mut exports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let static_factories = static_factories(program, text, &wanted);
+    // `export const of = BoxImpl.of;` holds whatever `of` is by then, so a
+    // module that may replace a member of the class earns no factory alias.
+    let mut aliasable = static_factories.clone();
+    if !aliasable.is_empty() {
+        let patched = classes_the_module_may_patch(program, static_factories.keys());
+        aliasable.retain(|class, _| !patched.contains(class));
+    }
     for statement in &program.body {
         collect_statement(
             statement,
             text,
             &wanted,
+            &aliasable,
             &mut declarations,
             &mut declared_counts,
             &mut exports,
@@ -112,7 +123,6 @@ pub(crate) fn assign_instance_factories(
         .filter(|(local, declarator_at, _)| {
             *local == ANONYMOUS_DEFAULT || only_binding_of(text, local, *declarator_at)
         });
-    let static_factories = static_factories(program, text, &wanted);
     let class_member_sources = class_member_sources(owners);
     let (supers, decorated_classes) = class_supers(program);
     let facts = ClassFacts {
@@ -508,6 +518,7 @@ fn collect_statement<'a>(
     statement: &'a Statement<'a>,
     text: &str,
     wanted: &BTreeSet<&str>,
+    statics: &BTreeMap<String, Vec<String>>,
     declarations: &mut Vec<FactoryDeclaration<'a>>,
     declared_counts: &mut BTreeMap<&'a str, usize>,
     exports: &mut BTreeMap<String, BTreeSet<String>>,
@@ -517,7 +528,7 @@ fn collect_statement<'a>(
             collect_function(func, text, wanted, declarations, declared_counts);
         }
         Statement::VariableDeclaration(decl) => {
-            collect_variables(decl, text, wanted, declarations, declared_counts);
+            collect_variables(decl, text, wanted, statics, declarations, declared_counts);
         }
         Statement::ClassDeclaration(class) => count_class(class, declared_counts),
         Statement::ExportNamedDeclaration(export) => {
@@ -533,8 +544,14 @@ fn collect_statement<'a>(
                     }
                 }
                 Some(Declaration::VariableDeclaration(decl)) => {
-                    for name in collect_variables(decl, text, wanted, declarations, declared_counts)
-                    {
+                    for name in collect_variables(
+                        decl,
+                        text,
+                        wanted,
+                        statics,
+                        declarations,
+                        declared_counts,
+                    ) {
                         record_export(exports, name, name);
                     }
                 }
@@ -729,6 +746,7 @@ fn collect_variables<'a>(
     decl: &'a VariableDeclaration<'a>,
     text: &str,
     wanted: &BTreeSet<&str>,
+    statics: &BTreeMap<String, Vec<String>>,
     declarations: &mut Vec<FactoryDeclaration<'a>>,
     declared_counts: &mut BTreeMap<&'a str, usize>,
 ) -> Vec<&'a str> {
@@ -739,11 +757,16 @@ fn collect_variables<'a>(
             continue;
         };
         *declared_counts.entry(name).or_default() += 1;
-        let class_name = declarator
-            .init
-            .as_ref()
-            .filter(|_| is_const)
-            .and_then(|init| value_factory_class(init, text, wanted));
+        let class_name =
+            declarator.init.as_ref().filter(|_| is_const).and_then(
+                |init| match unwrap_type_wrappers(init) {
+                    // `const of = BoxImpl.of;` is the static factory itself.
+                    Expression::StaticMemberExpression(member) => {
+                        static_factory_alias_class(member, statics)
+                    }
+                    value => value_factory_class(value, text, wanted),
+                },
+            );
         if class_name.is_some() {
             names.push(name);
         }
@@ -757,6 +780,23 @@ fn collect_variables<'a>(
         });
     }
     names
+}
+
+/// The class of `Class.make` when `make` is one of its static factories.
+fn static_factory_alias_class(
+    member: &oxc_ast::ast::StaticMemberExpression<'_>,
+    statics: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    let Expression::Identifier(class) = unwrap_type_wrappers(&member.object) else {
+        return None;
+    };
+    let class = class.name.as_str();
+    (!member.optional
+        && statics
+            .get(class)?
+            .iter()
+            .any(|name| name == member.property.name.as_str()))
+    .then(|| class.to_string())
 }
 
 fn function_factory_class(

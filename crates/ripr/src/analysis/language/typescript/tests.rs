@@ -23027,6 +23027,7 @@ mod class_barrel_reexport_tests;
 mod class_entry_tests;
 mod class_helper_tests;
 mod class_receiver_overclaim_tests;
+mod class_value_alias_tests;
 mod close_to_pin_tests;
 mod closest_import_tests;
 mod closure_entry_tests;

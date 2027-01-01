@@ -6,6 +6,7 @@ use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
 pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
+pub(super) mod class_alias_uses;
 mod commonjs_reach;
 mod default_spy_modules;
 #[cfg(test)]
@@ -71,6 +72,12 @@ pub(crate) struct ReExportIndex {
     /// is its own export binding, so star-ambiguity checks compare it as
     /// `M`; only a finished resolution maps it to `local`'s owner.
     value_aliases: HashMap<(String, String), String>,
+    /// The keys of `value_aliases` that an export list or `export default`
+    /// publishes apart from the declaration (#20687).
+    listed_value_aliases: HashSet<(String, String)>,
+    /// `(module, class)` for each changed class some module may patch through
+    /// a value alias (#20687); the alias reach #20687 added is withheld.
+    misused_class_aliases: HashSet<(String, String)>,
     /// `export * from './source'` hops: (intermediate_module, star_source_module).
     /// A star re-export forwards every named export (never `default`) of the
     /// source module under its original name (#4103 under-credit: the star
@@ -311,6 +318,7 @@ impl ReExportIndex {
     ) -> Self {
         let mut entries: HashMap<(String, String), (String, String)> = HashMap::new();
         let mut value_aliases: HashMap<(String, String), String> = HashMap::new();
+        let mut listed_value_aliases: HashSet<(String, String)> = HashSet::new();
         let mut star_edges: HashSet<(String, String)> = HashSet::new();
         let mut namespace_exports: HashMap<(String, String), String> = HashMap::new();
         let mut local_exports: HashMap<String, HashSet<String>> = HashMap::new();
@@ -384,6 +392,10 @@ impl ReExportIndex {
             for (key, local) in file_facts.value_aliases {
                 value_aliases.entry(key).or_insert(local);
             }
+            for (key, local) in file_facts.listed_value_aliases {
+                listed_value_aliases.insert(key.clone());
+                value_aliases.entry(key).or_insert(local);
+            }
             star_edges.extend(file_facts.star_edges);
             for (key, value) in file_facts.import_forwards {
                 import_forwards.entry(key).or_insert(value);
@@ -451,6 +463,8 @@ impl ReExportIndex {
         let mut index = Self {
             entries,
             value_aliases,
+            listed_value_aliases,
+            misused_class_aliases: HashSet::new(),
             star_edges,
             namespace_exports,
             local_exports,
@@ -1464,12 +1478,28 @@ impl ReExportIndex {
             ExportResolution::Found(target_module, target_name) => {
                 let key = (target_module, target_name);
                 match self.value_aliases.get(&key) {
-                    Some(local) => ExportResolution::Found(key.0, local.clone()),
-                    None => ExportResolution::Found(key.0, key.1),
+                    // A listed or default alias is not followed to a class a
+                    // module patches through it (#20687); an `export const`
+                    // alias resolves as it did before.
+                    Some(local)
+                        if !(self.listed_value_aliases.contains(&key)
+                            && self.class_alias_misused(&key.0, local)) =>
+                    {
+                        ExportResolution::Found(key.0, local.clone())
+                    }
+                    _ => ExportResolution::Found(key.0, key.1),
                 }
             }
             resolution => resolution,
         }
+    }
+
+    /// Whether `(module, class)` is in `misused_class_aliases`.
+    fn class_alias_misused(&self, module: &str, class: &str) -> bool {
+        !self.misused_class_aliases.is_empty()
+            && self
+                .misused_class_aliases
+                .contains(&(module.to_string(), class.to_string()))
     }
 
     fn resolve_export_binding(
@@ -2408,6 +2438,7 @@ impl ReExportIndex {
                 && self.star_edges.is_empty()
                 && self.import_forwards.is_empty()
                 && self.commonjs_forwards.is_empty()
+                && self.value_aliases.is_empty()
                 && !classes.default_modules.iter().any(|(module, name)| {
                     self.local_exports
                         .get(module)
@@ -2512,6 +2543,67 @@ impl ReExportIndex {
                 .any(|(original, source)| source == module && original == local)
     }
 
+    /// The name a direct import of a class under another export name stands
+    /// for: `import { Box } from './box'` where `box` says `export const Box =
+    /// BoxImpl` or `export { BoxImpl as Box }` binds `BoxImpl`'s value, so it
+    /// reads as the import of `BoxImpl` (`default` for the module's default
+    /// class). `None` unless the imported module itself declares the class
+    /// (a barrel is followed by [`Self::with_class_barrel_imports`]), the
+    /// module never rebinds it, and neither side is mocked or ambiguous.
+    fn class_export_alias(
+        &self,
+        test: &TypeScriptTest,
+        import: &TypeScriptImport,
+        classes: &ExportedClasses,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+        mocked: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        if import.namespace {
+            return None;
+        }
+        let imported = import.imported.as_deref()?;
+        let module = normalized_relative_import_module(
+            &test.file,
+            &import.source,
+            alias_map,
+            workspace_root,
+        )?;
+        let module = self.canonical_module(&module);
+        if self.ambiguous_modules.contains(&module) || mocked(&module) {
+            return None;
+        }
+        let ExportResolution::Found(target_module, target_name) =
+            self.resolve_export(&module, imported, 0, &mut Vec::new(), mocked)
+        else {
+            return None;
+        };
+        let class = (target_module, target_name);
+        if class.0 != module
+            || class.1 == imported
+            || !classes.named.contains(&class)
+            || self.misused_class_aliases.contains(&class)
+        {
+            return None;
+        }
+        // A value alias is recorded only over a binding the module never
+        // writes; an export-list rename carries no such proof of its own.
+        if self
+            .entries
+            .contains_key(&(module.clone(), imported.to_string()))
+            && self.rebound_classes.contains(&class)
+        {
+            return None;
+        }
+        let (target_module, target_name) = class;
+        let imported_as = if classes.default_modules.get(&target_module) == Some(&target_name) {
+            "default".to_string()
+        } else {
+            target_name
+        };
+        (imported_as != imported).then_some(imported_as)
+    }
+
     /// The test's imports with each named import of a CLASS that reaches the
     /// class through a re-export barrel (`import { Url } from '../src'` where
     /// `src/index.ts` has `export * from './url'`) replaced by the direct
@@ -2546,6 +2638,21 @@ impl ReExportIndex {
             .imports_in_file
             .iter()
             .map(|import| {
+                if let Some(imported_as) = self.class_export_alias(
+                    test,
+                    import,
+                    classes,
+                    alias_map,
+                    workspace_root,
+                    &mocked,
+                ) && !replaced(import.imported.as_deref().unwrap_or_default())
+                {
+                    changed = true;
+                    return TypeScriptImport {
+                        imported: Some(imported_as),
+                        ..import.clone()
+                    };
+                }
                 let target = (!import.namespace)
                     .then_some(import.imported.as_deref())
                     .flatten()
@@ -2935,6 +3042,10 @@ pub(crate) struct ModuleExportFacts {
     /// distinct export binding, unlike `export { local as M }`.
     #[serde(default)]
     pub(crate) value_aliases: Vec<((String, String), String)>,
+    /// The same shape for `const M = local; export { M }` and `export default
+    /// M` (#20687).
+    #[serde(default)]
+    pub(crate) listed_value_aliases: Vec<((String, String), String)>,
     /// Top-level classes that extend a plain identifier (#15924).
     #[serde(default)]
     pub(crate) class_heritage: Vec<super::class_heritage::ClassHeritageFact>,
@@ -2981,6 +3092,7 @@ impl ModuleExportFacts {
             .saturating_add(
                 self.value_aliases
                     .iter()
+                    .chain(&self.listed_value_aliases)
                     .map(|((a, b), c)| a.len() + b.len() + c.len())
                     .sum::<usize>(),
             )
@@ -3134,6 +3246,22 @@ pub(crate) fn module_export_facts(
             facts.unstable_enum_roots.push(name.clone());
         }
     }
+    // `export default Box;` over `const Box = BoxImpl`: the default export
+    // is a value alias of `BoxImpl`, like a named `export const` one.
+    for statement in body {
+        if let Statement::ExportDefaultDeclaration(export) = statement
+            && let oxc_ast::ast::ExportDefaultDeclarationKind::Identifier(name) =
+                &export.declaration
+            && let Some(local) = export_value_alias::top_level_class_alias(
+                body,
+                &mut stable_bindings,
+                name.name.as_str(),
+            )
+        {
+            let key = (module.clone(), "default".to_string());
+            facts.listed_value_aliases.push((key, local.to_string()));
+        }
+    }
     let import_bindings = es_import_bindings(body);
     // Record `exported` as the import binding `local` forwarded out of this
     // module (#15922). The source resolves on disk like an `export ... from`.
@@ -3244,6 +3372,21 @@ pub(crate) fn module_export_facts(
                     continue;
                 }
                 let Some(re_source) = &export.source else {
+                    // `const Box = BoxImpl; export { Box }`: the listed local
+                    // is itself a value alias.
+                    for specifier in &export.specifiers {
+                        if specifier.export_kind != ImportOrExportKind::Type
+                            && let Some(listed) = module_export_name_text(&specifier.local)
+                            && let Some(local) = export_value_alias::top_level_class_alias(
+                                body,
+                                &mut stable_bindings,
+                                &listed,
+                            )
+                        {
+                            let key = (module.clone(), listed);
+                            facts.listed_value_aliases.push((key, local.to_string()));
+                        }
+                    }
                     // Own export list `export { a, b as c }` (no `from`).
                     // A same-name entry exports the module's own binding; a
                     // RENAME (#4104-B) re-binds the file's OWN local binding
