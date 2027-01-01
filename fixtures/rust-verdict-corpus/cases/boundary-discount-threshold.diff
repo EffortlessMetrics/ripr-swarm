@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,3 +6,3 @@
+ pub fn discount_threshold(n: u16) -> u16 {
+-    if n >= 100 {
++    if n >= 200 {
+         n - 10

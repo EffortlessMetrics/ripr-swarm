@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-signed-floor",
+  "origin": "authored",
+  "version_label": "authored 2027-01-01 signed numeric holdout",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "48b88f07d8337fdb124867a2a23d4bdfacd223c5031cef74c22a42b9d29f6636"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "940b572fd6ba6f5eaec57696ee6e73bbfef0ca71f0def04afd7b8730435278a1"
+    }
+  ]
+}

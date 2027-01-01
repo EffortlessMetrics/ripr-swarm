@@ -1,0 +1,34 @@
+//! Held-out combination for the numeric boundary cases. Reverse the inequality,
+//! use a negative floor and step down by two. Check the original endpoint
+//! and its immediate predecessor in separate functions.
+
+pub fn floor_endpoint(n: i16) -> i16 {
+    if n <= -3 {
+        -3
+    } else {
+        n
+    }
+}
+
+pub fn floor_inside(n: i16) -> i16 {
+    if n <= -3 {
+        -3
+    } else {
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_endpoint_stays_fixed() {
+        assert_eq!(floor_endpoint(-3), -3);
+    }
+
+    #[test]
+    fn negative_interior_reaches_floor() {
+        assert_eq!(floor_inside(-4), -3);
+    }
+}

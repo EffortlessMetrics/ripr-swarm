@@ -1,0 +1,98 @@
+//! Compare the return at the old limit, at a strict new limit and between two caps.
+//! Vary only the observation in the exact/masked and exact/positive pairs.
+//! For each equivalent rewrite, perturb each side of the first integer step
+//! that can change the result. Each test calls only its own function.
+
+pub fn discount_threshold(n: u16) -> u16 {
+    if n >= 100 {
+        n - 10
+    } else {
+        n
+    }
+}
+
+pub fn discount_floor(n: u16) -> u16 {
+    if n >= 100 {
+        n - 10
+    } else {
+        n
+    }
+}
+
+pub fn discount_strict(n: u16) -> u16 {
+    if n >= 100 {
+        n - 10
+    } else {
+        n
+    }
+}
+
+pub fn cap_exact(n: u16) -> u16 {
+    if n >= 10 {
+        return 10;
+    }
+    n
+}
+
+pub fn cap_positive(n: u16) -> u16 {
+    if n >= 10 {
+        return 10;
+    }
+    n
+}
+
+pub fn cap_fixed_point(n: u16) -> u16 {
+    if n >= 10 {
+        return 10;
+    }
+    n
+}
+
+pub fn discount_integer_step(n: u16) -> u16 {
+    if n >= 101 {
+        n - 10
+    } else {
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn original_threshold_gives_discount() {
+        assert_eq!(discount_threshold(100), 90);
+    }
+
+    #[test]
+    fn minimum_charge_masks_discount() {
+        assert_eq!(discount_floor(100).max(100), 100);
+    }
+
+    #[test]
+    fn upper_endpoint_loses_discount() {
+        assert_eq!(discount_strict(200), 190);
+    }
+
+    #[test]
+    fn middle_value_is_capped() {
+        assert_eq!(cap_exact(11), 10);
+    }
+
+    #[test]
+    fn positive_on_both_paths() {
+        assert!(cap_positive(11) > 0);
+    }
+
+    #[test]
+    fn guard_and_tail_agree_at_ten() {
+        assert_eq!(cap_fixed_point(10), 10);
+    }
+
+    #[test]
+    fn both_sides_of_integer_step() {
+        assert_eq!(discount_integer_step(100), 100);
+        assert_eq!(discount_integer_step(101), 91);
+    }
+}
