@@ -6513,6 +6513,25 @@ its `grip_class` exactly as `metrics.headline_eligible` counts it, and
 shape only: a conforming document says nothing about whether a grip class or
 an evidence record is right.
 
+`scope` is `"repo"` for every document ripr writes today, and those bytes are
+unchanged. The format also defines `"scope": "seam_file"` with a sibling
+`"scope_file": "src/x.rs"` (root-relative, forward slashes) for a repair
+attempt's snapshots in a repository that holds more seams than the seam limit
+(#23777): `seams[]` and `metrics` then cover the seams of the one production
+file that declares the attempt's seam, and a seam of any other file is absent,
+not resolved. No ripr command writes that scope yet; this section states how
+the readers treat it. `ripr agent verify` accepts a pair only when both sides
+declare the same scope and, for `seam_file`, the same file; a mixed pair is
+refused. A reader that takes the document as the repository's inventory must
+check `scope` first. These ripr readers refuse a `seam_file` document
+with a next step:
+`ripr calibrate cargo-mutants --repo-exposure-json`, `ripr reports gap-ledger
+--repo-exposure` (and so a badge count read from that ledger), `ripr outcome`
+for a pair that is not one shared `seam_file` scope, and the PR evidence
+delta. Other readers of the document do not check `scope` yet (#23777).
+`scope_file` is the display spelling of the path (a literal `%` is written
+`%25`).
+
 Every producer-generated `repo-exposure-json` snapshot also carries an
 additive top-level `artifact` envelope before it is suitable for
 `ripr agent verify`:
@@ -10907,6 +10926,19 @@ the two supplied static artifacts. Repo-exposure seams are matched by
 Python repair cards and TypeScript repair packets produce before/after receipts
 without language-specific receipt commands.
 
+Both snapshots must cover the same scope (#23777). Two whole-repository
+snapshots compare as before and the report is unchanged. Two seam-file
+snapshots of the same file (`"scope": "seam_file"` with the same `scope_file`)
+compare that file's seams only: the JSON report then carries the additive
+top-level `snapshot_scope` object (`kind: "seam_file"`, `file`, and a plain
+`statement` saying seams in other files were not compared), and the Markdown
+report carries the same statement as a `- scope:` line. The member and the line
+are absent for a whole pair. A whole snapshot paired with a seam-file snapshot,
+two seam-file snapshots of different files, a seam-file snapshot that names no
+`scope_file`, one that lists a seam of another file, a `repo` snapshot that
+carries a `scope_file`, and any other `scope` value are refused with the step
+that regenerates the snapshot.
+
 JSON shape:
 
 ```json
@@ -11334,6 +11366,15 @@ Field contract:
   dirty-worktree, and clean-produced historical artifacts — so existing
   documents and pair tokens are byte-stable. They are a read-time observation
   derived from the same historical classification as `artifact_currentness`.
+  When both snapshots are seam-file snapshots of the same file (#23777), the
+  document carries the additive top-level `snapshot_scope` object (`kind:
+  "seam_file"`, `file`, and a plain `statement`): `summary` and every seam
+  list then cover that file's seams only, and seams in other files were not
+  compared. The member is absent for a whole pair, so those documents are
+  byte-stable. `ripr agent receipt` copies it to the receipt, the after
+  phase of `ripr agent repair` and `ripr continue` print it as a `scope:`
+  line, and `ripr agent status` repeats it as the attempt's
+  `receipt_snapshot_scope` member, beside `receipt`.
   `current_before_historical_after` is a reachable accepted outcome when the
   checked-out HEAD is the before artifact's revision and the after artifact
   is bound to a descendant revision. A fully current pair (both artifacts
@@ -11636,7 +11677,10 @@ The document is published as
 `provenance.movement`, `summary.receipt_state`, `summary.next_action.kind` and
 the one-sided class fields to `seam.change`. It also fixes the issued
 `repair_attempt` at `current: true` with a compliant, violation-free cage,
-and a `bound_gap` receipt at `improved`. Its `analysis_outcome`
+and a `bound_gap` receipt at `improved`. A receipt issued from a verify
+document that carries `snapshot_scope` (#23777) copies that member: its
+movement comes from a comparison of one production file's seams and says
+nothing about seams in other files. Its `analysis_outcome`
 definitions are a copy of the check schema's, and a test holds the two equal.
 `crates/ripr/tests/agent_receipt_json_schema.rs` validates real receipts
 against it.
@@ -17917,7 +17961,10 @@ Field contract:
   `baseline_unavailable`, `head_unknown`,
   `not_published`, `finished`, `gap_open`, `unconfirmed`, or `ended`), `manifest`, `command` (the command
   that would move this attempt or its seam forward, or `null`),
-  `receipt`, and `last_after_refusal`. A `ready_to_finish` attempt reads
+  `receipt`, and `last_after_refusal`. An attempt whose issued receipt compared
+  seam-file snapshots (#23777) also carries `receipt_snapshot_scope` (`kind:
+  "seam_file"`, `file`, `statement`): its movement covers that file's seams
+  only. The member is absent for every other attempt. A `ready_to_finish` attempt reads
   `finished` only when its receipt is `advisory` with movement `improved`;
   `gap_open` when its receipt shows movement `unchanged`, `changed`, or
   `regressed` (the seam is restarted unless the repair eligibility gate refuses it, in
@@ -18192,7 +18239,10 @@ Field contract:
 - `attempt.currentness` is `current`, `historical`, or `unknown`, derived
   from `HEAD` alone and reported separately from the class.
 - `attempt.receipt` is the same receipt object the inventory document
-  reports (`null` unless the attempt is `ready_to_finish`).
+  reports (`null` unless the attempt is `ready_to_finish`), and
+  `attempt.receipt_snapshot_scope` is the same member the inventory document
+  reports beside it: present only for a receipt that compared seam-file
+  snapshots (#23777).
 - `next_action` is one exact next or recovery command: the after phase's
   recorded command for `awaiting_edit`, a typed restart (or head-recovery)
   command for `stale`, `incomparable`, `failed`, `prepared`, and the

@@ -1390,3 +1390,54 @@ fn one_foreign_member_is_enough_to_refuse_a_workflow_receipt() -> Result<(), Str
     assert!(is_agent_workflow_receipt(&unnamed));
     Ok(())
 }
+
+/// #23777: a receipt issued from a seam-file verify document copies the
+/// scope and its reading carries it; a whole-repository receipt has no such
+/// member, so its bytes are unchanged.
+#[test]
+fn receipt_carries_the_seam_file_scope_of_its_verify_document() -> Result<(), String> {
+    let scope = crate::output::outcome::snapshot_scope_json("src/pricing.rs");
+    let render = |scoped: bool| -> Result<Value, String> {
+        let mut verify: Value = serde_json::from_str(agent_verify_json())
+            .map_err(|err| format!("verify JSON should parse: {err}"))?;
+        if scoped {
+            verify["snapshot_scope"] = scope.clone();
+        }
+        let rendered = render_agent_receipt_value_json(
+            &verify,
+            "target/ripr/workflow/agent-verify.json".to_string(),
+            "seam-a",
+            None,
+            &[],
+            fixed_provenance(),
+            AgentReceiptAnalysisOutcome::Present(Box::new(test_complete_analysis_outcome()?)),
+        )?;
+        serde_json::from_str(&rendered).map_err(|err| format!("receipt JSON should parse: {err}"))
+    };
+    let scoped = render(true)?;
+    assert_eq!(scoped["snapshot_scope"], scope);
+    let reading = AgentReceiptReading::from_value(&scoped);
+    assert_eq!(
+        reading.snapshot_scope_file.as_deref(),
+        Some("src/pricing.rs")
+    );
+    let statement = "This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared.";
+    assert_eq!(
+        reading.snapshot_scope_statement().as_deref(),
+        Some(statement)
+    );
+    assert_eq!(
+        snapshot_scope_statement(&scoped).as_deref(),
+        Some(statement)
+    );
+    // The movement is still this seam's own; the scope only qualifies it.
+    assert!(reading.shows_gap_closed());
+
+    let whole = render(false)?;
+    assert!(whole.get("snapshot_scope").is_none());
+    let reading = AgentReceiptReading::from_value(&whole);
+    assert_eq!(reading.snapshot_scope_file, None);
+    assert_eq!(reading.snapshot_scope_statement(), None);
+    assert_eq!(snapshot_scope_statement(&whole), None);
+    Ok(())
+}

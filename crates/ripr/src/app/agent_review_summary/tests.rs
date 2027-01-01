@@ -1534,3 +1534,73 @@ fn agent_review_summary_status_surface_counts_only_required_artifacts() -> Resul
     );
     Ok(())
 }
+
+/// #23777: the receipt line of the review summary states the scope of a
+/// receipt whose snapshots covered one production file, through the receipt
+/// owner's statement. A whole-repository receipt keeps its line unchanged.
+#[test]
+fn receipt_line_states_the_seam_file_scope() {
+    let whole = serde_json::json!({
+        "seam": {"seam_id": "seam-a", "change": "improved"}
+    });
+    assert_eq!(
+        super::artifacts::surface_summary("agent_receipt", &whole),
+        "Receipt records improved movement for seam seam-a."
+    );
+    let mut scoped = whole.clone();
+    scoped["snapshot_scope"] = serde_json::json!({
+        "kind": "seam_file",
+        "file": "src/pricing.rs",
+        "statement": "ignored: the line is built from `file`"
+    });
+    assert_eq!(
+        super::artifacts::surface_summary("agent_receipt", &scoped),
+        "Receipt records improved movement for seam seam-a. This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared."
+    );
+}
+
+/// #23777 review: the rendered review summary states a seam-file receipt's
+/// scope beside its movement, in the default Markdown and in the JSON
+/// movement summary. A whole-repository receipt renders neither.
+#[test]
+fn rendered_review_summary_states_the_seam_file_scope() -> Result<(), String> {
+    const STATEMENT: &str = "This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared.";
+    for scoped in [true, false] {
+        let root = unique_agent_review_summary_test_dir(if scoped {
+            "scoped-receipt"
+        } else {
+            "whole-receipt"
+        })?;
+        let mut receipt = serde_json::json!({
+            "seam": {"seam_id": "seam-a", "change": "improved", "before": "weakly_gripped", "after": "strongly_gripped"}
+        });
+        if scoped {
+            receipt["snapshot_scope"] = serde_json::json!({
+                "kind": "seam_file",
+                "file": "src/pricing.rs",
+                "statement": STATEMENT
+            });
+        }
+        write_file(
+            &root.join(WORKFLOW_AGENT_RECEIPT_ARTIFACT),
+            &receipt.to_string(),
+        )?;
+        let report = build_agent_review_summary_report(&root, Path::new("."));
+        let value: Value = serde_json::from_str(&render_agent_review_summary_json(&report)?)
+            .map_err(|err| format!("parse review summary JSON: {err}"))?;
+        let markdown = render_agent_review_summary_markdown(&report);
+        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+        assert_eq!(value["static_movement"]["state"], "improved", "{value}");
+        let summary = value["static_movement"]["summary"]
+            .as_str()
+            .ok_or("the movement summary must be a string")?;
+        assert_eq!(summary.contains(STATEMENT), scoped, "{summary}");
+        assert_eq!(
+            markdown.contains(&format!("Scope: {STATEMENT}\n")),
+            scoped,
+            "{markdown}"
+        );
+        assert!(markdown.contains("Movement: improved"), "{markdown}");
+    }
+    Ok(())
+}

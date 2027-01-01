@@ -95,6 +95,10 @@ pub(crate) fn render_agent_review_summary_markdown(report: &AgentReviewSummaryRe
             .unwrap_or("unknown");
         rendered.push_str(&format!("Static class: {before} -> {after}\n"));
     }
+    if let Some(statement) = &report.static_movement.scope_statement {
+        // #23777: the movement above speaks for one file's comparison.
+        rendered.push_str(&format!("Scope: {statement}\n"));
+    }
     if let Some(artifact) = &report.static_movement.evidence_artifact {
         rendered.push_str(&format!("Evidence artifact: {artifact}\n"));
     }

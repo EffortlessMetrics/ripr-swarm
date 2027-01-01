@@ -17,6 +17,13 @@ pub(crate) fn render_targeted_test_outcome_md(report: &TargetedTestOutcomeReport
     if let Some(change) = &report.release_change {
         out.push_str(&format!("- ripr releases: {}\n", inline_prose(change)));
     }
+    if let Some(file) = report.seam_file_scope() {
+        // #23777: every count below covers this one file's seams only.
+        out.push_str(&format!(
+            "- scope: {}\n",
+            inline_prose(&super::seam_file_scope_statement(file))
+        ));
+    }
     out.push('\n');
 
     out.push_str("## Summary\n\n");

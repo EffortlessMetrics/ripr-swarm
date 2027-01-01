@@ -625,3 +625,51 @@ fn a_mapped_delta_is_keyed_by_the_head_gap_id() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #23777: a repair attempt's seam-file snapshot holds one production file's
+/// seams and reads `run_status: complete`, so every gap outside that file
+/// would read as removed or added in a PR delta. The snapshot is refused.
+/// Control: the same seams under `"scope": "repo"` parse.
+#[test]
+fn seam_file_snapshot_is_refused_as_a_pr_delta_side() -> Result<(), String> {
+    let seams = [seam_json("gap:a", "strong")];
+    let whole = json!({"scope": "repo", "run_status": "complete", "seams": seams}).to_string();
+    let parsed = parse_snapshot(&whole, "head")?;
+    if parsed.items.len() != 1 {
+        return Err(format!("the whole snapshot must parse: {parsed:?}"));
+    }
+    let scoped = json!({
+        "scope": "seam_file",
+        "scope_file": "src/pricing.rs",
+        "run_status": "complete",
+        "seams": seams
+    })
+    .to_string();
+    let Err(refusal) = parse_snapshot(&scoped, "head") else {
+        return Err("a seam-file snapshot must not stand for the repository".to_string());
+    };
+    if !refusal.starts_with("head snapshot: ")
+        || !refusal.contains("covers only the seams of `src/pricing.rs`")
+        || !refusal.contains("removed or added")
+        || !refusal.contains("next step: rerun this command")
+    {
+        return Err(format!(
+            "the refusal must name the scope and a step: {refusal}"
+        ));
+    }
+    // A scope this reader cannot state is refused too; a null `scope_file`
+    // names no file.
+    let odd = json!({"scope": "directory", "run_status": "complete", "seams": seams}).to_string();
+    if parse_snapshot(&odd, "base").is_ok() {
+        return Err("an unknown scope must not stand for the repository".to_string());
+    }
+    let null_file = json!({
+        "scope": "repo",
+        "scope_file": null,
+        "run_status": "complete",
+        "seams": seams
+    })
+    .to_string();
+    parse_snapshot(&null_file, "base")?;
+    Ok(())
+}
