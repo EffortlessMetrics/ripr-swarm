@@ -23,7 +23,7 @@ use super::let_bound_argument::name_offsets;
 use super::{body_declares_same_name_fn, declared_integer_range, let_initializer_at};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
-use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::analysis::syntax::{constant_table_column, parse_clean_source_file_memoized};
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxNode,
@@ -78,6 +78,58 @@ pub(in crate::analysis) fn std_call_change_is_invisible<'s>(
             value.is_some() && value == unchanged.at(arguments)
         })
         && some_input_separates(&changed, &unchanged, &[current, &baseline])
+        && std::iter::once((&owner.file, current))
+            .chain(tests.iter().map(|test| (&test.file, test.body.as_str())))
+            .all(|(file, body)| source(file).is_some_and(|text| !rebinds_a_read_name(text, body)))
+}
+
+/// #23192: [`std_call_change_is_invisible`] for an owner of integers and at
+/// least one `bool`, which neither that evaluation (it runs no `if`) nor the
+/// integer fold (it takes no `bool`) reads. `agree` runs both versions of the
+/// owner at one call, a `bool` as `1` or `0`, and says whether they return one
+/// value; `None` when either does not complete.
+pub(in crate::analysis) fn flagged_change_is_invisible<'s>(
+    owner: &FunctionSummary,
+    baseline: &str,
+    tests: &[&TestSummary],
+    source: impl Fn(&Path) -> Option<&'s str>,
+    agree: impl Fn(&[i128]) -> Option<bool>,
+) -> bool {
+    let current = owner.body.as_str();
+    let Some(parameters) = Version::read(current).map(|version| version.parameters) else {
+        return false;
+    };
+    if !parameters
+        .iter()
+        .any(|(_, shape)| matches!(shape, Shape::Bool))
+    {
+        return false;
+    }
+    let numbers = |arguments: &[StdValue]| {
+        arguments
+            .iter()
+            .map(|argument| match argument {
+                StdValue::Int(integer) => Some(integer.value),
+                StdValue::Bool(flag) => Some(i128::from(*flag)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let agree_at = |arguments: &[StdValue]| agree(&numbers(arguments)?);
+    let mut calls = Vec::new();
+    for test in tests {
+        let Some(found) = owner_calls(test, &owner.name, &parameters) else {
+            return false;
+        };
+        calls.extend(found);
+    }
+    !calls.is_empty()
+        && calls
+            .iter()
+            .all(|arguments| agree_at(arguments) == Some(true))
+        && some_sample(&parameters, &[current, baseline], |arguments| {
+            agree_at(arguments) == Some(false)
+        })
         && std::iter::once((&owner.file, current))
             .chain(tests.iter().map(|test| (&test.file, test.body.as_str())))
             .all(|(file, body)| source(file).is_some_and(|text| !rebinds_a_read_name(text, body)))
@@ -380,15 +432,25 @@ enum Names<'a> {
     /// The owner's parameters, its `let` bindings and closure parameters.
     Bound(BTreeMap<String, StdValue>),
     /// A test body, read through the immutable `let` before the owner call at
-    /// this offset.
-    Test { body: &'a str, call: usize },
+    /// this offset, or as this row of the literal table the call's loop runs
+    /// over.
+    Test {
+        body: &'a str,
+        call: usize,
+        row: Option<usize>,
+    },
 }
 
 impl Names<'_> {
     fn value(&self, name: &str, depth: usize) -> Option<StdValue> {
         match self {
             Self::Bound(names) => names.get(name).cloned(),
-            Self::Test { body, call } => {
+            Self::Test { body, call, row } => {
+                if let Some(row) = row
+                    && let Some(cells) = constant_table_column(body, name)
+                {
+                    return evaluate(&parse_expression(cells.get(*row)?)?, self, depth + 1);
+                }
                 if body.contains("#[cfg") || !test_has_one_immutable_let_before(body, name, *call) {
                     return None;
                 }
@@ -477,33 +539,59 @@ fn owner_calls(
     {
         return None;
     }
-    mentions
-        .into_iter()
+    let mut calls = Vec::new();
+    for at in mentions {
         // #20336: `Version::read` refuses an owner with a `self` parameter, so
         // a method or field spelled like the owner (`.max()` in the expected
         // value of a test of `fn max`) belongs to another item and is no call
         // of it.
-        .filter(|&at| {
-            masked
-                .get(..at)
-                .is_none_or(|before| !before.trim_end().ends_with('.'))
-        })
-        .map(|at| {
-            let from = at + owner.len();
-            let call = parse_expression(body.get(at..from + parenthesized(masked.get(from..)?)?)?)?;
-            let ast::Expr::CallExpr(call) = call else {
-                return None;
+        if masked
+            .get(..at)
+            .is_none_or(|before| before.trim_end().ends_with('.'))
+        {
+            continue;
+        }
+        let from = at + owner.len();
+        let call = parse_expression(body.get(at..from + parenthesized(masked.get(from..)?)?)?)?;
+        let ast::Expr::CallExpr(call) = call else {
+            return None;
+        };
+        let arguments: Vec<ast::Expr> = call.arg_list()?.args().collect();
+        (arguments.len() == parameters.len()).then_some(())?;
+        // #21476: a call in a loop over literal rows is one call for each row.
+        let rows = match table_length(body, &arguments)? {
+            0 => vec![None],
+            rows => (0..rows).map(Some).collect(),
+        };
+        for row in rows {
+            let names = Names::Test {
+                body,
+                call: at,
+                row,
             };
-            let arguments: Vec<ast::Expr> = call.arg_list()?.args().collect();
-            let names = Names::Test { body, call: at };
-            (arguments.len() == parameters.len()).then_some(())?;
-            arguments
-                .iter()
-                .zip(parameters)
-                .map(|(argument, (_, shape))| shape.hold(evaluate(argument, &names, 0)?))
-                .collect()
-        })
-        .collect()
+            calls.push(
+                arguments
+                    .iter()
+                    .zip(parameters)
+                    .map(|(argument, (_, shape))| shape.hold(evaluate(argument, &names, 0)?))
+                    .collect::<Option<Vec<_>>>()?,
+            );
+        }
+    }
+    Some(calls)
+}
+
+/// How many rows the literal table has whose columns `arguments` name, 0 when
+/// they name none, `None` when their columns differ in length.
+fn table_length(body: &str, arguments: &[ast::Expr]) -> Option<usize> {
+    let mut lengths = arguments
+        .iter()
+        .flat_map(|argument| argument.syntax().descendants())
+        .filter_map(ast::NameRef::cast)
+        .filter_map(|name| constant_table_column(body, name.text()))
+        .map(|cells| cells.len());
+    let first = lengths.next().unwrap_or(0);
+    lengths.all(|length| length == first).then_some(first)
 }
 
 /// How much of `text` its leading parenthesized group takes.
@@ -737,9 +825,22 @@ fn literal_value(literal: &ast::Literal) -> Option<StdValue> {
 /// texts and lists around each spelled length, and texts that hold each
 /// spelled character or string.
 fn some_input_separates(changed: &Version, unchanged: &Version, texts: &[&str]) -> bool {
+    some_sample(&changed.parameters, texts, |arguments| {
+        matches!(
+            (changed.at(arguments), unchanged.at(arguments)),
+            (Some(changed), Some(unchanged)) if changed.stays_apart_from(&unchanged)
+        )
+    })
+}
+
+/// Whether `separates` holds at some sample input.
+fn some_sample(
+    parameters: &[(String, Shape)],
+    texts: &[&str],
+    separates: impl Fn(&[StdValue]) -> bool,
+) -> bool {
     let literals = Literals::read(texts);
-    let samples: Vec<Vec<StdValue>> = changed
-        .parameters
+    let samples: Vec<Vec<StdValue>> = parameters
         .iter()
         .map(|(_, shape)| literals.samples(shape))
         .collect();
@@ -759,10 +860,7 @@ fn some_input_separates(changed: &Version, unchanged: &Version, texts: &[&str]) 
                 value
             })
             .collect();
-        match (changed.at(&arguments), unchanged.at(&arguments)) {
-            (Some(changed), Some(unchanged)) => changed.stays_apart_from(&unchanged),
-            _ => false,
-        }
+        separates(&arguments)
     })
 }
 

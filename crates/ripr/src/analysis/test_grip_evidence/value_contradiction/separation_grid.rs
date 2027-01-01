@@ -25,11 +25,12 @@ const MAX_VALUES_OF_FOUR: usize = 8;
 const NEVER_A_CHAR: [i128; 3] = [0xd800, 0xdfff, 0x11_0000];
 
 /// The values each of `parameters` parameters takes: the fixed values, then
-/// those that either version spells.
+/// those that either version spells, including their shared guards.
 pub(super) fn separation_grid(
     parameters: usize,
     current: &OwnerFold,
     baseline: &OwnerFold,
+    guards: Option<&str>,
 ) -> Vec<i128> {
     let mut grid = match parameters {
         1 => SEPARATION_WIDE_GRID.to_vec(),
@@ -44,6 +45,7 @@ pub(super) fn separation_grid(
     let spelled = spelled_integers(current.text())
         .into_iter()
         .chain(spelled_integers(baseline.text()))
+        .chain(guards.into_iter().flat_map(spelled_integers))
         .collect::<Vec<_>>();
     // The spelled values first: a neighbour matters only for a comparison
     // that shifts its operand (`n + 1 > 50`).
@@ -51,6 +53,9 @@ pub(super) fn separation_grid(
     let below = spelled.iter().filter_map(|value| value.checked_sub(1));
     let beside = above
         .chain(below)
+        // A sign guard such as `n.is_positive()` compares to an implicit
+        // zero. The fixed grid already tries +1 but has no negative input.
+        .chain(guards.map(|_| -1))
         .filter(|value| !NEVER_A_CHAR.contains(value));
     for value in spelled.iter().copied().chain(beside) {
         if grid.len() == most {

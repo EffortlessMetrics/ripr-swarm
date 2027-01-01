@@ -8,7 +8,18 @@
 //!    the stub is written into) to a constructor of `T` whose arguments are
 //!    all literals, copied with the same arguments — an existing `#[test]`
 //!    (not `should_panic`, not a ripr stub) has already shown that this exact
-//!    call compiles and runs there;
+//!    call compiles and runs there. The test is an item of a module (one
+//!    declared inside a function, a `const` block or an impl is never
+//!    collected), the call sits in no module nested in the scope, and the
+//!    scope or the calling test's own body imports the owner's module or
+//!    type from `super` as a plain unattributed `use`, since without it the
+//!    bare name may be a prelude type such as `Vec` (#21677). The test
+//!    runs the call on every pass: it carries only plain attributes (not
+//!    `ignore`), and the call sits under no branch, loop, `let .. else`
+//!    block or short-circuit operator, in no labeled block with an earlier
+//!    `break`, and after no `return`, `?` or macro that may hide one;
+//!    `donor_runs_call` lists which macros and which replaced names of
+//!    macros and test attributes refuse (#21745, #23318);
 //! 2. a no-argument constructor named `new`, `empty` or `default`, in that
 //!    order;
 //! 3. `<T as ::core::default::Default>::default()` when `T`, spelled without
@@ -234,6 +245,11 @@ fn reused_call(
     let parse = parse_clean_source_file(scope.parse_unit)?;
     let start = TextSize::try_from(scope.range.start).ok()?;
     let end = TextSize::try_from(scope.range.end).ok()?;
+    // Without an import of the owner's module a bare `Type::new(..)` in an
+    // existing test may be a prelude item of the same name (`Vec`,
+    // `String`), so its arguments were never passed to this type (#21677).
+    // The import is the module's own, or a statement of the calling test.
+    let module_imports = scope_imports_owner(scope, base_name);
     parse
         .tree()
         .syntax()
@@ -243,6 +259,19 @@ fn reused_call(
             let range = call.syntax().text_range();
             range.start() >= start && range.end() <= end
         })
+        // Neither import reaches a module nested in the test module or in
+        // a test body, where the bare name is the prelude's again.
+        .filter(|call| {
+            !call
+                .syntax()
+                .ancestors()
+                .take_while(|ancestor| {
+                    let range = ancestor.text_range();
+                    range.start() >= start && range.end() <= end
+                })
+                .any(|ancestor| ast::Module::can_cast(ancestor.kind()))
+        })
+        .filter(|call| module_imports || test_body_imports_owner(call.syntax(), base_name))
         .find_map(|call| {
             let ast::Expr::PathExpr(callee) = call.expr()? else {
                 return None;
@@ -264,12 +293,187 @@ fn reused_call(
                 .iter()
                 .find(|candidate| candidate.name == name && candidate.params == arguments.len())?;
             let test = proven_test_call(call.syntax(), start, end)?;
+            if !donor_runs_call(call.syntax()) {
+                return None;
+            }
             Some(Reused {
                 constructor: name,
                 arguments,
                 test,
             })
         })
+}
+
+/// Whether the test around `call` runs it on every pass (#21745):
+///
+/// - the test carries only the plain attributes the input copy accepts (so
+///   an ignored test, which is collected but not run, and a harness
+///   attribute such as `#[tokio::test]` take no copy);
+/// - the call sits under no `if`, `match`, loop, `let .. else` block or
+///   short-circuit operator, and in no labeled block with a `break` before
+///   it (a `break` elsewhere cannot skip the call);
+/// - no `return` or `?` comes before it, one inside a macro's tokens
+///   included (`leaves_before`, shared with the input copy);
+/// - every macro before it, and every macro called in its tokens, is an
+///   unqualified standard one, since any other may expand to an early
+///   `return`;
+/// - the file leaves those macros and the test's attributes as the standard
+///   ones: it defines no macro of one of those macros' names, no `use` path
+///   or rename in it ends in one of the macros' or attributes' names, and
+///   it has no `#[macro_use]` when a macro comes before the call. A glob
+///   import and another file's macros are not read.
+fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
+    use super::reused_inputs::{
+        PLAIN_TEST_ATTRIBUTES, STANDARD_MACROS, leaves_before, standard_names_replaced,
+    };
+    use ra_ap_syntax::SyntaxKind;
+    let Some(function) = call.ancestors().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    if !function
+        .attrs()
+        .all(|attr| attr_named(&attr, &PLAIN_TEST_ATTRIBUTES))
+    {
+        return false;
+    }
+    let before_call = |range: ra_ap_syntax::TextRange| range.end() <= call.text_range().start();
+    let conditional = call
+        .ancestors()
+        .take_while(|ancestor| !ast::Fn::can_cast(ancestor.kind()))
+        .any(|ancestor| {
+            let skippable_block = ancestor.kind() == SyntaxKind::BLOCK_EXPR
+                && ancestor
+                    .children()
+                    .any(|child| child.kind() == SyntaxKind::LABEL)
+                && ancestor.descendants_with_tokens().any(|inner| {
+                    inner.kind() == SyntaxKind::BREAK_KW && before_call(inner.text_range())
+                });
+            skippable_block
+                || matches!(
+                    ancestor.kind(),
+                    SyntaxKind::IF_EXPR
+                        | SyntaxKind::MATCH_EXPR
+                        | SyntaxKind::WHILE_EXPR
+                        | SyntaxKind::FOR_EXPR
+                        | SyntaxKind::LOOP_EXPR
+                        | SyntaxKind::LET_ELSE
+                )
+                || ast::BinExpr::cast(ancestor).is_some_and(|binary| {
+                    matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_)))
+                })
+        });
+    if conditional || leaves_before(&function, call) {
+        return false;
+    }
+    // Every macro before the call is a standard one, and so is every macro
+    // called in its tokens; `relied` collects their names.
+    let mut relied: Vec<String> = Vec::new();
+    let earlier_macros = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|earlier| before_call(earlier.syntax().text_range()));
+    for earlier in earlier_macros {
+        let Some(name) = earlier
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .map(|name| unraw(name.text()).to_string())
+            .filter(|name| STANDARD_MACROS.contains(&name.as_str()))
+        else {
+            return false;
+        };
+        relied.push(name);
+        if !earlier
+            .token_tree()
+            .is_none_or(|tree| standard_macros_in_tokens(&tree, &mut relied))
+        {
+            return false;
+        }
+    }
+    // The file must leave those macros and the test's own attributes as the
+    // standard ones: a `use tokio::test;` turns a bare `#[test]` into a
+    // harness attribute, and a local `println!` may return.
+    let attributes: Vec<String> = function
+        .attrs()
+        .filter_map(|attr| attr.meta().and_then(|meta| meta.simple_name()))
+        .map(|name| name.to_string())
+        .collect();
+    call.ancestors()
+        .last()
+        .and_then(ast::SourceFile::cast)
+        .is_some_and(|file| {
+            !standard_names_replaced(
+                &file,
+                &|name| relied.iter().any(|used| used == name),
+                &|name| attributes.iter().any(|carried| carried == name),
+                !relied.is_empty(),
+            )
+        })
+}
+
+/// Reads the macro calls spelled in a macro's tokens (a name, `!`, then an
+/// opening delimiter, so `a != b` and `!ready` are none) into `names`.
+/// `false` when one is not an unqualified standard macro, or the tokens
+/// hold a `macro_rules!`.
+fn standard_macros_in_tokens(tree: &ast::TokenTree, names: &mut Vec<String>) -> bool {
+    use super::reused_inputs::STANDARD_MACROS;
+    use ra_ap_syntax::SyntaxKind;
+    let tokens: Vec<ra_ap_syntax::SyntaxToken> = tree
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    for (index, name) in tokens.iter().enumerate() {
+        let (Some(bang), Some(open)) = (tokens.get(index + 1), tokens.get(index + 2)) else {
+            break;
+        };
+        // `::` before the name: one token, or two adjacent `:` tokens (a
+        // single `:` is a field or type separator, as in `S { v: vec![1] }`).
+        let before = |back: usize| index.checked_sub(back).and_then(|at| tokens.get(at));
+        let after_path = match (before(2), before(1)) {
+            (_, Some(last)) if last.kind() == SyntaxKind::COLON2 => true,
+            (Some(first), Some(last)) => {
+                first.kind() == SyntaxKind::COLON
+                    && last.kind() == SyntaxKind::COLON
+                    && first.text_range().end() == last.text_range().start()
+            }
+            _ => false,
+        };
+        if bang.kind() != SyntaxKind::BANG {
+            continue;
+        }
+        // `macro_rules! name { .. }` has a name where a call has a delimiter.
+        if name.kind() == SyntaxKind::IDENT && name.text() == "macro_rules" {
+            return false;
+        }
+        if !matches!(
+            open.kind(),
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+        ) {
+            continue;
+        }
+        match name.kind() {
+            SyntaxKind::IDENT => {
+                let called = unraw(name.text());
+                if after_path || !STANDARD_MACROS.contains(&called) {
+                    return false;
+                }
+                names.push(called.to_string());
+            }
+            // `try!(..)` of the 2015 edition returns early, and the other
+            // keywords name macros in older editions.
+            SyntaxKind::TRY_KW
+            | SyntaxKind::GEN_KW
+            | SyntaxKind::ASYNC_KW
+            | SyntaxKind::AWAIT_KW
+            | SyntaxKind::DYN_KW => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The name of the `#[test]` function whose own body runs `node` to
@@ -310,6 +514,18 @@ pub(super) fn proven_test_call(
         return None;
     }
     let function = node.ancestors().find_map(ast::Fn::cast)?;
+    // A `#[test]` function inside another function, a `const` block or an
+    // impl is not collected by the test harness, so it never runs (#21677).
+    // The same holds for a module declared inside one of those, so every
+    // ancestor of the function is a module, its item list or the file.
+    let module_item = function.syntax().ancestors().skip(1).all(|ancestor| {
+        ast::ItemList::can_cast(ancestor.kind())
+            || ast::Module::can_cast(ancestor.kind())
+            || ast::SourceFile::can_cast(ancestor.kind())
+    });
+    if !module_item {
+        return None;
+    }
     if !has_test_attribute(&function)
         || function
             .attrs()
@@ -477,26 +693,56 @@ pub(super) fn scope_imports_owner(scope: &StubScope<'_>, base_name: &str) -> boo
                 .ancestors()
                 .find_map(ast::Use::cast)
                 .is_none_or(|item| item.attrs().next().is_some());
-            if nested || attributed || tree.rename().is_some() {
-                return false;
-            }
-            let path = full_use_path(&tree);
-            if tree.star_token().is_some() {
-                return path == "super";
-            }
-            let names_owner = path == format!("super::{base_name}");
-            match tree.use_tree_list() {
-                None => names_owner,
-                Some(list) => {
-                    names_owner
-                        && list.use_trees().any(|leaf| {
-                            leaf.use_tree_list().is_none()
-                                && leaf.rename().is_none()
-                                && leaf.syntax().text().to_string().trim() == "self"
-                        })
-                }
-            }
+            !nested && !attributed && use_tree_names_owner(&tree, base_name)
         })
+}
+
+/// Whether `tree` is `super::*`, `super::Type` or `super::Type::{self}`
+/// for the owner's `base_name`, with no rename.
+fn use_tree_names_owner(tree: &ast::UseTree, base_name: &str) -> bool {
+    if tree.rename().is_some() {
+        return false;
+    }
+    let path = full_use_path(tree);
+    if tree.star_token().is_some() {
+        return path == "super";
+    }
+    let names_owner = path == format!("super::{base_name}");
+    match tree.use_tree_list() {
+        None => names_owner,
+        Some(list) => {
+            names_owner
+                && list.use_trees().any(|leaf| {
+                    leaf.use_tree_list().is_none()
+                        && leaf.rename().is_none()
+                        && leaf.syntax().text().to_string().trim() == "self"
+                })
+        }
+    }
+}
+
+/// Whether the `#[test]` function running `node` imports the owner's module
+/// or `base_name` itself, as a plain unattributed `use` statement of its own
+/// body: that import reaches every call in the body, as the module-level
+/// one reaches every test.
+fn test_body_imports_owner(node: &ra_ap_syntax::SyntaxNode, base_name: &str) -> bool {
+    let Some(body) = node
+        .ancestors()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.body())
+        .and_then(|body| body.stmt_list())
+    else {
+        return false;
+    };
+    body.statements().any(|statement| {
+        let ast::Stmt::Item(ast::Item::Use(item)) = statement else {
+            return false;
+        };
+        item.attrs().next().is_none()
+            && item
+                .use_tree()
+                .is_some_and(|tree| use_tree_names_owner(&tree, base_name))
+    })
 }
 
 /// Whether any identifier token under `node` is `name`.
@@ -613,7 +859,7 @@ fn declares_default_namesake(parse: &ra_ap_syntax::Parse<ast::SourceFile>) -> bo
 
 /// The whole path a use tree imports, joining the prefixes of the trees it
 /// is nested in (`use std::{default::Default}` gives `std::default::Default`).
-fn full_use_path(tree: &ast::UseTree) -> String {
+pub(super) fn full_use_path(tree: &ast::UseTree) -> String {
     let mut segments = Vec::new();
     let mut current = Some(tree.clone());
     while let Some(node) = current {

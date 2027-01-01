@@ -35,9 +35,9 @@ use super::boundary::literal_value;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use super::{PythonImport, PythonTest, expr_full_name};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,6 +56,22 @@ pub(super) struct PythonModuleConstant {
     /// Canonical literal text (`10_000` becomes `10000`).
     pub(super) value: String,
     pub(super) line: usize,
+}
+
+/// A test-class name bound once to a scalar literal (#21909).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct PythonClassConstant {
+    pub(super) class_name: String,
+    pub(super) name: String,
+    pub(super) value: String,
+}
+
+/// Class constants and hook overrides recorded for one test module.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct PythonClassConstantFacts {
+    pub(super) constants: Vec<PythonClassConstant>,
+    /// `(class_name, attribute)` pairs a setup hook or `__init__` may replace on `self`.
+    pub(super) instance_overrides: Vec<(String, String)>,
 }
 
 /// A write of `<module>.<attribute>` in one file (#11424).
@@ -731,6 +747,16 @@ impl ModuleBindingFacts {
             && !self.counts.contains_key(name)
     }
 
+    /// Whether the module binds `name` at its own scope, or may rebind it by
+    /// a walrus, a `global` declaration, a star import or an attribute write.
+    pub(super) fn binds_or_rebinds(&self, name: &str) -> bool {
+        self.star_import
+            || self.rebound.contains(name)
+            || self.attributes.contains(name)
+            || self.attributes.contains("*")
+            || self.counts.contains_key(name)
+    }
+
     /// Whether a builtin name stays the builtin even in a module that may write
     /// its namespace: such a write has to spell the name as data. `source` is
     /// the text these facts were read from.
@@ -907,6 +933,10 @@ pub(super) struct PythonTestRebinding {
     /// #22204).
     #[serde(default)]
     pub(super) helper_reach_inlined: bool,
+    /// `helper_reach_inlined` holds only because a function that nothing runs
+    /// was left out; taken back with that reading (`unrun_function_reading`).
+    #[serde(default)]
+    pub(super) helper_reach_unrun_only: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -967,6 +997,12 @@ pub(super) struct PythonTestRebinding {
     /// is no such helper. Another file may still call one.
     #[serde(default)]
     pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    /// What `names_outside_read_helpers` was before the bodies of functions
+    /// that nothing runs were left out too (#22204). Something outside the
+    /// file may run one: a `python_functions` setting, or another file that
+    /// names this one. The list then falls back to this.
+    #[serde(default)]
+    pub(super) names_outside_called_helpers: Option<Arc<Vec<String>>>,
     /// Every part of a module or name that an import statement of the file
     /// spells, at any depth, relative ones resolved: `tests`, `test_core` and
     /// `verify` for `from .test_core import verify` in `tests/` (#22204).
@@ -1012,9 +1048,31 @@ pub(super) struct PythonTestRebinding {
     /// (#20397). Empty until read, which identifies no application.
     #[serde(default)]
     pub(super) module_route_clients: Arc<Vec<super::route_client::ModuleRouteClient>>,
+    /// Scalar constants bound on test classes in this module (#21909).
+    #[serde(default)]
+    pub(super) class_constants: Arc<Vec<PythonClassConstant>>,
+    /// Class hook/instance stores that may override a class constant on `self`.
+    #[serde(default)]
+    pub(super) class_constant_overrides: Arc<Vec<(String, String)>>,
 }
 
 impl PythonTestRebinding {
+    /// Whether the body of a function that nothing in the file runs was left
+    /// out of `names_outside_read_helpers` (#22204).
+    pub(super) fn leaves_unrun_functions_out(&self) -> bool {
+        self.helper_reach_unrun_only
+            || (self.names_outside_read_helpers.is_some()
+                && self.names_outside_read_helpers != self.names_outside_called_helpers)
+    }
+
+    /// Reads those bodies again: something outside the file may run one.
+    pub(super) fn read_unrun_functions_again(&mut self) {
+        self.names_outside_read_helpers = self.names_outside_called_helpers.clone();
+        if std::mem::take(&mut self.helper_reach_unrun_only) {
+            self.helper_reach_inlined = false;
+        }
+    }
+
     /// Whether the test may see `name` at a value other than its import.
     pub(super) fn rebinds(&self, name: &str) -> bool {
         self.opaque
@@ -1046,6 +1104,16 @@ impl PythonTestRebinding {
         self.foreign_attributes
             .iter()
             .any(|attribute| attribute == IMPORTED_BY_ANOTHER_FILE)
+    }
+
+    pub(super) fn class_constant_instance_overridden(
+        &self,
+        class_name: &str,
+        attribute: &str,
+    ) -> bool {
+        self.class_constant_overrides.iter().any(|(class, attr)| {
+            (class == class_name || class == "*") && (attr == attribute || attr == "*")
+        })
     }
 
     /// Whether the test file may assign attribute `name` on another module,
@@ -1095,6 +1163,7 @@ pub(super) fn python_test_rebinding(
         implicit_reach: false,
         setup_reach: false,
         helper_reach_inlined: false,
+        helper_reach_unrun_only: false,
         header_reach: false,
         class_may_replace_methods: false,
         plain_test_module: false,
@@ -1109,6 +1178,7 @@ pub(super) fn python_test_rebinding(
         quiet_imports: Arc::default(),
         outside_test_names: None,
         names_outside_read_helpers: None,
+        names_outside_called_helpers: None,
         import_parts: Arc::default(),
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),
@@ -1117,6 +1187,8 @@ pub(super) fn python_test_rebinding(
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
         module_route_clients: Arc::default(),
+        class_constants: Arc::default(),
+        class_constant_overrides: Arc::default(),
     }
 }
 
@@ -1210,6 +1282,9 @@ pub(super) fn with_module_rebinding(
     let (module_instances, module_subclasses) = module_instance_facts(source, statements);
     let module_instances = Arc::new(module_instances);
     let module_subclasses = Arc::new(module_subclasses);
+    let class_facts = class_constant_facts(source, statements);
+    let class_constants = Arc::new(class_facts.constants);
+    let class_constant_overrides = Arc::new(class_facts.instance_overrides);
     let mut rewritten_names = assigned_attribute_names(statements);
     // A module-scope walrus (`(Stats := Other)`, also inside an `if` test or
     // a comprehension) rebinds the module name; the scan cannot place a
@@ -1225,6 +1300,8 @@ pub(super) fn with_module_rebinding(
         let rebinding = &mut test.constant_rebinding;
         rebinding.module_instances = Arc::clone(&module_instances);
         rebinding.module_subclasses = Arc::clone(&module_subclasses);
+        rebinding.class_constants = Arc::clone(&class_constants);
+        rebinding.class_constant_overrides = Arc::clone(&class_constant_overrides);
         rebinding.module_constants = Arc::clone(&module_constants);
         rebinding.module_approx_bands = Arc::clone(&module_approx_bands);
         rebinding.noncallable_literals = Arc::clone(&noncallable_literals);
@@ -2120,6 +2197,7 @@ fn contains_nested_scope(statements: &[Stmt]) -> bool {
 /// code, so its text still counts, and a module the lexer rejects falls back
 /// to the whole-text scan. A false match only leaves constants unresolved.
 fn writes_namespace_dynamically(source: &str) -> bool {
+    crate::analysis::work_counts::record_python_text_read(source.len());
     // In unescaped ASCII, a writer name in an identifier, string, f-string
     // or the lexer-error fallback must be present verbatim. A spaced
     // sys . modules access still contains sys. Keep the lexer authoritative
@@ -2648,6 +2726,14 @@ pub(super) fn scope_binds_once(statements: &[Stmt], name: &str) -> bool {
     !bindings.opaque && bindings.names.iter().filter(|bound| *bound == name).count() == 1
 }
 
+/// How many times `name` is bound in the scope that owns `statements`, or
+/// `None` when the walk cannot enumerate every binding there.
+pub(super) fn scope_binding_count(statements: &[Stmt], name: &str) -> Option<usize> {
+    let mut bindings = ScopeBindings::default();
+    collect_scope_bindings(statements, &mut bindings);
+    (!bindings.opaque).then(|| bindings.names.iter().filter(|bound| *bound == name).count())
+}
+
 /// Every binding of a name in one scope, counted per occurrence. `opaque`
 /// marks a construct that can bind names this walk does not enumerate.
 #[derive(Default)]
@@ -2832,7 +2918,7 @@ pub(super) fn visit_statements<F: FnMut(&Stmt)>(statements: &[Stmt], out: &mut F
 }
 
 /// Returning false visits a scope's definition without entering its suite.
-fn visit_statements_while<F: FnMut(&Stmt) -> bool>(statements: &[Stmt], out: &mut F) {
+pub(super) fn visit_statements_while<F: FnMut(&Stmt) -> bool>(statements: &[Stmt], out: &mut F) {
     for stmt in statements {
         if !out(stmt) {
             continue;
@@ -2944,6 +3030,937 @@ fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<I
             let after_ok = !text[end..].chars().next().is_some_and(is_word);
             (before_ok && after_ok).then_some(end)
         })
+}
+
+const IN_PLACE_LIST_OPS: [&str; 8] = [
+    "append", "extend", "insert", "clear", "pop", "remove", "reverse", "sort",
+];
+
+/// Whether `name` is a stable module sequence and every `Name(id=name)` in the
+/// file is only the module bind or a `parametrize` argvalues reference (#21909).
+pub(super) fn module_parametrize_sequence_name_safe(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> bool {
+    if module_sequence_mutated(source, statements, name) {
+        return false;
+    }
+    let mut allowed = Vec::new();
+    if let Some(bind) = module_name_bind_target_range(statements, name) {
+        allowed.push(bind);
+    }
+    visit_statements(statements, &mut |statement| {
+        let decorators = match statement {
+            Stmt::FunctionDef(function) if function.name.as_str().starts_with("test") => {
+                &function.decorator_list
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
+                &function.decorator_list
+            }
+            _ => return,
+        };
+        for decorator in decorators {
+            if let Some(range) = parametrize_argvalues_name_range(decorator, name) {
+                allowed.push(range);
+            }
+        }
+    });
+    if allowed.is_empty() {
+        return false;
+    }
+    let mut ok = true;
+    visit_exprs_in_statements(statements, &mut |expr| {
+        walk_expr(expr, &mut |node| {
+            if let Expr::Name(identifier) = node
+                && identifier.id.as_str() == name
+                && !allowed.iter().any(|site| *site == identifier.range())
+            {
+                ok = false;
+            }
+        });
+    });
+    ok
+}
+
+fn module_name_bind_target_range(
+    statements: &[Stmt],
+    name: &str,
+) -> Option<rustpython_parser::text_size::TextRange> {
+    statements.iter().find_map(|statement| {
+        let Stmt::Assign(assign) = statement else {
+            return None;
+        };
+        let [Expr::Name(target)] = assign.targets.as_slice() else {
+            return None;
+        };
+        (target.id.as_str() == name).then_some(target.range())
+    })
+}
+
+fn parametrize_argvalues_name_range(
+    decorator: &Expr,
+    name: &str,
+) -> Option<rustpython_parser::text_size::TextRange> {
+    let Expr::Call(call) = decorator else {
+        return None;
+    };
+    let mut argvalues = call.args.get(1);
+    for keyword in &call.keywords {
+        if keyword.arg.as_deref() == Some("argvalues") {
+            argvalues = Some(&keyword.value);
+        }
+    }
+    let Expr::Name(identifier) = argvalues? else {
+        return None;
+    };
+    (identifier.id.as_str() == name).then_some(identifier.range())
+}
+
+/// Whether import-time module code may mutate a list or tuple bound to `name`.
+pub(super) fn module_sequence_mutated(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> bool {
+    if !super::static_limits::is_simple_python_identifier(name) {
+        return true;
+    }
+    let Some(stable) = StableNames::of(source, statements, true) else {
+        return true;
+    };
+    if !stable.holds(name) {
+        return true;
+    }
+    let Some(value) = module_name_assign_value(statements, name) else {
+        return true;
+    };
+    match value {
+        Expr::Tuple(_) => false,
+        Expr::List(_) => import_time_list_sequence_unsafe(source, statements, name),
+        _ => true,
+    }
+}
+
+fn module_name_assign_value<'a>(statements: &'a [Stmt], name: &str) -> Option<&'a Expr> {
+    statements.iter().find_map(|statement| {
+        let Stmt::Assign(assign) = statement else {
+            return None;
+        };
+        let [Expr::Name(target)] = assign.targets.as_slice() else {
+            return None;
+        };
+        (target.id.as_str() == name).then_some(assign.value.as_ref())
+    })
+}
+
+fn import_time_list_sequence_unsafe(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> bool {
+    let mut unsafe_use = false;
+    visit_import_time_statements(statements, &mut |statement| {
+        if unsafe_use {
+            return;
+        }
+        if statement_unsafe_list_use(statement, name) {
+            unsafe_use = true;
+        }
+    });
+    unsafe_use || test_decorators_unsafe_list_use(source, statements, name)
+}
+
+fn visit_import_time_statements(statements: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
+    visit_statements_while(statements, &mut |statement| match statement {
+        Stmt::FunctionDef(function) if function.name.starts_with("test") => {
+            visit(statement);
+            false
+        }
+        Stmt::AsyncFunctionDef(function) if function.name.starts_with("test") => {
+            visit(statement);
+            false
+        }
+        _ => {
+            visit(statement);
+            true
+        }
+    });
+}
+
+fn test_decorators_unsafe_list_use(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> bool {
+    let mut unsafe_use = false;
+    visit_statements(statements, &mut |statement| {
+        if unsafe_use {
+            return;
+        }
+        let decorators = match statement {
+            Stmt::FunctionDef(function) if function.name.starts_with("test") => {
+                &function.decorator_list
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.starts_with("test") => {
+                &function.decorator_list
+            }
+            _ => return,
+        };
+        for decorator in decorators {
+            if decorator_parametrize_argvalues_names(decorator, source, name) {
+                continue;
+            }
+            if expr_names(decorator, name) {
+                unsafe_use = true;
+                return;
+            }
+        }
+    });
+    unsafe_use
+}
+
+fn decorator_parametrize_argvalues_names(
+    decorator: &Expr,
+    source: &SourceText<'_>,
+    name: &str,
+) -> bool {
+    let Expr::Call(call) = decorator else {
+        return false;
+    };
+    let func_text = text_for_range(source, call.func.range());
+    if !func_text.contains("parametrize") {
+        return false;
+    }
+    let mut argvalues = call.args.get(1);
+    for keyword in &call.keywords {
+        if keyword.arg.as_deref() == Some("argvalues") {
+            argvalues = Some(&keyword.value);
+        }
+    }
+    argvalues.is_some_and(|value| expr_names(value, name))
+}
+
+fn statement_unsafe_list_use(statement: &Stmt, name: &str) -> bool {
+    match statement {
+        Stmt::Assign(assign) => {
+            if assign
+                .targets
+                .iter()
+                .any(|target| subscript_store_on_name(target, name))
+            {
+                return true;
+            }
+            assign.targets.iter().any(|target| {
+                matches!(target, Expr::Name(target_name) if target_name.id.as_str() != name)
+                    && expr_names(assign.value.as_ref(), name)
+            })
+        }
+        Stmt::AugAssign(assign) => {
+            subscript_store_on_name(assign.target.as_ref(), name)
+                || matches!(
+                    assign.target.as_ref(),
+                    Expr::Name(target_name) if target_name.id.as_str() == name
+                )
+        }
+        Stmt::Delete(delete) => delete
+            .targets
+            .iter()
+            .any(|target| delete_target_names_sequence(target, name)),
+        Stmt::Expr(expr) => expr_mutates_list_name(expr.value.as_ref(), name),
+        _ => false,
+    }
+}
+
+fn delete_target_names_sequence(target: &Expr, name: &str) -> bool {
+    matches!(target, Expr::Name(target_name) if target_name.id.as_str() == name)
+        || subscript_store_on_name(target, name)
+}
+
+fn subscript_store_on_name(target: &Expr, name: &str) -> bool {
+    let Expr::Subscript(subscript) = target else {
+        return false;
+    };
+    matches!(
+        subscript.value.as_ref(),
+        Expr::Name(value) if value.id.as_str() == name
+    )
+}
+
+fn expr_mutates_list_name(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Call(call) => {
+            if call_mutates_list_name(call, name) {
+                return true;
+            }
+            call.args.iter().any(|arg| expr_names(arg, name))
+                || call
+                    .keywords
+                    .iter()
+                    .any(|keyword| expr_names(&keyword.value, name))
+        }
+        _ => false,
+    }
+}
+
+fn call_mutates_list_name(call: &ast::ExprCall, name: &str) -> bool {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    let Expr::Name(receiver) = attribute.value.as_ref() else {
+        return false;
+    };
+    receiver.id.as_str() == name
+        && IN_PLACE_LIST_OPS
+            .iter()
+            .any(|operation| attribute.attr.as_str() == *operation)
+}
+
+fn expr_names(expr: &Expr, name: &str) -> bool {
+    let mut found = false;
+    walk_expr(expr, &mut |node| {
+        if let Expr::Name(identifier) = node {
+            found |= identifier.id.as_str() == name;
+        }
+    });
+    found
+}
+
+fn class_constant_facts(source: &SourceText<'_>, statements: &[Stmt]) -> PythonClassConstantFacts {
+    let Some(stable) = StableNames::of(source, statements, false) else {
+        return PythonClassConstantFacts::default();
+    };
+    let mut facts = PythonClassConstantFacts::default();
+    for statement in statements {
+        let Stmt::ClassDef(class) = statement else {
+            continue;
+        };
+        if !stable.holds(class.name.as_str())
+            || !class.decorator_list.is_empty()
+            || !class.keywords.is_empty()
+        {
+            continue;
+        }
+        let literals = class_body_scalar_literals(source, &class.body);
+        for (name, value) in literals {
+            if class_constant_attribute_trusted(source, statements, class.name.as_str(), &name) {
+                facts.constants.push(PythonClassConstant {
+                    class_name: class.name.to_string(),
+                    name,
+                    value,
+                });
+            }
+        }
+        facts
+            .instance_overrides
+            .extend(class_attribute_stores(statements, class.name.as_str()));
+    }
+    facts.instance_overrides.sort();
+    facts.instance_overrides.dedup();
+    facts
+}
+
+fn class_constant_attribute_trusted(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    class_name: &str,
+    attribute: &str,
+) -> bool {
+    if !class_inheritance_permits_constant(statements, class_name, attribute) {
+        return false;
+    }
+    if class_defines_attribute_dunder(statements, class_name) {
+        return false;
+    }
+    if class_attribute_stores(statements, class_name)
+        .into_iter()
+        .any(|(_, attr)| attr == attribute || attr == "*")
+    {
+        return false;
+    }
+    let allowed_bare = class_scalar_name_binding_ranges(source, statements, class_name, attribute);
+    let mut trusted = true;
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if !trusted {
+            return;
+        }
+        if expr_mentions_class_attribute_unsafely(expr, class_name, attribute, &allowed_bare) {
+            trusted = false;
+        }
+    });
+    trusted
+}
+
+/// Class constants are trusted only along a base chain Steven's review names
+/// (#21909): implicit/`object`, stdlib `unittest.TestCase` or
+/// `IsolatedAsyncioTestCase`, or another class in this module whose bases
+/// recurse and whose methods never store the attribute on `self`/`cls`.
+fn class_inheritance_permits_constant(
+    statements: &[Stmt],
+    class_name: &str,
+    attribute: &str,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    class_inheritance_permits_constant_inner(statements, class_name, attribute, &mut visited)
+}
+
+fn class_inheritance_permits_constant_inner(
+    statements: &[Stmt],
+    class_name: &str,
+    attribute: &str,
+    visited: &mut BTreeSet<String>,
+) -> bool {
+    if !visited.insert(class_name.to_string()) {
+        return true;
+    }
+    let Some(class) = find_class_def(statements, class_name) else {
+        return false;
+    };
+    class
+        .bases
+        .iter()
+        .all(|base| base_expr_permits_class_constant(statements, base, attribute, visited))
+}
+
+fn base_expr_permits_class_constant(
+    statements: &[Stmt],
+    base: &Expr,
+    attribute: &str,
+    visited: &mut BTreeSet<String>,
+) -> bool {
+    if is_object_base_expr(base) {
+        return true;
+    }
+    if is_stdlib_unittest_case_base_expr(base, statements) {
+        return true;
+    }
+    let Expr::Name(name) = base else {
+        return false;
+    };
+    let Some(ancestor) = find_class_def(statements, name.id.as_str()) else {
+        return false;
+    };
+    if class_attribute_stores(&ancestor.body, name.id.as_str())
+        .into_iter()
+        .any(|(_, attr)| attr == attribute || attr == "*")
+    {
+        return false;
+    }
+    class_inheritance_permits_constant_inner(statements, name.id.as_str(), attribute, visited)
+}
+
+fn find_class_def<'a>(statements: &'a [Stmt], name: &str) -> Option<&'a ast::StmtClassDef> {
+    statements.iter().find_map(|statement| {
+        let Stmt::ClassDef(class) = statement else {
+            return None;
+        };
+        (class.name.as_str() == name).then_some(class)
+    })
+}
+
+fn is_object_base_expr(base: &Expr) -> bool {
+    matches!(base, Expr::Name(name) if name.id.as_str() == "object")
+}
+
+fn is_stdlib_unittest_case_base_expr(base: &Expr, statements: &[Stmt]) -> bool {
+    let Some(name) = expr_full_name(base) else {
+        return false;
+    };
+    match name.as_str() {
+        "unittest.TestCase" | "unittest.IsolatedAsyncioTestCase" => true,
+        "TestCase" | "IsolatedAsyncioTestCase" => module_imports_stdlib_unittest(statements),
+        _ => false,
+    }
+}
+
+fn module_imports_stdlib_unittest(statements: &[Stmt]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Import(import) => import
+            .names
+            .iter()
+            .any(|alias| alias.name.as_str() == "unittest"),
+        Stmt::ImportFrom(import) if import.module.as_deref() == Some("unittest") => {
+            import.names.iter().any(|alias| {
+                matches!(
+                    alias.name.as_str(),
+                    "TestCase" | "IsolatedAsyncioTestCase" | "unittest"
+                )
+            })
+        }
+        _ => false,
+    })
+}
+
+fn class_defines_attribute_dunder(statements: &[Stmt], class_name: &str) -> bool {
+    let mut found = false;
+    visit_statements(statements, &mut |statement| {
+        let Stmt::ClassDef(class) = statement else {
+            return;
+        };
+        if class.name.as_str() != class_name {
+            return;
+        }
+        for member in &class.body {
+            let name = match member {
+                Stmt::FunctionDef(function) => function.name.as_str(),
+                Stmt::AsyncFunctionDef(function) => function.name.as_str(),
+                _ => continue,
+            };
+            if name == "__getattribute__" || name == "__getattr__" {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+fn class_scalar_name_binding_ranges(
+    _source: &SourceText<'_>,
+    statements: &[Stmt],
+    class_name: &str,
+    attribute: &str,
+) -> Vec<rustpython_parser::text_size::TextRange> {
+    let mut ranges = Vec::new();
+    for statement in statements {
+        let Stmt::ClassDef(class) = statement else {
+            continue;
+        };
+        if class.name.as_str() != class_name {
+            continue;
+        }
+        visit_class_body_scope(&class.body, &mut |member| match member {
+            Stmt::Assign(assign) if assign.targets.len() == 1 => {
+                let Expr::Name(name) = &assign.targets[0] else {
+                    return;
+                };
+                if name.id.as_str() == attribute {
+                    ranges.push(name.range());
+                }
+            }
+            Stmt::AnnAssign(assign) if assign.simple => {
+                let Expr::Name(name) = assign.target.as_ref() else {
+                    return;
+                };
+                if name.id.as_str() == attribute {
+                    ranges.push(name.range());
+                }
+            }
+            _ => {}
+        });
+    }
+    ranges
+}
+
+fn expr_mentions_class_attribute_unsafely(
+    expr: &Expr,
+    class_name: &str,
+    attribute: &str,
+    allowed_bare: &[rustpython_parser::text_size::TextRange],
+) -> bool {
+    let mut unsafe_mention = false;
+    walk_expr(expr, &mut |node| {
+        if unsafe_mention {
+            return;
+        }
+        match node {
+            Expr::Attribute(attr) if attr.attr.as_str() == attribute => {
+                if !class_constant_receiver(attr.value.as_ref(), class_name) {
+                    unsafe_mention = true;
+                }
+            }
+            Expr::Name(name) if name.id.as_str() == attribute => {
+                if !allowed_bare.iter().any(|site| *site == name.range()) {
+                    unsafe_mention = true;
+                }
+            }
+            Expr::Call(call)
+                if call_getattr_or_setattr_class_attribute(call, class_name, attribute) =>
+            {
+                unsafe_mention = true;
+            }
+            _ => {}
+        }
+    });
+    unsafe_mention
+}
+
+fn call_getattr_or_setattr_class_attribute(
+    call: &ast::ExprCall,
+    class_name: &str,
+    attribute: &str,
+) -> bool {
+    let Expr::Name(func) = call.func.as_ref() else {
+        return false;
+    };
+    if func.id.as_str() != "getattr" && func.id.as_str() != "setattr" {
+        return false;
+    }
+    let Some(subject) = call.args.first() else {
+        return false;
+    };
+    if !class_constant_receiver(subject, class_name) {
+        return false;
+    }
+    let Some(literal) = call.args.get(1).and_then(string_literal_value) else {
+        return false;
+    };
+    literal == attribute
+}
+
+fn string_literal_value(expr: &Expr) -> Option<String> {
+    let Expr::Constant(constant) = expr else {
+        return None;
+    };
+    match &constant.value {
+        ast::Constant::Str(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// Class-body names bound once to a scalar literal and never written again
+/// at class scope (#21909).
+fn class_body_scalar_literals(
+    source: &SourceText<'_>,
+    body: &[Stmt],
+) -> std::collections::BTreeMap<String, String> {
+    let mut literals = std::collections::BTreeMap::new();
+    let mut rejected = std::collections::BTreeSet::new();
+    visit_class_body_scope(body, &mut |statement| match statement {
+        Stmt::Assign(assign) => {
+            if assign.targets.len() != 1 {
+                for target in &assign.targets {
+                    invalidate_class_body_name(target, &mut literals, &mut rejected);
+                }
+                return;
+            }
+            let target = &assign.targets[0];
+            let Expr::Name(name) = target else {
+                invalidate_class_body_name(target, &mut literals, &mut rejected);
+                return;
+            };
+            let key = name.id.to_string();
+            if rejected.contains(&key) {
+                return;
+            }
+            let value_text = text_for_range(source, assign.value.range());
+            let Some(canonical) = super::boundary::literal_value(value_text.trim()) else {
+                reject_class_body_name(key, &mut literals, &mut rejected);
+                return;
+            };
+            accept_class_body_literal(key, canonical, &mut literals, &mut rejected);
+        }
+        Stmt::AnnAssign(assign) if assign.simple => {
+            let Expr::Name(name) = assign.target.as_ref() else {
+                invalidate_class_body_name(&assign.target, &mut literals, &mut rejected);
+                return;
+            };
+            let key = name.id.to_string();
+            if rejected.contains(&key) {
+                return;
+            }
+            let Some(value) = assign.value.as_deref() else {
+                reject_class_body_name(key, &mut literals, &mut rejected);
+                return;
+            };
+            let value_text = text_for_range(source, value.range());
+            let Some(canonical) = super::boundary::literal_value(value_text.trim()) else {
+                reject_class_body_name(key, &mut literals, &mut rejected);
+                return;
+            };
+            accept_class_body_literal(key, canonical, &mut literals, &mut rejected);
+        }
+        Stmt::AugAssign(assign) => {
+            invalidate_class_body_name(&assign.target, &mut literals, &mut rejected);
+        }
+        Stmt::Delete(delete) => {
+            for target in &delete.targets {
+                invalidate_class_body_name(target, &mut literals, &mut rejected);
+            }
+        }
+        Stmt::For(looped) => {
+            invalidate_class_body_name(&looped.target, &mut literals, &mut rejected);
+        }
+        Stmt::AsyncFor(looped) => {
+            invalidate_class_body_name(&looped.target, &mut literals, &mut rejected);
+        }
+        Stmt::With(with) => {
+            for item in &with.items {
+                if let Some(target) = &item.optional_vars {
+                    invalidate_class_body_name(target, &mut literals, &mut rejected);
+                }
+            }
+        }
+        Stmt::AsyncWith(with) => {
+            for item in &with.items {
+                if let Some(target) = &item.optional_vars {
+                    invalidate_class_body_name(target, &mut literals, &mut rejected);
+                }
+            }
+        }
+        _ => {}
+    });
+    literals
+}
+
+fn invalidate_class_body_name(
+    target: &Expr,
+    literals: &mut std::collections::BTreeMap<String, String>,
+    rejected: &mut std::collections::BTreeSet<String>,
+) {
+    match target {
+        Expr::Name(name) => reject_class_body_name(name.id.to_string(), literals, rejected),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .for_each(|element| invalidate_class_body_name(element, literals, rejected)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .for_each(|element| invalidate_class_body_name(element, literals, rejected)),
+        Expr::Starred(starred) => {
+            invalidate_class_body_name(starred.value.as_ref(), literals, rejected);
+        }
+        _ => {}
+    }
+}
+
+fn reject_class_body_name(
+    key: String,
+    literals: &mut std::collections::BTreeMap<String, String>,
+    rejected: &mut std::collections::BTreeSet<String>,
+) {
+    rejected.insert(key.clone());
+    literals.remove(&key);
+}
+
+fn accept_class_body_literal(
+    key: String,
+    canonical: String,
+    literals: &mut std::collections::BTreeMap<String, String>,
+    rejected: &mut std::collections::BTreeSet<String>,
+) {
+    if rejected.contains(&key) {
+        return;
+    }
+    use std::collections::btree_map::Entry;
+    match literals.entry(key.clone()) {
+        Entry::Vacant(entry) => {
+            entry.insert(canonical);
+        }
+        Entry::Occupied(_) => reject_class_body_name(key, literals, rejected),
+    }
+}
+
+fn visit_class_body_scope(body: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
+    for statement in body {
+        match statement {
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
+            Stmt::If(branch) => {
+                visit(statement);
+                visit_class_body_scope(&branch.body, visit);
+                visit_class_body_scope(&branch.orelse, visit);
+            }
+            Stmt::For(looped) => {
+                visit(statement);
+                visit_class_body_scope(&looped.body, visit);
+                visit_class_body_scope(&looped.orelse, visit);
+            }
+            Stmt::AsyncFor(looped) => {
+                visit(statement);
+                visit_class_body_scope(&looped.body, visit);
+                visit_class_body_scope(&looped.orelse, visit);
+            }
+            Stmt::While(looped) => {
+                visit(statement);
+                visit_class_body_scope(&looped.body, visit);
+                visit_class_body_scope(&looped.orelse, visit);
+            }
+            Stmt::With(with) => {
+                visit(statement);
+                visit_class_body_scope(&with.body, visit);
+            }
+            Stmt::AsyncWith(with) => {
+                visit(statement);
+                visit_class_body_scope(&with.body, visit);
+            }
+            Stmt::Try(try_stmt) => {
+                visit(statement);
+                visit_class_body_scope(&try_stmt.body, visit);
+                for handler in &try_stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    visit_class_body_scope(&handler.body, visit);
+                }
+                visit_class_body_scope(&try_stmt.orelse, visit);
+                visit_class_body_scope(&try_stmt.finalbody, visit);
+            }
+            Stmt::TryStar(try_stmt) => {
+                visit(statement);
+                visit_class_body_scope(&try_stmt.body, visit);
+                for handler in &try_stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    visit_class_body_scope(&handler.body, visit);
+                }
+                visit_class_body_scope(&try_stmt.orelse, visit);
+                visit_class_body_scope(&try_stmt.finalbody, visit);
+            }
+            Stmt::Match(matched) => {
+                visit(statement);
+                for case in &matched.cases {
+                    visit_class_body_scope(&case.body, visit);
+                }
+            }
+            other => visit(other),
+        }
+    }
+}
+
+/// `(class_name, attribute)` stores through `self`, `cls`, or `ClassName`.
+pub(super) fn class_attribute_stores(body: &[Stmt], class_name: &str) -> Vec<(String, String)> {
+    let mut bindings = ScopeBindings::default();
+    collect_scope_bindings(body, &mut bindings);
+    if bindings.opaque {
+        return vec![(class_name.to_string(), "*".to_string())];
+    }
+    let mut out = Vec::new();
+    walk_class_attribute_stores(body, class_name, &mut out);
+    out
+}
+
+fn walk_class_attribute_stores(body: &[Stmt], class_name: &str, out: &mut Vec<(String, String)>) {
+    for statement in body {
+        match statement {
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    if let Some(attr) = class_attribute_target(target, class_name) {
+                        out.push((class_name.to_string(), attr));
+                    }
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                if let Some(attr) = class_attribute_target(assign.target.as_ref(), class_name) {
+                    out.push((class_name.to_string(), attr));
+                }
+            }
+            Stmt::AugAssign(assign) => {
+                if let Some(attr) = class_attribute_target(&assign.target, class_name) {
+                    out.push((class_name.to_string(), attr));
+                }
+            }
+            Stmt::Delete(delete) => {
+                for target in &delete.targets {
+                    if let Some(attr) = class_attribute_target(target, class_name) {
+                        out.push((class_name.to_string(), attr));
+                    }
+                }
+            }
+            Stmt::For(looped) => {
+                if let Some(attr) = class_attribute_target(&looped.target, class_name) {
+                    out.push((class_name.to_string(), attr));
+                }
+                walk_class_attribute_stores(&looped.body, class_name, out);
+                walk_class_attribute_stores(&looped.orelse, class_name, out);
+            }
+            Stmt::AsyncFor(looped) => {
+                if let Some(attr) = class_attribute_target(&looped.target, class_name) {
+                    out.push((class_name.to_string(), attr));
+                }
+                walk_class_attribute_stores(&looped.body, class_name, out);
+                walk_class_attribute_stores(&looped.orelse, class_name, out);
+            }
+            Stmt::If(branch) => {
+                walk_class_attribute_stores(&branch.body, class_name, out);
+                walk_class_attribute_stores(&branch.orelse, class_name, out);
+            }
+            Stmt::While(looped) => {
+                walk_class_attribute_stores(&looped.body, class_name, out);
+                walk_class_attribute_stores(&looped.orelse, class_name, out);
+            }
+            Stmt::With(with) => {
+                for item in &with.items {
+                    if let Some(target) = &item.optional_vars
+                        && let Some(attr) = class_attribute_target(target, class_name)
+                    {
+                        out.push((class_name.to_string(), attr));
+                    }
+                }
+                walk_class_attribute_stores(&with.body, class_name, out);
+            }
+            Stmt::AsyncWith(with) => {
+                for item in &with.items {
+                    if let Some(target) = &item.optional_vars
+                        && let Some(attr) = class_attribute_target(target, class_name)
+                    {
+                        out.push((class_name.to_string(), attr));
+                    }
+                }
+                walk_class_attribute_stores(&with.body, class_name, out);
+            }
+            Stmt::Try(try_stmt) => {
+                for handler in &try_stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    walk_class_attribute_stores(&handler.body, class_name, out);
+                }
+                walk_class_attribute_stores(&try_stmt.body, class_name, out);
+                walk_class_attribute_stores(&try_stmt.orelse, class_name, out);
+                walk_class_attribute_stores(&try_stmt.finalbody, class_name, out);
+            }
+            Stmt::TryStar(try_stmt) => {
+                for handler in &try_stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    walk_class_attribute_stores(&handler.body, class_name, out);
+                }
+                walk_class_attribute_stores(&try_stmt.body, class_name, out);
+                walk_class_attribute_stores(&try_stmt.orelse, class_name, out);
+                walk_class_attribute_stores(&try_stmt.finalbody, class_name, out);
+            }
+            Stmt::Match(matched) => {
+                for case in &matched.cases {
+                    walk_class_attribute_stores(&case.body, class_name, out);
+                }
+            }
+            Stmt::FunctionDef(function) => {
+                walk_class_attribute_stores(&function.body, class_name, out);
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                walk_class_attribute_stores(&function.body, class_name, out);
+            }
+            Stmt::ClassDef(class) => {
+                walk_class_attribute_stores(&class.body, class_name, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn class_attribute_target(expr: &Expr, class_name: &str) -> Option<String> {
+    let Expr::Attribute(attribute) = expr else {
+        return None;
+    };
+    class_constant_receiver(attribute.value.as_ref(), class_name)
+        .then(|| attribute.attr.to_string())
+}
+
+fn class_constant_receiver(expr: &Expr, class_name: &str) -> bool {
+    match expr {
+        Expr::Name(name) => {
+            matches!(name.id.as_str(), "self" | "cls") || name.id.as_str() == class_name
+        }
+        Expr::Call(call) => type_self_or_cls_call(call),
+        _ => false,
+    }
+}
+
+fn type_self_or_cls_call(call: &ast::ExprCall) -> bool {
+    let Expr::Name(func) = call.func.as_ref() else {
+        return false;
+    };
+    if func.id.as_str() != "type" || call.args.len() != 1 {
+        return false;
+    }
+    matches!(
+        call.args.first(),
+        Some(Expr::Name(arg)) if matches!(arg.id.as_str(), "self" | "cls")
+    )
 }
 
 #[cfg(test)]

@@ -100,6 +100,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// owner through a generic entry's trait dispatch. No hop is shown to
     /// hand the owner's result to the asserted value, so propagation abstains.
     pub generic_dispatch_only_reach: bool,
+    /// #5330: the related tests reach the owner only through the method that
+    /// delegates to it under its own name. That edge is reach only.
+    pub namesake_delegation_only_reach: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
     /// stop reason and withholds a ruled-out reach (`no_static_path`) as
@@ -149,6 +152,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// Whether the diff adds the owner, so no old body gave a value (#22220).
+    pub owner_is_added: bool,
     /// #20375: the diff of the owner's file. `None` when it is not at hand.
     pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
     /// #20375: the files the diff changes. `None` when they are not at hand.
@@ -287,6 +292,7 @@ impl<'a> ProbeContext<'a> {
             unread_panic_text: false,
             owner_may_be_swapped: false,
             generic_dispatch_only_reach: false,
+            namesake_delegation_only_reach: false,
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,
@@ -302,6 +308,7 @@ impl<'a> ProbeContext<'a> {
             moved_threshold_probe: None,
             moved_threshold_agrees: false,
             owner_file_changed_lines: None,
+            owner_is_added: false,
             owner_file_diff: None,
             changed_files: None,
             owner_old_body: None,
@@ -369,6 +376,11 @@ impl<'a> ProbeContext<'a> {
     }
 
     pub(in crate::analysis) fn owner_may_be_reached_unseen(&self, owner: &FunctionSummary) -> bool {
+        // An omitted file can name the owner itself or enter any caller
+        // further up its chain. Only a complete index can rule both out.
+        if !self.workspace_complete {
+            return true;
+        }
         match self.unseen_reach_names {
             Some(names) => names.may_be_entered_unseen(owner, self.index),
             None => super::owner_may_be_reached_unseen(owner, self.index),

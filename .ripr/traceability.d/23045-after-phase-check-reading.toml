@@ -1,0 +1,14 @@
+# Registers check's reading beside a finished repair (#23045) under
+# RIPR-SPEC-0011.
+[[extend]]
+id = "RIPR-SPEC-0011"
+tests = [
+  "crates/ripr/tests/after_phase_check_reading.rs::a_finish_says_when_check_still_reads_the_change_as_weak",
+  "crates/ripr/tests/after_phase_check_reading.rs::a_finish_adds_nothing_when_check_reads_the_change_as_covered",
+  "crates/ripr/tests/after_phase_check_reading.rs::the_brief_asks_for_an_input_that_can_show_the_change",
+  "crates/ripr/src/cli/commands/agent_finish_check_reading_tests.rs::only_a_seam_this_attempt_closed_is_asked_about",
+  "crates/ripr/src/cli/commands/agent_finish_check_reading_tests.rs::the_line_says_what_check_reads_and_what_to_change",
+]
+code = [
+  "crates/ripr/src/cli/commands/agent_finish_check_reading.rs",
+]

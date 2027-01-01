@@ -13,6 +13,22 @@ fn format_template_reads_a_name_ending_in_a_multibyte_mark() {
     assert!(!super::opens_format_template("xक्format!("));
 }
 
+/// #22019: the walk back to a name's start stops at any character no name
+/// holds. It once stopped only at ASCII, so a long run of text in another
+/// script was walked again for every name in it.
+#[test]
+fn a_name_ends_at_punctuation_of_any_script() {
+    let name = |text: &'static str| super::ident_ending_at(text, text.len());
+    assert_eq!(name("日本、店舗"), Some("店舗"));
+    assert_eq!(name("日本。total "), Some("total"));
+    assert_eq!(name("a + étage"), Some("étage"));
+    assert_eq!(name("e\u{301}tage"), Some("e\u{301}tage"));
+    assert_eq!(name("日本、"), None);
+    assert_eq!(name("  "), None);
+    // An end inside a character is no place in the text.
+    assert_eq!(super::ident_ending_at("日本", 4), None);
+}
+
 /// #11738: one walk of a source answers every name inside a run memo
 /// scope, and the answers are the unscoped ones.
 #[test]
@@ -506,6 +522,68 @@ fn candidate_index_bounds_large_unrelated_test_set() {
     assert_eq!(related.len(), 1);
     assert_eq!(related[0].0.name, "target_owner_is_observed");
     assert_eq!(related[0].1, RelationReason::DirectOwnerCall);
+}
+
+/// #8629: how a test relates to an owner it names does not depend on the
+/// changed expression, so the second one asks nothing again. Another owner of
+/// the same test keeps its own answer.
+#[test]
+fn every_changed_expression_of_an_owner_shares_its_test_relations() {
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "target_owner"),
+            established_free_function("src/lib.rs", "other_owner"),
+        ],
+        tests: vec![test_with_call(
+            "tests/target.rs",
+            "both_are_named",
+            "target_owner(site.other_owner(1))",
+            "target_owner",
+        )],
+        ..Default::default()
+    });
+    let candidate_index = RelatedTestCandidateIndex::new(&index);
+    let reason = |owner: &str, expression: &str| {
+        let owner = index
+            .functions()
+            .iter()
+            .find(|function| function.name == owner);
+        find_related_tests_with_candidate_index(
+            &probe("src/lib.rs", expression),
+            owner,
+            &index,
+            true,
+            None,
+            None,
+            &candidate_index,
+        )
+        .first()
+        .map(|(_, reason)| *reason)
+    };
+    let reads = || {
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(
+        reason("target_owner", "value + 1"),
+        Some(RelationReason::DirectOwnerCall)
+    );
+    let first = reads();
+    assert!(first > 0, "the relation was read");
+    for expression in ["value + 2", "limit > 3"] {
+        assert_eq!(
+            reason("target_owner", expression),
+            Some(RelationReason::DirectOwnerCall)
+        );
+    }
+    assert_eq!(reads(), first);
+    assert_eq!(
+        reason("other_owner", "value + 1"),
+        Some(RelationReason::WeakTokenSubstring)
+    );
+    assert!(reads() > first, "another owner is read for itself");
 }
 
 /// #8387: a test the diff itself adds or changes leads its confidence
@@ -4739,6 +4817,192 @@ fn given_ambiguous_owner_when_cross_crate_dependent_test_calls_owner_then_edge_a
     assert_eq!(admitted[0].1, RelationReason::DirectOwnerCall);
 }
 
+/// #21526: SCIP admission must run before syntax-only inherent identity
+/// refuses a cross-package field-receiver call (`wrapper.widget.refresh()`).
+#[test]
+fn scip_relates_cross_package_field_receiver_without_syntax_direct_call() -> Result<(), String> {
+    use crate::analysis::scip::{
+        ScipReferenceBindings,
+        generated::scip::{Document, Index, Occurrence, PositionEncoding, SymbolRole},
+    };
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+    let root = temp_dir("scip-field-receiver-21526")?;
+    write(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers=['alpha','consumer']\nresolver='2'\n",
+    )?;
+    write(
+        &root,
+        "alpha/Cargo.toml",
+        "[package]\nname='alpha'\nversion='0.0.0'\nedition='2024'\n",
+    )?;
+    write(
+        &root,
+        "consumer/Cargo.toml",
+        "[package]\nname='consumer'\nversion='0.0.0'\nedition='2024'\n[dev-dependencies]\nalpha={path='../alpha'}\n",
+    )?;
+    let alpha_source = "pub struct Widget;\nimpl Widget { pub fn refresh(&self) {} }\n";
+    let consumer_source = "#[test]\nfn via_field() {\n    struct Wrapper { widget: alpha::Widget }\n    let wrapper = Wrapper { widget: alpha::Widget };\n    wrapper.widget.refresh();\n}\n";
+    let alpha_path = write(&root, "alpha/src/lib.rs", alpha_source)?;
+    let consumer_path = write(&root, "consumer/tests/it.rs", consumer_source)?;
+    let index = crate::analysis::facts::build_index(&root, &[alpha_path, consumer_path])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "refresh")
+        .ok_or("missing refresh owner")?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "via_field")
+        .ok_or("missing via_field test")?;
+    assert!(
+        !owner_call_relation_reason(
+            test,
+            Some(owner),
+            "refresh",
+            &[],
+            index
+                .files()
+                .get(&test.file)
+                .map(|facts| facts.data().source.as_ref()),
+            &index,
+            false,
+            true,
+        )
+        .establishes_reach(false),
+        "field-receiver call is name-only before SCIP"
+    );
+    let call_fact = test
+        .calls
+        .iter()
+        .find(|call| call.name == "refresh")
+        .ok_or("missing refresh call fact")?;
+    let call_source_line = index
+        .files()
+        .get(&test.file)
+        .and_then(|facts| {
+            facts
+                .data()
+                .source
+                .lines()
+                .nth(call_fact.line.saturating_sub(1))
+        })
+        .ok_or("missing refresh source line")?;
+    let call_column = call_source_line
+        .find("refresh")
+        .ok_or("missing refresh call column")? as i32;
+    let call_line =
+        i32::try_from(call_fact.line.saturating_sub(1)).map_err(|error| error.to_string())?;
+    let impl_line = alpha_source
+        .lines()
+        .enumerate()
+        .find_map(|(line, text)| text.contains("fn refresh").then_some(line))
+        .ok_or("missing refresh definition line")?;
+    let def_column = alpha_source
+        .lines()
+        .nth(impl_line)
+        .and_then(|line| line.find("refresh"))
+        .ok_or("missing refresh definition column")? as i32;
+    let symbol = "scip rust-analyzer cargo alpha 0.0.0 alpha/Widget#refresh().";
+    let bytes = Index {
+        documents: vec![
+            Document {
+                relative_path: "alpha/src/lib.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![Occurrence {
+                    symbol: symbol.into(),
+                    range: vec![
+                        impl_line as i32,
+                        def_column,
+                        def_column + "refresh".len() as i32,
+                    ],
+                    symbol_roles: SymbolRole::Definition as i32,
+                    ..Occurrence::default()
+                }],
+                ..Document::default()
+            },
+            Document {
+                relative_path: "consumer/tests/it.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![Occurrence {
+                    symbol: symbol.into(),
+                    range: vec![call_line, call_column, call_column + "refresh".len() as i32],
+                    ..Occurrence::default()
+                }],
+                ..Document::default()
+            },
+        ],
+        ..Index::default()
+    }
+    .encode_to_vec();
+    let index_path = root.join("index.scip");
+    let manifest_path = root.join("manifest.json");
+    std::fs::write(&index_path, &bytes).map_err(|err| err.to_string())?;
+    let manifest = serde_json::json!({
+        "schema_version": "ripr-scip-admission-manifest-v1",
+        "index_sha256": format!("{:x}", Sha256::digest(&bytes)),
+        "producer": {"name":"synthetic-field-receiver-21526", "version":"1"},
+        "project_root_relative":".",
+        "source_files":[
+            {"relative_path":"alpha/src/lib.rs", "source_sha256":format!("{:x}",Sha256::digest(alpha_source.as_bytes()))},
+            {"relative_path":"consumer/tests/it.rs", "source_sha256":format!("{:x}",Sha256::digest(consumer_source.as_bytes()))}
+        ]
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).map_err(|err| err.to_string())?;
+    let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+    consumed.record(
+        std::path::Path::new("alpha/src/lib.rs"),
+        Some(alpha_source.as_bytes()),
+    );
+    consumed.record(
+        std::path::Path::new("consumer/tests/it.rs"),
+        Some(consumer_source.as_bytes()),
+    );
+    let bindings = ScipReferenceBindings::from_admitted_index(
+        &root,
+        &index_path,
+        &manifest_path,
+        &consumed,
+        index
+            .files()
+            .iter()
+            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+    )
+    .map_err(|err| err.reason())?;
+    let adjacency = adjacency_with(
+        "complete",
+        &[(
+            "consumer/Cargo.toml",
+            "alpha",
+            PathDependencySection::DevDependencies,
+            "alpha",
+        )],
+        false,
+    );
+    let prefixes = owned_prefixes(&["", "alpha/", "consumer/"]);
+    let mut context = edge_context(&adjacency, &prefixes, &index);
+    context.root = &root;
+    context.scip_bindings = Some(&bindings);
+    assert!(
+        scip_reference_admits_owner_call(Some(&context), owner, test, "refresh"),
+        "SCIP must admit the field-receiver refresh call"
+    );
+    let owner_path = owner.file.to_str().ok_or("non-utf8 owner path")?;
+    let probe = probe(owner_path, "refresh body");
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, Some(&context));
+    assert!(
+        related.iter().any(|(related_test, reason)| {
+            related_test.name == "via_field" && *reason == RelationReason::DirectOwnerCall
+        }),
+        "related tests must include SCIP-admitted field receiver: {related:?}"
+    );
+    std::fs::remove_dir_all(root).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 /// #2972 review: dev dependencies are callable from the declaring
 /// package's test targets — exactly the surface being classified — so a
 /// captured dev-dependency edge admits the same way a normal one does
@@ -8302,6 +8566,8 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
                     .map_err(|error| error.to_string())?;
             index.insert_file(PathBuf::from(path), facts, true);
         }
+        // The tests name the owner's crate `discount_lib`, as its manifest would.
+        index.package_names.insert("discount_lib".to_string());
         assert!(
             index
                 .functions()
@@ -8371,6 +8637,16 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
             name == "body_glob_owner" && *reason == RelationReason::DirectOwnerCall
         }),
         "a body glob of the production module shadows the rival import, got {body_glob:?}"
+    );
+    // #22064: a file-root decoy `fn` is shadowed by a body glob the same way.
+    let file_root = relation(
+        "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\n#[test]\nfn eq_boundary() {\n    use discount_lib::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n",
+    )?;
+    assert!(
+        file_root.iter().any(|(name, reason)| {
+            name == "eq_boundary" && *reason == RelationReason::DirectOwnerCall
+        }),
+        "a body glob must credit the owner over a file-root rival, got {file_root:?}"
     );
     Ok(())
 }
@@ -9446,6 +9722,26 @@ fn test_module_rebinds_free_function_matches_start_line_issue_8917() -> Result<(
         !test_module_rebinds_free_function(&index, &second, "fixture"),
         "root dup must not inherit with_use's import"
     );
+    // #8629: the answers are kept, so asking for every receiver of a test
+    // does not walk its file again.
+    let imports_tuple = parent_tuple_import::test_module_imports_parent_tuple_struct;
+    let rebinds = parent_tuple_import::rebinds_free_function;
+    assert!(rebinds(&index, &first, "fixture"));
+    assert!(!rebinds(&index, &second, "fixture"));
+    assert!(!imports_tuple(&index, &first, "fixture"));
+    let reads = || {
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(reads(), 3);
+    for _ in 0..3 {
+        assert!(rebinds(&index, &first, "fixture"));
+        assert!(!rebinds(&index, &second, "fixture"));
+        assert!(!imports_tuple(&index, &first, "fixture"));
+    }
+    assert_eq!(reads(), 3);
     Ok(())
 }
 
@@ -9533,6 +9829,52 @@ fn body_import() {
             "{name}",
         );
     }
+    Ok(())
+}
+
+/// #8629: a test with many assertions is read for one method. Only an operand
+/// that spells the method can hold its call, so the others are never parsed,
+/// and a body that does not spell it is not parsed at all.
+#[test]
+fn only_operands_that_spell_the_method_are_parsed() -> Result<(), String> {
+    let root = temp_dir("operands-that-spell-the-method")?;
+    write_manifest(&root)?;
+    let others = (0..20)
+        .map(|n| format!("    assert_eq!(other({n}), {n} + 1);\n"))
+        .collect::<String>();
+    let path = write(
+        &root,
+        "src/lib.rs",
+        &format!(
+            "pub struct Meter;\nimpl Meter {{\n    pub fn limit(&self) -> u32 {{ 3 }}\n    \
+             pub fn floor(&self) -> u32 {{ 1 }}\n}}\npub fn other(n: u32) -> u32 {{ n + 1 }}\n\
+             #[cfg(test)]\nmod tests {{\nuse super::*;\n#[test]\nfn reads() {{\n{others}    \
+             assert_eq!(Meter.limit(), 3);\n}}\n}}\n"
+        ),
+    )?;
+    let index = crate::analysis::facts::build_index(&root, &[path])?;
+    let owner = |name: &str| {
+        index
+            .functions()
+            .iter()
+            .find(|function| function.name == name)
+            .ok_or_else(|| format!("fixture did not index {name}"))
+    };
+    let test = index.tests().first().ok_or("fixture did not index reads")?;
+    let resolves = |method: &str| -> Result<(bool, usize), String> {
+        let before = index.source_syntax.fragment_count();
+        let found = inherent_receiver_call_resolves(
+            test,
+            method,
+            "Meter",
+            Some(&index),
+            Some(owner(method)?),
+        );
+        Ok((found, index.source_syntax.fragment_count() - before))
+    };
+    assert_eq!(resolves("floor")?, (false, 0));
+    // The test body and the one operand `Meter.limit()`.
+    assert_eq!(resolves("limit")?, (true, 2));
     Ok(())
 }
 
@@ -9737,6 +10079,26 @@ fn bare_generic_type_annotations_keep_receiver_identity() {
             "generic arguments cannot hide a qualified type tail: {body}"
         );
     }
+}
+
+#[test]
+fn ufcs_inside_assertion_macro_still_resolves_owner_type() {
+    let body = "let v = V::default();\nassert_eq!(V::name(&v), \"ab\");";
+    let summary = test("tests/t.rs", "t", body);
+    assert!(
+        method_call_resolves_to_impl_type(&summary, "name", "V"),
+        "assert_eq!(V::name(..)) must still credit the owner UFCS spelling (#22216 review)"
+    );
+}
+
+#[test]
+fn ufcs_owner_type_after_unrelated_qualified_call_still_resolves() {
+    let body = "let q = other::make();\nlet v = V::default();\nassert_eq!(V::name(&v), \"ab\");";
+    let summary = test("tests/t.rs", "t", body);
+    assert!(
+        method_call_resolves_to_impl_type(&summary, "name", "V"),
+        "an earlier unrelated `::` call must not block bare Type::method UFCS credit (#22216 review)"
+    );
 }
 
 #[test]

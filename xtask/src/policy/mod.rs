@@ -3,7 +3,6 @@ mod allow_attributes;
 mod capability_cells;
 mod capability_docs;
 mod capability_producers;
-mod changelog_fragments;
 mod ci_lane_whitelist;
 mod cli_exit_contract;
 mod covered_by;
@@ -67,7 +66,7 @@ pub(crate) use executable_files::check_executable_files;
 #[cfg(all(test, windows))]
 pub(crate) use file_policy::FILE_POLICY_COVERED_BY_BUILD_BUDGET;
 pub(crate) use file_policy::{
-    CoverageEnumeration, check_file_policy, check_file_policy_with,
+    CoverageEnumeration, check_file_policy, check_file_policy_with, check_selectors_in_test_lists,
     is_covered_by_instrument_failure, native_compiler_probe, run_native_policy,
 };
 pub(crate) use fold_changelog::fold_changelog;
@@ -84,6 +83,7 @@ pub(crate) use proof_packs::check_proof_packs;
 pub(crate) use release_selection::retention::check as check_release_retention;
 pub(crate) use release_targets::milestone_parity::check_fixture as check_release_milestone_fixture;
 pub(crate) use release_targets::milestone_parity::check_live as check_release_milestone_live;
+use repo_policy::changelog_fragments;
 pub(crate) use repo_policy::positioning_language::check_positioning_language;
 pub(crate) use static_language::check_static_language;
 pub(crate) use text_encoding::check_text_encoding;

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: one-line methods whose body is a single returned relational comparison now read like their multi-line equivalents when the line uses a negative literal operand, grouping parentheses, a trailing semicolon or comment after the closing brace, a braced return type, an arrow type in the type parameters, or a decorator on the same line (#22315).

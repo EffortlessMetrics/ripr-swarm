@@ -170,9 +170,13 @@ pub(super) fn member_from_stat_read(
     };
     let (_, fields) = text.rsplit_once(')').ok_or("malformed process stat")?;
     let fields: Vec<_> = fields.split_whitespace().collect();
-    let session = fields
-        .get(3)
-        .ok_or("missing session identity")?
+    let session = *fields.get(3).ok_or("missing session identity")?;
+    // Linux writes -1 when the process is reaped between the open and the
+    // read: it left its session, so it is as absent as a vanished stat file.
+    if session == "-1" {
+        return Ok(None);
+    }
+    let session = session
         .parse::<u32>()
         .map_err(|error| format!("invalid session identity: {error}"))?;
     Ok(Some(Member {

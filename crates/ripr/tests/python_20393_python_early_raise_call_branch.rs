@@ -933,10 +933,10 @@ def test_one():
     )
 }
 
-/// Not read: a lambda in the body leaves no parameter established as unrebound (pytest passes both ways).
+/// Read since #23015: the lambda's own `delay` does not rebind the parameter, so `None` skips the branch both ways.
 /// pytest: 1 passed before, 1 passed after.
 #[test]
-fn an_owner_with_a_nested_scope_keeps_its_class() -> Result<(), String> {
+fn an_owner_with_a_nested_scope_is_not_credited() -> Result<(), String> {
     reads_as(
         r#"def _require_ready(state):
     if not state:
@@ -958,7 +958,7 @@ def schedule(delay, state=None):
 "#,
         EDIT_1,
         TEST_1,
-        "exposed",
+        "weakly_exposed",
     )
 }
 

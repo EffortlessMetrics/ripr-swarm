@@ -24,8 +24,7 @@ const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand
 const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_evidence scope | %s |\\n' \"${PR_EVIDENCE_RESULT:-not_reported}\" \"${PR_EVIDENCE_SCOPE:-not_reported}\"";
 const AGENT_SKILLS_COMMAND: &str =
     "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
-const CI_POLICY_COMMAND: &str =
-    "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+const CI_POLICY_COMMAND: &str = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
 const REQUIRED_GATES: &[(&str, &str)] = &[
     ("formatting", "cargo fmt --check"),
     ("agent_skills", AGENT_SKILLS_COMMAND),
@@ -274,6 +273,16 @@ const PR_EVIDENCE_STEPS: &[(&str, Option<&str>)] = &[
     (
         "name: Upload PR evidence",
         Some("if: failure() || inputs.upload-success-artifacts"),
+    ),
+    (
+        "name: Check native queue group before Perl library tests",
+        Some("if: ${{ !cancelled() && (github.event_name != 'merge_group' || success()) }}"),
+    ),
+    (
+        "name: Perl adapter library tests (lang-perl)",
+        Some(
+            "if: ${{ !cancelled() && (github.event_name != 'merge_group' || success()) && steps.queue-perl-current.outcome == 'success' }}",
+        ),
     ),
 ];
 const HOSTED_ONLY_IF: &str = "if: ${{ !inputs.use-scratch }}";
@@ -2052,7 +2061,7 @@ fn discovery_hook_is_closed(shards: &str) -> bool {
         return false;
     };
     if !verify_run.contains(
-        "-- verify-test-shards \\\n  --require-native-list-supervision \\\n  --by-target-kind \\\n",
+        "-- verify-test-shards \\\n  --require-native-list-supervision \\\n  --by-target-kind \\\n  --check-covered-by \\\n",
     ) {
         return false;
     }
@@ -2151,6 +2160,7 @@ fn native_discovery_hook_preserves_calls_and_scope() {
         ),
         ("            --require-native-list-supervision \\\n", ""),
         ("            --by-target-kind \\\n", ""),
+        ("            --check-covered-by \\\n", ""),
         ("rm -rf -- target/nextest/ci/discovery", ":"),
     ] {
         let changed = SHARDS.replacen(before, after, 1);
@@ -2296,6 +2306,29 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     findings
 }
 
+/// The gates job may leave the `covered_by` test selectors to the shards only
+/// when shards run, and the shard verifier must then check them (#20418).
+#[test]
+fn covered_by_selectors_are_left_only_to_a_verifier_that_checks_them() {
+    let left = "${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
+    assert!(CI_POLICY_COMMAND.ends_with(left));
+    assert_eq!(WORKFLOW.matches("covered-by-in-test-shards").count(), 1);
+    assert!(measured_gate_exits_are_native(WORKFLOW));
+    for changed in [
+        "--covered-by-in-test-shards",
+        "${{ inputs.test-shards == 1 && '--covered-by-in-test-shards' || '' }}",
+        "",
+    ] {
+        let changed = WORKFLOW.replace(left, changed);
+        assert!(!measured_gate_exits_are_native(&changed));
+    }
+    assert!(discovery_hook_is_closed(SHARDS));
+    assert!(SHARDS.contains("\n            /policy/non-rust-allowlist.toml\n"));
+    let unchecked = SHARDS.replace("            --check-covered-by \\\n", "");
+    assert_ne!(unchecked, SHARDS);
+    assert!(!discovery_hook_is_closed(&unchecked));
+}
+
 #[test]
 fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transport() {
     assert!(dependency_seed_error_scope_is_closed(SHARDS));
@@ -2374,65 +2407,105 @@ fn sharded_hosted_tests_keep_the_one_command_selection() {
     assert!(findings.is_empty(), "{findings:?}");
 }
 
-#[test]
-fn perl_continuation_requires_green_rust_only_for_merge_groups()
--> Result<(), Box<dyn std::error::Error>> {
+/// #17207: one required job runs the `lang-perl` library tests, last, after its
+/// own evidence is uploaded. #20418 moved them from shard 1 to the evidence job.
+fn perl_step_violations(gates: &str, shards: &str) -> Result<Vec<String>, String> {
     use yaml_rust2::{Yaml, YamlLoader};
 
-    let documents = YamlLoader::load_from_str(SHARDS)?;
-    let workflow = documents
-        .first()
-        .ok_or("shards workflow has no YAML document")?;
-    let job = &workflow["jobs"]["rust-test-shard"];
-    let steps = job["steps"]
-        .as_vec()
-        .ok_or("rust-test-shard has no steps list")?;
-    let position = |key: &str, value: &str| {
-        steps
-            .iter()
-            .position(|step| step[key].as_str() == Some(value))
-            .ok_or_else(|| format!("no rust-test-shard step with {key} = {value}"))
+    const COMMAND: &str = "cargo test -p ripr --lib --locked --features lang-perl -- perl";
+    let mut findings = Vec::new();
+    let documents = YamlLoader::load_from_str(gates).map_err(|error| error.to_string())?;
+    let workflow = documents.first().ok_or("gates workflow is empty")?;
+    let job = &workflow["jobs"]["pr-evidence"];
+    let steps = job["steps"].as_vec().ok_or("evidence job has no steps")?;
+    let [.., upload, current, perl] = steps.as_slice() else {
+        return Err("evidence job has too few steps".to_owned());
     };
-    let rust = position("id", "rust-test-shard")?;
-    let upload = position("name", "Upload shard results")?;
-    let current = position("id", "queue-perl-current")?;
-    let perl = position("id", "perl-lib-tests")?;
-    assert!(rust < upload && upload < current && current < perl);
-    assert!(
-        steps[rust]["run"]
-            .as_str()
-            .ok_or("rust-test-shard step has no run script")?
-            .lines()
-            .any(|line| line == "exit \"$test_exit\"")
-    );
-    assert_eq!(steps[upload]["if"].as_str(), Some("${{ !cancelled() }}"));
-    let guard = "matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success')";
+    if upload["name"].as_str() != Some("Upload PR evidence")
+        || current["id"].as_str() != Some("queue-perl-current")
+        || current["uses"].as_str() != Some("./.github/actions/queue-group-current")
+        || perl["id"].as_str() != Some("perl-lib-tests")
+    {
+        findings.push("the queue guard and the Perl tests must follow the upload".to_owned());
+    }
+    let guard = "!cancelled() && (github.event_name != 'merge_group' || success())";
     for (step, suffix) in [
         (current, ""),
         (perl, " && steps.queue-perl-current.outcome == 'success'"),
     ] {
-        let expected = format!("${{{{ {guard}{suffix} }}}}");
-        assert_eq!(steps[step]["if"].as_str(), Some(expected.as_str()));
+        if step["if"].as_str() != Some(format!("${{{{ {guard}{suffix} }}}}").as_str()) {
+            findings.push("a Perl step condition changed".to_owned());
+        }
+    }
+    if perl["run"].as_str() != Some(COMMAND) {
+        findings.push("the Perl command changed".to_owned());
     }
     // Inherit the Linux runner shell: a syntax-only override accepts a failing
     // Perl command without ever running it.
-    for shell in [
+    for unset in [
         &workflow["defaults"]["run"]["shell"],
         &job["defaults"]["run"]["shell"],
-        &steps[perl]["shell"],
+        &perl["shell"],
+        &perl["continue-on-error"],
     ] {
-        assert_eq!(
-            shell,
-            &Yaml::BadValue,
-            "Perl must use the runner's default shell"
-        );
+        if unset != &Yaml::BadValue {
+            findings.push("the Perl tests must run and fail like any other step".to_owned());
+        }
     }
+    let runs = |text: &str| text.lines().filter(|line| line.contains(COMMAND)).count();
+    if (runs(gates), runs(shards)) != (1, 0) {
+        findings.push("the Perl tests must run once per qualification".to_owned());
+    }
+    Ok(findings)
+}
+
+#[test]
+fn perl_library_tests_end_the_evidence_job() -> Result<(), String> {
     assert_eq!(
-        steps[perl]["run"].as_str(),
-        Some("cargo test -p ripr --lib --locked --features lang-perl -- perl")
+        perl_step_violations(WORKFLOW, SHARDS)?,
+        Vec::<String>::new()
     );
-    assert_eq!(steps[perl]["continue-on-error"], Yaml::BadValue);
-    assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
+    assert!(ROUTED.contains("elif [ \"$GITHUB_RESULT\" != \"success\" ]; then status=fail"));
+    let run = "        run: cargo test -p ripr --lib --locked --features lang-perl -- perl\n";
+    for (from, to, expected) in [
+        (run, "        run: 'true'\n", "command changed"),
+        (
+            run,
+            "        run: cargo test -p ripr --lib --locked --features lang-perl -- perl || true\n",
+            "command changed",
+        ),
+        (
+            "        id: perl-lib-tests\n",
+            "        id: perl-lib-tests\n        shell: bash -n {0}\n",
+            "must run and fail",
+        ),
+        (
+            "        id: perl-lib-tests\n",
+            "        id: perl-lib-tests\n        continue-on-error: true\n",
+            "must run and fail",
+        ),
+        (
+            "(github.event_name != 'merge_group' || success()) && steps",
+            "github.event_name == 'pull_request' && steps",
+            "condition changed",
+        ),
+        (
+            " && steps.queue-perl-current.outcome == 'success' }}",
+            " }}",
+            "condition changed",
+        ),
+    ] {
+        let findings = perl_step_violations(&edit_evidence_job(from, to)?, SHARDS)?;
+        if !findings.iter().any(|finding| finding.contains(expected)) {
+            return Err(format!("{to:?} was accepted: {findings:?}"));
+        }
+    }
+    // Dropping the step or running it in both places is not one execution.
+    let twice = perl_step_violations(WORKFLOW, &format!("{SHARDS}{run}"))?;
+    assert!(
+        twice.iter().any(|finding| finding.contains("once per")),
+        "{twice:?}"
+    );
     Ok(())
 }
 
@@ -2554,6 +2627,7 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
         ("-- verify-test-shards", "-- other-command"),
         ("            --require-native-list-supervision \\\n", ""),
         ("            --by-target-kind \\\n", ""),
+        ("            --check-covered-by \\\n", ""),
         (
             "python3 tools/ci/shard-verifier-artifact.py launch",
             "target/xtask-binary/xtask verify-test-shards",

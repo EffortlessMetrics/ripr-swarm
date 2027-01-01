@@ -328,7 +328,7 @@ fn an_over_budget_chain_is_not_decided_by_the_string_rule() -> Result<(), String
         &old_source,
         2,
         &new_line,
-        "def test_it():\n    assert widen(\"a\") == \"x\"\n",
+        "from src.lib import widen\n\n\ndef test_it():\n    assert widen(\"a\") == \"x\"\n",
     )?;
     // The verdict comes from the other rules (the generic returned-value
     // reading); the string rule adds no named input.
@@ -352,7 +352,7 @@ fn a_searched_string_that_needs_an_escape_names_no_example() -> Result<(), Strin
             &old_source,
             2,
             &new_line,
-            "def test_it():\n    assert f(\"ab\") == \"ab\"\n",
+            "from src.lib import f\n\n\ndef test_it():\n    assert f(\"ab\") == \"ab\"\n",
         )?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{from}");
         assert!(names_a_differing_input(&finding), "{from}");
@@ -378,7 +378,7 @@ fn an_edit_a_later_step_undoes_asks_for_no_input() -> Result<(), String> {
         "def f(s):\n    return s.replace(\"_\", \"-\").replace(\"+\", \"-\")\n",
         2,
         "    return s.replace(\"_\", \"+\").replace(\"+\", \"-\")",
-        "def test_it():\n    assert f(\"a_b\") == \"a-b\"\n",
+        "from src.lib import f\n\n\ndef test_it():\n    assert f(\"a_b\") == \"a-b\"\n",
     )?;
     assert!(
         !names_a_differing_input(&finding),
@@ -399,7 +399,7 @@ fn a_module_function_that_calls_the_owner_back_is_not_decided_by_the_string_rule
         "def canonicalize(name):\n    value = name.lower().replace(\"_\", \"-\")\n    if not value:\n        return default_name()\n    return value\n\n\ndef default_name():\n    return canonicalize(\"_\")\n",
         2,
         "    value = name.lower().replace(\"_\", \"+\")",
-        "def test_it():\n    assert canonicalize(\"\") == \"+\"\n",
+        "from src.lib import canonicalize\n\n\ndef test_it():\n    assert canonicalize(\"\") == \"+\"\n",
     )?;
     // The verdict comes from the other rules; the string rule adds no
     // request for a differing input.
@@ -419,7 +419,7 @@ fn a_searched_space_after_strip_is_witnessed_between_letters() -> Result<(), Str
         "def slug(text):\n    return text.strip().replace(\" \", \"-\")\n",
         2,
         "    return text.strip().replace(\" \", \"_\")",
-        "def test_it():\n    assert slug(\"ab\") == \"ab\"\n",
+        "from src.lib import slug\n\n\ndef test_it():\n    assert slug(\"ab\") == \"ab\"\n",
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(

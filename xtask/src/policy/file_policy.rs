@@ -1,6 +1,9 @@
 #[path = "file_policy_native_receipt.rs"]
 mod native_receipt;
 pub(crate) use native_receipt::{native_compiler_probe, run_native_policy};
+#[path = "file_policy_test_lists.rs"]
+mod test_lists;
+pub(crate) use test_lists::check_selectors_in_test_lists;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -122,6 +125,10 @@ pub(crate) enum CoverageEnumeration {
     /// Only the explicit hosted join. The ordinary CI and standalone paths
     /// continue to enumerate all applicable selectors in this process.
     HostedGate(native_receipt::PendingReceipt),
+    /// The hosted gates job beside the test shards: as `Enumerate`, except that
+    /// each selector the shard verifier can look up in the shards' own test
+    /// lists is left to it (Rule 12, #20418).
+    LeaveToTestShards,
     /// Build and list every applicable selector. Hosted `ci-policy` and the
     /// standalone `cargo xtask check-file-policy` always use this.
     Enumerate,
@@ -206,6 +213,11 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 FilePolicyHost::current()?,
                 enumeration.unreached_packages(),
             );
+            let (to_validate, left) = if enumeration == CoverageEnumeration::LeaveToTestShards {
+                test_lists::partition_left_to_test_shards(to_validate, FilePolicyHost::current()?)
+            } else {
+                (to_validate, Vec::new())
+            };
             let mut observations = validate_test_covered_by_recorded(
                 policy_path,
                 &to_validate,
@@ -219,6 +231,7 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 },
             )?;
             observations.extend(unreached);
+            observations.extend(left);
             observations.sort_by_key(|row| row.selector.line);
             Ok(observations)
         })
@@ -355,6 +368,9 @@ struct TestCoverageObservation {
     // Not built or listed: the local change set cannot reach the selector's
     // package (Rule 9). `selected` is then `None`.
     package_unreached: bool,
+    // Not listed here: the shard verifier looks the selector up in the lists of
+    // the tests that ran (Rule 12). `selected` is then `None`.
+    left_to_test_shards: bool,
 }
 
 const PACKET_COMMON_COMMAND: &str =
@@ -384,6 +400,7 @@ fn coverage_for(
     match enumeration {
         CoverageEnumeration::HostedGate(gate) => gate.enumerate(&commands, enumerate).map(Some),
         CoverageEnumeration::Enumerate
+        | CoverageEnumeration::LeaveToTestShards
         | CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
         | CoverageEnumeration::EnumerateReachedPackages { .. } => {
             accept_file_policy_coverage(|| enumerate(&commands)).map(Some)
@@ -400,8 +417,9 @@ fn coverage_for(
 fn retains_coverage_subject(passed: bool, coverage: Option<&[TestCoverageObservation]>) -> bool {
     passed
         && coverage.is_some_and(|rows| {
-            rows.iter()
-                .all(|row| !row.resolved_in_source && !row.package_unreached)
+            rows.iter().all(|row| {
+                !row.resolved_in_source && !row.package_unreached && !row.left_to_test_shards
+            })
         })
 }
 
@@ -482,7 +500,8 @@ fn validate_packet_subjects(
 ) -> Result<(), String> {
     // Rule 9: the listing equals the merge base's, which hosted qualification
     // enumerated; this run claims nothing for it and retains no subject.
-    if row.package_unreached {
+    // Rule 12: the shard verifier checks the same subjects in its lists.
+    if row.package_unreached || row.left_to_test_shards {
         return Ok(());
     }
     let selected = row.selected.as_ref().ok_or_else(|| {
@@ -526,6 +545,9 @@ impl TestCoverageObservation {
             None if self.package_unreached => {
                 "applicable; not_enumerated; package_unreached_by_local_change; not_listed"
                     .to_string()
+            }
+            None if self.left_to_test_shards => {
+                "applicable; not_listed_here; left_to_test_shards".to_string()
             }
             None => "not_applicable; selected=not_enumerated".to_string(),
         };
@@ -635,6 +657,7 @@ fn partition_unreached_packages(
                 listing: None,
                 resolved_in_source: false,
                 package_unreached: true,
+                left_to_test_shards: false,
             });
         } else {
             to_validate.push(selector.clone());
@@ -675,6 +698,7 @@ fn partition_resolved_in_source(
                 listing: None,
                 resolved_in_source: true,
                 package_unreached: false,
+                left_to_test_shards: false,
             }),
             None => to_list.push(selector.clone()),
         }
@@ -1349,6 +1373,7 @@ fn validate_test_covered_by_with(
                 listing: None,
                 resolved_in_source: false,
                 package_unreached: false,
+                left_to_test_shards: false,
             });
             continue;
         }
@@ -1386,6 +1411,7 @@ fn validate_test_covered_by_with(
             listing: Some(raw.1.clone()),
             resolved_in_source: false,
             package_unreached: false,
+            left_to_test_shards: false,
         });
     }
     Ok(observations)

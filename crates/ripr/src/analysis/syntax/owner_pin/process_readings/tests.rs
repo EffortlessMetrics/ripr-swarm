@@ -16,7 +16,7 @@ fn fresh(
     matches_context: bool,
     features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, features, true)
+    owner_pin_assertions_with_matches(source, trusted, matches_context, features, &[], true)
 }
 
 /// The memo's reading with a count of the fresh readings it paid for.
@@ -28,7 +28,7 @@ fn memoized(
     matches_context: bool,
     features: Option<&BTreeSet<String>>,
 ) -> Arc<OwnerPinAssertions> {
-    memo.reading(source, trusted, matches_context, features, || {
+    memo.reading(source, trusted, matches_context, features, &[], || {
         reads.set(reads.get() + 1);
         fresh(source, trusted, matches_context, features)
     })
@@ -195,26 +195,43 @@ fn an_entry_answers_only_for_its_own_text_and_arguments() {
         trusted: vec!["assert".to_string(), "assert_eq".to_string()],
         matches_context: true,
         default_features: features.clone(),
+        settled_crates: vec!["tokio"],
         reading: Arc::default(),
         charged: 0,
     };
     let own: &[&str] = &["assert", "assert_eq"];
-    assert!(entry.answers(PLAIN, own, true, features.as_ref()));
+    let settled: &[&str] = &["tokio"];
+    assert!(entry.answers(PLAIN, own, true, features.as_ref(), settled));
     let edited = PLAIN.replace("3", "4");
     assert_eq!(edited.len(), PLAIN.len());
-    assert!(!entry.answers(&edited, own, true, features.as_ref()));
-    assert!(!entry.answers(&PLAIN[..PLAIN.len() - 1], own, true, features.as_ref()));
-    assert!(!entry.answers(PLAIN, own, false, features.as_ref()));
-    assert!(!entry.answers(PLAIN, own, true, None));
-    assert!(!entry.answers(PLAIN, own, true, Some(&BTreeSet::new())));
-    assert!(!entry.answers(PLAIN, &["assert"], true, features.as_ref()));
-    assert!(!entry.answers(PLAIN, &["assert_eq", "assert"], true, features.as_ref()));
+    assert!(!entry.answers(&edited, own, true, features.as_ref(), settled));
+    assert!(!entry.answers(
+        &PLAIN[..PLAIN.len() - 1],
+        own,
+        true,
+        features.as_ref(),
+        settled
+    ));
+    assert!(!entry.answers(PLAIN, own, false, features.as_ref(), settled));
+    assert!(!entry.answers(PLAIN, own, true, None, settled));
+    assert!(!entry.answers(PLAIN, own, true, Some(&BTreeSet::new()), settled));
+    assert!(!entry.answers(PLAIN, &["assert"], true, features.as_ref(), settled));
+    assert!(!entry.answers(
+        PLAIN,
+        &["assert_eq", "assert"],
+        true,
+        features.as_ref(),
+        settled
+    ));
     assert!(!entry.answers(
         PLAIN,
         &["assert", "assert_eq", "x"],
         true,
-        features.as_ref()
+        features.as_ref(),
+        settled
     ));
+    assert!(!entry.answers(PLAIN, own, true, features.as_ref(), &[]));
+    assert!(!entry.answers(PLAIN, own, true, features.as_ref(), &["rstest"]));
 }
 
 /// The public reading's route: with a memo the second reading of one text
@@ -229,7 +246,15 @@ fn the_public_route_reads_through_the_memo_it_is_given() {
         fresh(GATED, TRUSTED_MACRO_NAMES, false, None)
     };
     for _ in 0..2 {
-        let reading = reading_through(Some(&memo), GATED, TRUSTED_MACRO_NAMES, false, None, read);
+        let reading = reading_through(
+            Some(&memo),
+            GATED,
+            TRUSTED_MACRO_NAMES,
+            false,
+            None,
+            &[],
+            read,
+        );
         assert_eq!(
             shown(&reading),
             shown(&fresh(GATED, TRUSTED_MACRO_NAMES, false, None))
@@ -237,7 +262,7 @@ fn the_public_route_reads_through_the_memo_it_is_given() {
     }
     assert_eq!((reads.get(), memo.len()), (1, 1));
     for _ in 0..2 {
-        reading_through(None, GATED, TRUSTED_MACRO_NAMES, false, None, read);
+        reading_through(None, GATED, TRUSTED_MACRO_NAMES, false, None, &[], read);
     }
     assert_eq!((reads.get(), memo.len()), (3, 1));
 }
@@ -251,7 +276,7 @@ fn threads_that_miss_together_get_one_kept_reading() {
             .map(|_| {
                 let (memo, barrier) = (&memo, &barrier);
                 scope.spawn(move || {
-                    memo.reading(GATED, TRUSTED_MACRO_NAMES, false, None, || {
+                    memo.reading(GATED, TRUSTED_MACRO_NAMES, false, None, &[], || {
                         barrier.wait();
                         fresh(GATED, TRUSTED_MACRO_NAMES, false, None)
                     })
@@ -270,6 +295,7 @@ fn threads_that_miss_together_get_one_kept_reading() {
         TRUSTED_MACRO_NAMES,
         false,
         None,
+        &[],
         OwnerPinAssertions::default,
     );
     assert!(readings.iter().all(|reading| Arc::ptr_eq(reading, &kept)));

@@ -193,6 +193,16 @@ same words; a more specific step stays. `Next step` does not change: it is what
 to add when the test still passes. The agent format still counts the finding
 under `unconfirmed_gaps=`, because some of these lines are real gaps.
 
+A call such as `x.process(...)` relates a test to every class that has a
+`process` method. For a changed method, related tests of equal rank are listed
+with those whose file or fixture names the class or its module first. When no
+related test does but another test file imports the class, the `missing` line
+says that the related tests may run another class, and names that file as the one
+to run instead of a test of another class (#22984). When ripr finds none
+that imports the class, it says that too, and asks for a test that calls the method on it. A test with a fixture ripr
+did not read counts as naming the class. The rows and the class of the finding
+stay.
+
 TypeScript (#5495) maps only row-local merged evidence: the owner-path
 disposition (#5523), assertion admission, the family-relevant assertion (#5525)
 and per-row predicate activation (#5527). `weak_assertion` is a row whose own selected oracle is weak or smoke (a medium
@@ -662,7 +672,7 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape, with two exceptions. First (#17974), when the owner
+   effects admit every shape, with three exceptions. First (#17974), when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
    unpacking target such as `a, b = value`, `yield` or `await` in that text,
@@ -693,6 +703,21 @@ changed line, not its strongest assertion overall (#5572):
    finding carries no missing discriminator from the shape of the assignment
    itself, which would name a returned value, a call effect or a boundary
    instead of the exception, and so has no repair card.
+   Third (#21450), when the edit only changes, adds or replaces a
+   `warnings.warn(...)` call or a call of a logging method on a logger by name
+   (`logging`, `log`, `self._logger`), an assertion on the owner's result is not
+   kept. The call may span lines, and its arguments are names, literals,
+   attributes, subscripts, operators, formatting and pure builtins. A local
+   counts as part of the message when nothing but such calls reads it
+   (`message = "..."`, then `warnings.warn(message)`). An edit that only swaps
+   one integer literal for another (`stacklevel=2` to `stacklevel=3`) is not
+   taken here and keeps the reading of #9226, and neither is a line that holds
+   another statement as well. Every assertion is kept
+   when a related test may look at a message: its text, decorators or fixtures
+   name warnings, logs, captured output, a mock or a patch; code of its file
+   outside the tests records them (a `setUp` that adds a handler, a helper with
+   `warnings.catch_warnings`, a `pytestmark` or an autouse fixture); or the
+   pytest configuration may turn a warning into an error.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole

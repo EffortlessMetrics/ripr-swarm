@@ -1,0 +1,15 @@
+# A baselined gap follows its function to another file (#20369).
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/tests/gate_history_shapes.rs::a_function_moved_to_another_file_keeps_its_reviewed_gap",
+  "crates/ripr/tests/gate_history_shapes.rs::a_moved_function_covers_nothing_but_its_own_reviewed_gap",
+  "crates/ripr/src/output/gate/baseline_match/moved_file/tests.rs::a_gap_is_followed_only_when_its_old_file_lost_the_function",
+  "crates/ripr/src/output/gate/baseline_match/moved_file/tests.rs::one_entry_follows_one_gap_and_only_its_own_function",
+  "crates/ripr/src/output/gate/baseline_match/moved_file/tests.rs::an_id_the_card_does_not_reproduce_is_never_respelled",
+]
+code = [
+  "crates/ripr/src/analysis/canonical_gap.rs",
+  "crates/ripr/src/output/gate/baseline_match/moved_file.rs",
+]
+fixtures = []

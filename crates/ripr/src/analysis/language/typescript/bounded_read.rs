@@ -22,6 +22,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use super::super::read_order::nearest_to_change_first;
+use super::plain_blanks::with_plain_blanks;
 
 pub(super) const MAX_WITNESS_SOURCE_BYTES: u64 = 65_536;
 
@@ -40,6 +41,9 @@ pub(super) fn read_small_source(root: &Path, path: &Path) -> Option<String> {
         return None;
     }
     crate::analysis::input_boundary::observe_module_read(root, &root.join(path), false);
+    if let Some(judged) = super::leading_comments::judged_text(&root.join(path)) {
+        return (judged.len() as u64 <= MAX_WITNESS_SOURCE_BYTES).then_some(judged);
+    }
     let mut read = read_workspace_sources_capped(
         root,
         &[path.to_path_buf()],
@@ -216,7 +220,7 @@ pub(crate) fn read_workspace_sources_capped(
         }
         match outcome {
             Ok(source) => {
-                sources.insert(relative.clone(), normalize_crlf(source));
+                sources.insert(relative.clone(), with_plain_blanks(normalize_crlf(source)));
             }
             Err(err) => match err {
                 CappedReadError::OverFileLimit { .. } => {
@@ -356,16 +360,36 @@ pub(crate) fn without_utf8_bom(text: String) -> String {
     }
 }
 
-/// UTF-8 decode of committed or working-tree bytes with the BOM dropped.
+/// UTF-8 decode of committed or working-tree bytes with the BOM dropped and an
+/// ASCII space for each other blank between tokens (#22792).
 pub(crate) fn decode_source_bytes(bytes: Vec<u8>) -> Option<String> {
-    String::from_utf8(bytes).ok().map(without_utf8_bom)
+    String::from_utf8(bytes)
+        .ok()
+        .map(without_utf8_bom)
+        .map(with_plain_blanks)
 }
 
-/// The text of a workspace file at the analysed snapshot, with the BOM dropped.
+/// The text of a workspace file at the analysed snapshot, with the BOM dropped
+/// and, for a changed file, as the analysis judges it (#22886).
 pub(crate) fn read_source_text(path: &Path) -> Option<String> {
+    if let Some(judged) = super::leading_comments::judged_text(path) {
+        return Some(judged);
+    }
     crate::analysis::committed_source::read_text_at(path)
         .ok()
         .map(without_utf8_bom)
+        .map(with_plain_blanks)
+}
+
+/// [`read_source_text`] of `file` under `root`, for a source inside the
+/// repository: anything but a regular file of bounded size is refused.
+pub(crate) fn read_judged_source(root: &Path, file: &Path) -> Option<String> {
+    super::leading_comments::judged_text(&root.join(file)).or_else(|| {
+        crate::analysis::committed_source::read_source_bytes(root, file)
+            .ok()
+            .flatten()
+            .and_then(decode_source_bytes)
+    })
 }
 
 /// The file on disk, within the size limit. Never the committed copy: for files

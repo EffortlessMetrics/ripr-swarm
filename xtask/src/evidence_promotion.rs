@@ -3389,6 +3389,16 @@ fn evidence_promotion_missing_human_oracle_projection_paths(
     )]
 }
 
+/// The full report prints evidence that several findings share once, as
+/// `E5 [findings 1, 2]: <evidence>`. Returns that evidence.
+fn shared_evidence_row(line: &str) -> Option<&str> {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let (label, rest) = line.strip_prefix('e')?.split_once(" [findings ")?;
+    let (members, evidence) = rest.split_once("]: ")?;
+    (is_number(label) && members.contains(", ") && members.split(", ").all(is_number))
+        .then_some(evidence)
+}
+
 pub(crate) fn evidence_promotion_human_oracle_line_matches(
     line: &str,
     expected_kind: &str,
@@ -3398,7 +3408,10 @@ pub(crate) fn evidence_promotion_human_oracle_line_matches(
     let expected_strength = expected_strength.to_ascii_lowercase();
     let normalized = line.trim().to_ascii_lowercase();
 
-    if let Some(related_test) = normalized.strip_prefix("- related test ") {
+    let related_test_row = normalized
+        .strip_prefix("- ")
+        .or_else(|| shared_evidence_row(&normalized));
+    if let Some(related_test) = related_test_row.and_then(|row| row.strip_prefix("related test ")) {
         // A multi-word kind that already leads with the strength word is not
         // doubled: `smoke_only`/`smoke` reads "smoke only oracle" (#8711).
         let kind_label = expected_kind.replace('_', " ");

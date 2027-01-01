@@ -723,6 +723,86 @@ fn a_tuple_receiver_reads_only_what_the_call_uses() -> Result<(), String> {
     Ok(())
 }
 
+/// A tuple struct whose first field the owner compares with a parameter.
+fn size(fields: &str, constructor: &str, rest: &str) -> String {
+    format!(
+        "pub struct Size({fields});\nimpl Size {{\n    {constructor}\n    pub fn over(&self, n: u64) -> bool {{\n        {{cmp}}\n    }}\n}}\n{rest}"
+    )
+}
+
+fn size_class(source: &str, body: &str) -> Result<String, String> {
+    field_class(source, "n > self.0", "n >= self.0", body)
+}
+
+#[test]
+fn a_plain_constructor_of_a_tuple_struct_is_read() -> Result<(), String> {
+    let new = "pub fn new(limit: u64) -> Self {\n        Self(limit)\n    }";
+    let rival = "pub struct Lid(pub u64);\nimpl Lid {\n    pub fn new(limit: u64) -> Self {\n        Self(limit + 1)\n    }\n}\n";
+    let body = "assert!(!Size::new(5).over(5));";
+    for (source, body) in [
+        (size("u64", new, ""), body),
+        (
+            size("u64", new, ""),
+            "let size = Size::new(5);\n    assert!(!size.over(5));",
+        ),
+        // Another type has a constructor of the name.
+        (size("u64", new, rival), body),
+        (
+            size(
+                "u64, &'static str",
+                "pub fn new(limit: u64, name: &'static str) -> Size {\n        Size(limit, name)\n    }",
+                "",
+            ),
+            "assert!(!Size::new(5, \"a\").over(5));",
+        ),
+        (
+            size("pub u64, pub bool", "", ""),
+            "assert!(!Size(5, true).over(5));",
+        ),
+    ] {
+        assert_eq!(size_class(&source, body)?, "exposed", "{source} {body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tuple_constructor_that_stores_something_else_is_not_read() -> Result<(), String> {
+    let plain = "pub fn new(limit: u64) -> Self {\n        Self(limit)\n    }";
+    for (source, body) in [
+        (
+            size(
+                "u64",
+                "pub fn new(limit: u64) -> Self {\n        Self(limit.max(9))\n    }",
+                "",
+            ),
+            "assert!(!Size::new(5).over(5));",
+        ),
+        // The compared field is the first one.
+        (
+            size(
+                "u64, u64",
+                "pub fn new(used: u64, limit: u64) -> Self {\n        Self(limit, used)\n    }",
+                "",
+            ),
+            "assert!(!Size::new(5, 9).over(5));",
+        ),
+        (size("u64, u64", "", ""), "assert!(!Size(9, 5).over(5));"),
+        // Another function builds the value.
+        (
+            size(
+                "u64",
+                "pub fn new(limit: u64) -> Self {\n        build(limit)\n    }",
+                "fn build(limit: u64) -> Size {\n    Size(limit + 1)\n}\n",
+            ),
+            "assert!(!Size::new(5).over(5));",
+        ),
+        (size("u64", plain, ""), "assert!(!Size::new(6).over(5));"),
+    ] {
+        assert_ne!(size_class(&source, body)?, "exposed", "{source} {body}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_tuple_index_is_not_the_boundary_value() -> Result<(), String> {
     // #20424: `n = 1` equals the index of `pair.1`, whose value is 9. The test

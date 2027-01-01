@@ -38,6 +38,15 @@ this repository's license, one per test library or library feature:
   `tmp_path`, `monkeypatch`, `capsys` on stderr.
 - `authored-py-unittest-accounts`: `assertEqual`, `assertTrue`,
   `assertRaises`, `mock.assert_called_once_with`, a same-file mixin.
+- `authored-py-mined-traps` and `authored-py-mined-decoy-trap`: mined Python
+  adversarial controls (#6650 and #6651). A unittest `subTest` table either
+  varies the changed fallback or leaves it unvaried, and an imported
+  `tests/__init__.py` mixin whose exact assertion is collected through a
+  concrete `TestCase` sits beside same-name `.get` calls on other receivers.
+  The second subject isolates the same-method decoy without the mixin as the
+  adverse trap so the positive mixin cannot be misread as its discriminator.
+  Stdlib unittest only; labels were run under Python 3.10.12, with the
+  baseline and post-edit transcripts retained in `evidence/9619-mined-runtime.txt`.
 - `authored-py-hypothesis-stats`: Hypothesis `@given` properties, `@example`
   boundaries, `assume`, a reference-implementation oracle and a no-assertion
   property (derandomized in `tests/conftest.py`).

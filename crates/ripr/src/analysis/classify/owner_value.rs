@@ -16,9 +16,10 @@
 //!
 //! The subset:
 //! - the owner is `fn name(p: int, ..) -> .. { guards; tail }` where every
-//!   parameter is a plain `ident: <one integer type>`;
+//!   parameter is a plain `ident: <one integer type>` or `ident: bool`, at
+//!   least one of them an integer (#23190);
 //! - a guard is `if COND { return RET; }`, a `COND` being comparisons of
-//!   integer expressions joined by `&&` / `||`;
+//!   integer expressions, `flag` and `!flag` joined by `&&` / `||`;
 //! - an integer expression is decimal literals and parameters joined by
 //!   `+ - * / %`, unary `-` and parentheses, checked in the parameter type;
 //! - `RET` and the tail are an integer expression, `Ok(expr)`, `Some(expr)`,
@@ -279,6 +280,9 @@ enum Cond {
     Compare(Expr, &'static str, Expr),
     /// `<&str parameter>.is_empty()`: the parameter's position.
     Empty(usize),
+    /// A `bool` parameter used as a condition (#23190): its position. The
+    /// argument is `1` for `true` and `0` for `false`.
+    Truth(usize),
     /// `<rebuilt parameter> == <rebuilt parameter>` in the `&str` reading
     /// (#19534 residual): the two parameters' positions. Both parameters
     /// must first be rebuilt by the one exact whitespace-stripping `let`
@@ -316,7 +320,7 @@ fn cond_uses_len(cond: &Cond) -> bool {
         Cond::And(left, right) | Cond::Or(left, right) => {
             cond_uses_len(left) || cond_uses_len(right)
         }
-        Cond::Compare(..) | Cond::Empty(_) | Cond::ParamEq(..) => false,
+        Cond::Compare(..) | Cond::Empty(_) | Cond::Truth(_) | Cond::ParamEq(..) => false,
     }
 }
 
@@ -339,6 +343,8 @@ enum Ret {
 #[derive(Clone, Debug)]
 pub(super) struct ClosedOwner {
     parameters: Vec<String>,
+    /// The positions of the `bool` parameters (#23190; integer reading only).
+    booleans: Vec<usize>,
     range: (i128, i128),
     /// The parameters are `isize`/`usize`, whose range here is the 32-bit
     /// one: the low bound is not the type's minimum on a 64-bit target.
@@ -372,7 +378,13 @@ struct Parser<'a> {
     tokens: &'a [Token],
     at: usize,
     parameters: &'a [String],
+    /// The positions of the `bool` parameters: read as a condition, never as
+    /// an integer operand.
+    booleans: &'a [usize],
     selected_err: Option<(&'a str, &'a str)>,
+    /// `Result<_, E>` when `E` is not `&'static str`: the guard `Err(..)` payload
+    /// must stay in the integer [`Self::expr`] subset (#21933).
+    generic_result_err: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -454,12 +466,41 @@ impl<'a> Parser<'a> {
                 .parameters
                 .iter()
                 .position(|parameter| *parameter == name)
+                .filter(|position| !self.booleans.contains(position))
                 .map(Expr::Param),
             Token::Sym(_) | Token::Float(_) | Token::Str(_) | Token::Other => None,
         }
     }
 
+    /// `flag` or `!flag` for a `bool` parameter. A comparison after it
+    /// (`flag == other`) is left unread, so the owner refuses.
+    fn truth(&mut self) -> Option<Cond> {
+        let start = self.at;
+        let negated = self.eat_sym("!");
+        let position = match self.peek() {
+            Some(Token::Ident(name)) => self
+                .booleans
+                .iter()
+                .copied()
+                .find(|position| self.parameters.get(*position) == Some(name)),
+            _ => None,
+        };
+        let Some(position) = position else {
+            self.at = start;
+            return None;
+        };
+        self.at += 1;
+        Some(if negated {
+            Cond::Not(Box::new(Cond::Truth(position)))
+        } else {
+            Cond::Truth(position)
+        })
+    }
+
     fn compare(&mut self) -> Option<Cond> {
+        if let Some(truth) = self.truth() {
+            return Some(truth);
+        }
         let left = self.expr()?;
         let operator = ["==", "!=", "<=", ">=", "<", ">"]
             .into_iter()
@@ -481,6 +522,46 @@ impl<'a> Parser<'a> {
             left = Cond::Or(Box::new(left), Box::new(self.and()?));
         }
         Some(left)
+    }
+
+    /// Inside `Err(..)` on an unnamed `Result` return (#21933): refuse only
+    /// payloads the integer subset cannot read (calls, macros, method chains).
+    fn err_payload_inside_readable(&self, after_open_paren: usize) -> bool {
+        let mut at = after_open_paren;
+        let mut depth = 1usize;
+        while depth > 0 {
+            let Some(token) = self.tokens.get(at) else {
+                return false;
+            };
+            if depth == 1 {
+                if matches!(token, Token::Sym(".")) {
+                    return false;
+                }
+                if let Token::Ident(_) = token {
+                    match self.tokens.get(at + 1) {
+                        Some(Token::Sym("!")) | Some(Token::Sym("(")) => return false,
+                        _ => {}
+                    }
+                }
+            }
+            match token {
+                Token::Sym("(") => depth += 1,
+                Token::Sym(")") => depth -= 1,
+                _ => {}
+            }
+            at += 1;
+        }
+        true
+    }
+
+    /// #23190: whether the whole `Err(..)` payload is a string literal turned
+    /// into owned text (`"no".to_string()`, `String::from("no")`), which
+    /// cannot stop the call. The position is left where it was.
+    fn owned_text_payload(&mut self) -> bool {
+        let start = self.at;
+        let text = matches!(self.str_literal(), Some(Ret::Lit(Lit::Str(_)))) && self.eat_sym(")");
+        self.at = start;
+        text
     }
 
     /// The balanced `( .. )` that follows, skipped; every token in it was
@@ -883,6 +964,18 @@ impl<'a> Parser<'a> {
                     .then_some(Ret::SelectedErr(payload));
             }
             self.at = start;
+            if self.generic_result_err {
+                let paren_at = self.at;
+                if !self.eat_sym("(") {
+                    return None;
+                }
+                if !(self.owned_text_payload() || self.err_payload_inside_readable(self.at)) {
+                    return None;
+                }
+                self.at = paren_at;
+                self.skip_group()?;
+                return Some(Ret::Err);
+            }
             self.skip_group()?;
             return Some(Ret::Err);
         }
@@ -942,6 +1035,30 @@ impl ClosedOwner {
         Self::read_ints_with_selected_err(definition, name, None)
     }
 
+    /// Return-type label stored on [`ClosedOwner::returns`] for the integer
+    /// subset: a plain type name, or `Result` when the error type is `&'static str`.
+    fn int_subset_return_type(signature_after_arrow: &str) -> Option<String> {
+        let compact: String = signature_after_arrow
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if let Some(inner) = compact
+            .strip_prefix("Result<")
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
+            let err = inner.rsplit_once(',')?.1;
+            let err: String = err.chars().filter(|c| *c != '\'').collect();
+            (err == "&staticstr").then(|| "Result".to_string())
+        } else if compact.contains('<') {
+            None
+        } else {
+            compact
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .then_some(compact)
+        }
+    }
+
     /// [`Self::read_ints`], also evaluating the scalar payload of one
     /// requested `Err(Type::Variant(..))` (#17309).
     fn read_ints_with_selected_err(
@@ -951,18 +1068,23 @@ impl ClosedOwner {
     ) -> Option<Self> {
         #[cfg(test)]
         CLOSED_OWNER_READS.with(|reads| reads.set(reads.get() + 1));
-        let masked = crate::analysis::extract::mask_comments_and_strings(definition);
+        let (masked_full, spans) =
+            crate::analysis::extract::mask::mask_with_string_spans(definition);
         // Attributes and visibility before `fn` are not part of the subset's
         // concern: the reading starts at the `fn <name>` item itself.
-        let item = masked.find(&format!("fn {name}"))?;
-        let masked = &masked[item..];
+        let item = masked_full.find(&format!("fn {name}"))?;
+        let masked = &masked_full[item..];
         let open = masked.find('{')?;
         let close = masked.rfind('}')?;
         // Mismatched braces (a `}` before the first `{`) leave no body to slice.
         if close <= open {
             return None;
         }
-        let signature = lex(&masked[..open])?;
+        let source = StringSource {
+            original: definition,
+            spans: &spans,
+        };
+        let signature = lex_range(&masked_full, Some(&source), item..item + open)?;
         let fn_at = 0;
         if signature.get(fn_at + 1) != Some(&Token::Ident(name.to_string()))
             || signature.get(fn_at + 2) != Some(&Token::Sym("("))
@@ -971,6 +1093,7 @@ impl ClosedOwner {
         }
         let mut at = fn_at + 3;
         let mut parameters = Vec::new();
+        let mut booleans = Vec::new();
         let mut parameter_type: Option<String> = None;
         while signature.get(at) != Some(&Token::Sym(")")) {
             let (Some(Token::Ident(parameter)), Some(Token::Sym(":")), Some(Token::Ident(ty))) = (
@@ -980,12 +1103,16 @@ impl ClosedOwner {
             ) else {
                 return None;
             };
-            range_of(ty)?;
-            // Mixed integer types need casts, which the subset does not read.
-            if parameter_type.as_ref().is_some_and(|seen| seen != ty) || parameter == "self" {
-                return None;
+            if ty == "bool" {
+                booleans.push(parameters.len());
+            } else {
+                range_of(ty)?;
+                // Mixed integer types need casts, which the subset does not read.
+                if parameter_type.as_ref().is_some_and(|seen| seen != ty) || parameter == "self" {
+                    return None;
+                }
+                parameter_type = Some(ty.clone());
             }
-            parameter_type = Some(ty.clone());
             parameters.push(parameter.clone());
             at += 3;
             match signature.get(at) {
@@ -996,21 +1123,22 @@ impl ClosedOwner {
         }
         let range = range_of(parameter_type.as_deref()?)?;
         let pointer_sized = matches!(parameter_type.as_deref(), Some("isize" | "usize"));
-        // Only `-> <type>` may follow the parameter list: no generics, no
-        // `where`, no lifetimes.
         if signature.get(at + 1) != Some(&Token::Sym("->")) {
             return None;
         }
-        let returns = match (signature.get(at + 2), signature.len() == at + 3) {
-            (Some(Token::Ident(returned)), true) => Some(returned.clone()),
-            _ => None,
-        };
-        let body = lex(&masked[open + 1..close])?;
+        let return_text = masked.get(..open)?.trim().split("->").nth(1)?.trim();
+        let returns = Self::int_subset_return_type(return_text);
+        let compact_return: String = return_text.chars().filter(|c| !c.is_whitespace()).collect();
+        let generic_result_err =
+            selected_err.is_none() && returns.is_none() && compact_return.starts_with("Result<");
+        let body = lex_range(&masked_full, Some(&source), item + open + 1..item + close)?;
         let mut parser = Parser {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            booleans: &booleans,
             selected_err,
+            generic_result_err,
         };
         let mut guards = Vec::new();
         let mut tail = None;
@@ -1054,6 +1182,7 @@ impl ClosedOwner {
         };
         (parser.at == body.len()).then_some(Self {
             parameters,
+            booleans,
             range,
             pointer_sized,
             guards,
@@ -1121,7 +1250,9 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            booleans: &[],
             selected_err: None,
+            generic_result_err: false,
         };
         // #19534 residual: the exact rebuild `let`s may precede the guards;
         // only a parameter they rebuild may take a `ParamEq` guard.
@@ -1172,6 +1303,7 @@ impl ClosedOwner {
         }
         Some(Self {
             parameters,
+            booleans: Vec::new(),
             range: (0, i128::MAX),
             guards,
             tail: Ret::Opaque,
@@ -1288,7 +1420,9 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            booleans: &[],
             selected_err: None,
+            generic_result_err: false,
         };
         let guards = Self::leading_guards(&mut parser, body.len(), Parser::int_guard)?;
         let fits = |ret: &Ret| match ret {
@@ -1305,6 +1439,7 @@ impl ClosedOwner {
         }
         Some(Self {
             parameters,
+            booleans: Vec::new(),
             range,
             guards,
             tail: Ret::Opaque,
@@ -1406,6 +1541,7 @@ impl ClosedOwner {
             Cond::ParamEq(..) | Cond::LenCmp(..) => return Err(None),
             // The `&str` reading's conditions hold no arithmetic.
             Cond::Empty(position) => *arguments.get(*position).ok_or(None)? == 0,
+            Cond::Truth(position) => *arguments.get(*position).ok_or(None)? != 0,
             Cond::Not(inner) => !self.strict_holds(inner, arguments)?,
             Cond::Compare(left, operator, right) => {
                 let (left, right) = (
@@ -1530,6 +1666,7 @@ impl ClosedOwner {
             Cond::ParamEq(..) | Cond::LenCmp(..) => return None,
             // The `&str` reading holds no arithmetic to wrap: not read here.
             Cond::Empty(_) => return None,
+            Cond::Truth(position) => *arguments.get(*position)? != 0,
             Cond::Not(inner) => !self.wrapped_holds(inner, arguments, overflowed)?,
             Cond::Compare(left, operator, right) => {
                 let left = self.wrapped(left, arguments, overflowed)?;
@@ -1604,6 +1741,7 @@ impl ClosedOwner {
             // Lengths cannot decide a rebuilt-parameter equality.
             Cond::ParamEq(..) | Cond::LenCmp(..) => return None,
             Cond::Empty(position) => *arguments.get(*position)? == 0,
+            Cond::Truth(position) => *arguments.get(*position)? != 0,
             Cond::Not(inner) => !self.holds(inner, arguments)?,
             Cond::Compare(left, operator, right) => {
                 let (left, right) = (self.eval(left, arguments)?, self.eval(right, arguments)?);
@@ -1645,6 +1783,13 @@ impl ClosedOwner {
 
     fn run(&self, arguments: &[i128]) -> Option<Outcome> {
         self.run_with_exit(arguments).map(|(_, outcome)| outcome)
+    }
+
+    /// Whether `arguments` end in a result other than `None`, which the caller
+    /// wrote over one return as a marker (#22209). `false` is "no evidence".
+    pub(super) fn returns_without_marker(&self, arguments: &[i128]) -> bool {
+        self.run(arguments)
+            .is_some_and(|outcome| outcome != Outcome::None)
     }
 
     /// Guard positions identify the returned arm; the tail follows all guards.
@@ -1692,7 +1837,7 @@ impl ClosedOwner {
                 );
                 left || right
             }
-            Cond::Compare(..) => return None,
+            Cond::Compare(..) | Cond::Truth(_) => return None,
         })
     }
 
@@ -1830,11 +1975,13 @@ impl ClosedChange {
             after.int_guards,
             after.param_eq,
             &after.rebuilt,
+            &after.booleans,
         ) != (
             before.strings,
             before.int_guards,
             before.param_eq,
             &before.rebuilt,
+            &before.booleans,
         ) {
             return None;
         }
@@ -1844,6 +1991,21 @@ impl ClosedChange {
             return None;
         }
         Some(Self { after, before })
+    }
+
+    /// Before/after owners when `before_definition` already restores every
+    /// diff-touched line in the probe prefix (for example
+    /// [`crate::analysis::classifier::owner_old_body`]). Fail closed on opaque
+    /// owners the closed evaluator does not read.
+    pub(super) fn from_owner_versions(
+        before_definition: &str,
+        after_definition: &str,
+        name: &str,
+    ) -> Option<Self> {
+        let before = ClosedOwner::read(before_definition, name)?;
+        let after = ClosedOwner::read_current(after_definition, name)?;
+        (!before.opaque() && !after.opaque() && after.booleans == before.booleans)
+            .then_some(Self { before, after })
     }
 
     /// Whether this is the `&str` reading (RIPR-SPEC-0197 early-return literal
@@ -1936,10 +2098,10 @@ impl ClosedChange {
         old_definition: &str,
         name: &str,
     ) -> Option<Self> {
-        Some(Self {
-            after: ClosedOwner::read_current(definition, name)?,
-            before: ClosedOwner::read(old_definition, name)?,
-        })
+        let after = ClosedOwner::read_current(definition, name)?;
+        let before = ClosedOwner::read(old_definition, name)?;
+        // A call written for a `bool` does not compile against an integer.
+        (after.booleans == before.booleans).then_some(Self { after, before })
     }
 
     /// The text type an integer-guard or `&str` owner is declared to return,
@@ -2140,10 +2302,15 @@ impl ClosedChange {
         let total = PROBES.len().pow(arity as u32);
         (0..total).any(|mut code| {
             let arguments: Vec<i128> = (0..arity)
-                .map(|_| {
+                .map(|position| {
                     let value = PROBES[code % PROBES.len()];
                     code /= PROBES.len();
-                    value
+                    // A `bool` parameter takes both of its values.
+                    if self.after.booleans.contains(&position) {
+                        value.rem_euclid(2)
+                    } else {
+                        value
+                    }
                 })
                 .collect();
             matches!(
@@ -2151,6 +2318,14 @@ impl ClosedChange {
                 (Some(after), Some(before)) if after != before
             )
         })
+    }
+
+    /// #23192: whether both versions return one outcome at `arguments`, a
+    /// `bool` given as `1` or `0`. `None` when either does not complete. The
+    /// payload of an `Err(..)` is not evaluated, so the caller keeps a change
+    /// of one away.
+    pub(super) fn agree_at(&self, arguments: &[i128]) -> Option<bool> {
+        Some(self.after.run(arguments)? == self.before.run(arguments)?)
     }
 
     /// Whether both versions provably return the same value for `call` (the
@@ -2248,6 +2423,24 @@ impl ClosedChange {
     /// passes on one version and fails on the other. `false` is "no
     /// evidence": an argument or the pinned value outside the subset, an
     /// unevaluated `Err(..)` payload, or versions that agree.
+    /// Whether `call`'s literal arguments reach `Ok(..)` on one version and
+    /// `Err(..)` on the other. "No evidence" answers `false`.
+    pub(super) fn ok_err_discriminant_flips(&self, name: &str, call: &str) -> bool {
+        let Some(arguments) = self.after.call_arguments(call, name) else {
+            return false;
+        };
+        let Some((_, before)) = self.before.run_with_exit(&arguments) else {
+            return false;
+        };
+        let Some((_, after)) = self.after.run_with_exit(&arguments) else {
+            return false;
+        };
+        matches!(
+            (&before, &after),
+            (Outcome::Ok(_), Outcome::Err) | (Outcome::Err, Outcome::Ok(_))
+        )
+    }
+
     pub(super) fn pin_discriminates(&self, name: &str, call: &str, expected: &str) -> bool {
         // #19534 residual: an owner with any rebuilt parameter runs on the
         // call's literal contents (rebuilt where its `let`s spell), not
@@ -2979,6 +3172,11 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// [`call_arguments`] for a reader outside this module.
+pub(super) fn integer_call_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
+    call_arguments(call, name)
+}
+
 /// `name(17, 5)` (optionally with a trailing comma and line breaks) as
 /// integer arguments. Anything else, a method receiver, a path, a name or an
 /// expression argument included, is not read.
@@ -2997,6 +3195,10 @@ fn call_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
                 _ => return None,
             },
             Token::Int(digits) => arguments.push(digits.parse().ok()?),
+            // A `bool` argument (#23190). The test compiles, so it can only
+            // stand at a `bool` parameter.
+            Token::Ident(word) if word == "true" => arguments.push(1),
+            Token::Ident(word) if word == "false" => arguments.push(0),
             _ => return None,
         }
         match tokens.next()? {
@@ -3102,7 +3304,9 @@ fn literal_outcome_str(expected: &str) -> Option<Outcome> {
             tokens: rest,
             at: 0,
             parameters: &[],
+            booleans: &[],
             selected_err: None,
+            generic_result_err: false,
         };
         if !(parser.eat_sym(".") && parser.owning_method() && parser.at == rest.len()) {
             return None;
@@ -3138,7 +3342,9 @@ pub(super) fn is_str_reading_literal(text: &str) -> bool {
             tokens: &tokens,
             at: 0,
             parameters: &[],
+            booleans: &[],
             selected_err: None,
+            generic_result_err: false,
         };
         parser.str_literal().is_some() && parser.at == tokens.len()
     })
@@ -3416,6 +3622,9 @@ thread_local! {
     /// How many owner texts this thread has read as the closed subset.
     static CLOSED_OWNER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+#[cfg(test)]
+mod bool_param_tests;
 
 #[cfg(test)]
 mod read_current_tests;

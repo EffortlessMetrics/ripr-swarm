@@ -265,6 +265,178 @@ fn conftest_ignore_outside_the_test_directory_does_not_apply() -> Result<(), Str
     )
 }
 
+/// The version marker hook of boltons' `tests/conftest.py`.
+const VERSION_MARKER_HOOK: &str = "import re\nimport sys\n\n_VERSION_MARKER = re.compile(r'_py(?P<major_version>\\d)(?P<minor_version>\\d)?')\n\n\ndef pytest_ignore_collect(collection_path, config):\n    \"\"\"Ignore tests for another version.\"\"\"\n    filename = collection_path.name\n    modulename = filename.split('.', 1)[0]\n\n    match = _VERSION_MARKER.search(modulename)\n    if not match:\n        return False\n\n    major_version = match.group('major_version')\n    return sys.version_info[0] != int(major_version)\n";
+
+#[test]
+fn an_ignore_hook_leaves_files_it_does_not_name() -> Result<(), String> {
+    let hook = |body: &str| format!("def pytest_ignore_collect(collection_path, config):\n{body}");
+    let suffix = hook("    return str(collection_path).endswith('_py99.py')\n");
+    let guarded = hook("    if collection_path.name in SKIPPED:\n        return True\n");
+    let guarded = format!("SKIPPED = ('test_old.py', 'legacy')\n\n\n{guarded}");
+    let option = hook(
+        "    if not config.getoption('--slow') and 'slow' in collection_path.name:\n        return True\n    return None\n",
+    );
+    let legacy = "def pytest_ignore_collect(path):\n    return path.basename.startswith('bench_') or path.ext == '.txt'\n";
+    for (label, conftest, skipped) in [
+        ("marker", VERSION_MARKER_HOOK, "tests/test_calc_py2.py"),
+        ("suffix", suffix.as_str(), "tests/test_calc_py99.py"),
+        ("names", guarded.as_str(), "tests/test_old.py"),
+        (
+            "names-directory",
+            guarded.as_str(),
+            "tests/legacy/test_calc.py",
+        ),
+        ("option", option.as_str(), "tests/test_slow_calc.py"),
+        ("legacy", legacy, "tests/bench_x/test_calc.py"),
+    ] {
+        assert_credited(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+        )?;
+        let got = controls_of(
+            label,
+            &[("tests/conftest.py", conftest), (skipped, TEST_BODY)],
+            skipped,
+        )?;
+        assert_eq!(
+            got,
+            ["pytest.collection(pytest_ignore_collect hook)"],
+            "{label}: {skipped}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_ignore_hook_that_is_not_read_withholds_credit() -> Result<(), String> {
+    let hook = |body: &str| format!("def pytest_ignore_collect(collection_path, config):\n{body}");
+    let suffix = "    return str(collection_path).endswith(OLD)\n";
+    for (label, conftest) in [
+        ("always", hook("    return True\n")),
+        (
+            "conditional",
+            "if SLOW:\n    def pytest_ignore_collect(collection_path):\n        return True\n"
+                .to_string(),
+        ),
+        ("option", hook("    return config.getoption('--fast')\n")),
+        // Lists are not compared item by item: this one skips the file.
+        (
+            "two lists",
+            hook("    return collection_path.name.split('_') == ['test', 'calc.py']\n"),
+        ),
+        (
+            "negated",
+            hook("    return collection_path.name != 'x.py'\n"),
+        ),
+        (
+            "platform",
+            hook("    import sys\n    return sys.platform.startswith('win')\n"),
+        ),
+        ("helper", hook("    return skipped(collection_path.name)\n")),
+        (
+            "whole-path",
+            hook("    return 'old' in str(collection_path)\n"),
+        ),
+        (
+            "directory-suffix",
+            hook("    return str(collection_path).endswith('tests/x.py')\n"),
+        ),
+        (
+            "contents",
+            hook("    return 'x' in collection_path.read_text()\n"),
+        ),
+        (
+            "any-of",
+            hook("    return any(collection_path.match(name) for name in ('test_calc*', 'x'))\n"),
+        ),
+        ("unknown-name", hook(suffix)),
+        (
+            "rebound",
+            format!("OLD = '_x.py'\nOLD = '.py'\n\n\n{}", hook(suffix)),
+        ),
+        (
+            "imported-over",
+            format!("OLD = '_x.py'\nfrom names import OLD\n\n\n{}", hook(suffix)),
+        ),
+        (
+            "loop-target",
+            format!(
+                "OLD = '_x.py'\nfor OLD in ('.py',):\n    pass\n\n\n{}",
+                hook(suffix)
+            ),
+        ),
+        (
+            "namespace-write",
+            format!(
+                "OLD = '_x.py'\nglobals()['OL' + 'D'] = '.py'\n\n\n{}",
+                hook(suffix)
+            ),
+        ),
+        (
+            "other-re",
+            format!(
+                "import regex as re\nOLD = re.compile('_x')\n\n\n{}",
+                hook("    return bool(OLD.search(collection_path.name))\n")
+            ),
+        ),
+        (
+            "extended",
+            format!(
+                "OLD = ['x.py']\nOLD.append('test_calc.py')\n\n\n{}",
+                hook("    return collection_path.name in OLD\n")
+            ),
+        ),
+        (
+            "parameter",
+            format!(
+                "OLD = '_x.py'\n\n\ndef pytest_ignore_collect(collection_path, OLD='.py'):\n{suffix}"
+            ),
+        ),
+        (
+            "global",
+            format!(
+                "OLD = '_x.py'\n\n\ndef pytest_configure(config):\n    global OLD\n    OLD = '.py'\n\n\n{}",
+                hook(suffix)
+            ),
+        ),
+        (
+            "own-str",
+            format!(
+                "OLD = '_x.py'\n\n\ndef str(path):\n    return OLD\n\n\n{}",
+                hook(suffix)
+            ),
+        ),
+        (
+            "optional-literal",
+            format!(
+                "import re\nOLD = re.compile('_?x')\n\n\n{}",
+                hook("    return bool(OLD.search(collection_path.name))\n")
+            ),
+        ),
+        (
+            "alternative",
+            format!(
+                "import re\nOLD = re.compile('_x|calc')\n\n\n{}",
+                hook("    return bool(OLD.search(collection_path.name))\n")
+            ),
+        ),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest.as_str()),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(pytest_ignore_collect hook)",
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String> {
     for (label, conftest) in [
@@ -274,16 +446,16 @@ fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String>
             "if SLOW:\n    collect_ignore = [name for name in NAMES]\n",
         ),
         (
-            "conditional-hook",
-            "if SLOW:\n    def pytest_ignore_collect(collection_path):\n        return True\n",
-        ),
-        (
             "conditional-decorated-hook",
             "import sys\nimport pytest\n\nif sys.platform == 'linux':\n    @pytest.hookimpl(specname='pytest_ignore_collect')\n    def platform_skip(collection_path, config):\n        return True\n",
         ),
         (
             "decorated-hook",
             "import pytest\n\n\n@pytest.hookimpl(specname='pytest_ignore_collect')\ndef platform_skip(collection_path, config):\n    return True\n",
+        ),
+        (
+            "hook-beside-named-plugin",
+            "pytest_plugins = ['plug']\n\n\ndef pytest_ignore_collect(collection_path):\n    return False\n",
         ),
         ("name-in-guard", "if collect_ignore:\n    pass\n"),
         (
@@ -298,8 +470,8 @@ fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String>
         ("class-set", "collect_ignore_glob = ['[a-z]*.py']\n"),
         ("parent", "collect_ignore = ['../x.py']\n"),
         (
-            "hook",
-            "def pytest_ignore_collect(collection_path):\n    return True\n",
+            "hook-assigned",
+            "from hooks import skip\n\npytest_ignore_collect = skip\n",
         ),
         ("unparsable", "collect_ignore = [\n"),
     ] {
@@ -522,6 +694,49 @@ fn python_files_option_withholds_credit_for_unmatched_file_names() -> Result<(),
     )
 }
 
+/// `[tool.pytest.ini_options]` alone is one section: a module it names is
+/// collected, as it is with the same option in `pytest.ini` (#22812).
+#[test]
+fn a_module_named_by_pyproject_python_files_keeps_credit() -> Result<(), String> {
+    let named = "tests/calc_tests.py";
+    let option = "python_files = [\"tests.py\", \"*_tests.py\"]\n";
+    let controls = |label: &str, config: &str| {
+        controls_of(
+            label,
+            &[("pyproject.toml", config), (named, TEST_BODY)],
+            named,
+        )
+    };
+    let one = format!("[tool.black]\nline-length = 88\n\n[tool.pytest.ini_options]\n{option}");
+    assert!(controls("pyproject-names", &one)?.is_empty());
+    let native = format!("[tool.pytest]\n{option}");
+    assert!(controls("pyproject-native", &native)?.is_empty());
+
+    // A second section with options of its own leaves the default names, and
+    // so does a section that does not set the option.
+    let both = format!("[tool.pytest]\nminversion = \"9\"\n\n{one}");
+    for (label, config) in [
+        ("pyproject-both", both.as_str()),
+        (
+            "pyproject-unset",
+            "[tool.pytest.ini_options]\nminversion = \"8\"\n",
+        ),
+        ("pyproject-none", "[tool.black]\nline-length = 88\n"),
+    ] {
+        assert_eq!(
+            controls(label, config)?,
+            ["pytest.collection(module name)"],
+            "{label}"
+        );
+    }
+    let other = one.replace("*_tests.py", "check_*.py");
+    assert_eq!(
+        controls("pyproject-other", &other)?,
+        ["pytest.collection(python_files)"]
+    );
+    Ok(())
+}
+
 #[test]
 fn testpaths_and_ignore_options_withhold_credit() -> Result<(), String> {
     assert_withheld(
@@ -600,6 +815,116 @@ fn testpaths_and_ignore_options_withhold_credit() -> Result<(), String> {
             ),
             ("tests/test_calc.py", TEST_BODY),
         ],
+    )
+}
+
+/// Every row but the made-up options was run with pytest: the credited rows run the test, the
+/// withheld rows leave it out or stop with a usage error (#20399).
+#[test]
+fn a_path_in_addopts_is_a_collection_root() -> Result<(), String> {
+    let files = |addopts: &str| {
+        [
+            ("pytest.ini", format!("[pytest]\naddopts = {addopts}\n")),
+            ("tests/test_calc.py", TEST_BODY.to_string()),
+            (
+                "other/test_other.py",
+                "def test_o():\n    pass\n".to_string(),
+            ),
+        ]
+    };
+    for addopts in [
+        "tests/",
+        "tests",
+        "./tests",
+        ".",
+        "tests/test_calc.py",
+        "other tests",
+        "--strict-markers --maxfail 1 tests/",
+        "--maxfail=1 --no-header tests",
+        "-ra -q -m \"not slow\" tests",
+        "-xvs tests/",
+        "--cov other tests",
+        "--cov other",
+        "--tb short",
+        "--pdb --setup-show tests",
+        // A selection that names another file only.
+        "-k \"not smoke/test_smoke.py\"",
+        "-k \"not test_smoke.py\" tests",
+        "-m \"not a/b\"",
+        "-k test_price",
+        "-q \"\"",
+        // The value of an option this pass does not know.
+        "--plugin-option value",
+    ] {
+        let files = files(addopts);
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_credited(&addopts.replace('/', "-"), &files)?;
+    }
+    for (addopts, control) in [
+        ("other", "pytest.collection(addopts path)"),
+        ("-q other/", "pytest.collection(addopts path)"),
+        ("--maxfail 1 other", "pytest.collection(addopts path)"),
+        ("--pdb other", "pytest.collection(addopts path)"),
+        ("--noconftest other", "pytest.collection(addopts path)"),
+        ("other/test_other.py", "pytest.collection(addopts path)"),
+        // No test runs, or the word is a package name.
+        (
+            "--collect-only tests",
+            "pytest.collection(unevaluated config)",
+        ),
+        ("--setup-only", "pytest.collection(unevaluated config)"),
+        ("--pyargs tests", "pytest.collection(unevaluated config)"),
+        ("tests missing", "pytest.collection(unevaluated config)"),
+        (
+            "tests/test_calc.py::test_other",
+            "pytest.collection(unevaluated config)",
+        ),
+        // Which option owns the path is not known.
+        (
+            "--plugin-option tests/",
+            "pytest.collection(unevaluated config)",
+        ),
+        ("-Z tests/", "pytest.collection(unevaluated config)"),
+        ("--reuse-db other", "pytest.collection(unevaluated config)"),
+        // A selection that drops the test.
+        ("-k test_ok", "pytest.collection(-k)"),
+        (
+            "-k \"smoke/test_smoke.py or test_x\"",
+            "pytest.collection(-k)",
+        ),
+        ("-k smoke/test_smoke.py", "pytest.collection(-k)"),
+        ("-ksmoke/test_smoke.py", "pytest.collection(-k)"),
+        ("-qk smoke/x tests", "pytest.collection(-k)"),
+        ("-m a/b", "pytest.collection(-m)"),
+        ("-k \"not calc.py\"", "pytest.collection(-k)"),
+        ("-k \"not a/b and test_x\"", "pytest.collection(-k)"),
+    ] {
+        let files = files(addopts);
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_withheld(&addopts.replace('/', "-"), &files, control)?;
+    }
+    // A path in `addopts` replaces `testpaths`, whichever way they differ.
+    assert_credited(
+        "over-testpaths",
+        &[
+            (
+                "pytest.ini",
+                "[pytest]\ntestpaths = other\naddopts = tests\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+    )?;
+    assert_withheld(
+        "under-testpaths",
+        &[
+            (
+                "pytest.ini",
+                "[pytest]\ntestpaths = tests\naddopts = other\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+            ("other/test_other.py", "def test_o():\n    pass\n"),
+        ],
+        "pytest.collection(addopts path)",
     )
 }
 
@@ -822,6 +1147,44 @@ fn unevaluable_pytest_configuration_withholds_credit() -> Result<(), String> {
             label,
             &[(file, text), ("tests/test_calc.py", TEST_BODY)],
             "pytest.collection(unevaluated config)",
+        )?;
+    }
+    Ok(())
+}
+
+/// An indented `[` line belongs to the value above it, in every section, and
+/// a header may carry a comment. The first text is a usual bumpversion entry.
+#[test]
+fn an_indented_bracket_line_is_no_section_header() -> Result<(), String> {
+    let changelog = "[bumpversion:file:CHANGELOG.md]\nreplace = Unreleased\n\t---\n\t[{new_version}] - {now:%%Y-%%m-%%d}\n";
+    let excluding = "python_files = check_*.py\n";
+    for (label, text) in [
+        ("changelog", changelog.to_string()),
+        (
+            "commented-header",
+            "[flake8] ; style\nmax-line-length = 89\n".to_string(),
+        ),
+        (
+            "quoted-header",
+            format!("[metadata]\ndescription = see\n  [tool:pytest]\n  {excluding}"),
+        ),
+    ] {
+        assert_credited(
+            label,
+            &[("setup.cfg", &text), ("tests/test_calc.py", TEST_BODY)],
+        )?;
+    }
+    for (label, text) in [
+        (
+            "after-changelog",
+            format!("{changelog}\n[tool:pytest]\n{excluding}"),
+        ),
+        ("commented", format!("[tool:pytest]  # tests\n{excluding}")),
+    ] {
+        assert_withheld(
+            label,
+            &[("setup.cfg", &text), ("tests/test_calc.py", TEST_BODY)],
+            "pytest.collection(python_files)",
         )?;
     }
     Ok(())
@@ -1518,6 +1881,86 @@ fn a_configuration_that_may_fail_on_warnings_is_recorded_on_the_test() -> Result
             "{label}"
         );
     }
+    Ok(())
+}
+
+/// The finding for `return n * 3` (was `n * 2`) in `scale`, which `price`
+/// calls, with the names of its related tests.
+fn scale_reading(
+    label: &str,
+    test_files: &[(&str, &str)],
+) -> Result<(ExposureClass, Vec<String>), String> {
+    let source = "def price(n):\n    return scale(n)\n\n\ndef scale(n):\n    return n * 3\n";
+    let mut files = vec![("calc.py", source)];
+    files.extend_from_slice(test_files);
+    let (owners, mut tests) = super::fixtures_tests::workspace(&files);
+    let sources = files
+        .iter()
+        .map(|(path, text)| (PathBuf::from(path), text.to_string()))
+        .collect();
+    let root = scratch(label)?;
+    apply_collection_config(&mut tests, &sources, &root);
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = super::classify::classify_change_with_source(
+        Path::new("calc.py"),
+        6,
+        "    return n * 3",
+        Some("    return n * 2"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| format!("{label}: no finding"))?;
+    let related = finding
+        .related_tests
+        .iter()
+        .map(|test| test.name.clone())
+        .collect();
+    Ok((finding.class, related))
+}
+
+/// #20646: a file no runner collects adds neither a related test nor its
+/// limit beside a collected test, and keeps both when it is alone.
+#[test]
+fn an_uncollected_file_says_nothing_beside_a_collected_test() -> Result<(), String> {
+    let direct = "from calc import scale\n\n\ndef test_scale():\n    assert scale(3) == 6\n";
+    let typing = ("tests/check_typing.py", direct);
+    let through_caller = ("tests/test_calc.py", TEST_BODY);
+    // Reached through its caller only, so whether the test sees it is open.
+    let alone = scale_reading("collected-alone", &[through_caller])?;
+    assert_eq!(
+        alone,
+        (ExposureClass::StaticUnknown, vec!["test_price".to_string()])
+    );
+    assert_eq!(
+        scale_reading("beside", &[typing, through_caller])?,
+        alone,
+        "the uncollected file changes nothing"
+    );
+    assert_eq!(
+        scale_reading("uncollected-alone", &[typing])?,
+        (ExposureClass::StaticUnknown, vec!["test_scale".to_string()])
+    );
+    // Reached through the caller only, from both files.
+    assert_eq!(
+        scale_reading(
+            "both-through-caller",
+            &[
+                (
+                    "tests/check_calc.py",
+                    &TEST_BODY.replace("test_price", "test_types")
+                ),
+                through_caller
+            ]
+        )?,
+        alone
+    );
+    // A direct collected test is credited as before.
+    let collected = ("tests/test_scale.py", direct);
+    assert_eq!(
+        scale_reading("direct", &[typing, collected])?.0,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 

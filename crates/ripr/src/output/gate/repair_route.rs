@@ -85,7 +85,12 @@ fn missing_route_fields(candidate: &GateCandidate) -> Vec<String> {
     }
     push_missing(&mut missing, "test_intent", &facts.test_intent);
     push_missing(&mut missing, "verify_command", &facts.verify_command);
-    push_missing(&mut missing, "receipt_command", &facts.receipt_command);
+    // #20561: a card read against its diff has no receipt to offer, because
+    // the receipt reads the head source alone. Its verify command reads the
+    // diff, so the route is complete without one.
+    if !facts.read_against_diff {
+        push_missing(&mut missing, "receipt_command", &facts.receipt_command);
+    }
     push_missing(
         &mut missing,
         "inspection_command",
@@ -120,6 +125,7 @@ fn review_card_route_facts(item: &Value) -> GateRouteFacts {
         verify_command: string_field(item.pointer("/llm_guidance/verify_command")),
         receipt_command: string_field(item.get("receipt_command")),
         inspection_command: string_field(item.pointer("/llm_guidance/command")),
+        read_against_diff: crate::output::review_comments::diff_read_verify_command(item).is_some(),
     }
 }
 
@@ -169,6 +175,7 @@ fn gap_record_route_facts(record: &GapRecord) -> GateRouteFacts {
             .and_then(|route| route.inspection_command.as_deref())
             .and_then(non_empty_str)
             .map(ToString::to_string),
+        read_against_diff: false,
     }
 }
 

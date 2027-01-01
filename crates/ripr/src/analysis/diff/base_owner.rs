@@ -20,6 +20,7 @@
 use super::{ChangedFile, reconstruct_old_lines_with_origins};
 use crate::analysis::consumed_source::ConsumedRustSources;
 use crate::analysis::rust_index::is_test_file;
+use crate::analysis::seam_cache::RepoModuleReadingCache;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken,
     ast::{self, HasName, HasVisibility},
@@ -27,6 +28,8 @@ use ra_ap_syntax::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+
+mod stored_reading;
 
 /// Stack of the workers that read declaring files in parallel; the same
 /// headroom the probe-classification pool gets.
@@ -348,7 +351,9 @@ fn without_qualifiers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("::") {
-        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        out.push_str(
+            rest[..at].trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_'),
+        );
         rest = &rest[at + 2..];
     }
     out.push_str(rest);
@@ -638,6 +643,28 @@ fn cfg_gated(function: &ast::Fn) -> bool {
 
 fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// Whether `source` still defines the qualified owner segment of a `gap:rust:`
+/// id (`fee` or `m::fee`). `None` when `source` does not parse; callers treat
+/// that as fail-closed for relocation (#20369).
+pub(crate) fn rust_gap_qualified_owner_still_in_file_source(
+    source: &str,
+    owner_file: &Path,
+    qualified_owner: &str,
+) -> Option<bool> {
+    let qualified_owner = unraw(qualified_owner);
+    let name = qualified_owner
+        .rsplit("::")
+        .next()
+        .unwrap_or(qualified_owner);
+    let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+    let root = parse.tree().syntax().clone();
+    Some(named_functions(&root, name).any(|function| {
+        crate::analysis::language::rust_gap_qualified_owner_for_function(owner_file, &function)
+            .as_deref()
+            == Some(qualified_owner)
+    }))
 }
 
 /// Every component of `file`'s path, extension removed: a superset of the
@@ -1122,7 +1149,16 @@ impl ModuleDeclarations {
     /// Files are read on a worker pool with the classification stack size
     /// (a parse and tree walk recurse over source nesting) when `parallel`
     /// and more than one file is given.
-    fn read_declaring_parts(declaring: &[(&Path, &str)], parallel: bool) -> Vec<Self> {
+    /// A file whose reading `stored` holds is not parsed.
+    fn read_declaring_parts(
+        declaring: &[(&Path, &str)],
+        parallel: bool,
+        stored: Option<&RepoModuleReadingCache>,
+    ) -> Vec<Self> {
+        let read = |file: &Path, source: &str| match stored {
+            Some(stored) => Self::read_declaring_file_stored(stored, file, source),
+            None => Self::read_declaring_file(file, source),
+        };
         if parallel && declaring.len() > 1 {
             let pool = rayon::ThreadPoolBuilder::new()
                 .stack_size(DECLARING_READ_STACK_BYTES)
@@ -1133,14 +1169,14 @@ impl ModuleDeclarations {
                 return pool.install(|| {
                     declaring
                         .par_iter()
-                        .map(|(file, source)| Self::read_declaring_file(file, source))
+                        .map(|(file, source)| read(file, source))
                         .collect()
                 });
             }
         }
         declaring
             .iter()
-            .map(|(file, source)| Self::read_declaring_file(file, source))
+            .map(|(file, source)| read(file, source))
             .collect()
     }
 
@@ -1294,20 +1330,34 @@ impl ModuleDeclarations {
         changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
         omitted: &OmittedGateSources,
     ) -> Self {
-        Self::read_with(declaring_files, changed_files, omitted, true)
+        Self::read_with(declaring_files, changed_files, omitted, true, None)
+    }
+
+    /// [`Self::read_with_omitted`], with the readings of unchanged files
+    /// kept between runs in the cache of `workspace_root` (#11613).
+    pub(crate) fn read_with_omitted_stored<'a>(
+        declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
+        changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
+        omitted: &OmittedGateSources,
+        workspace_root: &Path,
+    ) -> Self {
+        let stored = RepoModuleReadingCache::at(workspace_root);
+        Self::read_with(declaring_files, changed_files, omitted, true, Some(&stored))
     }
 
     /// [`Self::read_with_omitted`], with the declaring files read on a worker
-    /// pool only when `parallel`. The reading is the same either way.
+    /// pool only when `parallel`, and from `stored` where it holds them. The
+    /// reading is the same either way.
     fn read_with<'a>(
         declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
         changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
         omitted: &OmittedGateSources,
         parallel: bool,
+        stored: Option<&RepoModuleReadingCache>,
     ) -> Self {
         let declaring: Vec<(&Path, &str)> = declaring_files.into_iter().collect();
         let mut reading = Self::default();
-        for part in Self::read_declaring_parts(&declaring, parallel) {
+        for part in Self::read_declaring_parts(&declaring, parallel, stored) {
             reading.merge_declaring(part);
         }
         let omitted_files: Vec<(&Path, &str)> = omitted
@@ -1315,7 +1365,7 @@ impl ModuleDeclarations {
             .iter()
             .map(|(path, text)| (path.as_path(), text.as_str()))
             .collect();
-        for mut part in Self::read_declaring_parts(&omitted_files, parallel) {
+        for mut part in Self::read_declaring_parts(&omitted_files, parallel, stored) {
             part.declared.clear();
             part.modules.clear();
             reading.merge_declaring(part);
@@ -1732,7 +1782,7 @@ impl ModuleDeclarations {
     /// some module is named like each directory above it. A file reached
     /// only through `include!` (or a macro) has no such declaration. Names
     /// approximate the chain, as in [`ModuleDeclarations::chain_gated`].
-    fn declares(&self, file: &Path) -> bool {
+    pub(crate) fn declares(&self, file: &Path) -> bool {
         let Some(mut path) = module_path(file) else {
             return false;
         };
@@ -1953,7 +2003,7 @@ fn has_word(text: &str, word: &str) -> bool {
 }
 
 fn is_ident_char(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// Byte offsets of every occurrence of `word` in `text` delimited by
@@ -2937,7 +2987,7 @@ pub(crate) fn may_declare_module(source: &str) -> bool {
     source.match_indices("mod").any(|(at, _)| {
         let before = source.get(..at).and_then(|text| text.chars().next_back());
         let after = source.get(at + 3..).and_then(|text| text.chars().next());
-        let word_edge = |c: char| !(c.is_alphanumeric() || c == '_');
+        let word_edge = |c: char| !(crate::analysis::is_name_letter(c) || c == '_');
         before.is_none_or(word_edge) && after.is_some_and(word_edge)
     })
 }

@@ -296,8 +296,10 @@ a child runs with `CARGO_BUILD_JOBS` set to the CPU count, at most 4 (the
 widest count measured). The decision is made from the host's memory and the
 child's arguments, and keeps the one-job cap unless all of these hold:
 
-- the host has at least 12 GiB of memory (the exception was measured on a
-  15 GB host, and the four-job build peaked 1.2 GB above the one-job build);
+- the host has at least 15 GiB of memory (the exception was measured on a
+  host reporting 15.7 GiB, where the four-job build peaked at 12.9 GB in
+  use, 1.7 GB above the one-job build). A host below that keeps the one-job
+  build, which is the same check at the lower job count, not a skipped one;
 - the arguments are `test`, exactly one `-p`/`--package` naming `ripr`, one
   or more `--test NAME`, and otherwise only `--no-run`, `--locked`,
   `--offline` and test-name filters before `--`;
@@ -337,7 +339,27 @@ another unit ran beside it. That is also where the time goes: at one job the
 same rebuild with `mcp_stdio` as the only target took 249 s, so the nine test
 programs cost seconds and the saving is the library's own. The container
 figure includes page cache. A build with a cold `target/`, where dependencies
-also compile side by side, was not measured. One run per row; the saving is about a quarter of
+also compile side by side, was not measured.
+
+The library grows, and the peak grows with it. Measured again on 2026-12-31
+on the same kind of host (4 cores, `MemTotal` 16,473,216 kB), for the build
+precommit then selected, `cargo test --no-run -p ripr --test …` (`suite_c`,
+`suite_j_l`, `suite_m`, `suite_n_p`, `suite_q_r`, `suite_s_z`,
+`suite_typescript`, `typescript_new_default_mock`), after a comment-only edit
+to the library:
+
+| Build | Jobs | Wall | Largest process | Memory in use, peak |
+| --- | --- | --- | --- | --- |
+| `CARGO_INCREMENTAL=0` | 1 | 561 s | 11.09 GB | 11.2 GB |
+| `CARGO_INCREMENTAL=0` | 4 | 406 s | 12.70 GB | 12.9 GB |
+
+The four-job peak is 12.0 GiB in use on that 15.7 GiB host, which leaves a
+12 GiB host, the first floor, no room. Neither build was tried on a smaller
+host, and the incremental rows were not measured again. The floor is 15 GiB:
+the measured host keeps the exception, and anything reporting less, where
+four jobs has not been measured, keeps one job. A machine sold as 16 GB that
+reports under 15 GiB (memory reserved for graphics or firmware) is one of
+those. One run per row; the saving is about a quarter of
 a full rebuild and little for an incremental one. The preparation key of each
 child carries the job count that child is started with.
 
@@ -552,6 +574,33 @@ type that shares its name with an unrelated type another pass flags. Both
 failures name `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`. A finding about code one macro
 call made is confirmed only by a finding about the same call.
 
+### Rule 12: the hosted gates job leaves test selectors to the test shards
+
+This rule applies to a hosted run whose required tests run in
+`rust-test-shards.yml`. Building the `ripr` and `xtask` test programs again in
+the gates job, only to list their tests, took 21 minutes per run (#20418).
+
+- `ci-policy --covered-by-in-test-shards` leaves an applicable selector to the
+  shards when it has exactly the form `cargo test -p <package>` with one of
+  `--lib`, `--bin <name>`, `--test <name>` or `--example <name>`, at most one
+  name filter and `--locked` and `--offline` at most once each. Package and
+  target names are plain: ASCII letters, digits, `-` and `_`. A pattern, a
+  package spec or an operand such as `--test bin/xtask` is not one, because its
+  text could match a target of another kind. It builds and lists every other
+  selector as before. Each row it leaves says `left_to_test_shards`, the
+  report names the remaining check, and the run retains no coverage subject.
+- `verify-test-shards --check-covered-by` decides with the same function on the
+  same checkout. Each selector must match at least one test that the shards
+  listed and ran in the named program. The packet subjects stay mandatory.
+  A selector without a match, or a ledger that leaves none, fails the run.
+- The workflow passes the first option only when shards run, and the shard
+  verifier always gets the second. A contract test binds the pair. Standalone
+  `ci-policy`, `check-file-policy` and local `precommit` never use this mode.
+
+The check is stricter than a Cargo listing in two ways: an ignored test does not
+count, and a target that the workspace does not test on its own (`test = false`)
+does not count, because neither runs in the required tests.
+
 ## Decisions
 
 1. **Bound by attempts and by summed duration.** Adopted: both
@@ -704,13 +753,13 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    selector is resolved in source and its row says `not_listed`; the other
    selectors are built and listed. If the named module were renamed, the
    selector would go to the build-and-list path and fail there.
-11. Local `precommit` on a 4-core host with 16 GB: Cargo children run with
-   `CARGO_BUILD_JOBS=1`. With `CARGO_BUILD_JOBS=4` set, or on a 32 GB host,
-   nothing is imposed. On the 16 GB host the combined build
+11. Local `precommit` on a 4-core host with 16 GiB: Cargo children run with
+   `CARGO_BUILD_JOBS=1`. With `CARGO_BUILD_JOBS=4` set, or on a 32 GiB host,
+   nothing is imposed. On the 16 GiB host the combined build
    `cargo test --no-run -p ripr --test mcp_stdio --test npm_consumer` and
    the listings of those two selectors run with `CARGO_BUILD_JOBS=4`;
    adding `--lib` to the selection, or a test whose source with its
-   mounted files is over 2 MiB, puts it back to 1. On an 8 GB host all of them run with 1.
+   mounted files is over 2 MiB, puts it back to 1. On an 8 GiB or 14 GiB host all of them run with 1.
 12. Local `precommit` with only `crates/ripr/src/analysis/sort.rs` changed:
    the `xtask` and `repo-policy` selectors are not built and their rows say
    `package_unreached_by_local_change`; the `ripr` selectors are built and
@@ -740,7 +789,17 @@ reuse preparation, source-resolved rows remain explicitly not listed, and the
 combined observations retain declaration order. Local Cargo job caps remain in
 effect and form part of the effective preparation context.
 
+11. **Read the shards' lists instead of a second build.** Adopted: the lists
+   whose tests the verifier has already matched to complete JUnit reports.
+   Rejected: a receipt from the gates job naming what it left, because both
+   sides derive the same split from the same checkout.
+
 ## Test Mapping
+
+- `xtask/src/policy/file_policy_test_lists_tests.rs`: rule 12's selector
+  grammar, the split between both jobs, refused selectors and packet subjects.
+- `xtask/tests/rust_gate_workflow_contract.rs::covered_by_selectors_are_left_only_to_a_verifier_that_checks_them`:
+  the workflow side of rule 12.
 
 - `xtask/src/policy/file_policy_native_receipt_tests.rs` checks Rule 10
   across the current ledger, host applicability, packet subjects, deadlines
@@ -814,6 +873,9 @@ effect and form part of the effective preparation context.
   `xtask/src/precommit_v2.rs`: `unreached_coverage_packages`;
   `xtask/src/policy/file_policy.rs`: `CoverageEnumeration::EnumerateReachedPackages`,
   `partition_unreached_packages`, `selector_package` (rule 9).
+
+- `xtask/src/policy/file_policy_test_lists.rs`: `selection`,
+  `partition_left_to_test_shards`, `check_selectors_in_test_lists` (rule 12).
 
 ## Metrics
 

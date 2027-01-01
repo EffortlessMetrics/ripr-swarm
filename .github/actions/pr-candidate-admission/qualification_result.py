@@ -41,7 +41,7 @@ STEPS = {
     "rust.partition_1": (PACKED, "Upload partition 1 results"),
     "rust.partition_2": (PACKED, "Upload partition 2 results"),
     "repository.covered_by": (PACKED, "Check covered-by with the prepared workspace binary"),
-    "rust.lang_perl": (PACKED, "Perl adapter library tests (lang-perl)"),
+    "rust.lang_perl": (EVIDENCE, "Perl adapter library tests (lang-perl)"),
     "rust.rust_only_clippy": (PACKED, "Strict Rust-only ripr library Clippy"),
     "contract.capability_producers": (GATES, "Capability producer inventory"),
     "contract.capability_docs": (GATES, "Capability registry docs block"),
@@ -128,7 +128,7 @@ def verify(raw, frame, env):
                        (VERIFY, "Upload combined test results")})
     if GATES in selected:
         # The evidence job runs beside the gates on every event (without a PR it
-        # only sets up); the PR rows of contract.schema_sweep are fed there.
+        # sets up and runs the Perl tests); the PR rows of contract.schema_sweep are fed there.
         selected.add(EVIDENCE)
         wanted.add((EVIDENCE, "Schema producer sweep of PR evidence"))
     if EDITOR in selected:

@@ -31,6 +31,7 @@ pub(crate) enum XtaskCommand {
     SuggestedFixes,
     Precommit,
     CiPolicy,
+    CiPolicyBesideTestShards,
     CiPolicyNative(Vec<String>),
     CheckFast,
     CheckPr,
@@ -290,6 +291,9 @@ impl XtaskCommand {
             "suggested-fixes" => Self::SuggestedFixes,
             "precommit" => Self::Precommit,
             "ci-policy" if rest.is_empty() => Self::CiPolicy,
+            "ci-policy" if rest == ["--covered-by-in-test-shards"] => {
+                Self::CiPolicyBesideTestShards
+            }
             "ci-policy" => Self::Unknown(format!("ci-policy {}", rest.join(" "))),
             "ci-policy-native" => Self::CiPolicyNative(rest),
             "check-fast" => Self::CheckFast,
@@ -816,7 +820,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
         "module-health [--threshold <n>]",
         "check-parallel-build-dir",
-        "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
+        "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>] [--known-failures <list>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
         "windows-advisory-acl-evidence --log <path> --status <path> --expect <test-path> [--expect <test-path>...]",
         "windows-advisory-file-policy-evidence --report <path> --subject <path> --log <path> --status <path> --head <sha>",
@@ -1346,7 +1350,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Reads `cargo metadata --no-deps` (workspace_root, target_directory, build_directory) and `git worktree list --porcelain`, canonicalizes every path (symlinks and junctions resolve to their destination), and refuses when the effective target or build directory lies inside another registered worktree, contains a worktree, or carries an ownership marker naming another worktree (#18026). A private directory outside every worktree is claimed with a `.ripr-build-dir-owner` marker. Operator helper; not part of precommit.",
         ),
         command_entry(
-            "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
+            "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>] [--known-failures <list>]",
             "report_only",
             "stdout only",
             false,
@@ -1463,7 +1467,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/ci-policy.{json,md}",
             false,
             true,
-            "Runs the existing repository policy and complete change-set/whitespace checks with nine-scan collect-all, without formatting or local selected Clippy. CI retains its explicit cargo fmt --check and full workspace/all-target Clippy obligations. Does not produce a local precommit receipt.",
+            "Runs the existing repository policy and complete change-set/whitespace checks with nine-scan collect-all, without formatting or local selected Clippy. CI retains its explicit cargo fmt --check and full workspace/all-target Clippy obligations. Does not produce a local precommit receipt. `--covered-by-in-test-shards` leaves the test-valued covered_by selectors to `verify-test-shards --check-covered-by` of the same run.",
         ),
         command_entry(
             "ci-policy-native gate",

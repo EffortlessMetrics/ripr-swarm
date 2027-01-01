@@ -14,8 +14,8 @@
 //! The file name is a SHA-256 over the analyzer identity, the text and the
 //! name inputs, so only the same build and inputs find an entry; the analyzer identity and the semantic payload
 //! digest must also match, and the recorded questions must replay. Entries are written
-//! once and never rewritten: a context change that invalidates a stored trace
-//! recomputes without storing, so an existing cache file never changes bytes
+//! once and never rewritten: a context change that no stored trace answers
+//! recomputes and at most adds an entry, so an existing cache file never changes bytes
 //! under a repair attempt's binding. Every failure (untrusted or unusable
 //! base, unreadable, oversized, corrupt, other build) is a miss.
 

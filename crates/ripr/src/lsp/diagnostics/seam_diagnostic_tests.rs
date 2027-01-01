@@ -569,7 +569,7 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
         ),
         (
             "configuration",
-            analysis_pending_diagnostic(AnalysisPendingRecovery::FixConfiguration),
+            analysis_pending_diagnostic(AnalysisPendingRecovery::FixConfiguration { detail: None }),
             DIAGNOSTIC_ANALYSIS_PENDING_CODE,
         ),
         (
@@ -579,8 +579,10 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
         ),
         (
             "configuration withdrawal",
-            analysis_pending_withdrawal_diagnostics(AnalysisPendingRecovery::FixConfiguration)
-                .remove(0),
+            analysis_pending_withdrawal_diagnostics(AnalysisPendingRecovery::FixConfiguration {
+                detail: None,
+            })
+            .remove(0),
             DIAGNOSTIC_ANALYSIS_PENDING_CODE,
         ),
         (
@@ -997,6 +999,15 @@ fn load_gap_ledger_records_types_every_failure_mode() -> Result<(), String> {
             "expected a complete gap_ledger outcome: {outcome:?}"
         ));
     }
+
+    // The same ledger under Git: no run in this checkout has to have written it.
+    crate::testing::fixture_git::fixture_git_ok(&root, &["init"])?;
+    crate::testing::fixture_git::fixture_git_ok(&root, &["add", "--force", "."])?;
+    let tracked = ledger_outcome(&root)?;
+    if tracked.kind != Some("tracked_by_git") || tracked.recovery != Some(TRACKED_REPORT_RECOVERY) {
+        return Err(format!("expected a tracked_by_git outcome: {tracked:?}"));
+    }
+    crate::testing::fixture_git::fixture_git_ok(&root, &["rm", "-r", "--cached", "--quiet", "."])?;
 
     // Malformed JSON: failed outcome with the parse kind, a bounded
     // message, and the recovery route — no records.

@@ -14,6 +14,8 @@ tests = [
   "crates/ripr/tests/same_line_call_inputs.rs::same_named_method_strings_and_comments_supply_no_free_owner_input",
   "crates/ripr/tests/same_line_call_inputs.rs::mixed_owner_and_shadowed_calls_do_not_close_the_boundary",
   "crates/ripr/tests/same_line_call_inputs.rs::second_computed_input_keeps_the_boundary_unresolved",
+  "crates/ripr/tests/same_line_call_inputs.rs::a_second_method_call_on_the_same_receiver_is_an_input_row",
+  "crates/ripr/tests/same_line_call_inputs.rs::a_second_method_call_that_shows_nothing_earns_no_credit",
 ]
 fixtures = [
   "fixtures/same_line_call_inputs_nested",

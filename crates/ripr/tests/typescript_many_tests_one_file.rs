@@ -68,9 +68,9 @@ fn many_tests_of_the_changed_function_in_one_file_stay_fast() -> Result<(), Stri
         .iter()
         .map(|finding| finding.class.clone())
         .collect();
-    // The same reading the slow path gave (byte-identical JSON at 250, 500
-    // and 1 000 tests against main before the fix).
-    assert_eq!(classes, vec![ExposureClass::WeaklyExposed]);
+    // Test `t3` asserts `f0(3) === 3`; with `x > 3` it was 0. The one-line
+    // guard reads like the same guard over three lines (#23388).
+    assert_eq!(classes, vec![ExposureClass::Exposed]);
     assert!(
         elapsed < BUDGET,
         "{TESTS} tests of one function took {elapsed:?}, budget {BUDGET:?}"

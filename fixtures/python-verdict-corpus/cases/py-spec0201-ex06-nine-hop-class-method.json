@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "RIPR-SPEC-0201 example 6 keeps `no_static_path` without a named limitation. The test calls `Chain.run()` directly. No constructor supplies another entry, the local binding prevents single-return evaluation, and the nine `cls.` calls exceed the eight-hop bound. Returning 7 fails the assertion of 6.",
+  "reasoning": "RIPR-SPEC-0201 example 6 reads `static_unknown` and names the test file, because the code leads from `Chain` to the helper (#21456). The test calls `Chain.run()` directly. No constructor supplies another entry, the local binding prevents single-return evaluation, and the nine `cls.` calls exceed the eight-hop bound, so the test gets no credit. Returning 7 fails the assertion of 6.",
   "labeling_observation": {
     "ripr_commit": "280733ac812b",
     "full_checkout_verdict": "limited",

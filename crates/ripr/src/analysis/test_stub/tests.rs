@@ -351,6 +351,36 @@ pub fn parse(input: &str) -> Result<u8, ParseError> {
         "assert!(matches!(actual, Err(ParseError::TooLong { .. })), \"expected Err(ParseError::TooLong {{ .. }})\");"
     ));
     assert!(!stub.text.contains("let expected"));
+    // #20742: `ParseError` has no visible `PartialEq`, so the payload is a
+    // fill-in instead of a comparison that may not compile.
+    assert!(
+        stub.text
+            .contains("todo!(\"ripr: the line above checks only the variant; ")
+    );
+    assert!(
+        stub.fill_ins
+            .iter()
+            .any(|label| label.contains("`input.len()`"))
+    );
+
+    // The same owner with a comparable error asserts the payload itself.
+    let comparable = format!("#[derive(Debug, PartialEq)]\n{source}");
+    let seam = seam_at(
+        "src/lib.rs",
+        &comparable,
+        "Err(ParseError::TooLong(input.len()))",
+        SeamKind::ErrorVariant,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "ParseError::TooLong".to_string(),
+        },
+    )?;
+    let stub =
+        rust_test_stub(&seam, None, &comparable, None).map_err(|r| r.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("assert_eq!(actual, Err(ParseError::TooLong(todo!(")
+    );
+    assert!(!stub.text.contains("matches!"));
     Ok(())
 }
 
@@ -5832,5 +5862,797 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n----\n"));
+    Ok(())
+}
+
+/// #21677: a constructor call is reused for the receiver only from a test
+/// module that imports the owner's module, and only from a `#[test]`
+/// function that is an item of that module. Each refusal has a twin that
+/// keeps the element under test and does reuse the call.
+#[test]
+fn receiver_reuse_needs_an_import_and_a_module_level_test() -> Result<(), String> {
+    let owner = "pub struct Vec { cap: usize }
+impl Vec {
+    pub fn with_capacity(cap: usize) -> Self { Vec { cap } }
+    pub fn full(&self, len: usize) -> bool {
+        if len >= self.cap { true } else { false }
+    }
+}
+";
+    let module = |body: &str| format!("{owner}\n#[cfg(test)]\nmod tests {{\n{body}}}\n");
+    let reused = "let subject: Vec = Vec::with_capacity(777);";
+    let cases = [
+        // The twin: the module imports the owner's module.
+        (
+            "    use super::*;\n    #[test]\n    fn local_vec() {\n        let v = Vec::with_capacity(777);\n        assert!(!v.full(1));\n    }\n",
+            true,
+        ),
+        // No import: `Vec::with_capacity` is the standard one.
+        (
+            "    #[test]\n    fn std_vec() {\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
+        // An import in the calling test's own body reaches the call.
+        (
+            "    #[test]\n    fn local_vec() {\n        use super::Vec;\n        let v = Vec::with_capacity(777);\n        assert!(!v.full(1));\n    }\n",
+            true,
+        ),
+        // One in another test's body, or in a nested block, does not.
+        (
+            "    #[test]\n    fn imports() {\n        use super::*;\n        assert!(!Vec::with_capacity(1).full(0));\n    }\n    #[test]\n    fn std_vec() {\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
+        (
+            "    #[test]\n    fn std_vec() {\n        {\n            use super::*;\n        }\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
+        // The module's import does not reach a nested module.
+        (
+            "    use super::*;\n    mod inner {\n        #[test]\n        fn std_vec() {\n            let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n            assert!(v.is_empty());\n        }\n    }\n",
+            false,
+        ),
+        // A module inside a `const` block is not collected either.
+        (
+            "    use super::*;\n    const _: () = {\n        mod hidden {\n            #[test]\n            fn inner() {\n                let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n                assert!(v.is_empty());\n            }\n        }\n    };\n",
+            false,
+        ),
+        // A `#[test]` inside another function never runs.
+        (
+            "    use super::*;\n    fn outer() {\n        #[test]\n        fn inner() {\n            let v = Vec::with_capacity(777);\n            assert!(!v.full(1));\n        }\n    }\n",
+            false,
+        ),
+        // Nor does one inside a `const` block.
+        (
+            "    use super::*;\n    const _: () = {\n        #[test]\n        fn inner() {\n            let v = Vec::with_capacity(777);\n            assert!(!v.full(1));\n        }\n    };\n",
+            false,
+        ),
+    ];
+    for (body, expected) in cases {
+        let source = module(body);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "len >= self.cap",
+            SeamKind::PredicateBoundary,
+            boundary("len == self.cap"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains(reused),
+            expected,
+            "{body}\n{}",
+            stub.text
+        );
+        if !expected {
+            assert!(!stub.text.contains("777"), "{body}\n{}", stub.text);
+        }
+    }
+    Ok(())
+}
+
+/// #21677: for a free-function owner a call spelled `::name(..)` names the
+/// crate root in the 2015 edition, so its arguments are not copied; the
+/// bare call is.
+#[test]
+fn free_function_copy_refuses_a_leading_double_colon_call() -> Result<(), String> {
+    let owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    let module = |call: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn computes() {{\n        assert_eq!({call}, 77);\n    }}\n}}\n"
+        )
+    };
+    // A call in a `#[test]` declared inside another function never runs.
+    let nested = format!(
+        "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    fn outer() {{\n        #[test]\n        fn computes() {{\n            assert_eq!(tax(77, 5), 77);\n        }}\n    }}\n}}\n"
+    );
+    // Nor does one in a module declared inside a `const` block; the same
+    // module as an item of the test module is collected.
+    let in_module = |open: &str, close: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n{open}    mod hidden {{\n        #[test]\n        fn computes() {{\n            assert_eq!(tax(77, 5), 77);\n        }}\n    }}\n{close}}}\n"
+        )
+    };
+    let sources = [
+        (module("tax(77, 5)"), true),
+        (module("::tax(77, 5)"), false),
+        (nested, false),
+        (in_module("", ""), true),
+        (in_module("    const _: () = {\n", "    };\n"), false),
+    ];
+    for (source, expected) in sources {
+        let call = source.as_str();
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "rate >= 10_000",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 10_000"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains("let amount: i64 = 77;"),
+            expected,
+            "{call}\n{}",
+            stub.text
+        );
+    }
+    Ok(())
+}
+
+/// #17454: a stub appended to an existing `tests/` file copies its other
+/// inputs from a call of the owner in that file, when the file provably
+/// names the crate-root owner: by import or through the crate's name.
+/// Every refusal keeps `amount` a fill-in and never writes `77`.
+#[test]
+fn integration_stub_copies_inputs_from_the_existing_test_file() -> Result<(), String> {
+    let plain_owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    let exporting_owner = format!("{plain_owner}\npub use std::assert_eq;\n");
+    let namesake_owner = format!("{plain_owner}\npub mod shop {{}}\n");
+    let test_fn =
+        |call: &str| format!("#[test]\nfn computes() {{\n    assert_eq!({call}, 77);\n}}\n");
+    let bare = test_fn("tax(77, 5)");
+    let qualified = test_fn("shop::tax(77, 5)");
+    let cases: Vec<(&str, String, bool)> = vec![
+        // Imported by name, by the crate's glob, or called through the crate.
+        (plain_owner, format!("use shop::tax;\n\n{bare}"), true),
+        (plain_owner, format!("use shop::*;\n\n{bare}"), true),
+        (plain_owner, qualified.clone(), true),
+        (
+            plain_owner,
+            format!("use shop::{{fee, tax}};\n\n{bare}"),
+            true,
+        ),
+        (
+            plain_owner,
+            format!("use shop::{{fee, other::tax}};\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("mod common;\nuse shop::tax;\n\n{bare}"),
+            true,
+        ),
+        // No import: the bare name is not the crate's.
+        (plain_owner, bare.clone(), false),
+        // Another crate's function, glob or rename.
+        (plain_owner, format!("use other::tax;\n\n{bare}"), false),
+        (
+            plain_owner,
+            format!("use shop::*;\nuse other::*;\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("use other as shop;\n\n{qualified}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("use shop::fee as tax;\n\n{bare}"),
+            false,
+        ),
+        // A local item or binding of either name.
+        (
+            plain_owner,
+            format!("use shop::*;\nfn tax(a: i64, _r: u32) -> i64 {{ a }}\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("mod shop {{ pub fn tax(a: i64, _r: u32) -> i64 {{ a }} }}\n\n{qualified}"),
+            false,
+        ),
+        // The import does not reach every test, or may not be compiled.
+        (
+            plain_owner,
+            format!("fn helper() {{\n    use shop::tax;\n}}\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("#[cfg(unix)]\nuse shop::tax;\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("#![cfg(feature = \"slow\")]\nuse shop::tax;\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            "mod inner {\n    #[test]\n    fn computes() {\n        assert_eq!(shop::tax(77, 5), 77);\n    }\n}\n"
+                .to_string(),
+            false,
+        ),
+        (
+            exporting_owner.as_str(),
+            format!("use shop::*;\nuse shop::tax;\n\n{bare}"),
+            false,
+        ),
+        (
+            exporting_owner.as_str(),
+            format!("use shop::*;\n\n{qualified}"),
+            false,
+        ),
+        (exporting_owner.as_str(), qualified.clone(), true),
+        // A group import that binds the crate's or the owner's name.
+        (
+            plain_owner,
+            format!("mod common;\nuse common::shop::{{self}};\n\n{qualified}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("use shop::tax;\nuse other::tax::{{self}};\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("use shop::{{self, tax}};\n\n{bare}"),
+            true,
+        ),
+        // `extern crate` may rename the crate; a lint level changes nothing.
+        (
+            plain_owner,
+            format!("extern crate shop;\nuse shop::tax;\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("#![warn(missing_docs)]\nuse shop::tax;\n\n{bare}"),
+            true,
+        ),
+        // A macro the file defines or the crate's glob may import.
+        (
+            plain_owner,
+            format!("use shop::tax;\nmacro_rules! twice {{ () => {{}} }}\n\n{bare}"),
+            false,
+        ),
+        (
+            exporting_owner.as_str(),
+            format!("use shop::*;\n\n{bare}"),
+            false,
+        ),
+        (
+            exporting_owner.as_str(),
+            format!("use shop::tax;\n\n{bare}"),
+            true,
+        ),
+        // The glob may import a crate-root item named like the crate.
+        (
+            namesake_owner.as_str(),
+            format!("use shop::*;\n\n{qualified}"),
+            false,
+        ),
+        (namesake_owner.as_str(), qualified.clone(), true),
+        // A leading `::` on the bare call.
+        (
+            plain_owner,
+            format!("use shop::tax;\n\n{}", test_fn("::tax(77, 5)")),
+            false,
+        ),
+    ];
+    for (owner, test_file, expected) in cases {
+        let seam = seam_at(
+            "src/lib.rs",
+            owner,
+            "rate >= 10_000",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 10_000"),
+        )?;
+        let target = IntegrationTarget::Existing {
+            file: PathBuf::from("tests/tax.rs"),
+            crate_name: "shop".to_string(),
+            source: test_file.clone(),
+        };
+        let stub = rust_test_stub_for_target(&seam, Some(target), owner, None, None)
+            .map_err(|r| r.reason().to_string())?;
+        assert!(
+            matches!(
+                stub.placement,
+                TestStubPlacement::ExistingIntegrationFile { .. }
+            ),
+            "{test_file}"
+        );
+        assert_eq!(
+            stub.text.contains("let amount: i64 = 77;"),
+            expected,
+            "{test_file}\n{}",
+            stub.text
+        );
+        assert_eq!(
+            stub.input_setup.is_some(),
+            expected,
+            "{test_file}\n{}",
+            stub.text
+        );
+        if !expected {
+            assert!(!stub.text.contains("77"), "{test_file}\n{}", stub.text);
+            assert!(
+                stub.fill_ins
+                    .iter()
+                    .any(|fill| fill.contains("choose `amount`"))
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #17454: writing the stub and running again finds it already present:
+/// the stub's own `use shop::*;` does not change what the file names.
+#[test]
+fn integration_stub_with_copied_inputs_is_stable_on_rerun() -> Result<(), String> {
+    let owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    // A re-exporting owner called through the crate's name, and an owner
+    // whose parameter is named like it: the written stub's own glob and
+    // locals must not change the second run.
+    let exporting = format!("{owner}\npub use std::assert_eq;\n");
+    let self_named = owner.replace("amount", "tax");
+    let named_file =
+        "use shop::tax;\n\n#[test]\nfn computes() {\n    assert_eq!(tax(77, 5), 77);\n}\n";
+    let qualified_file = "#[test]\nfn computes() {\n    assert_eq!(shop::tax(77, 5), 77);\n}\n";
+    for (owner, test_file, copied) in [
+        (owner, named_file, "let amount: i64 = 77;"),
+        (exporting.as_str(), qualified_file, "let amount: i64 = 77;"),
+        (self_named.as_str(), qualified_file, "let tax: i64 = 77;"),
+    ] {
+        integration_rerun_is_already_present(owner, test_file, copied)?;
+    }
+    Ok(())
+}
+
+fn integration_rerun_is_already_present(
+    owner: &str,
+    test_file: &str,
+    copied: &str,
+) -> Result<(), String> {
+    let seam = seam_at(
+        "src/lib.rs",
+        owner,
+        "rate >= 10_000",
+        SeamKind::PredicateBoundary,
+        boundary("rate >= 10_000"),
+    )?;
+    let stub_for = |source: &str| {
+        rust_test_stub_for_target(
+            &seam,
+            Some(IntegrationTarget::Existing {
+                file: PathBuf::from("tests/tax.rs"),
+                crate_name: "shop".to_string(),
+                source: source.to_string(),
+            }),
+            owner,
+            None,
+            None,
+        )
+        .map_err(|r| r.reason().to_string())
+    };
+    let first = stub_for(test_file)?;
+    assert!(first.text.contains(copied), "{}", first.text);
+    assert!(!first.already_present);
+    let written = format!("{test_file}{}", first.text);
+    let second = stub_for(&written)?;
+    assert!(second.already_present, "{}", second.text);
+    assert_eq!(second.text, first.text);
+    Ok(())
+}
+
+/// #17454: when the copied inputs are what makes both operators return the
+/// same value, the stub is still written, without the copy: the parameter
+/// stays a fill-in. A copied value that tells the operators apart is kept.
+/// The same holds in an inline module and in a `tests/` file.
+#[test]
+fn copied_inputs_that_hide_the_boundary_are_dropped_not_refused() -> Result<(), String> {
+    let owner = "pub fn discounted_total(amount: i32, discount_threshold: i32) -> i32 {
+    if amount < 0 {
+        return 0;
+    }
+    if amount >= discount_threshold {
+        amount - 10
+    } else {
+        amount
+    }
+}
+";
+    for (threshold, copied) in [("100", false), ("-5", true)] {
+        let call = format!("assert_eq!(discounted_total(50, {threshold}), 50);");
+        let inline = format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn existing() {{\n        {call}\n    }}\n}}\n"
+        );
+        let test_file =
+            format!("use shop::discounted_total;\n\n#[test]\nfn existing() {{\n    {call}\n}}\n");
+        let inline_seam = seam_at(
+            "src/lib.rs",
+            &inline,
+            "amount < 0",
+            SeamKind::PredicateBoundary,
+            boundary("amount == 0"),
+        )?;
+        let file_seam = seam_at(
+            "src/lib.rs",
+            owner,
+            "amount < 0",
+            SeamKind::PredicateBoundary,
+            boundary("amount == 0"),
+        )?;
+        let stubs = [
+            rust_test_stub(&inline_seam, None, &inline, None),
+            rust_test_stub_for_target(
+                &file_seam,
+                Some(IntegrationTarget::Existing {
+                    file: PathBuf::from("tests/pricing.rs"),
+                    crate_name: "shop".to_string(),
+                    source: test_file,
+                }),
+                owner,
+                None,
+                None,
+            ),
+        ];
+        for stub in stubs {
+            let stub = stub.map_err(|r| r.reason().to_string())?;
+            assert!(stub.text.contains("let amount: i32 = 0;"), "{}", stub.text);
+            assert_eq!(
+                stub.text
+                    .contains(&format!("let discount_threshold: i32 = {threshold};")),
+                copied,
+                "{}",
+                stub.text
+            );
+            assert_eq!(stub.input_setup.is_some(), copied, "{}", stub.text);
+            assert_eq!(
+                stub.fill_ins
+                    .iter()
+                    .any(|fill| fill.contains("choose `discount_threshold`")),
+                !copied,
+                "{}",
+                stub.text
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #21745: the receiver's constructor call is copied only from a test that
+/// runs it on every pass. Refusals sit with twins that copy.
+#[test]
+fn receiver_reuse_needs_a_call_the_test_runs() -> Result<(), String> {
+    let owner = "pub struct Bucket { tokens: u32 }
+impl Bucket {
+    pub fn new(capacity: u32) -> Self { Bucket { tokens: capacity } }
+    pub fn allow(&mut self, n: u32) -> bool {
+        if self.tokens > n { self.tokens -= n; true } else { false }
+    }
+}
+";
+    let donor = |attributes: &str, body: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{attributes}    #[test]\n    fn donor() {{\n{body}    }}\n}}\n"
+        )
+    };
+    let cases = [
+        // The twins: a statement, a `let`, and a call another call runs on.
+        (
+            "",
+            "        let mut b = Bucket::new(777);\n        assert!(b.allow(1));\n",
+            true,
+        ),
+        ("", "        Bucket::new(777).allow(1);\n", true),
+        (
+            "    #[warn(unused)]\n",
+            "        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // After an early return or a `?`, also inside a macro's tokens.
+        (
+            "",
+            "        if true { return; }\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(\"1\".parse::<u8>().ok()? > 0);\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        // Under a branch, a loop or a short-circuit operator.
+        (
+            "",
+            "        if false { let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        match 1 { 2 => { let _b = Bucket::new(777); } _ => {} }\n",
+            false,
+        ),
+        (
+            "",
+            "        for _ in 0..0 { let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        let _ = false && Bucket::new(777).allow(1);\n",
+            false,
+        ),
+        (
+            "",
+            "        while false { let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        loop { let _b = Bucket::new(777); break; }\n",
+            false,
+        ),
+        (
+            "",
+            "        let _ = true || Bucket::new(777).allow(1);\n",
+            false,
+        ),
+        (
+            "",
+            "        if let Some(_) = Some(1) { let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        // In a `let .. else` block, or after one that may return; the
+        // initializer of one always runs.
+        (
+            "",
+            "        let Some(_x) = Some(1) else { let _b = Bucket::new(777); return; };\n",
+            false,
+        ),
+        (
+            "",
+            "        let Some(_x) = Some(1) else { return; };\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        let true = Bucket::new(777).allow(1) else { panic!() };\n",
+            true,
+        ),
+        // In a labeled block after a `break` (also one in a macro's tokens);
+        // a `break` after the call, or one that ended before it, skips nothing.
+        (
+            "",
+            "        'skip: { if true { break 'skip; } let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        'skip: { assert!(if true { break 'skip } else { true }); let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        'skip: { let _b = Bucket::new(777); break 'skip; }\n",
+            true,
+        ),
+        (
+            "",
+            "        'skip: { break 'skip; }\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        (
+            "",
+            "        for _ in 0..3 { break; }\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // After a `return` in a macro's tokens, a macro inside a standard
+        // one's tokens, a qualified macro, or a standard macro's name that
+        // the file redefines; `!` as an operator is no macro call.
+        (
+            "",
+            "        assert!(if true { return } else { true });\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(skip_if_offline!(1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        std::println!(\"start\");\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    macro_rules! println { () => { return; }; }\n",
+            "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        let a = 1;\n        assert!(!false);\n        assert!(a != 2);\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // A standard macro inside a standard one is fine; a qualified one,
+        // a 2015 `try!` or a macro defined in the tokens is not.
+        (
+            "",
+            "        assert_eq!(vec![1], vec![1]);\n        assert!(matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        (
+            "",
+            "        assert!(std::matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(try!(Some(true)));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!({ macro_rules! skip { () => { true }; } true });\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(skip![1]);\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(skip! {});\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(r#skip!(1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(gen!(1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        r#println!();\n        assert!(r#matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // A single `:` before a nested standard macro is no path.
+        (
+            "",
+            "        let _all = vec![Bucket { tokens: vec![1].len() as u32 }];\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // The file replaces a name the test relies on: a macro called
+        // before the call, or an attribute the test carries. The same
+        // items copy when the test relies on neither.
+        (
+            "    use other::println;\n",
+            "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use crate::guard as dbg;\n",
+            "        dbg!(1);\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    #[macro_use]\n    mod helpers {}\n",
+            "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    macro_rules! matches { () => { return; }; }\n",
+            "        assert!(matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use other::println;\n",
+            "        r#println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use tokio::test;\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use other::println;\n    use log::warn;\n    #[macro_use]\n    mod helpers {}\n",
+            "        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        (
+            "    use log::warn;\n    macro_rules! println { () => { return; }; }\n",
+            "        assert!(true);\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // After a macro defined elsewhere that may return; a standard
+        // macro before it is fine.
+        (
+            "",
+            "        skip_unless_online!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        println!(\"start\");\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // An ignored test is collected but not run; an attribute macro may
+        // rewrite the body.
+        (
+            "    #[tokio::test]\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    #[ignore]\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    #[rewrite]\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+    ];
+    for (attributes, body, expected) in cases {
+        let source = donor(attributes, body);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self.tokens > n",
+            SeamKind::PredicateBoundary,
+            boundary("self.tokens == n"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains("Bucket = Bucket::new(777);"),
+            expected,
+            "{attributes}{body}\n{}",
+            stub.text
+        );
+        if !expected {
+            assert!(!stub.text.contains("777"), "{body}\n{}", stub.text);
+        }
+    }
     Ok(())
 }

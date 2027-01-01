@@ -1,0 +1,8 @@
+diff --git a/app/svc.py b/app/svc.py
+index 1111111..2222222 100644
+--- a/app/svc.py
++++ b/app/svc.py
+@@ -1,2 +1,2 @@
+ def pending(jobs):
+-    return sorted(jobs)
++    return list(jobs)

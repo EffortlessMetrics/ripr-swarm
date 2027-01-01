@@ -314,6 +314,33 @@ fn a_method_replaced_in_the_test_body_withholds() -> Result<(), String> {
 }
 
 #[test]
+fn members_merged_onto_a_fresh_object_replace_no_method_of_another_class() -> Result<(), String> {
+    // `Object.assign(new EventEmitter(), makeStore())` in another place of
+    // the file hid every tested method (keyv, #23421).
+    let preamble = |target: &str| {
+        format!(
+            "import {{ EventEmitter }} from 'node:events';\nconst makeStore = () => ({{ get: () => 1 }});\nconst store = Object.assign({target}, makeStore());\n"
+        )
+    };
+    let body = format!("    const c = new Cart();\n{CALL}");
+    for (label, target, expected) in [
+        ("fresh-emitter", "new EventEmitter()", true),
+        ("fresh-error", "new Error('x')", true),
+        ("fresh-arrow", "() => 1", true),
+        ("fresh-mock", "vi.fn()", true),
+        ("same-class", "new Cart()", false),
+        ("same-prototype", "Cart.prototype", false),
+    ] {
+        assert_all(
+            Owner::Apply,
+            &[(label, preamble(target).as_str(), body.as_str())],
+            expected,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_method_replaced_in_a_hook_withholds() -> Result<(), String> {
     assert_all(
         Owner::Apply,
@@ -331,6 +358,183 @@ fn a_method_replaced_in_a_hook_withholds() -> Result<(), String> {
         ],
         false,
     )
+}
+
+/// `beforeEach` builds the receiver, then runs `setup` (#22386).
+fn built_in_a_hook(setup: &[&str], label: &str, expected: bool) -> Result<(), String> {
+    let mut misses = Vec::new();
+    for (index, setup) in setup.iter().enumerate() {
+        let (outer, setup) = setup.split_once(" ## ").unwrap_or(("", setup));
+        let preamble =
+            format!("{outer}\nlet c: Cart;\nbeforeEach(() => {{ c = new Cart(); {setup} }});\n");
+        if related(&format!("{label}-{index}"), Owner::Apply, &preamble, CALL)? != expected {
+            misses.push(format!("`{setup}` after `{outer}`"));
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected related={expected}: {}",
+            misses.join("; ")
+        ))
+    }
+}
+
+#[test]
+fn a_hook_that_only_reads_its_receiver_keeps_the_relation() -> Result<(), String> {
+    built_in_a_hook(
+        &[
+            "",
+            "start(c);",
+            "registry.set('cart', c);",
+            "const all = { c, list: [c, ...c.items] };",
+            "const box = { c: 1 }; box.c;",
+            "const repo = c['repo'];",
+            "const repo = (c as any).repo; const other = c!.repo;",
+            "vi.spyOn(c['repo'], 'save').mockReturnValue(1);",
+            "vi.spyOn(c, 'save').mockReturnValue(1);",
+            "c.total = 5; c['total'] = 6; (c as any).total = 7; c.config.limit = 8;",
+            "seen[c.id] = true;",
+            "c.items[0] = 1; c.items[i] += 1; c.cache[key] = 1; c.rows[0].name = 'x'; c.rows[i]++;",
+            "delete (c as any).cache; delete c.cache[key];",
+            "vi.spyOn(c as any, 'save' as any).mockReturnValue(1);",
+            "const path = '/c', text = `cart ${c}`, found = /c/;",
+            "let make: (c: Cart) => void;",
+            "watch(c, 'save'); start(c, { save: () => 1, apply: true });",
+            "expect(c, 'apply').toBeDefined(); Reflect.get(c, 'apply');",
+            "expect(log).toHaveBeenCalledWith(c, 'apply'); emit(c, 'apply');",
+        ],
+        "m-hook-read",
+        true,
+    )
+}
+
+#[test]
+fn a_hook_that_may_change_its_receiver_withholds() -> Result<(), String> {
+    built_in_a_hook(
+        &[
+            "(c as any) = new Other();",
+            "c! = other;",
+            "[c] = [other];",
+            "({ c } = others);",
+            "({ x: c } = others);",
+            "({ x: c = other } = others);",
+            "for (c of others) {}",
+            "function fake() { c = other; } ## fake();",
+            "others.forEach((c) => c.apply(1, 2));",
+            "try { start(); } catch (c) {}",
+            "c.apply = () => 90;",
+            "c['apply'] = () => 90;",
+            "c['repo'] = repo; c.apply = () => 90;",
+            "c['repo'] = repo; vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "(c as any).apply = () => 90;",
+            "c[name] = () => 90;",
+            "for (const name of names) (c as any)[name] = () => 90;",
+            "c.constructor.prototype[name] = () => 90;",
+            "delete (c as any).apply;",
+            "Object.assign(c, fakes);",
+            "Object.assign(c as any, { apply: () => 90 });",
+            "Object.defineProperty(c, 'apply', { value: () => 90 });",
+            "Object.setPrototypeOf(c, Other.prototype);",
+            "Reflect.set(c, 'apply', () => 90);",
+            "sinon.stub(c);",
+            "vi.spyOn((c as any)['__proto__'], 'apply').mockReturnValue(90);",
+            "vi.spyOn(c.constructor.prototype, 'apply').mockReturnValue(90);",
+            "sinon.mock(c).expects('apply').returns(90);",
+            "const s = spy(c); when(s.apply(1, 2)).thenReturn(90);",
+            "spyOnAllFunctions(c);",
+            "_.update(c, 'apply', () => () => 90);",
+            "_.assignIn(c, fakes);",
+            "Object.assign(...[c, fakes]);",
+            "for (c.apply of fakes) {}",
+            "[c.apply] = fakes;",
+            "vi.spyOn(c, name).mockReturnValue(90);",
+            "vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "vi['spyOn'](c, 'apply').mockReturnValue(90);",
+            // `defineProperty` hides the names of the file's replaced members.
+            "Object.defineProperty(window, 'x', {}); ## vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "Object.defineProperty(window, 'x', {}); ## c.apply = () => 90;",
+            "eval('c = other');",
+            // A spy or a patching function under another name.
+            "const { spyOn: s } = vi; s(c, 'apply').mockReturnValue(90);",
+            "const s = vi.spyOn; ## s(c, 'apply').mockReturnValue(90);",
+            "spyOnProperty(c, 'apply', 'get').and.returnValue(90);",
+            "wrap(c, 'apply', () => () => 90);",
+            "import a from 'lodash/assign'; ## a(c, { apply: () => 90 });",
+            "patch(c, { apply() { return 90; } });",
+            "(vi.mocked(c) as any)['apply'] = () => 90;",
+            "(c ?? other)['apply'] = () => 90;",
+            "delete [c][0]['apply'];",
+            "patch(c, `apply`);",
+            "new Stub(c, 'apply');",
+            "stubber()(c, 'apply');",
+        ],
+        "m-hook-change",
+        false,
+    )
+}
+
+/// What one test does to its receiver leaves a test that builds its own alone
+/// (#22386).
+#[test]
+fn a_replaced_member_withholds_only_the_tests_that_use_its_receiver() -> Result<(), String> {
+    let mut misses = Vec::new();
+    for (index, change) in [
+        "c['apply'] = () => 90;",
+        "patch(c, 'apply');",
+        "make()['apply'] = 1;",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let preamble = format!(
+            "describe('events', () => {{\n  let c: Cart;\n  beforeEach(() => {{ c = new Cart(); }});\n  it('wires', () => {{ {change} }});\n}});\n"
+        );
+        let own = "    const d = new Cart();\n    expect(d.apply(100, 100)).toBe(90);";
+        if !related(&format!("m-hook-own-{index}"), Owner::Apply, &preamble, own)? {
+            misses.push(change);
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("; "))
+    }
+}
+
+/// `load` calls the changed `parse`, which the hook may have replaced (#22386).
+#[test]
+fn a_member_written_in_a_hook_is_not_reached_through_a_caller() -> Result<(), String> {
+    const SOURCE: &str = "export class Cart {\n  parse(amount: number): number {\n    if (amount >= 100) {\n      return amount - 10;\n    }\n    return amount;\n  }\n  load(amount: number): number {\n    return this.parse(amount);\n  }\n}\n";
+    for (index, (setup, expected)) in [
+        ("", true),
+        ("(c as any)['repo'] = {};", true),
+        ("(c as any)['parse'] = () => 90;", false),
+        ("vi.mocked(c)['parse'] = () => 90;", false),
+        ("s(c, 'parse').mockReturnValue(90);", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let test = format!(
+            "{HEADER}let c: Cart;\nbeforeEach(() => {{ c = new Cart(); {setup} }});\ndescribe('cart', () => {{\n  it('keeps amount at threshold', () => {{\n    expect(c.load(100)).toBe(90);\n  }});\n}});\n"
+        );
+        let finding = owner_finding(
+            &format!("m-hook-caller-{index}"),
+            &[("src/cart.ts", SOURCE), ("tests/cart.test.ts", &test)],
+            "src/cart.ts",
+            (3, "    if (amount > 100) {"),
+            "parse",
+        )?;
+        if (finding.related > 0) != expected {
+            return Err(format!(
+                "`{setup}`: expected related={expected}, got {}",
+                finding.related
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -510,6 +714,97 @@ fn a_spy_that_may_be_given_a_value_withholds() -> Result<(), String> {
                     "    const c = new Cart();\n    vi.spyOn(c, 'apply');\n    {faked}\n{CALL}"
                 ),
             )],
+            false,
+        )?;
+    }
+    Ok(())
+}
+
+/// #22377: `Other` has an `apply` of its own.
+#[test]
+fn a_value_for_the_method_of_another_class_keeps_the_relation() -> Result<(), String> {
+    let body = format!("    const c = new Cart();\n{CALL}");
+    let set = "vi.spyOn(repo, 'apply').mockReturnValue(1);";
+    for (index, preamble) in [
+        format!("let repo: Other;\nbeforeEach(() => {{ repo = new Other(); {set} }});\n"),
+        format!("let repo;\nbeforeEach(async () => {{ const m = build({{ providers: [Cart, Other] }}); repo = await m.get(Other); {set} }});\n"),
+        format!("let repo: vi.Mocked<Other>;\nbeforeEach(() => {{ repo = build(Other); {set} }});\n"),
+        format!("let repo: Repository<Other>;\nbeforeEach(() => {{ repo = build.get(getRepositoryToken(Other)); {set} }});\n"),
+        format!("import * as repo from '../src/other';\nbeforeEach(() => {{ {set} }});\n"),
+        format!("it('a', () => {{ const repo = new Other(); {set} }});\nit('b', () => {{ const repo = {{ apply() {{}} }}; {set} }});\n"),
+        format!("let repo: any = null;\nbeforeEach(() => {{ repo = new Other(); {set} }});\nafterEach(() => {{ repo = undefined; }});\n"),
+        "beforeEach(() => { vi.spyOn(Other.prototype, 'apply').mockReturnValue(1); });\n".to_string(),
+        "class Local { apply() {} }\nbeforeEach(() => { vi.spyOn(Local.prototype, 'apply').mockReturnValue(1); });\n".to_string(),
+        format!("let repo: vi.Mocked<Other> | undefined;\nbeforeEach(() => {{ repo = build(Other); {set} }});\n"),
+        format!("let repo: Other;\nbeforeEach(() => {{ repo = new Other(); {set} }});\nafterEach(() => {{ vi.resetAllMocks(); }});\n"),
+        format!("beforeEach(() => {{ const repo = createMock<Other>(); {set} }});\nit('should delete nothing', () => {{}});\n"),
+        format!("beforeEach(() => {{ const repo = source.getRepository(Entity); {set} }});\n"),
+        format!("const fake = {{ apply: vi.fn() }};\nbeforeEach(async () => {{ const m = build([{{ provide: Other, useValue: fake }}]); const repo = m.get(Other); {set} }});\n"),
+        "beforeEach(() => { const repo = new Other(); vi.mocked(repo.apply).mockReturnValue(1); });\n".to_string(),
+        format!("beforeEach(() => {{ const first = new Other(); const repo = first; {set} }});\n"),
+        format!("beforeEach(() => {{ const repo: Other = build(Other); {set} }});\nit('b', () => {{ const repo = new Other(); }});\n"),
+        "beforeEach(() => { const c = new Cart(); vi.spyOn(c['repo'], 'apply').mockReturnValue(1); vi.spyOn((c as any).repo, 'apply').mockReturnValue(1); });\n".to_string(),
+        "let repo: Other;\nbeforeEach(() => { repo = new Other(); repo.apply = vi.fn(); vi.mocked(repo.apply).mockReturnValue(1); });\n".to_string(),
+        "let repo: Other;\nbeforeEach(() => { repo = new Other(); (repo.apply as any).mockReturnValue(1); vi.spyOn(Cart.prototype, 'apply'); });\n".to_string(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_all(
+            Owner::Apply,
+            &[(&format!("m-other-{index}"), preamble, &body)],
+            true,
+        )?;
+    }
+    Ok(())
+}
+
+/// The object may be a `Cart`, so its `apply` may be the changed one.
+#[test]
+fn a_value_for_the_method_of_an_unplaced_object_withholds() -> Result<(), String> {
+    let body = format!("    const c = new Cart();\n{CALL}");
+    let set = "vi.spyOn(repo, 'apply').mockReturnValue(90);";
+    for (index, preamble) in [
+        format!("let repo: any;\nbeforeEach(() => {{ repo = build(); {set} }});\n"),
+        format!("let repo: Other;\nbeforeEach(() => {{ repo = new Cart() as any; {set} }});\n"),
+        format!("let repo: Applies;\nbeforeEach(() => {{ repo = build.get(APPLIES); {set} }});\n"),
+        format!("let repo: Applies;\nclass Fake implements Applies {{}}\nbeforeEach(() => {{ repo = build() as Applies; {set} }});\n"),
+        format!("let repo: vi.Mocked<Cart>;\nbeforeEach(() => {{ repo = build(Other); {set} }});\n"),
+        format!("const Alias = Cart;\nbeforeEach(() => {{ const repo = new Alias(); {set} }});\n"),
+        format!("beforeEach(() => {{ const repo = new Proxy(cart, {{}}); {set} }});\n"),
+        format!("beforeEach(() => {{ const {{ repo }} = build(Other); {set} }});\n"),
+        format!("const use = (repo: Other) => {{ {set} }};\nbeforeEach(() => use(cart));\n"),
+        format!("it('a', () => {{ const repo = new Other(); {set} }});\nit('b', () => {{ const repo = new Cart(); {set} }});\n"),
+        "beforeEach(() => { const repo = new Other(); repo.apply = vi.fn(); Cart.prototype.apply = vi.fn(() => 90); });\n".to_string(),
+        "beforeEach(() => { const repo = new Other(); repo.apply = vi.fn(); vi.mocked(cart.apply).mockReturnValue(90); });\n".to_string(),
+        "beforeEach(() => { vi.spyOn(cart.repo, 'apply').mockReturnValue(90); });\n".to_string(),
+        format!("let repo: Other;\nbeforeEach(() => {{ const other = new Other(); const c = new Cart(); repo = c as any; {set} }});\n"),
+        format!("let repo: any = {{}};\nbeforeEach(() => {{ ({{ repo }} = {{ repo: new Cart() }}); {set} }});\n"),
+        format!("beforeEach(() => {{ const c = new Cart(); const m = build({{ providers: [Other] }}).overrideProvider(Other).useValue(c); const repo = m.get(Other); {set} }});\n"),
+        "beforeEach(() => { const app = new Other(); vi.spyOn(app.cart, 'apply').mockReturnValue(90); });\n".to_string(),
+        "import Second from '../src/cart';\nbeforeEach(() => { vi.spyOn(Second.prototype, 'apply').mockReturnValue(90); });\n".to_string(),
+        format!("beforeEach(() => {{ const m = build([Cart, {{ provide: Other, useExisting: Cart }}]); const repo = m.get(Other); {set} }});\n"),
+        format!("beforeEach(() => {{ const m = build({{ imports: [App], providers: [Cart] }}); const repo = m.get(Other); {set} }});\n"),
+        format!("beforeEach(() => {{ const m = build([{{ provide: Other, useFactory: () => cart }}]); const repo = m.get(Other); {set} }});\n"),
+        "beforeEach(() => { [Cart, Other].forEach((S) => vi.spyOn(S.prototype, 'apply').mockReturnValue(90)); });\n".to_string(),
+        "describe.each([Cart])('%s', (C) => { beforeEach(() => { vi.spyOn(C.prototype, 'apply').mockReturnValue(90); }); });\n".to_string(),
+        "beforeEach(async () => { const { Cart: Store } = await import('../src/cart'); vi.spyOn(Store.prototype, 'apply').mockReturnValue(90); });\n".to_string(),
+        "beforeEach(() => { for (const C of [Cart]) C.prototype.apply = vi.fn(() => 90); });\n".to_string(),
+        format!("const use = (C: any) => {{ const repo = new C(); {set} }};\nbeforeEach(() => use(Cart));\n"),
+        format!("beforeEach(() => {{ for (const repo of [cart]) {{ {set} }} }});\nit('b', () => {{ const repo = {{}}; }});\n"),
+        format!("it('b', () => {{ const repo: Other = new Other(); }});\nbeforeEach(() => {{ const repo = pick(cart); {set} }});\n"),
+        format!("it('b', () => {{ const repo: Other = new Other(); }});\nbeforeEach(() => {{ let repo; repo = pick(cart); {set} }});\n"),
+        format!("beforeEach(() => {{ const c = new Cart(); build({{ providers: [Other] }}).overrideProvider(Other, {{ useValue: c }}); const repo = m.get(Other); {set} }});\n"),
+        format!("import {{ repo }} from './make';\nit('b', () => {{ const repo: Other = new Other(); }});\nbeforeEach(() => {{ {set} }});\n"),
+        format!("beforeEach(() => {{ const m = build([{{ provide: Other, useValue: {{}}, ...given }}]); const repo = m.get(Other); {set} }});\n"),
+        format!("beforeEach(() => {{ const repo: Applies<Other> = pick(cart); {set} }});\nit('b', () => {{ new Other(); }});\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_all(
+            Owner::Apply,
+            &[(&format!("m-unplaced-{index}"), preamble, &body)],
             false,
         )?;
     }

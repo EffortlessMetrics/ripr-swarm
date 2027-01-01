@@ -301,8 +301,7 @@ suite('Extension Smoke', () => {
       await vscode.commands.executeCommand('ripr.diagnoseSetup');
       await vscode.commands.executeCommand('ripr.showStatus');
 
-      await vscode.commands.executeCommand('ripr.copyFirstPrSummary');
-      const summary = await waitForClipboardText((text) =>
+      const summary = await copyWhileAnalysisSettles('ripr.copyFirstPrSummary', (text) =>
         text.includes('RIPR first-pr summary') &&
         text.includes('Gap identity: gap:rust:pricing:discount:threshold-boundary') &&
         text.includes('Does not prove runtime adequacy')
@@ -316,23 +315,20 @@ suite('Extension Smoke', () => {
         if (await repairPacketRefusedInUntrustedHost()) {
           return;
         }
-        await vscode.commands.executeCommand('ripr.copyFirstPrRepairPacket');
-        const repairPacket = await waitForClipboardText((text) =>
+        const repairPacket = await copyWhileAnalysisSettles('ripr.copyFirstPrRepairPacket', (text) =>
           text.includes('RIPR first-pr repair packet') &&
           text.includes('Repair route: AddBoundaryAssertion')
         );
         assert.ok(repairPacket.includes('Do not broaden scope.'), repairPacket);
 
-        await vscode.commands.executeCommand('ripr.copyFirstPrVerifyCommand');
-        assert.strictEqual(
-          await waitForClipboardText((text) => text === 'cargo xtask fixtures boundary_gap'),
-          'cargo xtask fixtures boundary_gap'
+        await copyWhileAnalysisSettles(
+          'ripr.copyFirstPrVerifyCommand',
+          (text) => text === 'cargo xtask fixtures boundary_gap'
         );
 
-        await vscode.commands.executeCommand('ripr.copyFirstPrReceiptCommand');
-        assert.strictEqual(
-          await waitForClipboardText((text) => text === 'ripr agent receipt --root . --json'),
-          'ripr agent receipt --root . --json'
+        await copyWhileAnalysisSettles(
+          'ripr.copyFirstPrReceiptCommand',
+          (text) => text === 'ripr agent receipt --root . --json'
         );
       });
 
@@ -3309,7 +3305,7 @@ suite('Extension Smoke', () => {
         ),
         tooltip
       );
-      assert.ok(tooltip.includes('Next safe action: Retry ripr.refreshDiagnostics'), tooltip);
+      assert.ok(tooltip.includes('Next safe action: Retry ripr: Refresh Full Analysis'), tooltip);
     } finally {
       await context.dispose();
     }
@@ -4084,12 +4080,24 @@ suite('Extension Smoke', () => {
     // `ripr check` is admitted as the next step of a manual-review packet only.
     const reviewCommand = 'ripr check --root . --base origin/main --format human-full';
     const manualSelected = manualReviewPacket().selected as Record<string, unknown>;
-    const misplacedReviewCommands: Record<string, unknown>[] = [
-      {
+    // A blocked packet keeps its state, and the editor offers none of its commands (#22585).
+    const blockedWithReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket({
         status: 'blocked',
         selected: { state: 'blocked_artifact', next_command: reviewCommand },
         commands: { next: reviewCommand }
-      },
+      })
+    }));
+    assert.strictEqual(blockedWithReview.state, 'blocked');
+    for (const command of [
+      blockedWithReview.nextCommand,
+      blockedWithReview.verifyCommand,
+      blockedWithReview.receiptCommand
+    ]) {
+      assert.strictEqual(command, undefined, JSON.stringify(blockedWithReview));
+    }
+
+    const misplacedReviewCommands: Record<string, unknown>[] = [
       {
         ...manualReviewPacket(),
         selected: { ...manualSelected, verify_command: reviewCommand }
@@ -9213,6 +9221,31 @@ async function waitForClipboardText(
     await sleep(50);
   }
   throw new Error(`timed out waiting for clipboard text. Last clipboard:\n${lastText}`);
+}
+
+/**
+ * Runs a copy command until the clipboard holds the expected text.
+ *
+ * The files a test has just written can supersede the first analysis. The
+ * status is then `stale` until the next one starts, and a copy command rightly
+ * refuses, so one attempt fails on a busy machine (#23258).
+ */
+async function copyWhileAnalysisSettles(
+  command: string,
+  predicate: (text: string) => boolean,
+  timeoutMs = 20000
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await vscode.commands.executeCommand(command);
+    try {
+      return await waitForClipboardText(predicate, 1000);
+    } catch (error) {
+      if (Date.now() >= deadline) {
+        throw error;
+      }
+    }
+  }
 }
 
 async function waitForCodeAction(

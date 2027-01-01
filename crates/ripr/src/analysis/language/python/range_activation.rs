@@ -434,6 +434,11 @@ fn dedent(source: &str) -> String {
 }
 
 pub(super) fn owner_source_slice(owner: &PythonOwner, source: &str) -> Option<String> {
+    owner_source_lines(owner, source).map(|text| dedent(&text))
+}
+
+/// The owner's lines as the file spells them, indentation included.
+fn owner_source_lines(owner: &PythonOwner, source: &str) -> Option<String> {
     if owner.start_line == 0 || owner.end_line < owner.start_line {
         return None;
     }
@@ -448,7 +453,7 @@ pub(super) fn owner_source_slice(owner: &PythonOwner, source: &str) -> Option<St
         )
         .collect::<Vec<_>>()
         .join("\n");
-    (!text.is_empty()).then(|| dedent(&text))
+    (!text.is_empty()).then_some(text)
 }
 
 /// Header applicability comes from exact AST line coordinates, not a
@@ -462,7 +467,21 @@ pub(super) fn loop_context_limit(
     sole_line_replacement: bool,
     loop_edit: LoopEdit,
 ) -> Option<PythonStaticLimit> {
-    if loop_edit != LoopEdit::None {
+    if loop_edit == LoopEdit::NewOwnerWrappedHeader {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: "static_limit unsupported_syntax: multi-line loop header in newly added code".to_string(),
+            missing: "Static limit `unsupported_syntax`: a loop header in this new function spans several lines. The preview adapter does not read whether a test enters such a loop, so it cannot tell whether a test would notice a wrong line here.".to_string(),
+        });
+    }
+    if loop_edit == LoopEdit::NewOwner {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: "static_limit unsupported_syntax: line of a newly added function with a loop".to_string(),
+            missing: "Static limit `unsupported_syntax`: this new function contains a loop. The preview adapter does not work out which items the loop visits, so it cannot tell whether a test would notice a wrong line here.".to_string(),
+        });
+    }
+    if matches!(loop_edit, LoopEdit::AddedOrMoved | LoopEdit::Replaced) {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::UnsupportedSyntax,
             evidence: "static_limit unsupported_syntax: combined loop-header and owner edits lack an old-body witness".to_string(),
@@ -473,7 +492,7 @@ pub(super) fn loop_context_limit(
         && old_line
             .and_then(|old| replaced_line(source, line, new_line, old))
             .is_some_and(|old_source| owner_header_at_line(owner, &old_source, line));
-    let applies = starts_loop_header(new_line)
+    let applies = (source.is_empty() && starts_loop_header(new_line))
         || old_line.is_some_and(starts_loop_header)
         || owner_header_at_line(owner, source, line)
         || old_header;
@@ -497,6 +516,14 @@ pub(super) enum LoopEdit {
     /// No changed header shares the owner with other changed lines.
     #[default]
     None,
+    /// The diff adds the whole owner, so there is no old iteration to name
+    /// (#21869). Strong oracle credit stands. A claimed gap does not: on real
+    /// commits, breaking such a line made the tests fail for 72 of 79 gaps.
+    NewOwner,
+    /// The diff adds the whole owner and a loop header in it spans several
+    /// lines. The guard walk does not read such a header, so a test that
+    /// passes an empty list would take credit for the body.
+    NewOwnerWrappedHeader,
     /// Headers were added, removed or moved, and none became another header.
     /// Strong oracle credit stands; a claimed gap does not (#21212).
     AddedOrMoved,
@@ -557,9 +584,10 @@ pub(super) fn compound_loop_owners(
     {
         return CompoundLoopOwners::new();
     }
+    let owners = super::workspace::owners_around(&changed.path, owners);
     for added in &changed.added_lines {
         if let Some(owner) = super::owner_for_changed_line(&changed.path, added.line, owners)
-            && (starts_loop_header(&added.text) || owner_header_at_line(owner, source, added.line))
+            && owner_header_at_line(owner, source, added.line)
         {
             let texts = affected.entry(owner.symbol_id()).or_default();
             HeaderTexts::push(&mut texts.added, &mut texts.partial, &added.text);
@@ -572,9 +600,7 @@ pub(super) fn compound_loop_owners(
             else {
                 continue;
             };
-            if !starts_loop_header(&removed.text)
-                && !owner_header_at_line(old_owner, old_source, removed.line)
-            {
+            if !owner_header_at_line(old_owner, old_source, removed.line) {
                 continue;
             }
             // A retained qualified symbol supplies the association; moving or
@@ -600,22 +626,155 @@ pub(super) fn compound_loop_owners(
             }
         }
     }
+    let old_names = (!affected.is_empty())
+        .then_some(old_source)
+        .flatten()
+        .and_then(|old| defined_names(&changed.path, old));
+    let names_by_id: std::collections::BTreeMap<_, _> = owners
+        .iter()
+        .map(|owner| (owner.symbol_id(), owner.qualified_name.as_str()))
+        .filter(|(id, _)| affected.contains_key(id))
+        .collect();
+    let is_new = |id: &crate::domain::SymbolId| {
+        old_names.as_ref().is_some_and(|names| {
+            names_by_id
+                .get(id)
+                .is_some_and(|name| !names.may_define(name))
+        })
+    };
     affected
         .into_iter()
-        .map(|(owner, texts)| (owner, texts.edit()))
+        .map(|(owner, texts)| {
+            let edit = if is_new(&owner) {
+                if texts.partial {
+                    LoopEdit::NewOwnerWrappedHeader
+                } else {
+                    LoopEdit::NewOwner
+                }
+            } else {
+                texts.edit()
+            };
+            (owner, edit)
+        })
         .collect()
 }
 
+/// Every function and class a file defines, in any block (`if`, `try`). None
+/// when the file does not parse: that proves no name absent.
+fn defined_names(file: &std::path::Path, source: &str) -> Option<DefinedNames> {
+    use rustpython_parser::ast::{Fold, Mod};
+    let module = super::source_facts::parse_module_result(file, source).ok()?;
+    let mut names = DefinedNames {
+        has_statements: matches!(&module, Mod::Module(module) if !module.body.is_empty()),
+        ..DefinedNames::default()
+    };
+    let Ok(_) = names.fold_mod(module);
+    Some(names)
+}
+
+#[derive(Default)]
+struct DefinedNames {
+    has_statements: bool,
+    scope: Vec<String>,
+    /// Outer names of each definition, outermost first, and whether it is a
+    /// class, by its own name.
+    found: std::collections::BTreeMap<String, Vec<(Vec<String>, bool)>>,
+}
+
+impl DefinedNames {
+    /// Whether an owner called `name` may stand in the file. Owner names leave
+    /// scopes out: `Inner.total` for `Outer.Inner.total`, `Maker.Table` for a
+    /// class in `Maker.make`, `Table` for a class in a function. A match in
+    /// doubt counts as defined, which keeps the wider limit.
+    fn may_define(&self, name: &str) -> bool {
+        if name == "<module>" {
+            return self.has_statements;
+        }
+        let mut outer: Vec<&str> = name.split('.').collect();
+        let Some(own) = outer.pop() else {
+            return true;
+        };
+        self.found.get(own).is_some_and(|definitions| {
+            definitions.iter().any(|(scope, is_class)| {
+                let mut scopes = scope.iter();
+                if outer.is_empty() {
+                    scope.is_empty() || *is_class
+                } else {
+                    outer
+                        .iter()
+                        .all(|part| scopes.any(|scope| scope.as_str() == *part))
+                }
+            })
+        })
+    }
+}
+
+impl rustpython_parser::ast::Fold<rustpython_parser::text_size::TextRange> for DefinedNames {
+    type TargetU = rustpython_parser::text_size::TextRange;
+    type Error = std::convert::Infallible;
+    type UserContext = ();
+    fn will_map_user(&mut self, _: &rustpython_parser::text_size::TextRange) {}
+    fn map_user(
+        &mut self,
+        range: rustpython_parser::text_size::TextRange,
+        _: (),
+    ) -> Result<Self::TargetU, Self::Error> {
+        Ok(range)
+    }
+    fn fold_stmt(
+        &mut self,
+        node: rustpython_parser::ast::Stmt,
+    ) -> Result<rustpython_parser::ast::Stmt, Self::Error> {
+        use rustpython_parser::ast::Stmt;
+        let name = match &node {
+            Stmt::FunctionDef(function) => Some(function.name.to_string()),
+            Stmt::AsyncFunctionDef(function) => Some(function.name.to_string()),
+            Stmt::ClassDef(class) => Some(class.name.to_string()),
+            _ => None,
+        };
+        let defines = name.is_some();
+        if let Some(name) = name {
+            self.found
+                .entry(name.clone())
+                .or_default()
+                .push((self.scope.clone(), matches!(node, Stmt::ClassDef(_))));
+            self.scope.push(name);
+        }
+        let folded = rustpython_parser::ast::fold::fold_stmt(self, node);
+        if defines {
+            self.scope.pop();
+        }
+        folded
+    }
+}
+
+/// Whether one line of text opens a `for` statement. A line of a wrapped
+/// comprehension (`for item in rows]`, `for item in rows`) does not: it has no
+/// colon of its own, and may close a bracket it never opened.
 fn starts_loop_header(line: &str) -> bool {
     use rustpython_parser::{Mode, Tok, lexer::lex};
-    let mut tokens = lex(line.trim_start(), Mode::Module)
-        .filter_map(Result::ok)
-        .map(|(token, _)| token);
+    let mut tokens = lex(line.trim_start(), Mode::Module).map(|token| token.map(|(tok, _)| tok));
     match tokens.next() {
-        Some(Tok::For) => true,
-        Some(Tok::Async) => matches!(tokens.next(), Some(Tok::For)),
-        _ => false,
+        Some(Ok(Tok::For)) => {}
+        Some(Ok(Tok::Async)) if matches!(tokens.next(), Some(Ok(Tok::For))) => {}
+        _ => return false,
     }
+    let mut depth = 0usize;
+    for token in tokens {
+        match token {
+            Ok(Tok::Lpar | Tok::Lsqb | Tok::Lbrace) => depth += 1,
+            Ok(Tok::Rpar | Tok::Rsqb | Tok::Rbrace) => match depth.checked_sub(1) {
+                Some(outer) => depth = outer,
+                None => return false,
+            },
+            Ok(Tok::Colon) if depth == 0 => return true,
+            Ok(_) => {}
+            // An open bracket, a trailing backslash or a cut string: the
+            // header goes on after this line.
+            Err(_) => return true,
+        }
+    }
+    depth > 0
 }
 
 fn replaced_line(source: &str, line: usize, new: &str, old: &str) -> Option<String> {
@@ -662,30 +821,49 @@ enum OwnerLoopHeaders {
 }
 
 fn owner_loop_headers(owner: &PythonOwner, source: &str) -> OwnerLoopHeaders {
-    use rustpython_parser::ast::Fold;
     #[cfg(test)]
     OWNER_LOOP_HEADER_READS.with(|reads| reads.set(reads.get() + 1));
     let Some(text) = owner_source_slice(owner, source) else {
         return OwnerLoopHeaders::NoLoop;
     };
-    if !rustpython_parser::lexer::lex(&text, rustpython_parser::Mode::Module)
-        .any(|token| matches!(token, Err(_) | Ok((rustpython_parser::Tok::For, _))))
+    if !crate::analysis::language::python::rustpython_substrate::lexer::lex(
+        &text,
+        rustpython_parser::Mode::Module,
+    )
+    .any(|token| matches!(token, Err(_) | Ok((rustpython_parser::Tok::For, _))))
     {
         return OwnerLoopHeaders::NoLoop;
     }
-    let Ok(module) =
-        super::source_facts::parse_module_result(std::path::Path::new("<range-loop-span>"), &text)
-    else {
-        return OwnerLoopHeaders::Unparsed {
+    if let Some(spans) = parsed_loop_headers(&text) {
+        return OwnerLoopHeaders::Spans(spans);
+    }
+    // A comment or string line at the left margin of a method defeats the
+    // dedent. The method's own indentation parses below a block opener, which
+    // adds one line on top (#21869).
+    owner_source_lines(owner, source)
+        .filter(|lines| lines.starts_with([' ', '\t']))
+        .and_then(|lines| parsed_loop_headers(&format!("if 1:\n{lines}")))
+        .map(|spans| {
+            let up = |line: usize| line.saturating_sub(1);
+            OwnerLoopHeaders::Spans(spans.into_iter().map(|(a, b)| (up(a), up(b))).collect())
+        })
+        .unwrap_or_else(|| OwnerLoopHeaders::Unparsed {
             mentions_for: text.contains("for"),
-        };
-    };
+        })
+}
+
+/// The line spans of every `for` header in `text`, None when it does not parse.
+fn parsed_loop_headers(text: &str) -> Option<Vec<(usize, usize)>> {
+    use rustpython_parser::ast::Fold;
+    let module =
+        super::source_facts::parse_module_result(std::path::Path::new("<range-loop-span>"), text)
+            .ok()?;
     let mut collector = HeaderSpans {
-        source: super::source_utils::SourceText::new(&text),
+        source: super::source_utils::SourceText::new(text),
         spans: Vec::new(),
     };
     let Ok(_) = collector.fold_mod(module);
-    OwnerLoopHeaders::Spans(collector.spans)
+    Some(collector.spans)
 }
 
 // Owner span reads on this thread, so a test can pin one read per owner and

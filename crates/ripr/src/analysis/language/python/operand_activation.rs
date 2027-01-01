@@ -28,6 +28,7 @@
 
 #[cfg(test)]
 mod bool_reading_tests;
+mod separating_value;
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -37,8 +38,8 @@ use super::boundary::{
 use super::connective_swap::{Token, operand_truth, plain_string, spellings};
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::domain::OwnerKind;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// Why the edited operand cannot change the chain's value on the read rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +95,11 @@ impl PythonOperandEvidence {
         match &self.replaced {
             Some(replaced) => format!(
                 "call `{owner}` with inputs where {} and every other operand is {}",
-                if self.by_truth {
+                if let Some((value, number)) =
+                    separating_value::separating_number(replaced, &self.operand)
+                {
+                    format!("`{value}` is {number}")
+                } else if self.by_truth {
                     format!("exactly one of `{replaced}` and `{}` is true", self.operand)
                 } else {
                     format!("`{replaced}` and `{}` differ", self.operand)

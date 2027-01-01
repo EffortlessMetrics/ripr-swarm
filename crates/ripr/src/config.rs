@@ -67,14 +67,16 @@ pub(crate) use model::{
     test_harness_registration_canonical_identity,
 };
 use overrides::discover_workspace_crates;
+pub(crate) use overrides::workspace_member_package_dirs;
 
 #[cfg(feature = "lang-python")]
 pub(crate) use preview_excluded::is_probable_fixture_or_data_path;
 pub(crate) use preview_excluded::path_matches_preview_excluded_patterns;
 pub(crate) use python::{
-    PYTEST_CONFIG_FILE_NAMES, PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS,
-    detect_python_project, is_declared_handwritten_python_path, is_detectable_excluded_python_path,
-    is_detectable_generated_python_path, is_detectable_python_source_name,
+    NESTED_PYTHON_PACKAGE_MARKERS, PYTEST_CONFIG_FILE_NAMES, PYTHON_PROJECT_MARKERS,
+    PYTHON_SOURCE_DIR_MARKERS, detect_python_project, is_declared_handwritten_python_path,
+    is_detectable_excluded_python_path, is_detectable_generated_python_path,
+    is_detectable_python_source_name, is_nested_python_detection_input,
     is_python_excluded_dir_everywhere, is_python_non_product_path, python_project_marker_name,
     python_source_dir_marker_name, root_contains_detectable_python,
     source_dir_contains_detectable_python,
@@ -830,13 +832,14 @@ fn add_detected_preview_languages(
             });
         }
     }
-    // A root that holds only Python packages in subfolders (`libs/*`) is a
-    // Python project too (#20828). A root another language claims keeps its
-    // own reading, and a binary without `lang-python` discloses the files as
-    // not analyzed instead of refusing.
+    // Python packages in subfolders are read too: `libs/*` below a bare root
+    // (#20828), and `py-polars/` or `sdk/python/` below a Rust or web root
+    // (#22769). A diff that changes no Python file does not run the adapter,
+    // so other changes there cost nothing more. A binary without
+    // `lang-python` discloses the files as not analyzed instead of refusing.
     if LanguageId::Python.is_available()
         && !config.languages.enabled.contains(&LanguageId::Python)
-        && !language_detection::nested_python_packages_unclaimed(root).is_empty()
+        && language_detection::nested_python_turns_adapter_on(root)
     {
         config.languages.enabled.push(LanguageId::Python);
     }
@@ -877,17 +880,16 @@ pub(crate) fn init_detected_preview_languages(root: &Path) -> Vec<LanguageId> {
     detected
 }
 
-/// Python project markers at `root`, or Python packages beside nested Rust
-/// crates below a root that neither claims, such as
-/// `packages/billing/pyproject.toml` with `crates/core/Cargo.toml`. `ripr
-/// doctor` detects both there (#13618), and `["rust"]` alone would pin Python
-/// off (#21031). A repository with no Rust is read by
-/// [`init_census_preview_languages`] instead. The nested form applies only to
-/// the file `init` writes, never to no-config detection.
+/// Python project markers at `root`, or Python packages below a root that
+/// holds Rust, such as `packages/billing/pyproject.toml` with
+/// `crates/core/Cargo.toml`. No-config detection turns Python on for the same
+/// packages ([`language_detection::nested_python_turns_adapter_on`]), so
+/// `["rust"]` alone would switch it off (#21031, #22769). A repository with no
+/// Rust is read by [`init_census_preview_languages`] instead.
 pub(crate) fn init_detects_python(root: &Path) -> bool {
     detect_python_project(root)
         || (crate::domain::enablement_tip_keeps_rust(root)
-            && !language_detection::nested_python_packages_unclaimed(root).is_empty())
+            && language_detection::nested_python_turns_adapter_on(root))
 }
 
 /// JavaScript source at the root or directly in an immediate child directory
@@ -1010,7 +1012,8 @@ pub(crate) fn generated_init_config_for_root(root: &Path) -> String {
 /// [`crate::domain::enablement_tip_keeps_rust`]). In a repository with no
 /// Rust, the preview languages whose source is present are added to the
 /// detected ones ([`init_census_preview_languages`]). An empty list keeps the
-/// built-in `["rust"]`.
+/// built-in `["rust"]`. Whatever a check with no config file analyzes stays in
+/// the list, so writing the file switches nothing off (#22083).
 pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
     let detected = init_detected_preview_languages(root);
     if crate::domain::enablement_tip_keeps_rust(root) {
@@ -1019,15 +1022,22 @@ pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
         return enabled;
     }
     let present = init_census_preview_languages(root);
-    let enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
+    let nested_python = LanguageId::Python.is_available()
+        && language_detection::nested_python_turns_adapter_on(root);
+    let mut enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
         .into_iter()
-        .filter(|language| detected.contains(language) || present.contains(language))
+        .filter(|language| {
+            detected.contains(language)
+                || present.contains(language)
+                || (*language == LanguageId::Python && nested_python)
+        })
         .collect();
-    if enabled.is_empty() {
-        vec![LanguageId::Rust]
-    } else {
-        enabled
+    // A crate deeper than the shallow markers read (`services/x/core/`) is
+    // still analyzed with no config file, so the list keeps it (#22083).
+    if enabled.is_empty() || crate::analysis::workspace_has_rust_source(root) {
+        enabled.insert(0, LanguageId::Rust);
     }
+    enabled
 }
 
 /// Directory entries the [`init_census_preview_languages`] walk may visit.
@@ -1802,6 +1812,7 @@ impl RiprConfig {
             && let Some(path) = suppressions.path
         {
             config.suppressions.path = parse_relative_path("suppressions.path", &path)?;
+            config.suppressions_path_explicit = true;
         }
         if let Some(languages) = raw.languages {
             if let Some(enabled) = languages.enabled {

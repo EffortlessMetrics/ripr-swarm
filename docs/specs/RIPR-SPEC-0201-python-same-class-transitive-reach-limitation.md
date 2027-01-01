@@ -75,6 +75,13 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    depth 1..=5. A local bound to the class of any other value is not an edge,
    and neither is one bound in a `@classmethod`, where `type(cls)` and
    `cls.__class__` are the metaclass.
+   A method the class hands on as a value is an edge too (#21718):
+   `loads(text, object_hook=self._revive)`, `super().__init__(self._check)`,
+   `{"a": self._revive}`, `return self._revive`, or `hook = self._revive`
+   passed on later. Something else may call it, and a `@property` read there
+   runs. The positions are those of a function used as a value (#18171). A
+   comparison, an unused read, an attribute of another object, and a receiver
+   that the method, a `lambda` or a comprehension binds again are no edge.
 3. A test import-provenances that class from the owner's module (full dotted
    module path, not a coincidental file stem) and either:
    - constructs it (`Class(` / alias / `module.Class(`), or
@@ -192,7 +199,11 @@ The ordinary credit checks continue to treat `setattr` as a dynamic writer.
 
 The referrer must be reached by a test: the test relates to the referrer
 directly, reaches it through the weak caller relation (`helper_owner_call`), or
-the referrer is a method that satisfies the same-class trigger above.
+the referrer is a method that satisfies the same-class trigger above. A method
+referrer is also reached when a test relates through a caller outside the class
+to another method of the class whose `self.` calls reach the referrer: `parse`
+returns `Parser().run(x)`, and `run` calls `self.inner(x)`, which holds the
+owner (#21667).
 
 The reference is read from the parse of the referrer's own scope: a comment, a
 string, an attribute (`obj.percentage`), a parameter, a name the referrer binds
@@ -204,6 +215,62 @@ reach a function that holds the owner as a value. Classification stays
 `no_static_path`, `related_tests` stays empty and no credit is given: the
 callable that runs the owner is not traced, and nothing shows the test's
 assertion observes the owner's result.
+
+### Code that leads from a test to the owner (#21456)
+
+In a diff run, an owner that no test and no followed caller relates to, and for
+which the same-class and enclosing-function triggers name no witness, is looked
+up the other way round. ripr walks back from the owner over every top-level
+definition that names it, or names a definition found before: a function, a
+class, a table, a statement that fills one (`TABLE.update(..)`). The walk goes
+through imports, star imports, module objects (read by attribute, or handed on
+as a value) and pytest fixtures, which are asked for by parameter name. A
+method starts from its class, and is followed where the class and the method
+are both named or where the class calls it on `self`; a dunder method follows
+its class; a nested function starts from the function around it.
+
+A test file counts when a test in it that may run uses the place, or something
+that runs beside its tests does: a module-level statement, a fixture, or a
+function the runner calls by name such as `setUp`. A helper without decorators
+is followed to the test that calls it. A test class also has the methods of a
+base class in another file, so their `setUp`, or a helper a test calls on
+`self`, counts as its own. A fixture counts for the tests it serves that take
+it, that name it in `usefixtures`, or for all of them when it is `autouse` in
+their file or a `conftest.py`.
+
+When the walk arrives at a test file with an assertion, the finding is
+`static_unknown` with the limit `python_transitive_reach_unresolved`. It names
+that test file and what the file uses:
+
+> No test calls `dot` directly, but `tests/test_flat.py` uses `flatten`, whose
+> code leads to it. ripr cannot tell whether that test would notice this change.
+
+What it names stands in the test file, or is what the runner runs for its tests:
+a file that only hands the module on uses `app.show`, not the function inside
+it, a fixture goes by the name a test asks for, and an inherited method by the
+test class.
+
+This relates no test, gives no credit and offers no repair: nothing shows that
+the call runs. The value-reference trigger above keeps `no_static_path` where
+this walk finds no test. The walk does not arrive
+
+- through a name that a parameter or a local binding hides;
+- through a subclass that replaces the method, or a method of that class on the
+  way to it, without calling it on `super()`;
+- at a test file that patches a name on the way;
+- through an attribute of something else: `demo.dot` and `d.get("dot")` are not
+  the same `dot`, and `subprocess.run` is not `Tool.run`;
+- through an import inside another function;
+- at a test that never runs, or a helper that no test calls;
+- through a fixture that the test's file, its class or a nearer `conftest.py`
+  replaces, or that `parametrize` supplies the parameter for;
+- to a method called on an object from a call, a fixture or a factory, where the
+  class is not named beside the call;
+- for module-level code, which has no name to follow.
+
+It still arrives at a test file through a few uses that may not run: a helper
+with a decorator, a helper method of a test class, a fixture no test takes, and
+the `setUp` of a skipped class that has a base class of the project.
 
 ### When not found
 
@@ -238,6 +305,17 @@ relates through that dunder (#13776, example 7):
    `Parameter.__init__`, which calls `Option._parse_decls`, #21252). A name
    that two of those bases define is no hop. The test must build or call the
    owner's own class, as in item 3.
+
+   When none of this relates a test, two more readings are asked (#22647).
+   The first asks the same for each class of the file that descends from the
+   owner's class and inherits the method: `String(...)` runs `Field.__init__`,
+   which calls `Field._normalize`. The second takes a test that uses a
+   top-level function or class of the file whose code may build the owner's
+   class or such a subclass (`@lru_cache`), makes a check, and calls a method
+   by the name of one that leads to the owner (`.cache_info()`), unless
+   building the object already runs it. It does not read which object that
+   call is made on. Both are reach only, and a test that may replace a method
+   on the way relates through neither.
 3. A test relates when its own relation to a caller is oracle-eligible: it
    calls the caller on a receiver bound to the class (`Parser().parse(...)`),
    or constructs the class for `__init__` (`constructor_call`). For a caller
@@ -304,14 +382,44 @@ every method of its class that the name can spell. All of these hold:
   local bound to its class);
 - `<name>` is `"pre%ssuf" % x`, `"pre" + x`, `f"pre{x}suf"` (no conversion or
   format spec) or `"pre{}suf".format(x)`, with exactly one slot, a non-empty
-  literal prefix, and at least three ASCII letters or digits in prefix and
-  suffix together;
+  literal prefix, and at least two ASCII letters or digits in prefix and
+  suffix together (`do_`, `on_`; #21643). `<name>` may also be a local the
+  method binds exactly once, by a plain assignment written above the lookup,
+  to such an expression (`name = "visit_" + kind`); a parameter, a walrus
+  target, a comprehension target, a name bound a second time anywhere in the
+  method, or an assignment inside a nested function or class is not read;
 - the result is called, directly or through a local of the method body; a
-  lookup that only tests for the method, returns it or passes it on is no edge;
+  lookup that only tests for the method, returns it or passes it on is no edge.
+  The local is the one binding of its name in the method, with three written
+  fallbacks to a method of the same receiver read beside it (#21643): the
+  lookup at the top level of the method followed by `if led is None:` or
+  `if not led:` whose body assigns `led = self.method`; the lookup as a
+  statement of a top-level `try` whose handlers assign `led = self.method`;
+  and `led = getattr(self, .., None) or self.method`, read in written order
+  up to the first operand that always binds (any `self.name`, or a lookup
+  whose default is not the literal `None`), and not at all when another kind of operand is present.
+  Any other binding of the local, anywhere in the method, keeps the lookup
+  unread;
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of
-  that name;
+  that name. A write on a method's own object is set aside before that
+  reading (#21643): `setattr(self, ..)`, `delattr(self, ..)`,
+  `self.__dict__`, `vars(self)` and `locals()`, written in the own
+  statements of an undecorated method of a class, where `self` is its first
+  parameter and nothing in the method binds that name again (a `nonlocal`
+  declaration included). The module must not bind `setattr`, `delattr`,
+  `vars` or `locals` at any depth, replace a whole `__dict__`
+  (`x.__dict__ = ..`; a write into one, `self.__dict__[key] = value`, is
+  fine), spell `getattr` as data, or name `builtins`, `__builtins__`,
+  `__import__`, `import_module`, `modules` or `__self__`. Those names are
+  the plain ways to hold a module as a value, since a method can be handed
+  one in place of an instance; a module reached another way (through
+  another file's attribute, say) with a computed name is not seen.
+  Any other dynamic
+  write in the file (on another object, in a module function, a nested
+  function or a decorated method, `globals()`, `sys.modules`) keeps every
+  dispatch in the file unread;
 - no `__getattribute__` is defined in the owner's file.
 
 A method name fits when it starts with the prefix, ends with the suffix, is
@@ -321,8 +429,8 @@ The other guards of this relation are unchanged, so a subclass override in the
 file, a test that replaces the method and a test that does not call an entry
 method on the class still relate nothing. Which values the slot takes at run
 time is not read: a fitting method that no input selects is still related,
-which is why the reading stays weak. A name built in a local first
-(`name = "visit_" + kind`), a dispatch table and a lookup inside a nested
+which is why the reading stays weak. A dispatch table, a lookup bound by a
+walrus (`if (led := getattr(..)) is not None:`) and a lookup inside a nested
 function or lambda are not read.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a
@@ -347,6 +455,38 @@ related. A test that only constructs the class still relates nothing when
 Measured on real mutmut outcomes in #18332: killed mutants in parse and
 jmespath.py moved from `no_static_path` to `weakly_exposed`, and surviving ones
 moved with them, so the reading is no evidence either way (#21313).
+
+## Reach through other code of a test file (#23080)
+
+When no relation finds a test for a changed top-level function, ripr reads the
+test files that import it and name it, and follows names from the function over
+the definitions of the file: functions, methods, and names assigned at the top
+of the file or of a class. The finding reads `static_unknown` with the limit
+`python_transitive_reach_unresolved`, and names the file and the definition,
+when a test that is not skipped
+
+- reads such a definition, on `self` also one of a base class or subclass in
+  the file, or takes it as a fixture; or
+- has one run around it: `setUp` and the like of its class or a base class,
+  `setup_module`, a fixture with `autouse` that is not `False`; and
+- asserts something, itself or in a definition on the way.
+
+A test directory's module without tests (`tests/helpers.py`) counts for the
+test files that import the leading function from it, one import deep, and there
+too something on the way must assert. No test is related and nothing is
+credited.
+
+The walk goes by name, not by object: an attribute of another object with the
+name of a definition that leads there (`Fake().run`, `Shop().price`) counts as a
+use of it, and so does a method that a subclass replaces. A name that
+`parametrize` fills from its table is that value, not the fixture or function of
+the file, unless it is `indirect`.
+
+A file is passed over when it quotes the name after a quote, a dot or a colon
+(`patch("p.m.price")`, `setattr(m, "price", fake)`) or assigns it on an object:
+its tests may run a stand-in. Not followed, so the finding keeps `no_static_path`:
+a changed method or class, code in a top-level `if` or `try`, and a base class
+in another file.
 
 ## Required Evidence
 
@@ -391,8 +531,8 @@ read as written below.
 2. `from other.models import Table; Table()`: silent `no_static_path`.
 3. `from src.table import Table` with no construct/call: silent `no_static_path`.
 4. `table._get_padding_width(` in the test: related test; this limitation does not attach.
-5. `requests.post(...)` without constructing `PreparedRequest`: silent `no_static_path` (#4568).
-6. nine-hop `self.` chain beyond the slice 2 caller bound: silent `no_static_path`.
+5. `requests.post(...)` without constructing `PreparedRequest`: `static_unknown` in a diff run, naming the test file (#4568, #21456).
+6. nine-hop `self.` chain beyond the slice 2 caller bound: `static_unknown` in a diff run, naming the test file (#21456).
 6a. `self.parser = Parser()` in a unittest `setUp` (or `from pkg import
     parser`, then `parser.Parser()`) and `self.parser.parse(...)` in the test,
     with `parse` → `_do_parse` → `_parse` via `self.`: `no_static_path` +
@@ -446,8 +586,12 @@ read as written below.
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::table_no_reached_function_reads_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::local_binding_or_parameter_shadowing_the_name_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::attribute_comment_and_string_mentions_stay_silent`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_reached_through_an_object_built_in_place_names_the_value_reference`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_the_built_objects_call_does_not_reach_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_direct_call_is_not_a_value_reference`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_function_in_another_module_is_not_the_owner`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_handed_on_as_a_value_names_limitation`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::an_attribute_that_hands_no_method_on_stays_silent`
 
 - `crates/ripr/src/analysis/language/python/transitive_reach.rs`
 - `crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs`

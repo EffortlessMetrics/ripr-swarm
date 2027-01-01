@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+
+- Rust findings for binary-building packages keep the `rust_subprocess_binary_reach_unresolved` note when integration tests spawn the built executable, including changed library sources outside `src/main.rs`, and stop substring-only test-name matches from displacing that note on proximity-only witnesses. SCIP reference edges can admit a cross-package field-receiver inherent call as `direct_owner_call` when syntax-only identity would read weak (#21526).
