@@ -248,7 +248,7 @@ fn has_jest_config(dir: &Path) -> bool {
 
 /// The one config Vitest reads in a directory, with its text. `Some(None)` when
 /// there is none; `None` when several compete or one cannot be read.
-fn root_config(root: &Path) -> Option<Option<(PathBuf, String)>> {
+pub(super) fn root_config(root: &Path) -> Option<Option<(PathBuf, String)>> {
     let present = |stem: &str| -> Vec<PathBuf> {
         ["ts", "mts", "cts", "js", "mjs", "cjs"]
             .iter()

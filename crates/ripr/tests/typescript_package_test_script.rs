@@ -118,6 +118,54 @@ fn a_test_script_that_calls_other_scripts_names_the_first_runner_and_its_config(
     )
 }
 
+/// #22942: each called script has a config of its own, and only one of them
+/// includes the related test.
+#[test]
+fn the_config_that_runs_the_test_is_the_one_in_the_command() -> Result<(), String> {
+    let scripts = json!({
+        "test": "pnpm test:edge && pnpm test:node",
+        "test:edge": "vitest run --config vitest.edge.ts",
+        "test:node": "vitest run --config conf/node.ts"
+    });
+    let config = |test: &str| format!("export default {{ test: {test} }};\n");
+    let other = config("{ include: ['edge/**/*.test.ts'] }");
+    let own = config("{ include: ['src/**/*.test.ts'] }");
+    let without = config("{ exclude: ['src/**'] }");
+    let unread = "import base from './base';\nexport default base;\n".to_string();
+    let edge = Some("pnpm exec vitest run --config vitest.edge.ts src/age.test.ts");
+    let node = Some("pnpm exec vitest run --config conf/node.ts src/age.test.ts");
+    for (first, second, command) in [
+        (&other, &own, node),
+        (&without, &own, node),
+        (&own, &other, edge),
+        (&own, &own, edge),
+        // A config that is not read may run the test; one that is read and
+        // leaves it out does not.
+        (&other, &unread, node),
+        (&unread, &own, node),
+        (&unread, &unread, edge),
+        (&other, &without, None),
+    ] {
+        let subject = Subject::create(&scripts)?;
+        let package = subject.0.join("packages/a");
+        std::fs::create_dir(package.join("conf")).map_err(|e| e.to_string())?;
+        for (name, text) in [("vitest.edge.ts", first), ("conf/node.ts", second)] {
+            std::fs::write(package.join(name), text).map_err(|e| e.to_string())?;
+        }
+        let json = subject.check_json()?;
+        let right = match command {
+            Some(command) => json.contains(&format!("\"{command}\"")),
+            None => !json.contains("vitest run"),
+        };
+        if !right {
+            return Err(format!(
+                "expected {command:?} for `{first}` and `{second}` in: {json}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_script_that_does_more_than_start_the_runner_names_no_command() -> Result<(), String> {
     for scripts in [
