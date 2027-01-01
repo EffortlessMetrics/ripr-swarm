@@ -463,6 +463,27 @@ fn the_rejection_form_is_read_from_the_targeted_test() -> Result<(), String> {
     Ok(())
 }
 
+/// A local the observation names exists only in the test it was read from, so
+/// no packet repeats it in the other test the repair targets.
+#[test]
+fn a_local_of_another_test_is_not_pasted_into_the_target() -> Result<(), String> {
+    let source = "export function total(n: number) {\n  if (n >= 10) {\n    return 'hi';\n  }\n  return 'lo';\n}\n";
+    let diff = "diff --git a/src/index.ts b/src/index.ts\nindex 0000000..1111111 100644\n--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1,4 +1,4 @@\n export function total(n: number) {\n-  if (n > 10) {\n+  if (n >= 10) {\n     return 'hi';\n   }\n";
+    let test = "import { total } from '../src/index';\n\ntest('a', () => {\n  expect(total(1)).toEqual('lo');\n});\n\ntest('b', () => {\n  const result = total(20);\n  expect(result).toEqual('hi');\n});\n";
+    let check = check_typescript_with("borrowed-local", source, diff, test)?;
+    if check.class() != Some("weakly_exposed")
+        || check.repair_packet_ready() == Some(true)
+        || check.assertion_shape().is_some()
+        || check.any_agent_packet_eligible()
+    {
+        return Err(format!(
+            "another test's local must offer no packet: {}",
+            check.finding
+        ));
+    }
+    Ok(())
+}
+
 /// A row-table `done` under another name makes the runner refuse a returned
 /// promise.
 #[test]

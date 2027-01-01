@@ -12,6 +12,9 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/oracle/test_callback_form/tests.rs::the_registered_callback_decides_how_a_pasted_rejection_can_wait",
   "crates/ripr/src/app/tests/typescript_error_variant_packets.rs::the_rejection_form_is_read_from_the_targeted_test",
   "crates/ripr/src/app/tests/typescript_error_variant_packets.rs::a_renamed_done_in_a_row_table_offers_no_packet",
+  "crates/ripr/src/app/tests/typescript_error_variant_packets.rs::a_local_of_another_test_is_not_pasted_into_the_target",
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_wait_record_for_another_test_offers_no_packet",
+  "crates/ripr/src/analysis/language/typescript/oracle/test_callback_form/tests.rs::an_async_test_keeps_the_related_assertions_completion_form",
   "fixtures/typescript_async_rejects_tothrow_repair",
 ]
 code = [
