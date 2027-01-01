@@ -205,8 +205,8 @@ pub(super) struct CallerReachIndex<'a> {
     /// Whether any file has such a lookup at all.
     any_lookup: bool,
     /// The methods that use another only through such a lookup, each with the
-    /// name of the method it may run.
-    by_name: RefCell<HashSet<(Place, String)>>,
+    /// class and name of the methods it may run.
+    by_name: RefCell<HashMap<Place, HashSet<(String, String)>>>,
 }
 
 /// The memo and the counts of one reading.
@@ -362,10 +362,13 @@ impl<'a> CallerReachIndex<'a> {
     fn through_lookup(&self, way: &[Place]) -> bool {
         let by_name = self.by_name.borrow();
         way.iter().enumerate().any(|(at, user)| {
-            way[at + 1..]
-                .iter()
-                .filter_map(|used| used.member.clone())
-                .any(|member| by_name.contains(&(user.clone(), member)))
+            by_name.get(user).is_some_and(|runs| {
+                way[at + 1..].iter().any(|used| {
+                    runs.iter().any(|(class, member)| {
+                        used.name == *class && used.member.as_deref() == Some(member.as_str())
+                    })
+                })
+            })
         })
     }
 
@@ -968,7 +971,9 @@ impl<'a> CallerReachIndex<'a> {
                     if let (User::Place(place, _), false) = (&user, uses.own.contains(member)) {
                         self.by_name
                             .borrow_mut()
-                            .insert((place.clone(), member.to_string()));
+                            .entry(place.clone())
+                            .or_default()
+                            .insert((name.local.to_string(), member.to_string()));
                     }
                     users.push(user);
                 }
