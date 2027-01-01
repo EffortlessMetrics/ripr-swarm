@@ -79,7 +79,10 @@ use super::exception_variant::{
     expected_classes, known_not_subclass, old_class_outside, owner_scope_leaves_unbound,
     raised_type_name,
 };
-use super::module_constants::{ModuleBindingFacts, assigned_attributes};
+use super::module_constants::{
+    ModuleBindingFacts, assigned_attributes, body_rebinds_name, function_binds_name_once,
+    visit_exprs_in_statements, visit_statements, walk_expr,
+};
 use super::related_tests::{
     PythonRelatedCandidate, exception_body_observes_token, import_source_module_matches_owner,
     module_name_identifies_owner_for,
@@ -443,11 +446,198 @@ fn builtin_str_is_message(
     };
     let facts = ModuleBindingFacts::of(source, &module.body);
     let class_keeps_message = if is_builtin_exception(exception) {
-        facts.unbound(exception)
+        facts.unbound(exception) || unbound_but_for_instance_dicts(source, &module.body, exception)
     } else {
         plain_message_class(exception, &module.body, &facts, 0)
     };
     class_keeps_message && owner_scope_leaves_unbound(Some(source), owner, &[exception])
+}
+
+/// Whether `name` is unbound in a module whose only namespace writers are
+/// instance `__dict__` reads ([`instance_dict_reads`]; the cachetools
+/// `cached` instance of #21137). Those write an instance, not the module, so
+/// the builtin stays. Any other writer (`globals()`, `vars`, `exec`,
+/// `setattr`, `sys.modules`, a `__dict__` of any other receiver) keeps the
+/// module unread: it can copy a replacement in without spelling the name
+/// (`globals().update(vars(shim))`).
+fn unbound_but_for_instance_dicts(source: &str, statements: &[Stmt], name: &str) -> bool {
+    const WRITE: &str = "__dict__";
+    let is_word = |c: char| c == '_' || c.is_alphanumeric();
+    let mut without = String::with_capacity(source.len());
+    let mut spelled = 0;
+    let mut rest = source;
+    while let Some(at) = rest.find(WRITE) {
+        let own_word = !rest[..at].chars().next_back().is_some_and(is_word)
+            && !rest[at + WRITE.len()..].chars().next().is_some_and(is_word);
+        without.push_str(&rest[..at]);
+        // Same length, so every other offset of the text stays put.
+        without.push_str(if own_word { "instance" } else { WRITE });
+        spelled += usize::from(own_word);
+        rest = &rest[at + WRITE.len()..];
+    }
+    without.push_str(rest);
+    // Every spelling is one of the reads, so none sits in a string, a
+    // comment or under another receiver.
+    if spelled == 0 || source.contains(":=") || instance_dict_reads(statements) != Some(spelled) {
+        return false;
+    }
+    // `module.__class__ = Mod` would make a method's `self` the module.
+    let facts = ModuleBindingFacts::of(&without, statements);
+    !facts.assigns_dunder() && facts.unbound(name)
+}
+
+/// How many `receiver.__dict__` reads the module's methods hold, or None
+/// when one of them may name something other than an instance. A read counts
+/// in an undecorated `def` directly in a top-level class, which the class
+/// body does not assign again (`load = staticmethod(load)`), with no nested
+/// `def` or `class` and no `lambda` or comprehension binding the receiver's
+/// name, whose receiver is the method's first parameter without a default
+/// (`self.__dict__.update(state)` in a `__setstate__`) or a local made by
+/// `copy = cls.__new__(cls)`, bound once in the method and not declared
+/// `global`. An explicit call that hands the method a module as its `self`
+/// (`Box.__setstate__(module, state)`), the method bound to a module by
+/// other means and a `__new__` that returns a module are not read.
+fn instance_dict_reads(statements: &[Stmt]) -> Option<usize> {
+    let mut reads = 0;
+    for stmt in statements {
+        let Stmt::ClassDef(class) = stmt else {
+            continue;
+        };
+        for member in &class.body {
+            let Stmt::FunctionDef(method) = member else {
+                continue;
+            };
+            let found = method_instance_dict_reads(method)?;
+            // `load = staticmethod(load)` frees the first parameter.
+            if found > 0
+                && class
+                    .body
+                    .iter()
+                    .any(|other| assigns_name(other, method.name.as_str()))
+            {
+                return None;
+            }
+            reads += found;
+        }
+    }
+    Some(reads)
+}
+
+fn assigns_name(stmt: &Stmt, name: &str) -> bool {
+    let Stmt::Assign(assign) = stmt else {
+        return false;
+    };
+    assign
+        .targets
+        .iter()
+        .any(|target| matches!(target, Expr::Name(bound) if bound.id.as_str() == name))
+}
+
+fn method_instance_dict_reads(method: &ast::StmtFunctionDef) -> Option<usize> {
+    let mut receivers: Vec<Option<String>> = Vec::new();
+    // Names a `lambda`, a comprehension or a walrus inside the method binds.
+    let mut shadows: Vec<String> = Vec::new();
+    visit_exprs_in_statements(&method.body, &mut |expr| match expr {
+        Expr::Attribute(attribute) if attribute.attr.as_str() == "__dict__" => {
+            receivers.push(match attribute.value.as_ref() {
+                Expr::Name(name) => Some(name.id.to_string()),
+                _ => None,
+            });
+        }
+        Expr::Lambda(lambda) => {
+            let args = &lambda.args;
+            shadows.extend(
+                args.posonlyargs
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonlyargs)
+                    .map(|arg| arg.def.arg.to_string())
+                    .chain(args.vararg.iter().map(|arg| arg.arg.to_string()))
+                    .chain(args.kwarg.iter().map(|arg| arg.arg.to_string())),
+            );
+        }
+        Expr::ListComp(ast::ExprListComp { generators, .. })
+        | Expr::SetComp(ast::ExprSetComp { generators, .. })
+        | Expr::DictComp(ast::ExprDictComp { generators, .. })
+        | Expr::GeneratorExp(ast::ExprGeneratorExp { generators, .. }) => {
+            for generator in generators {
+                walk_expr(&generator.target, &mut |part| {
+                    if let Expr::Name(name) = part {
+                        shadows.push(name.id.to_string());
+                    }
+                });
+            }
+        }
+        Expr::NamedExpr(named) => {
+            if let Expr::Name(name) = named.target.as_ref() {
+                shadows.push(name.id.to_string());
+            }
+        }
+        _ => {}
+    });
+    if receivers.is_empty() {
+        return Some(0);
+    }
+    let mut nested = false;
+    visit_statements(&method.body, &mut |stmt| {
+        nested |= matches!(
+            stmt,
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+        );
+    });
+    let shadowed = receivers
+        .iter()
+        .flatten()
+        .any(|receiver| shadows.contains(receiver));
+    if shadowed || nested || !method.decorator_list.is_empty() {
+        return None;
+    }
+    let first = method
+        .args
+        .posonlyargs
+        .iter()
+        .chain(&method.args.args)
+        .next()
+        .filter(|arg| arg.default.is_none())
+        .map(|arg| arg.def.arg.as_str());
+    let instance = |receiver: &str| {
+        function_binds_name_once(&method.args, &method.body, receiver)
+            && !body_rebinds_name(&method.body, receiver)
+            && (first == Some(receiver) || assigned_fresh_object(&method.body, receiver))
+    };
+    let reads = receivers.len();
+    // Each distinct receiver is read once, however often the method uses it.
+    receivers.sort();
+    receivers.dedup();
+    receivers
+        .iter()
+        .all(|receiver| receiver.as_deref().is_some_and(instance))
+        .then_some(reads)
+}
+
+/// Whether the method assigns `name = cls.__new__(...)` for a bare `cls`,
+/// the way a `__copy__` makes its copy. A class whose `__new__` hands back a
+/// module is not read.
+fn assigned_fresh_object(body: &[Stmt], name: &str) -> bool {
+    let mut fresh = false;
+    visit_statements(body, &mut |stmt| {
+        let Stmt::Assign(assign) = stmt else {
+            return;
+        };
+        let ([Expr::Name(target)], Expr::Call(call)) =
+            (assign.targets.as_slice(), assign.value.as_ref())
+        else {
+            return;
+        };
+        fresh |= target.id.as_str() == name
+            && matches!(
+                call.func.as_ref(),
+                Expr::Attribute(callee)
+                    if callee.attr.as_str() == "__new__"
+                        && matches!(callee.value.as_ref(), Expr::Name(_))
+            );
+    });
+    fresh
 }
 
 fn is_builtin_exception(name: &str) -> bool {

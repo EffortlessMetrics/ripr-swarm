@@ -269,6 +269,69 @@ fn a_plain_same_file_exception_class_keeps_its_message() {
 }
 
 #[test]
+fn a_builtin_class_keeps_its_message_in_a_module_that_writes_an_instance_dict() {
+    // `self.__dict__` writes an instance, not the module (the cachetools
+    // `__setstate__` and `__copy__`, rerun of 2027-01-01).
+    const SETSTATE: &str =
+        "class Box:\n    def __setstate__(self, state):\n        self.__dict__.update(state)";
+    for prelude in [
+        "class Box:\n    def __setstate__(self, state):\n        self.__dict__.update(state)",
+        "class Box:\n    def __copy__(self):\n        cls = self.__class__\n        copy = cls.__new__(cls)\n        copy.__dict__.update(self.__dict__)\n        return copy\n\n    def deep(self):\n        import copy\n        return copy.deepcopy(self)",
+        // A `lambda` that binds another name (the cachetools `__setstate__`).
+        "class Box:\n    def __setstate__(self, state):\n        self.__dict__.update(state)\n        for link in sorted(self.links, key=lambda obj: obj.count):\n            link.insert(self.root)",
+    ] {
+        assert!(str_is_message(prelude, "ValueError"), "{prelude}");
+    }
+    for writer in [
+        // Another writer can copy a replacement in without spelling the name.
+        "import shim\n\nglobals().update(vars(shim))",
+        "import compat\n\ncompat.install(globals())",
+        "exec(PATCH)",
+        "import sys\n\nsetattr(sys.modules[__name__], NAME, Other)",
+        // A receiver that may be this module.
+        "import shim\n\nshim.__dict__.update(names)",
+        "def install(box, names):\n    box.__dict__.update(names)",
+        "class Box:\n    def load(self, box, state):\n        box.self.__dict__.update(state)",
+        "class Box:\n    def load(self, box, state):\n        box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        self = me\n        self.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        if state is None:\n            self = me\n        self.__dict__.update(state)",
+        "class Box:\n    def load(state):\n        global self\n        self.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        box = object()\n        box = me\n        box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        box = me\n        box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        box = (me)\n        box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        box = me or object()\n        box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        box = this()\n        box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        box = pkgutil.resolve_name(__name__)\n        box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        for box in [me]:\n            box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        with holder() as box:\n            box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        import mod as box\n        box.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        [box.__dict__.update(state) for box in [me]]",
+        "class Box:\n    def __setstate__(self, state):\n        (lambda self: self.__dict__.update(state))(me)",
+        "class Box:\n    def __setstate__(self, state):\n        [self.__dict__.update(state) for self in [me]]",
+        "class Box:\n    def __setstate__(self, state):\n        if (self := me):\n            self.__dict__.update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        def inner(self):\n            self.__dict__.update(state)\n        inner(me)",
+        "class Box:\n    def load(self, state, into=me):\n        into.__dict__.update(state)",
+        "class Box:\n    @staticmethod\n    def load(self, state):\n        self.__dict__.update(state)",
+        "class Box:\n    def __copy__(self):\n        copy = type(self)()\n        copy.__dict__.update(self.__dict__)\n        return copy",
+        "class Box:\n    def __copy__(self):\n        made = self.__class__()\n        made.__dict__.update(self.__dict__)\n        return made",
+        "class Box:\n    def __copy__(self):\n        global made\n        made = Box.__new__(Box)\n        made.__dict__.update(self.__dict__)",
+        "class Box:\n    def load(target=me):\n        target.__dict__.update(names)",
+        "class Box:\n    def load(self, state):\n        self.__dict__.update(state)\n\n    load = staticmethod(load)",
+        "class Box:\n    def load(self, state):\n        self.__dict__.update(state)\n\n\nme.__class__ = Box",
+        "class Box:\n    def load(self, state):\n        try:\n            self.__dict__.update(state)\n        except (self := me) and KeyError:\n            pass",
+        // The spelling sits in a string or a comment, or the name is bound.
+        "class Box:\n    def __setstate__(self, state):\n        getattr(self, \"__dict__\").update(state)",
+        "class Box:\n    def __setstate__(self, state):\n        self.__dict__.update(state)  # like me.__dict__",
+        "ValueError = Other",
+        "from errors import *",
+    ] {
+        assert!(!str_is_message(writer, "ValueError"), "{writer}");
+        let both = format!("{SETSTATE}\n\n\n{writer}");
+        assert!(!str_is_message(&both, "ValueError"), "{both}");
+    }
+}
+
+#[test]
 fn an_exception_class_that_may_reshape_its_message_is_not_read() {
     for prelude in [
         // A method or attribute can reshape `str()`.

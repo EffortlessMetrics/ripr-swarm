@@ -408,7 +408,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    as wcwidth `clip`'s painter, #17580), and the pattern counts with the
    non-discriminating patterns; this reading applies only when the raised
    class is `BaseException` itself or another builtin exception other than
-   `KeyError` that neither the owner module nor the owner's own scope binds,
+   `KeyError` that neither the owner module nor the owner's own scope binds
+   (an instance `__dict__` is not counted as a write of the module's names:
+   every `__dict__` the module text spells is a read off one name, in an
+   undecorated `def` directly in a top-level class, which the class body does
+   not assign again, that holds no nested `def` or `class` and no `lambda` or
+   comprehension binding that name, and that name is the method's first
+   parameter without a default, as in a `__setstate__` doing
+   `self.__dict__.update(state)`, or a local made by `copy = cls.__new__(cls)`
+   and bound once in the method; the module has no walrus and assigns no
+   dunder attribute; every other namespace writer still turns the reading
+   off. An explicit call handing the method a module as its first argument
+   and a `__new__` that returns a module are not read; #21137, the
+   cachetools `cached` instance),
    or a class the owner module binds exactly once, at top level, with no
    decorator or keyword, one base and a body of only `pass`, `...` or a
    docstring, whose base is such a builtin or another such class
