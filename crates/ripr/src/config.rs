@@ -38,12 +38,12 @@ mod toolchain_file;
 #[cfg(test)]
 mod value_hint_tests;
 pub(crate) mod verification_contract;
+use ripr_contract::config::preview_excluded;
 // The exclusion path authorities are pure predicates, needed by the
 // diff-scope guard's admission counting in every feature lane (mirroring the
 // always-compiled Python authorities), so the module compiles unconditionally.
 // Only the detection surface below stays feature-gated: without
 // `lang-typescript` no-config detection must never select the adapter.
-use ripr_contract::config::preview_excluded;
 use ripr_contract::config::typescript;
 
 pub(crate) use diagnostic::ConfigDiagnostic;
