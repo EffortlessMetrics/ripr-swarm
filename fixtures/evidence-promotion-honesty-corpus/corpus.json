@@ -7975,6 +7975,51 @@
       ]
     },
     {
+      "id": "py_function_local_annotation_no_behavior",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_noop_local_annotation",
+      "vector": "function_local_annotation_is_never_evaluated_so_the_edit_has_no_behavior_delta",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 0
+        },
+        {
+          "type": "must_disclose_scope"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        },
+        {
+          "type": "must_not_have_receipt_command"
+        },
+        {
+          "type": "must_not_promote"
+        }
+      ]
+    },
+    {
+      "id": "py_class_in_function_annotation_keeps_finding",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_local_annotation_class_in_function",
+      "vector": "class_body_inside_a_function_stores_its_annotations_so_the_edit_is_not_dropped",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:src/rows.py::Row"
+        }
+      ]
+    },
+    {
       "id": "py_cross_test_import_alias_not_borrowed",
       "language": "python",
       "tier": "pure",

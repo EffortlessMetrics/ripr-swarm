@@ -682,13 +682,28 @@ pub(super) const MAX_LSP_ARTIFACT_BYTES: u64 = crate::bounded_input::MAX_CLI_INP
 pub(super) enum CappedArtifactRead {
     Contents(String),
     Missing,
+    /// Git tracks the file or could not say whether it does, so it may have
+    /// come with the repository instead of a run in this checkout (#17514).
+    TrackedByGit,
     Unusable,
 }
 
-/// Read a repo-controlled report artifact with a metadata pre-check and a
-/// byte cap, failing closed. Follows `read_agent_verify_snapshot`'s shape.
+/// Why a [`CappedArtifactRead::TrackedByGit`] report is not used, and the step
+/// that makes the next one count.
+pub(super) const TRACKED_REPORT_RECOVERY: &str = "Git tracks this saved report or could not say whether it does, and ripr uses only reports a run in this checkout wrote; run `git rm --cached` on it, then rerun the command that writes it";
+
+/// Read a saved report with a metadata pre-check and a byte cap, failing
+/// closed. Follows `read_agent_verify_snapshot`'s shape. The Git question is
+/// asked only for a report that is there and readable.
 pub(super) fn read_artifact_capped(path: &Path) -> CappedArtifactRead {
-    read_artifact_capped_with_limit(path, MAX_LSP_ARTIFACT_BYTES)
+    match read_artifact_capped_with_limit(path, MAX_LSP_ARTIFACT_BYTES) {
+        CappedArtifactRead::Contents(_)
+            if !matches!(crate::git::file_is_tracked(path), Ok(false)) =>
+        {
+            CappedArtifactRead::TrackedByGit
+        }
+        read => read,
+    }
 }
 
 /// `limit` is a parameter so tests can exercise the cap without materializing

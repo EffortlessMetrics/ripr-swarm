@@ -209,6 +209,12 @@ Rust `tests/` hold integration tests and fixtures (#11418). A binary built witho
 `lang-typescript` ignores the detector silently. A
 `--languages rust,typescript` CLI flag overrides config when needed.
 
+The same reload runs when a marker file of a nested Python package that turns
+Python on (`pyproject.toml`, `setup.py`, `setup.cfg` or `pytest.ini`) appears or
+disappears, or when a folder that could have held one is deleted (#22083).
+`is_nested_python_detection_input`, beside the detector, names those paths. An
+edit to such a file is not a detection input, because only its presence is read.
+
 The VS Code extension uses `tsconfig.json`, `jsconfig.json`, `deno.json`, and
 `deno.jsonc` as workspace activation markers. See
 [editor activation](../EDITOR_EXTENSION.md#activation).

@@ -429,6 +429,7 @@ mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;
 mod version_run;
+mod weaker_checks;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 #[cfg(test)]
@@ -486,6 +487,7 @@ mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
 mod parametrize;
+mod parametrized_singleton_identity;
 mod parse_budget;
 mod plain_case_bases;
 mod positional_only_marker;
@@ -613,6 +615,7 @@ mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
+mod unpassed_keyword;
 mod unrelated_patch;
 use static_limits::{
     PrefixScan, PythonStaticLimit, has_identifier_boundary, line_prefix_before,
@@ -2099,6 +2102,8 @@ impl PythonAdapter {
         );
         let mut all_owners: Vec<PythonOwner> = Vec::new();
         let mut all_tests: Vec<PythonTest> = Vec::new();
+        // Functions of files named like a test (#20405).
+        let mut test_file_functions: Vec<PythonOwner> = Vec::new();
         let mut fixture_defs_by_file: BTreeMap<PathBuf, Vec<PythonFixtureDef>> = BTreeMap::new();
         let mut fixture_side_by_file: BTreeMap<PathBuf, fixtures::FixtureSideEffects> =
             BTreeMap::new();
@@ -2271,6 +2276,7 @@ impl PythonAdapter {
                         generated_machines_by_file
                             .insert(relative.clone(), facts.generated_machines);
                     }
+                    test_file_functions.extend(facts.owners);
                     all_tests.extend(facts.tests);
                     if !facts.exported_mixin_tests.is_empty() {
                         exported_mixin_tests.insert(
@@ -2455,7 +2461,12 @@ impl PythonAdapter {
                 .map_or(&workspace_files, |admission| &admission.discovered)
                 .iter(),
         );
-        related_tests::apply_rival_definition_modules(&mut all_owners);
+        let test_file_definitions = related_tests::own_definitions::own_definitions(
+            test_file_functions,
+            &all_owners,
+            |file| workspace_read.sources.get(file).map(String::as_str),
+        );
+        related_tests::apply_rival_modules_with_test_files(&mut all_owners, &test_file_definitions);
         related_tests::apply_class_facts(&mut all_owners);
         bool_oracle::mark_repair_blocked_by_runtime_rewrite(
             &mut all_owners,
@@ -2833,6 +2844,13 @@ impl PythonAdapter {
         let glob_doctests = std::cell::OnceCell::new();
         let typing_shadowed =
             type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
+        unpassed_keyword::mark_unpassed_keywords(
+            &mut all_owners,
+            python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path()),
+            &workspace_read.sources,
+        );
         for changed in &python_changed_files {
             if typing_shadowed {
                 conditional_defs::withdraw_decided_by_a_shadowed_typing(
@@ -4066,6 +4084,8 @@ mod loop_entry_tests;
 mod negated_guard_tests;
 #[cfg(test)]
 mod str_affix_guard_tests;
+#[cfg(test)]
+mod unpassed_keyword_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
@@ -4162,6 +4182,8 @@ mod literal_fixture_tests;
 
 #[cfg(test)]
 mod param_fixture_tests;
+#[cfg(test)]
+mod parametrized_singleton_identity_tests;
 
 #[cfg(test)]
 mod case_keywords_tests;

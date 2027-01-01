@@ -1471,6 +1471,16 @@ completeness, with the shared repair-packet validator as the only authority:
   another cause, or a sentence of its own, stays, and `human-full`, JSON and
   SARIF print the whole text.
 
+- A selected Rust finding in a changed file that does not parse asks for
+  `cargo check` before a test (#23085). The line under `State:` is then `Next
+  step: run ...: ripr's parser reports a syntax error in <file>. (...)`,
+  for `top_gap` and `static_limited` alike, and the digest's own step is not
+  printed. It says what to do when `cargo check` passes too, because valid
+  syntax of an older edition or a newer compiler is refused as well. `ripr
+  repair` refuses with the same step when the only changed Rust lines are in
+  such a file. A file declined for its nesting or because it is not UTF-8 keeps
+  its own text. The finding, its class, JSON and SARIF are unchanged.
+
 ### Exhaustive human output
 
 `ripr check --format human-full` and the `text-full` alias render an exhaustive
@@ -2230,6 +2240,12 @@ drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
 
+An incomplete analysis prints the same records (#21275): one test title ripr
+cannot index makes a run incomplete, and the changed lines are still where to
+look. The terminal is then
+`stop=analysis incomplete; retained findings are advisory, not a complete result`,
+never `open=`, and no repair start is offered.
+
 ### Owner Lines On Every Agent Record
 
 Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
@@ -2243,6 +2259,7 @@ owner and nothing else; it adds no verdict.
 
 ## Test Mapping
 
+- `crates/ripr/src/output/human/agent_tests.rs::agent_incomplete_run_lists_its_limited_rows` — #21275: an incomplete run lists its limited rows, bounded, under the incomplete terminal.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.

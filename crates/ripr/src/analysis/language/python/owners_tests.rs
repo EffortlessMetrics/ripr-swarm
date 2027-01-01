@@ -1698,16 +1698,18 @@ pub(super) fn collect_tests_from_statements(
                 let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
                     .flatten();
+                let takes_parametrize_value = |name: &str| {
+                    direct_parametrized.iter().any(|direct| direct == name)
+                        && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                        && !generated_inputs.iter().any(|generated| generated == name)
+                };
+                let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
                     &mut assertions,
                     &function.body,
-                    &text_for_range(source, function.range),
+                    &function_text,
                     pytest_cases.as_ref(),
-                    |name| {
-                        direct_parametrized.iter().any(|direct| direct == name)
-                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
-                            && !generated_inputs.iter().any(|generated| generated == name)
-                    },
+                    takes_parametrize_value,
                 );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
@@ -1721,7 +1723,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &function.args,
                         function.range,
-                        &text_for_range(source, function.range),
+                        &function_text,
                     );
                 }
                 let parametrize = pytest_cases.or_else(|| {
@@ -1908,16 +1910,18 @@ pub(super) fn collect_tests_from_statements(
                 let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
                     .flatten();
+                let takes_parametrize_value = |name: &str| {
+                    direct_parametrized.iter().any(|direct| direct == name)
+                        && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                        && !generated_inputs.iter().any(|generated| generated == name)
+                };
+                let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
                     &mut assertions,
                     &function.body,
-                    &text_for_range(source, function.range),
+                    &function_text,
                     pytest_cases.as_ref(),
-                    |name| {
-                        direct_parametrized.iter().any(|direct| direct == name)
-                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
-                            && !generated_inputs.iter().any(|generated| generated == name)
-                    },
+                    takes_parametrize_value,
                 );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
@@ -1931,7 +1935,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &function.args,
                         function.range,
-                        &text_for_range(source, function.range),
+                        &function_text,
                     );
                 }
                 let parametrize = pytest_cases.or_else(|| {

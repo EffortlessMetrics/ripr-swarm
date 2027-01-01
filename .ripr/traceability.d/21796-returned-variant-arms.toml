@@ -1,0 +1,30 @@
+# Registers returned variants on their own lines and the closed value of a reached line (#21796) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_changed_condition_over_variants_on_their_own_lines_is_judged",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_changed_variant_arm_is_credited_only_when_the_call_takes_it",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_hand_written_equality_keeps_the_variant_unknown",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::std_ordering_and_self_variants_are_judged",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_guard_and_a_tail_variant_follow_the_same_rule",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::other_closed_values_are_credited_on_the_changed_line",
+  "crates/ripr/src/analysis/classify/flow/returned_path/tests.rs::a_condition_over_variants_on_their_own_lines_names_the_variant_it_returns",
+  "crates/ripr/src/analysis/classify/flow/returned_path/tests.rs::a_condition_whose_arms_may_agree_or_do_more_is_not_read",
+  "crates/ripr/src/analysis/classify/flow/returned_path/tests.rs::an_earlier_exit_with_the_same_answer_hides_the_condition",
+  "crates/ripr/src/analysis/classify/flow/returned_path/tests.rs::a_changed_variant_is_returned_only_from_a_returned_position",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/arm_value/tests.rs::a_closed_value_is_read_at_the_declared_return_type",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/arm_value/tests.rs::equal_values_are_one_value_whatever_their_text",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_changed_variant_behind_an_earlier_exit_is_credited_only_when_it_answers",
+  "crates/ripr/tests/arm_of_returned_variant_21796.rs::a_test_that_replaces_the_returned_variant_reads_nothing",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/variant_exit/tests.rs::every_exit_of_the_owner_is_read_or_none_is",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/variant_exit/tests.rs::a_call_of_the_owner_is_the_whole_operand",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/variant_exit/tests.rs::a_matches_assertion_gives_its_call_and_its_one_path",
+]
+code = [
+  "crates/ripr/src/analysis/classify/flow/returned_path.rs",
+  "crates/ripr/src/analysis/classify/custom_eq.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/arm_value.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/variant_exit.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+]
+fixtures = []

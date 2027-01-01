@@ -294,6 +294,7 @@ pub(super) struct PythonNoBehaviorContext<'a> {
 impl PythonNoBehaviorContext<'_> {
     fn added_code(&self, line: usize) -> super::boundary::AddedCode<'_> {
         super::boundary::AddedCode {
+            line: Some(line),
             previous_length: self.previous_length,
             arm: self.inserted_guard.then_some(line),
             wrapped: self.wrapped_guard.then_some(line),
@@ -871,6 +872,25 @@ fn classify_change_for_owner_inner<'a>(
         && let Some(old) = old_line_text
         && same_indentation(old, line_text)
         && is_annotation_only_var_change(old, line_text)
+    {
+        return None;
+    }
+    // The same edit on a local of a function (#23256): Python never evaluates
+    // or stores the annotation of a name in a function body. The parsed file
+    // must show the line as an annotated plain name directly in a `def`, not
+    // in a class written inside one, and outside any bracket or string.
+    if !owner.is_module_owner()
+        && !no_behavior.new_data_comma
+        && !no_behavior.old_data_comma
+        && !no_behavior.new_line_in_multiline_string
+        && !no_behavior.brackets.new_in
+        && !no_behavior.brackets.old_in
+        && let Some(old) = old_line_text
+        && same_indentation(old, line_text)
+        && is_annotation_only_var_change(old, line_text)
+        && owner_source.is_some_and(|source| {
+            super::no_behavior::is_function_local_annotation_line(source, line)
+        })
     {
         return None;
     }
@@ -1483,6 +1503,19 @@ fn classify_change_for_owner_inner<'a>(
     let line_facts = ChangedLineFacts {
         equality_blind,
         guard_entered,
+        order_only: owner_source.and_then(|source| {
+            super::coarse_projection::OrderOnly::of(source, old_line_text, line_text).filter(
+                |edit| {
+                    edit.is_unseen_by(&related_candidates, owner)
+                        && super::constant_arithmetic::owner_calls_all_read(
+                            owner,
+                            owner_source,
+                            &related_candidates,
+                            (owners, all_tests),
+                        )
+                },
+            )
+        }),
         result_unread_effect,
         changed_local_unread,
         chosen_lists,
@@ -2198,56 +2231,80 @@ fn classify_change_for_owner_inner<'a>(
     // edit (#16203) differs only for an argument with whitespace on the
     // dropped side, more decimal places, two different elements, or no such
     // key. A line inside a multiline string is data, not a call.
-    let call_variant_gap = old_line_text
-        .filter(|_| !no_behavior.new_line_in_multiline_string)
-        .and_then(|old| {
-            super::call_variant::python_call_variant_evidence(
-                old,
-                line_text,
-                line,
-                owner,
-                owner_source,
-                &related_candidates,
-                &focus,
-            )
-            // A changed numeric literal inside arithmetic over stable
-            // parameters (#16973) differs only for inputs the two
-            // expressions evaluate differently.
-            .or_else(|| {
-                super::constant_arithmetic::python_constant_arithmetic_evidence(
+    let same_answer = |related: &[PythonRelatedCandidate<'_>], focus: &PythonAssertionFocus| {
+        old_line_text
+            .filter(|_| !no_behavior.new_line_in_multiline_string)
+            .and_then(|old| {
+                super::call_variant::python_call_variant_evidence(
                     old,
                     line_text,
                     line,
                     owner,
                     owner_source,
-                    &related_candidates,
-                    &focus,
+                    related,
+                    focus,
                 )
+                // A changed numeric literal inside arithmetic over stable
+                // parameters (#16973) differs only for inputs the two
+                // expressions evaluate differently.
+                .or_else(|| {
+                    super::constant_arithmetic::python_constant_arithmetic_evidence(
+                        old,
+                        line_text,
+                        line,
+                        owner,
+                        owner_source,
+                        related,
+                        focus,
+                    )
+                })
+                // An edited fallback or comprehension element that Python never
+                // evaluates for the inputs these calls pass (#17965).
+                .or_else(|| {
+                    super::unevaluated_expression::python_unevaluated_expression_evidence(
+                        old,
+                        line_text,
+                        line,
+                        owner,
+                        owner_source,
+                        related,
+                        focus,
+                    )
+                })
             })
-            // An edited fallback or comprehension element that Python never
-            // evaluates for the inputs these calls pass (#17965).
-            .or_else(|| {
-                super::unevaluated_expression::python_unevaluated_expression_evidence(
-                    old,
-                    line_text,
-                    line,
-                    owner,
-                    owner_source,
-                    &related_candidates,
-                    &focus,
-                )
-            })
-        })
+    };
+    let call_variant_gap = same_answer(&related_candidates, &focus)
         // The rows read only direct owner calls: a helper, the owner passed
         // as a value, or another call may reach it with an input no row
         // shows, so either gate holds only when every path is a direct call
         // (#16973 review). Checked last: it scans the run's tests.
         .filter(|_| {
-            super::constant_arithmetic::owner_paths_enumerated(
+            super::constant_arithmetic::rows_show_every_call(
                 owner,
                 owner_source,
                 &related_candidates,
                 (owners, all_tests),
+            )
+        })
+        // A test with a weaker assertion stands in no row, and may notice
+        // (`assert not total(3)`, #23150).
+        .filter(|_| {
+            let any_strength = focus.with_any_strength();
+            let returned = old_line_text.and_then(|old| {
+                super::constant_arithmetic::returned_values(
+                    old,
+                    line_text,
+                    line,
+                    owner,
+                    owner_source,
+                )
+            });
+            !super::weaker_checks::may_notice(
+                owner,
+                &related_candidates,
+                &focus,
+                |weaker| same_answer(std::slice::from_ref(weaker), &any_strength).is_some(),
+                returned.as_ref().map(|returned| returned as _),
             )
         })
         .or_else(|| argparse_edit::overridden_option_default(argparse_site, &focus));
@@ -2888,6 +2945,43 @@ fn classify_change_for_owner_inner<'a>(
         }
         (gap, _) => gap,
     };
+    // #20271: an earlier arm of the chain can take every input first.
+    let guarded_arm_gap = guarded_arm_gap.or_else(|| {
+        let source = owner_source.filter(|_| {
+            static_limit.is_none()
+                && boundary_gap.is_none()
+                && inactive_term.is_none()
+                && !no_behavior.multi_line_def_header_line
+                && matches!(
+                    family,
+                    ProbeFamily::ReturnValue
+                        | ProbeFamily::FieldConstruction
+                        | ProbeFamily::SideEffect
+                        | ProbeFamily::ErrorPath
+                )
+        })?;
+        let read = |candidates: &[PythonRelatedCandidate<'_>]| {
+            super::boundary::condition_reach::earlier_arm_gap(
+                owner, source, line, candidates, &focus, all_tests,
+            )
+        };
+        let gap = read(&related_candidates)?;
+        // A strong test that calls a pure forwarder of the owner hands it an
+        // input no row holds (#19203), so the reading is taken again with
+        // those calls as owner rows.
+        let forwarded = super::caller_rows::forwarded_caller_candidates(
+            owner, owners, all_tests, source, &focus,
+        );
+        if forwarded.is_empty() {
+            return Some(gap);
+        }
+        let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
+            .iter()
+            .copied()
+            .chain(forwarded)
+            .collect();
+        read(&with_forwarded)
+    });
     // #19169: a test of an enclosing function can miss the nested call or
     // discard its result. Keep the ordinary guard and observation reporting.
     let nested_gap = (static_limit.is_none()
@@ -3915,6 +4009,11 @@ fn classify_change_for_owner_inner<'a>(
         let message = if gap.passage_not_established() {
             format!(
                 "A strong Python oracle reaches `{}`, but {}; whether any observed input runs the changed line is not established (observation_unverified).",
+                owner.name, gap.reason,
+            )
+        } else if gap.way_in_not_named() {
+            format!(
+                "A strong Python oracle reaches `{}`, but {} (observation_unverified). ripr cannot name an input that runs it; check by hand whether one exists, and add a test with it if so.",
                 owner.name, gap.reason,
             )
         } else if gap.chained_receiver {

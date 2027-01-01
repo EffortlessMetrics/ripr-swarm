@@ -2069,16 +2069,17 @@ impl QuietScratch {
             "[package]\nname=\"ripr_quiet_guard\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n",
         )
         .map_err(|error| format!("write Cargo.toml: {error}"))?;
+        // Two starts, so a bare `repair` asks which one and writes nothing.
         std::fs::write(
             root.join("src/lib.rs"),
-            "pub fn over_threshold(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n",
+            "pub fn over_threshold(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n\npub fn is_adult(age: i32) -> bool {\n    age >= 18\n}\n",
         )
         .map_err(|error| format!("write src/lib.rs: {error}"))?;
         std::fs::create_dir_all(root.join("tests"))
             .map_err(|error| format!("create tests: {error}"))?;
         std::fs::write(
             root.join("tests/threshold.rs"),
-            "use ripr_quiet_guard::over_threshold;\n\n#[test]\nfn either_side_of_threshold() {\n    assert!(over_threshold(11, 10));\n    assert!(!over_threshold(9, 10));\n}\n",
+            "use ripr_quiet_guard::over_threshold;\n\n#[test]\nfn either_side_of_threshold() {\n    assert!(over_threshold(11, 10));\n    assert!(!over_threshold(9, 10));\n}\n\n#[test]\nfn adult() {\n    assert!(ripr_quiet_guard::is_adult(40));\n}\n",
         )
         .map_err(|error| format!("write tests/threshold.rs: {error}"))?;
         std::fs::write(

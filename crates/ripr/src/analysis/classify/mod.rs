@@ -64,6 +64,8 @@ mod generic_dispatch;
 #[cfg(test)]
 mod issue_21935_tests;
 pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
+mod equal_length_text;
+pub(in crate::analysis) use equal_length_text::compares_an_unmoved_length;
 mod helper_transfer;
 mod hop_polling;
 mod implicit_effect;
@@ -119,6 +121,7 @@ mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
 mod removed_owner_lines;
+mod returned_equality;
 mod reveal;
 mod self_copy_comparison;
 mod shared_owner_value;
@@ -170,7 +173,8 @@ pub(in crate::analysis) use activation::{
     pushed_collection_compared_whole, pushed_literal_path, reached_test_views, reached_view_of,
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    returned_comparison_view, signature_parameters, test_binds_owner_type,
+    returned_comparison_view, returns_ordering_comparison, signature_parameters,
+    test_binds_owner_type,
 };
 pub(crate) use activation::{MovedLimitValues, moved_limit_values};
 pub(in crate::analysis) use activation::{
@@ -179,7 +183,7 @@ pub(in crate::analysis) use activation::{
 };
 pub(in crate::analysis) use arm_selection::match_layout::read_layout;
 pub(in crate::analysis) use arm_selection::{
-    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
+    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_selector_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
     oracle_pins_owner_result, removed_exit_guard, shared_result_variants,
     unresolved_parameter_field_selector,
@@ -249,10 +253,15 @@ pub(in crate::analysis) use field_read_tail::{
     FieldReadTail, added_field_read_tail, adds_owner, has_namesake,
 };
 pub(in crate::analysis) use flow::{
-    diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
-    predicate_line_arms_all_agree, propagation_evidence_with_witness,
-    returned_tuple_holding_predicate, returns_bare_name_tail, same_line_arm_result_in,
+    changed_returned_variant, diff_flow_sinks, owner_returned_error_variant,
+    predicate_branch_side_effect_only_in_body, predicate_line_arms_all_agree,
+    propagation_evidence_with_witness, returned_tuple_holding_predicate,
+    returned_variant_compares_leniently, returns_bare_name_tail, same_line_arm_result_in,
 };
+
+pub(in crate::analysis) use owner_pin::declared_variants_compare_by_value;
+pub(in crate::analysis) use returned_equality::derived_equality_tells_variants_apart;
+
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
 };
@@ -318,6 +327,9 @@ pub(in crate::analysis) use owner_pin::constant_body::{
     changes_whole_boolean_body, returned_call_became_a_constant,
 };
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
+pub(in crate::analysis) use owner_pin::float_tail::{
+    FloatWidth, float_literal_value as float_literal,
+};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::written_imports_reach_owner;
 pub(in crate::analysis) use owner_pin::{
