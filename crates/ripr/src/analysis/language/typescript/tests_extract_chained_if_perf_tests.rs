@@ -2,9 +2,10 @@
 //! `#20756`: test files holding a deep chain of braceless `if`s or `else if`s
 //! must keep credit, hook regions, name hoisting and runner searches near-linear.
 
+use super::environment_gate::{OUTSIDE_NAME_READS, RETURN_READS};
 use super::tests_extract::{
     HOIST_STATEMENTS, HOOK_REGION_IFS, RUNNER_SEARCH_BYTES, conditional_credit_walk_cost,
-    detect_conditional_assertion_credit, extract_tests,
+    detect_conditional_assertion_credit, extract_tests, extract_tests_and_conditional_credit_gap,
 };
 use std::path::Path;
 
@@ -38,6 +39,7 @@ struct Work {
     hook_ifs: usize,
     hoist_statements: usize,
     runner_bytes: usize,
+    return_reads: usize,
 }
 
 fn walk_cost(shape: &str, depth: usize) -> Result<Work, String> {
@@ -45,17 +47,18 @@ fn walk_cost(shape: &str, depth: usize) -> Result<Work, String> {
     let path = Path::new("tests/m.test.ts");
     // The extraction runs inline on this worker. Reset before every sample:
     // the worker can be reused across files and depths.
-    let (tests, hook_ifs, hoist_statements, runner_bytes) =
+    let ((tests, gap), hook_ifs, hoist_statements, runner_bytes, return_reads) =
         super::parse_on_worker(path, &source, |file, source, _| {
             HOOK_REGION_IFS.set(0);
             HOIST_STATEMENTS.set(0);
             RUNNER_SEARCH_BYTES.set(0);
-            let tests = extract_tests(file, source);
+            RETURN_READS.set(0);
             (
-                tests,
+                extract_tests_and_conditional_credit_gap(file, source),
                 HOOK_REGION_IFS.get(),
                 HOIST_STATEMENTS.get(),
                 RUNNER_SEARCH_BYTES.get(),
+                RETURN_READS.get(),
             )
         })?;
     let [test] = tests.as_slice() else {
@@ -70,6 +73,7 @@ fn walk_cost(shape: &str, depth: usize) -> Result<Work, String> {
             test.assertions.len()
         ));
     };
+    assert!(gap.is_none(), "{shape} at depth {depth} reported {gap:?}");
     assert_eq!(test.file, path);
     assert_eq!((test.name.as_str(), test.line), ("b", 2));
     assert!(test.conditional_registration.is_none());
@@ -85,6 +89,7 @@ fn walk_cost(shape: &str, depth: usize) -> Result<Work, String> {
         hook_ifs,
         hoist_statements,
         runner_bytes,
+        return_reads,
     })
 }
 
@@ -113,6 +118,16 @@ fn assert_near_linear(shape: &str) -> Result<(), String> {
             ));
         }
     }
+    // No assertion follows these chains. The return search can be skipped
+    // entirely, but even one complete pass must not repeat at each link.
+    // A separate chain with a following statement checks the positive case.
+    // The largest shape has an if and a block per link, plus its root pair.
+    if small.return_reads > 2 * (500 + 1) || large.return_reads > 2 * (2_000 + 1) {
+        return Err(format!(
+            "{shape} return search revisited the chain: 500-deep={}, 2000-deep={}",
+            small.return_reads, large.return_reads
+        ));
+    }
     Ok(())
 }
 
@@ -136,17 +151,93 @@ fn top_level_else_ifs_stay_near_linear() -> Result<(), String> {
     assert_near_linear("else_top")
 }
 
-/// RIPR-SPEC-0243 rule 11: a constant link can still contain an exit that
-/// withholds a following assertion. Record the exit just once.
+/// A real return guarded by test data keeps the following assertion. The
+/// collector and the credit walker each check the chain. Each can search
+/// once for a return and once per distinct name for an import.
+#[test]
+fn chained_local_return_preserves_credit_and_bounds_file_searches() -> Result<(), String> {
+    let path = Path::new("tests/m.test.ts");
+    for depth in [500, 2_000] {
+        let links = ["if(x)\n", "if(y)\n"]
+            .into_iter()
+            .cycle()
+            .take(depth - 1)
+            .collect::<String>();
+        let source = format!(
+            "import {{ f }} from '../src/m';\nit('b', () => {{\n  const x = f(0), y = f(2);\n  if (true)\n{links}return;\n  expect(f(1)).toBe(true);\n}});\n"
+        );
+        let ((tests, gap), reads, lookups) =
+            super::parse_on_worker(path, &source, |file, source, _| {
+                RETURN_READS.set(0);
+                OUTSIDE_NAME_READS.set(0);
+                (
+                    extract_tests_and_conditional_credit_gap(file, source),
+                    RETURN_READS.get(),
+                    OUTSIDE_NAME_READS.get(),
+                )
+            })?;
+        let [test] = tests.as_slice() else {
+            return Err(format!("expected one test at depth {depth}"));
+        };
+        let [assertion] = test.assertions.as_slice() else {
+            return Err(format!(
+                "expected the assertion after the {depth}-deep chain"
+            ));
+        };
+        assert_eq!(assertion.observed_expression.as_deref(), Some("f(1)"));
+        assert!(gap.is_none(), "{depth}-deep chain reported {gap:?}");
+        assert!(
+            (1..=2 * depth).contains(&reads),
+            "{depth}-deep local return read {reads} statements"
+        );
+        assert!(
+            (1..=4).contains(&lookups),
+            "{depth}-deep local return searched the file {lookups} times"
+        );
+    }
+    Ok(())
+}
+
+/// READY and x have distinct origins. The second look at READY is made
+/// under a different condition, and another file may give a different answer.
+#[test]
+fn chained_returns_check_each_name_in_its_own_source() -> Result<(), String> {
+    for (import, withheld) in [("import { READY } from '../src/m';", true), ("", false)] {
+        let source = format!(
+            "{HEADER}{import}\nit('extra', () => {{ const x = f(1);\n  if (true) if (READY && x) if (READY) return;\n  expect(f(1)).toBe(true);\n}});\n"
+        );
+        let (tests, gap) =
+            extract_tests_and_conditional_credit_gap(Path::new("tests/m.test.ts"), &source);
+        let [_, extra] = tests.as_slice() else {
+            return Err(format!("missing test with import {import:?}"));
+        };
+        if withheld {
+            assert!(extra.assertions.is_empty());
+            let gap = gap.ok_or_else(|| "missing imported return guard".to_string())?;
+            let [site] = gap.sites.as_slice() else {
+                return Err(format!("expected one guarded return: {gap:?}"));
+            };
+            assert_eq!(
+                (site.condition.as_str(), site.line, site.withheld),
+                ("READY", 5, true)
+            );
+        } else {
+            assert_eq!(extra.assertions.len(), 1);
+            assert!(gap.is_none(), "reported a guard without an import: {gap:?}");
+        }
+    }
+    Ok(())
+}
+
+/// RIPR-SPEC-0243 acceptance example 11. A constant link can still contain
+/// an exit that withholds a following assertion. Record the exit just once.
 #[test]
 fn chained_environment_exit_still_guards_the_following_assertion() -> Result<(), String> {
     let source = format!(
         "{HEADER}it('extra', () => {{\n  if (true) if (process.env.CI) return;\n  expect(f(1)).toBe(true);\n}});\n"
     );
-    let (tests, gap) = super::tests_extract::extract_tests_and_conditional_credit_gap(
-        Path::new("tests/m.test.ts"),
-        &source,
-    );
+    let (tests, gap) =
+        extract_tests_and_conditional_credit_gap(Path::new("tests/m.test.ts"), &source);
     let [first, extra] = tests.as_slice() else {
         return Err("expected the unconditional and guarded tests".into());
     };

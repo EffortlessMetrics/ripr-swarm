@@ -75,7 +75,7 @@ fn nested_ifs_without_an_else_are_not_walked_again_per_level() {
 /// chain ultimately holds no return. One search covers every inner arm.
 #[test]
 fn braceless_chain_without_a_return_is_searched_once() -> Result<(), String> {
-    use super::flow::RETURN_READS;
+    use super::RETURN_READS;
     for depth in [500, 2_000] {
         let source = format!("if(true)\n{}y();\nz();\n", "if(x)\n".repeat(depth - 1));
         let (exit, reads) = super::super::parse_on_worker(
@@ -124,6 +124,8 @@ fn a_return_decided_outside_the_test_ends_it() {
         "if (load(0) > 0) { return; }",
         "if (Date.now() > 0) return;",
         "if (result.ok) if (process.env.CI) return;",
+        "if (x) if (process.env.CI) return;",
+        "if (READY && x) if (READY) return;",
         "if ([1].length) return;",
         "if (!READY) return;",
         "if (probe(1)) return;",
@@ -139,6 +141,10 @@ fn a_return_decided_outside_the_test_ends_it() {
         "if (!result.ok) return;",
         "if (load(input) > 0) return;",
         "if (store.ready) return;",
+        "if (READY && x) if (READY.member) return;",
+        // A return in a dead arm is not a return in the chosen arm.
+        "if (x) if (false) return; else if (process.env.CI) work();",
+        "if (x) if (true) if (process.env.CI) work(); else other(); else return;",
         "if (!ready()) return;",
         "if (load(() => done)) return;",
         // A taken guard fails the test, or ends something else.
