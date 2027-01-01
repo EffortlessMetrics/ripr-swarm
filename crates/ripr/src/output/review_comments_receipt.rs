@@ -62,7 +62,8 @@ pub(crate) const WORKTREE_HEAD_UNVERIFIED_NON_CLAIM: &str = "the working tree wa
 /// the head commit asks this one question instead of reading `head_sha` alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HeadUnbound {
-    /// The tracked files differed from the `head_sha` commit.
+    /// The tracked files differed from the `head_sha` commit, or untracked
+    /// Rust source was read beside them (#20354).
     Differs,
     /// The comparison with `head_sha` was not made, or the receipt offers no
     /// reusable identity without saying why.

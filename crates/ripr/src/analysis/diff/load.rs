@@ -3715,7 +3715,8 @@ pub fn probe_working_tree_tracked_changes_within(
 /// one commit (#19023).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WorktreeCommitMatch {
-    /// Every tracked path under `root` has the commit's content.
+    /// Every tracked path under `root` has the commit's content, and no
+    /// untracked Rust source file is read beside them.
     Matches,
     /// Every tracked path has the commit's content, but the tree also holds
     /// untracked or gitignored Rust source files that no commit holds and that the
