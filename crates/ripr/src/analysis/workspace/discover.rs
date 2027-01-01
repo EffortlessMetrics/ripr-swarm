@@ -24,7 +24,7 @@ const DEFAULT_IGNORED_DIRS: &[&str] = &[
     "node_modules",
 ];
 
-/// Whether the workspace walk never enters a directory with this name.
+/// Whether a directory with this name is excluded by default.
 pub(crate) fn is_ignored_dir_name(name: &str) -> bool {
     DEFAULT_IGNORED_DIRS.contains(&name)
 }
@@ -45,10 +45,11 @@ pub(crate) fn is_source_target_dir(before: &[&str], next: Option<&str>) -> bool 
             .any(|component| SOURCE_TREE_DIRS.contains(component))
 }
 
-/// Whether the Rust source walk never enters `dir`, below the analysis root
+/// Whether the Rust source walk skips recursive descent into `dir`, below
 /// `root`: an ignored name other than `target`, or a Cargo build directory
 /// ([`walk_skips_build_dir`]). The single owner of that rule for every walk
-/// that must see the same Rust files as discovery.
+/// that must see the same Rust files as discovery. An exact module declared
+/// inside a skipped directory is read separately, never by descending into it.
 pub(crate) fn walk_skips_rust_dir(root: &Path, dir: &Path) -> bool {
     walk_skips_build_dir(root, dir)
         || dir
@@ -111,23 +112,39 @@ fn has_profile_lock(dir: &Path) -> bool {
     dir.join(".cargo-lock").is_file()
 }
 
-/// Whether the Rust source walk reaches the file `relative` below `root`: it
-/// skips no directory on the way.
+/// Whether a skipped directory can also hold a declared Rust module.
+fn may_hold_module(dir: &Path) -> bool {
+    matches!(
+        dir.file_name().and_then(|n| n.to_str()),
+        Some("fixtures" | "node_modules" | "target")
+    )
+}
+
+/// Whether the Rust source walk reaches the file `relative` below `root`.
 pub(crate) fn walk_enters(root: &Path, relative: &Path) -> bool {
     let Some(parent) = relative.parent() else {
         return true;
     };
     let mut dir = root.to_path_buf();
-    parent.components().all(|component| {
+    for component in parent.components() {
         dir.push(component);
-        !walk_skips_rust_dir(root, &dir)
-    })
+        if walk_skips_rust_dir(root, &dir) {
+            return may_hold_module(&dir)
+                && relative.extension().is_some_and(|ext| ext == "rs")
+                && dir.strip_prefix(root).is_ok_and(|prefix| {
+                    super::module_graph::directory_modules(root, prefix).contains_key(relative)
+                });
+        }
+    }
+    true
 }
 
 /// Whether any directory component of a repo-relative `/`-separated path is
 /// one the workspace walk never enters by name. The single owner of that
 /// rule, so a consumer deciding "would the producer have analyzed this file"
-/// cannot drift from `visit` (#9599), with one name left to the walk itself.
+/// cannot drift from `visit` (#9599). Only a top-level `fixtures` or
+/// `node_modules` rules out a Rust file by name: below a possible crate
+/// root the producer checks exact module membership (#23710).
 /// A `target` component never decides a `.rs` path:
 /// the walk judges that name by position ([`walk_enters`]), which a path
 /// cannot show (a workspace member `crates/target/foo/src/lib.rs` and a
@@ -138,8 +155,11 @@ pub(crate) fn path_enters_ignored_dir(path: &str) -> bool {
     let mut components = path.split('/').collect::<Vec<_>>();
     components.pop();
     let rust = path.ends_with(".rs");
-    components.iter().any(|component| {
-        DEFAULT_IGNORED_DIRS.contains(component) && !(rust && *component == "target")
+    components.iter().enumerate().any(|(index, component)| {
+        DEFAULT_IGNORED_DIRS.contains(component)
+            && !(rust
+                && (*component == "target"
+                    || (index > 0 && matches!(*component, "fixtures" | "node_modules"))))
     })
 }
 
@@ -993,10 +1013,26 @@ fn visit(
         let file_type = entry.file_type().ok();
         if file_type.is_some_and(|kind| kind.is_dir()) {
             let relative = path.strip_prefix(root).unwrap_or(&path);
-            if walk_skips_rust_dir(root, &path) || prune.skip_directory(relative, &path) {
+            if walk_skips_rust_dir(root, &path) {
+                // Do not list a dependency or Cargo build tree. Follow only
+                // ordinary declarations, retaining nested-repository pruning.
+                if may_hold_module(&path) {
+                    for file in super::module_graph::directory_modules(root, relative).keys() {
+                        if !file
+                            .ancestors()
+                            .skip(1)
+                            .take_while(|dir| dir.starts_with(relative))
+                            .any(|dir| prune.skip_directory(dir, &root.join(dir)))
+                        {
+                            out.push(file.clone());
+                        }
+                    }
+                }
                 continue;
             }
-            visit(root, &path, adapter, out, unreadable, prune)?;
+            if !prune.skip_directory(relative, &path) {
+                visit(root, &path, adapter, out, unreadable, prune)?;
+            }
         } else if file_type.is_some_and(|kind| kind.is_file()) && adapter.accepts_path(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push(relative);

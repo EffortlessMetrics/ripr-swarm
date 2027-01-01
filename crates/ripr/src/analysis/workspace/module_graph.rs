@@ -2638,6 +2638,10 @@ pub(super) fn files_targets_may_load(
     walk.reached.into_keys().collect()
 }
 
+mod directory_modules;
+pub(super) use directory_modules::directory_modules;
+pub(crate) use directory_modules::is_declared_directory_module;
+
 /// Positive module reach for the requested files of a manifest-side library.
 /// Only an unambiguous declaration grants a repair spot. The orphan walk
 /// also has to consider possible routes before it can rule a file out.
@@ -2647,7 +2651,25 @@ pub(super) fn declared_library_modules(
     requested: Option<&BTreeSet<PathBuf>>,
     eligible: impl Fn(&Path) -> bool,
 ) -> BTreeSet<PathBuf> {
-    use crate::analysis::syntax::{LibraryFile, library_module_paths};
+    declared_modules(
+        workspace_root,
+        lib,
+        requested,
+        eligible,
+        None,
+        crate::analysis::syntax::ModuleBuild::ManifestLibrary,
+    )
+}
+
+fn declared_modules(
+    workspace_root: &Path,
+    lib: &Path,
+    requested: Option<&BTreeSet<PathBuf>>,
+    eligible: impl Fn(&Path) -> bool,
+    directory: Option<&Path>,
+    build: crate::analysis::syntax::ModuleBuild,
+) -> BTreeSet<PathBuf> {
+    use crate::analysis::syntax::{LibraryFile, LibraryModulePath, library_module_paths};
     let mut reached = BTreeSet::new();
     let Some(package) = lib.parent() else {
         return reached;
@@ -2671,6 +2693,11 @@ pub(super) fn declared_library_modules(
             let SourceRead::Text(source) = read_source(workspace_root, &file) else {
                 continue;
             };
+            if directory.is_some()
+                && crate::analysis::language::generated_module_source(&file, &source)
+            {
+                continue;
+            }
             let Some(directory) = file.parent().map(Path::to_path_buf) else {
                 continue;
             };
@@ -2686,7 +2713,7 @@ pub(super) fn declared_library_modules(
             });
             names.push(file);
         }
-        for (file, paths) in names.into_iter().zip(library_module_paths(&files)) {
+        for (file, paths) in names.into_iter().zip(library_module_paths(&files, build)) {
             let Some(paths) = paths else {
                 continue;
             };
@@ -2699,6 +2726,14 @@ pub(super) fn declared_library_modules(
             pending.extend(
                 paths
                     .iter()
+                    // A directory query only needs the route to that directory
+                    // and the ordinary children declared below it.
+                    .filter(|path| {
+                        directory.is_none_or(|dir| {
+                            matches!(path, LibraryModulePath::Default(stem)
+                            if dir.starts_with(stem) || stem.starts_with(dir))
+                        })
+                    })
                     .filter_map(|path| declared_module_file(package, path)),
             );
         }

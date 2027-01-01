@@ -20,7 +20,9 @@
 //! 4. package layout (`tests/`, `benches/`, `examples/`) and the
 //!    non-source directories (`fixtures/`, `target/`, `.git/`, `.ripr/`,
 //!    `node_modules/`, `editors/`), where `target/`, `editors/` and `xtask/`
-//!    below a `src` are module directories (#23446);
+//!    below a `src` are module directories (#23446). A declared module
+//!    below a source root can also share a directory name with a fixture,
+//!    dependency, example or bench (#23710);
 //! 5. everything else under a source layout is a production subject.
 //!
 //! A filename convention alone never classifies a file: without target
@@ -104,10 +106,12 @@ pub(crate) struct SourceRoleContext {
     /// entries, plus the asked-about `src/` modules only such a target
     /// compiles (`apply_module_graph_evidence`, #21212).
     pub(crate) declared_bench_targets: BTreeSet<PathBuf>,
-    /// For each asked-about file below a directory named `target`, whether
-    /// the source walk reaches it ([`super::discover::walk_enters`]). The
-    /// workspace's answer, which the path alone cannot give (#23446).
-    pub(crate) target_dir_files: BTreeMap<PathBuf, bool>,
+    /// Workspace decisions for files whose directory names alone are
+    /// ambiguous. A missing layout means the walk skips the file.
+    pub(crate) directory_layouts: BTreeMap<PathBuf, Option<PathBuf>>,
+    /// A test-only route can recover a witness, never a production subject.
+    /// A declared example keeps its role even when also used as a module.
+    pub(crate) directory_evidence: BTreeMap<PathBuf, SourceRole>,
     /// Relative paths opted in via `[analysis] production_like_targets`.
     pub(crate) production_like_targets: BTreeSet<PathBuf>,
     /// Relative paths registered via `[analysis.test_harnesses]` (#3532):
@@ -151,37 +155,80 @@ impl SourceRoleContext {
         Self::default()
     }
 
-    /// Record [`Self::target_dir_files`] for the workspace-relative `files`.
-    pub(crate) fn record_target_dirs<'a>(
+    /// Record the walk's answer for `target` (#23446), and neutralize
+    /// evidence-directory names only where Cargo declares this exact module.
+    pub(crate) fn record_directory_layouts<'a>(
         &mut self,
         workspace_root: &Path,
         files: impl IntoIterator<Item = &'a Path>,
     ) {
+        let _scope = crate::analysis::syntax::run_memo::enter();
         for file in files {
             let file = normalize(file);
-            if file.components().any(|part| part.as_os_str() == "target") {
+            let special = |name: &str| {
+                matches!(
+                    name,
+                    "fixtures"
+                        | "node_modules"
+                        | "examples"
+                        | "benches"
+                        | "gen"
+                        | "generated"
+                        | "out"
+                        | "target"
+                )
+            };
+            if !file
+                .components()
+                .any(|part| part.as_os_str().to_str().is_some_and(special))
+            {
+                continue;
+            }
+            let mut layout = PathBuf::new();
+            let mut prefix = PathBuf::new();
+            let mut changed = false;
+            for part in file.components() {
+                prefix.push(part);
+                let Some(name) = part.as_os_str().to_str().filter(|s| special(s)) else {
+                    layout.push(part);
+                    continue;
+                };
+                if name == "target"
+                    && !super::discover::walk_skips_build_dir(
+                        workspace_root,
+                        &workspace_root.join(&prefix),
+                    )
+                {
+                    changed = true;
+                    layout.push("target_sources");
+                    continue;
+                }
+                let members = super::module_graph::directory_modules(workspace_root, &prefix);
+                if let Some(role) = members.get(&file)
+                    && !role.seeds_production_findings()
+                {
+                    self.directory_evidence.insert(file.clone(), *role);
+                }
+                if name == "target" || members.contains_key(&file) {
+                    changed = true;
+                    layout.push("module_sources");
+                } else {
+                    layout.push(part);
+                }
+            }
+            if changed {
                 let entered = super::discover::walk_enters(workspace_root, &file);
-                self.target_dir_files.insert(file, entered);
+                self.directory_layouts
+                    .insert(file, entered.then_some(layout));
             }
         }
     }
 
-    /// `path` as the layout rules should read it: `None` for a file in a
-    /// build directory, and with `target` renamed where it is a source
-    /// directory.
     fn layout_path(&self, path: &Path) -> Option<PathBuf> {
-        match self.target_dir_files.get(path) {
-            Some(false) => None,
-            Some(true) => Some(
-                path.components()
-                    .map(|part| match part.as_os_str().to_str() {
-                        Some("target") => std::ffi::OsStr::new("target_sources"),
-                        _ => part.as_os_str(),
-                    })
-                    .collect(),
-            ),
-            None => Some(path.to_path_buf()),
-        }
+        self.directory_layouts
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| Some(path.to_path_buf()))
     }
 }
 
@@ -200,6 +247,9 @@ pub(crate) fn classify_with(path: &Path, context: &SourceRoleContext) -> SourceR
     }
     if context.declared_bench_targets.contains(&normalized) {
         return SourceRole::BenchEvidence;
+    }
+    if let Some(role) = context.directory_evidence.get(&normalized) {
+        return *role;
     }
     context
         .layout_path(&normalized)

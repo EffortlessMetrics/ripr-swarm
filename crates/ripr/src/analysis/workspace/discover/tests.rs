@@ -452,6 +452,46 @@ fn discover_python_test_files_does_not_count_a_corpus_below_tests()
     Ok(())
 }
 
+/// A source declaration admits just the module and its own children, never a
+/// dependency, fixture copy, unreferenced test, or Cargo output beside them.
+#[test]
+fn discovery_reads_only_declared_modules_in_skipped_directories()
+-> Result<(), Box<dyn std::error::Error>> {
+    for name in ["fixtures", "node_modules", "target"] {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        let dir = root.join("src").join(name);
+        fs::create_dir_all(dir.join("package/copy/src"))?;
+        fs::create_dir_all(dir.join("debug/build/demo/out"))?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        fs::write(dir.join("mod.rs"), "mod item;\n")?;
+        fs::write(dir.join("item.rs"), "pub fn value() -> u8 { 1 }\n")?;
+        fs::write(dir.join("package/copy/src/lib.rs"), "mod item;")?;
+        fs::write(dir.join("debug/build/demo/out/generated.rs"), "")?;
+        fs::write(dir.join("unrelated.rs"), "#[test] fn extra() {}")?;
+        if name == "target" {
+            fs::write(dir.join("CACHEDIR.TAG"), "")?;
+        }
+        let library = root.join("src/lib.rs");
+        for gate in ["", "#[cfg(test)]\n", "#[cfg(any())]\n"] {
+            fs::write(&library, format!("{gate}mod {name};\n"))?;
+            let mut expected = vec![PathBuf::from("src/lib.rs")];
+            if gate != "#[cfg(any())]\n" {
+                expected.push(PathBuf::from(format!("src/{name}/mod.rs")));
+                expected.push(PathBuf::from(format!("src/{name}/item.rs")));
+            }
+            expected.sort();
+            assert_eq!(discover_rust_files(root)?, expected, "{gate}mod {name}");
+        }
+        fs::write(&library, format!("// mod {name};\n"))?;
+        assert_eq!(discover_rust_files(root)?, [PathBuf::from("src/lib.rs")]);
+    }
+    Ok(())
+}
+
 #[test]
 fn discover_rust_files_is_callable() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!(

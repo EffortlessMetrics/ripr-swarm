@@ -1,0 +1,366 @@
+//! #23710. RIPR-SPEC-0309, RIPR-SPEC-0153 and RIPR-SPEC-0005.
+//! Cargo resolves an ordinary module under a source root even when
+//! its directory name is also used by a build tool. Check the exact finding,
+//! its test and the inventory independently of the directory classifier.
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::{Value, json};
+use std::path::Path;
+use tempfile::TempDir;
+
+const MANIFEST: &str =
+    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n";
+const BEFORE: &str = "pub fn rate(n: u32) -> u32 { if n > 5 { 1 } else { 0 } }";
+const AFTER: &str = "pub fn rate(n: u32) -> u32 { if n >= 5 { 1 } else { 0 } }";
+const NAMES: &[&str] = &[
+    "goal",
+    "fixtures",
+    "node_modules",
+    "examples",
+    "benches",
+    "out",
+    "gen",
+    "generated",
+];
+
+fn test(call: &str) -> String {
+    format!(
+        "#[test]\nfn pins() {{\n    assert_eq!({call}(5), 0);\n    assert_eq!({call}(9), 1);\n}}\n"
+    )
+}
+
+struct Fixture(TempDir);
+impl Fixture {
+    fn new() -> Result<Self, String> {
+        let fixture = Self(tempfile::tempdir().map_err(|e| e.to_string())?);
+        fixture.write("Cargo.toml", MANIFEST)?;
+        Ok(fixture)
+    }
+
+    fn write(&self, file: &str, source: &str) -> Result<(), String> {
+        let path = self.0.path().join(file);
+        std::fs::create_dir_all(path.parent().ok_or("fixture parent")?)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(path, source).map_err(|e| e.to_string())
+    }
+
+    fn check(&self, file: &str) -> Result<Value, String> {
+        let source =
+            std::fs::read_to_string(self.0.path().join(file)).map_err(|e| e.to_string())?;
+        let line = source
+            .lines()
+            .position(|s| s == AFTER)
+            .ok_or("missing boundary")?
+            + 1;
+        let diff = format!(
+            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -{line} +{line} @@\n-{BEFORE}\n+{AFTER}\n"
+        );
+        self.write("edit.diff", &diff)?;
+        let output = check_workspace(CheckInput {
+            root: self.0.path().to_path_buf(),
+            diff_file: Some(self.0.path().join("edit.diff")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        serde_json::from_str(&render_check(&output, &OutputFormat::Json)?)
+            .map_err(|e| e.to_string())
+    }
+
+    fn exposed(&self, file: &str, evidence: &str) -> Result<(), String> {
+        let report = self.check(file)?;
+        let findings = report["findings"].as_array().ok_or("missing findings")?;
+        assert_eq!(findings.len(), 1, "{file}: {}", report["analysis_outcome"]);
+        let f = &findings[0];
+        assert_eq!(f["classification"], "exposed", "{file}: {f}");
+        assert_eq!(f["probe"]["family"], "predicate");
+        let location = Path::new(f["probe"]["file"].as_str().ok_or("missing owner file")?);
+        assert_eq!(
+            location
+                .strip_prefix(self.0.path())
+                .or_else(|_| location.strip_prefix("."))
+                .unwrap_or(location),
+            Path::new(file)
+        );
+        assert_eq!(f["probe"]["line"], 1);
+        assert_eq!(f["probe"]["expression"], "n >= 5");
+        assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
+        let tests = f["related_tests"].as_array().ok_or("missing tests")?;
+        assert_eq!(tests.len(), 2, "{file}: {tests:?}");
+        for (row, expected) in tests.iter().zip(["(5), 0);", "(9), 1);"]) {
+            assert_eq!(row["file"], evidence, "{file}: {tests:?}");
+            assert_eq!(row["name"], "pins");
+            assert_eq!(row["oracle_kind"], "exact_value");
+            assert_eq!(row["relation_reason"], "direct_owner_call");
+            assert!(
+                row["oracle"]
+                    .as_str()
+                    .is_some_and(|oracle| oracle.ends_with(expected)),
+                "{row}"
+            );
+        }
+        Ok(())
+    }
+
+    fn repo(&self) -> Result<Value, String> {
+        let output = ripr::app::repo_seam_inventory_input(CheckInput {
+            root: self.0.path().to_path_buf(),
+            format: OutputFormat::RepoExposureJson,
+            ..CheckInput::default()
+        });
+        let report: Value =
+            serde_json::from_str(&render_check(&output, &OutputFormat::RepoExposureJson)?)
+                .map_err(|e| e.to_string())?;
+        Ok(report)
+    }
+
+    fn inventory(&self) -> Result<Value, String> {
+        Ok(self.repo()?["source_subject"]["corpus"]["analyzed_production_files"].clone())
+    }
+}
+
+#[test]
+fn changed_modules_and_nested_children_have_one_real_witness() -> Result<(), String> {
+    for name in NAMES {
+        for nested in [false, true] {
+            let f = Fixture::new()?;
+            let (module, file, call) = if nested {
+                f.write("src/a/mod.rs", &format!("pub mod {name};\n"))?;
+                f.write(&format!("src/a/{name}/mod.rs"), "pub mod x;\n")?;
+                (
+                    "a",
+                    format!("src/a/{name}/x.rs"),
+                    format!("crate::a::{name}::x::rate"),
+                )
+            } else {
+                (
+                    *name,
+                    format!("src/{name}/mod.rs"),
+                    format!("crate::{name}::rate"),
+                )
+            };
+            f.write(
+                "src/lib.rs",
+                &format!(
+                    "pub mod {module};\n#[cfg(test)]\nmod tests {{\n{}\n}}\n",
+                    test(&call)
+                ),
+            )?;
+            f.write(&file, AFTER)?;
+            f.exposed(&file, "src/lib.rs")?;
+            if !nested {
+                let mut paths = vec!["src/lib.rs", &file];
+                paths.sort();
+                assert_eq!(f.inventory()?, json!(paths), "{file}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_only_modules_are_evidence_and_generated_copies_are_not() -> Result<(), String> {
+    for name in NAMES {
+        let f = Fixture::new()?;
+        let evidence = format!("src/{name}/mod.rs");
+        f.write(
+            "src/lib.rs",
+            &format!("{AFTER}\n#[cfg(test)]\nmod {name};\n"),
+        )?;
+        f.write(&evidence, &test("crate::rate"))?;
+        f.write(
+            "target/debug/build/demo/out/copied.rs",
+            &test("crate::rate"),
+        )?;
+        f.write("node_modules/demo/src/lib.rs", &test("crate::rate"))?;
+        f.write("fixtures/copied/src/lib.rs", &test("crate::rate"))?;
+        f.exposed("src/lib.rs", &evidence)?;
+        if *name != "goal" {
+            assert_eq!(f.inventory()?, json!(["src/lib.rs"]), "{evidence}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn declared_integration_modules_contribute_only_their_own_tests() -> Result<(), String> {
+    for name in ["goal", "fixtures", "node_modules"] {
+        let f = Fixture::new()?;
+        let evidence = format!("tests/{name}/mod.rs");
+        f.write("src/lib.rs", AFTER)?;
+        f.write("tests/it.rs", &format!("mod {name};\n"))?;
+        f.write(&evidence, &test("demo::rate"))?;
+        f.exposed("src/lib.rs", &evidence)?;
+        assert_eq!(f.inventory()?, json!(["src/lib.rs"]));
+    }
+    Ok(())
+}
+
+#[test]
+fn declared_source_roots_and_build_markers_recover_only_named_files() -> Result<(), String> {
+    for (lib, name) in [
+        ("my_src/lib.rs", "fixtures"),
+        ("my_src/lib.rs", "node_modules"),
+        ("my_src/lib.rs", "examples"),
+        ("my_src/lib.rs", "benches"),
+        ("lib.rs", "target"),
+        ("src/lib.rs", "target"),
+    ] {
+        let f = Fixture::new()?;
+        f.write(
+            "Cargo.toml",
+            &format!("{MANIFEST}[lib]\npath = \"{lib}\"\n"),
+        )?;
+        f.write(
+            lib,
+            &format!(
+                "pub mod {name};\n#[cfg(test)]\nmod tests {{\n{}\n}}\n",
+                test(&format!("crate::{name}::rate"))
+            ),
+        )?;
+        let dir = Path::new(lib)
+            .parent()
+            .ok_or("library parent")?
+            .join(name)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let file = format!("{dir}/mod.rs");
+        f.write(&file, AFTER)?;
+        if name == "target" {
+            f.write(&format!("{dir}/CACHEDIR.TAG"), "Cargo build directory")?;
+            f.write(
+                &format!("{dir}/debug/build/x/out/gen.rs"),
+                &test("crate::target::rate"),
+            )?;
+            f.write(&format!("{dir}/package/demo/src/lib.rs"), AFTER)?;
+        }
+        f.exposed(&file, lib)?;
+        let mut paths = vec![lib, &file];
+        paths.sort();
+        assert_eq!(f.inventory()?, json!(paths), "{file}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_declared_module_preserves_the_producers_inline_test_target() -> Result<(), String> {
+    for (dir, name) in [
+        ("src", "goal"),
+        ("src", "fixtures"),
+        ("src", "node_modules"),
+        ("my_src", "target"),
+    ] {
+        let f = Fixture::new()?;
+        f.write(
+            "Cargo.toml",
+            &format!("{MANIFEST}[lib]\npath = \"{dir}/lib.rs\"\n"),
+        )?;
+        f.write(&format!("{dir}/lib.rs"), &format!("pub mod {name};\n"))?;
+        let file = format!("{dir}/{name}/mod.rs");
+        f.write(
+            &file,
+            "fn rate(n: u32) -> u32 { if n >= 5 { 1 } else { 0 } }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+        )?;
+        let report = f.repo()?;
+        let proposal = &report["seams"][0]["evidence_record"]["recommendation"]["recommended_test"];
+        assert_eq!(
+            proposal,
+            &json!({
+                "file": file,
+                "name": "rate_boundary_test",
+                "reason": "use the producer-owned new-test target proposal",
+            }),
+            "{file}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_cargo_targets_keep_their_evidence_roles() -> Result<(), String> {
+    for (kind, name) in [
+        ("bench", "benches"),
+        ("example", "examples"),
+        ("test", "fixtures"),
+    ] {
+        let f = Fixture::new()?;
+        let file = format!("src/{name}/mod.rs");
+        f.write(
+            "Cargo.toml",
+            &format!("{MANIFEST}[[{kind}]]\nname = \"extra\"\npath = \"{file}\"\n"),
+        )?;
+        f.write("src/lib.rs", &format!("pub mod {name};\n"))?;
+        f.write(&file, &format!("{AFTER}\nfn main() {{}}\n"))?;
+        assert_eq!(f.check(&file)?["findings"], json!([]), "{kind}");
+        assert_eq!(f.inventory()?, json!(["src/lib.rs"]), "{kind}");
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_names_and_parents_cannot_grant_source_exceptions() -> Result<(), String> {
+    for (header, module) in [
+        ("// @generated\n", "child"),
+        ("", "bindings"),
+        ("", "schema"),
+        ("", "generated"),
+        ("", "generated_http"),
+        ("", "http_generated"),
+    ] {
+        let f = Fixture::new()?;
+        f.write("src/lib.rs", "pub mod out;\n")?;
+        f.write("src/out/mod.rs", &format!("{header}pub mod {module};\n"))?;
+        let file = format!("src/out/{module}.rs");
+        f.write(&file, AFTER)?;
+        assert_eq!(f.check(&file)?["findings"], json!([]), "{file}");
+        assert!(
+            !f.inventory()?
+                .as_array()
+                .ok_or("missing files")?
+                .contains(&json!(file)),
+            "{file}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn conventional_outputs_and_unmounted_lookalikes_are_not_source() -> Result<(), String> {
+    for name in &NAMES[1..] {
+        let f = Fixture::new()?;
+        f.write(
+            "src/lib.rs",
+            &format!(
+                "{AFTER}\n#[cfg(test)]\nmod tests {{\n{}\n}}\n",
+                test("crate::rate")
+            ),
+        )?;
+        let file = format!("src/{name}/mod.rs");
+        f.write(&file, &format!("{AFTER}\n{}", test("crate::rate")))?;
+        assert_eq!(f.check(&file)?["findings"], json!([]), "{file}");
+        f.exposed("src/lib.rs", "src/lib.rs")?;
+    }
+    for name in ["out", "generated", "fixtures", "node_modules"] {
+        let file = format!("src/{name}/mod.rs");
+        for header in [true, false] {
+            let f = Fixture::new()?;
+            f.write("src/lib.rs", &format!("pub mod {name};\n{AFTER}\n"))?;
+            if !header {
+                f.write(
+                    "ripr.toml",
+                    &format!("[languages.rust]\ngenerated_file_patterns = [\"src/{name}/**\"]\n"),
+                )?;
+            }
+            let prefix = if header { "// @generated\n" } else { "" };
+            f.write(&file, &format!("{prefix}{AFTER}\n{}", test("crate::rate")))?;
+            assert_eq!(f.check(&file)?["findings"], json!([]), "{file}");
+            assert_eq!(
+                f.check("src/lib.rs")?["findings"][0]["related_tests"],
+                json!([]),
+                "{file}"
+            );
+            assert_eq!(f.inventory()?, json!(["src/lib.rs"]), "{file}");
+        }
+    }
+    Ok(())
+}

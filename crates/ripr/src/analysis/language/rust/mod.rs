@@ -3593,16 +3593,6 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
         return false;
     }
 
-    let name = path
-        .file_name()
-        .map(|value| value.to_string_lossy())
-        .unwrap_or_default();
-    let conventional_name = name == "bindings.rs"
-        || name == "generated.rs"
-        || name == "schema.rs"
-        || name.ends_with(".gen.rs")
-        || name.ends_with("_generated.rs")
-        || name.starts_with("generated_");
     // A `gen`, `generated` or `out` directory marks generated code only inside
     // a source tree (below a `src` directory). The same names at other depths
     // are ordinary hand-written layout in real workspaces: a test tree such as
@@ -3627,7 +3617,26 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
     // source (#9277). Only the first component counts: a nested `target`
     // module or crate directory is ordinary hand-written layout.
     let build_output_root = is_under_root_target(path);
-    conventional_name || generated_directory || build_output_root
+    generated_file_name(path) || generated_directory || build_output_root
+}
+
+/// A generated parent cannot grant its children a naming exception.
+/// This check uses the bytes already read by the module walk.
+pub(crate) fn generated_module_source(path: &Path, source: &str) -> bool {
+    generated_file_name(path) || has_generated_rust_header(source.as_bytes())
+}
+
+fn generated_file_name(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy())
+        .unwrap_or_default();
+    name == "bindings.rs"
+        || name == "generated.rs"
+        || name == "schema.rs"
+        || name.ends_with(".gen.rs")
+        || name.ends_with("_generated.rs")
+        || name.starts_with("generated_")
 }
 
 pub(crate) fn is_generated_rust_file_with_patterns(
@@ -3741,6 +3750,15 @@ impl<'a> GeneratedRustSources<'a> {
     fn is_convention_excluded(&self, path: &Path) -> bool {
         is_generated_rust_file(path)
             && !self.is_in_root_target_package(path)
+            // Only the directory convention can be disproved by a module
+            // route. Conventional filenames, configured patterns, headers
+            // and vendor markers retain their independent exclusions.
+            && (generated_file_name(path)
+                || (is_under_root_target(path)
+                    && !crate::analysis::workspace::walk_enters(self.root, path))
+                || !crate::analysis::workspace::is_declared_directory_module(
+                    self.root, path, &["out", "gen", "generated", "target"],
+                ))
             && !self
                 .config
                 .handwritten_files
@@ -4097,7 +4115,7 @@ impl RustAdapter {
             analyzable_rust_files.iter().map(|path| path.as_path()),
         );
         // A changed file in a build directory is not among the indexed files.
-        source_role_context.record_target_dirs(
+        source_role_context.record_directory_layouts(
             &options.root,
             changed_rust_paths.iter().map(|path| path.as_path()),
         );

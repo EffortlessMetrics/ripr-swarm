@@ -1,0 +1,36 @@
+# #23710. Ordinary Rust module routes through tool-named directories.
+[[extend]]
+id = "RIPR-SPEC-0309"
+tests = [
+  "crates/ripr/src/analysis/workspace/discover/tests.rs::discovery_reads_only_declared_modules_in_skipped_directories",
+  "crates/ripr/src/analysis/syntax/library_modules/tests.rs::module_routes_use_one_build_across_inline_parents",
+  "crates/ripr/tests/module_directory.rs::changed_modules_and_nested_children_have_one_real_witness",
+  "crates/ripr/tests/module_directory.rs::declared_source_roots_and_build_markers_recover_only_named_files",
+  "crates/ripr/tests/module_directory.rs::conventional_outputs_and_unmounted_lookalikes_are_not_source",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/discover.rs",
+  "crates/ripr/src/analysis/workspace/module_graph/directory_modules.rs",
+  "crates/ripr/src/analysis/syntax/library_modules.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/module_directory.rs::test_only_modules_are_evidence_and_generated_copies_are_not",
+  "crates/ripr/tests/module_directory.rs::declared_integration_modules_contribute_only_their_own_tests",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/source_role.rs",
+  "crates/ripr/src/analysis/workspace/cargo_targets.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/tests/module_directory.rs::a_declared_module_preserves_the_producers_inline_test_target",
+]
+code = [
+  "crates/ripr/src/analysis/new_test_target.rs",
+]

@@ -87,6 +87,8 @@ pub(crate) enum Product {
     LendableNames,
     /// Keyed by the declaring file's directories beside its source (#20592).
     LibraryModulePaths,
+    /// Run-local directory membership depends on the manifest and file tree.
+    DirectoryModules,
     /// Whether source text may splice items the scan does not read (#22322).
     SourceMaySpliceItems,
     /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
@@ -141,6 +143,7 @@ impl Product {
             Self::OpaqueCallableParams => "opaque_callable_params",
             Self::LendableNames => "lendable_names",
             Self::LibraryModulePaths => "library_module_paths",
+            Self::DirectoryModules => "directory_modules",
             Self::SourceMaySpliceItems => "source_may_splice_items",
             Self::CargoMetadataProbe => "cargo_metadata_probe",
             Self::WalkPruneRules => "walk_prune_rules",

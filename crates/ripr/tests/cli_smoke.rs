@@ -41688,13 +41688,12 @@ fn pilot_names_rust_source_it_did_not_check() -> Result<(), String> {
             "skipped",
             "pub mod generated;\n",
             Some(HAND_WRITTEN),
-            Some("src/generated/mod.rs"),
+            Some("src/generated.rs"),
         ),
     ];
     for (name, lib, generated, named) in cases {
         let root = unique_temp_workspace(&format!("pilot-unchecked-{name}"));
-        std::fs::create_dir_all(root.join("src/generated"))
-            .map_err(|err| format!("create src: {err}"))?;
+        std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
         for (path, contents) in [
             (
                 "Cargo.toml",
@@ -41704,7 +41703,7 @@ fn pilot_names_rust_source_it_did_not_check() -> Result<(), String> {
             ("src/empty.rs", ""),
         ]
         .into_iter()
-        .chain(generated.map(|source| ("src/generated/mod.rs", source)))
+        .chain(generated.map(|source| ("src/generated.rs", source)))
         {
             std::fs::write(root.join(path), contents)
                 .map_err(|err| format!("write {path}: {err}"))?;

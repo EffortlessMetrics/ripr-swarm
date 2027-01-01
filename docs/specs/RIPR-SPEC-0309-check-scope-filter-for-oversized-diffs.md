@@ -131,9 +131,20 @@ still refused (#14307).
    not judge the name from the path, and a path the list does not name is not
    covered.
 
-   Still skipped, as before: a module directory named `target` directly beside
-   a `Cargo.toml` (`[lib] path = "lib.rs"` with `mod target;`), and one that
-   carries a Cargo marker.
+   An ordinary Rust `mod` declaration can name an individual file inside a
+   skipped directory (#23710). For a flat `[lib] path = "lib.rs"`, `mod target;`
+   can resolve to `target/mod.rs`. The same holds for a module that shares a
+   directory with Cargo's markers. The walk follows the declarations without
+   listing the cache. It admits neither unreferenced siblings nor build output.
+
+   Below a Cargo source root, `fixtures`, `node_modules`, `examples`, `benches`,
+   `gen`, `generated` and `out` can also be module names. An exception requires
+   an unambiguous ordinary module route from a library, binary or running
+   integration test, with every parent active in the same build. Inline parents
+   and both `name.rs` and `name/mod.rs` layouts count. A comment, an unresolved
+   condition, a path override and an `include!` do not grant this exception.
+   Test-only routes supply evidence. Declared target roles, generated filenames,
+   generator headers, configured patterns and vendor markers still apply.
 7. A scoped `ripr check` prints its `--path`/`--exclude` flags (shell-quoted)
    on the explain, context, and `check --json` drill-in commands. `ripr explain`
    and `ripr context` accept the same flags and apply the same intake filter,

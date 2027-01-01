@@ -56,6 +56,9 @@ fn production_membership_is_sorted_deduplicated_and_fails_closed() {
     // any other. The walk judged that directory by position; the path cannot.
     for walked in [
         "my_src/target/mod.rs",
+        "src/fixtures/mod.rs",
+        "src/a/node_modules/child.rs",
+        "my_src/fixtures/mod.rs",
         "crates/target/foo/src/lib.rs",
         "src/target/mod.rs",
     ] {

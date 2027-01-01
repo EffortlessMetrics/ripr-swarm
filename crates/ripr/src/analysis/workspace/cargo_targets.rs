@@ -1847,8 +1847,8 @@ where
     // (owning package dir, module dir) for each declared crate root that
     // sits in its own directory, both lexically resolved and anchored.
     let mut module_dirs: BTreeSet<(PathBuf, PathBuf)> = BTreeSet::new();
+    context.record_directory_layouts(workspace_root, files.iter().copied());
     for file in &files {
-        context.record_target_dirs(workspace_root, [*file]);
         let anchored = workspace_root.join(file);
         let Some(root) = owning_package_dir(workspace_root, &anchored) else {
             continue;
@@ -2068,6 +2068,11 @@ fn package_root_of(floor: &Path, file: &Path) -> Option<PathBuf> {
     loop {
         if !parent.starts_with(floor) {
             return manifestless;
+        }
+        // Under a custom crate root such as my_src/lib.rs an ordinary
+        // my_src/benches/ module must not invent a package at my_src.
+        if manifestless.is_some() && is_file_at(&parent.join("Cargo.toml")) {
+            return Some(parent.to_path_buf());
         }
         let name = parent
             .file_name()

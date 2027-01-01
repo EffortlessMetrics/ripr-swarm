@@ -518,7 +518,7 @@ fn try_admit_new_inline_unit_test(
     if rust_index::is_test_file(seam.file()) {
         return Err(NewTestProposalBlocker::InlineUnitOutOfScope);
     }
-    if path_is_generated_or_vendor(seam.file()) {
+    if path_is_generated_or_vendor(seam.file(), index) {
         return Err(NewTestProposalBlocker::GeneratedOrVendor);
     }
     if !is_relative_without_parent(seam.file()) {
@@ -667,10 +667,15 @@ impl InlineUnitLayoutMemo {
     }
 }
 
-fn path_is_generated_or_vendor(path: &Path) -> bool {
+fn path_is_generated_or_vendor(path: &Path, index: &RustIndex) -> bool {
     if is_generated_rust_file_with_patterns(path, &[]) {
         return true;
     }
+    let module = |name: &str| {
+        index.workspace_authority.as_ref().is_some_and(|authority| {
+            crate::analysis::workspace::is_declared_directory_module(&authority.root, path, &[name])
+        })
+    };
     let names = path
         .components()
         .map(|component| match component {
@@ -683,11 +688,14 @@ fn path_is_generated_or_vendor(path: &Path) -> bool {
         match *name {
             // Below a `src`, `vendor` is a module directory (#23446).
             "vendor" | "vendored" => !before.contains(&"src"),
-            "target" => !crate::analysis::workspace::is_source_target_dir(
-                before,
-                names.get(index + 1).copied(),
-            ),
-            "node_modules" | ".git" | "fixtures" => true,
+            "target" => {
+                !crate::analysis::workspace::is_source_target_dir(
+                    before,
+                    names.get(index + 1).copied(),
+                ) && !module(name)
+            }
+            "node_modules" | "fixtures" => !module(name),
+            ".git" => true,
             _ => false,
         }
     })

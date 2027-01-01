@@ -1,5 +1,5 @@
-//! Unambiguous file declarations of a manifest-side library. A positive
-//! inventory grant needs a known production route through every inline parent.
+//! Unambiguous Rust module declarations. Every inline parent must be active
+//! in the same build to grant a file a positive route.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,15 @@ pub(crate) enum LibraryModulePath {
     Literal(PathBuf),
 }
 
+/// Manifest-side libraries may also name files with an explicit path. A
+/// directory-name exception needs the ordinary module layout at every step.
+#[derive(Clone, Copy)]
+pub(crate) enum ModuleBuild {
+    ManifestLibrary,
+    Production,
+    Test,
+}
+
 /// One library file and the directories its declarations resolve from.
 pub(crate) struct LibraryFile {
     pub(crate) source: String,
@@ -26,11 +35,14 @@ pub(crate) struct LibraryFile {
     pub(crate) default_directory: PathBuf,
 }
 
-/// The production module files each of `files` declares, in order, or `None`
+/// The active module files each of `files` declares, in order, or `None`
 /// for one that does not parse or may not be built. One check walks the same
 /// library for each inventory it prepares, so an answer is kept for the run's
 /// memo scope. Files without one are parsed on the rayon workers.
-pub(crate) fn library_module_paths(files: &[LibraryFile]) -> Vec<Option<Vec<LibraryModulePath>>> {
+pub(crate) fn library_module_paths(
+    files: &[LibraryFile],
+    build: ModuleBuild,
+) -> Vec<Option<Vec<LibraryModulePath>>> {
     // `Debug` escapes what a lossy conversion would merge, so two directories
     // never share an entry.
     let directories: Vec<String> = files
@@ -43,14 +55,19 @@ pub(crate) fn library_module_paths(files: &[LibraryFile]) -> Vec<Option<Vec<Libr
         .iter()
         .zip(&directories)
         .map(|(file, directories)| MemoQuery {
-            discriminator: 0,
+            discriminator: build as usize,
             extra: directories,
             source: &file.source,
         })
         .collect();
     run_memo::memoize_many_with(Product::LibraryModulePaths, &queries, |query| {
         let file = by_directories.get(query.extra)?;
-        read_library_module_paths(query.source, &file.directory, &file.default_directory)
+        read_library_module_paths(
+            query.source,
+            &file.directory,
+            &file.default_directory,
+            build,
+        )
     })
 }
 
@@ -58,22 +75,34 @@ fn read_library_module_paths(
     source: &str,
     directory: &Path,
     default_directory: &Path,
+    build: ModuleBuild,
 ) -> Option<Vec<LibraryModulePath>> {
     #[cfg(test)]
     FILES_READ_HERE.with(|count| count.set(count.get() + 1));
     let file = parse_clean_source_file(source)?.tree();
-    production_attributes(file.attrs())?;
+    active_attributes(file.attrs(), build)?;
     let mut paths = Vec::new();
-    collect(file.items(), directory, default_directory, &mut paths);
+    collect(
+        file.items(),
+        directory,
+        default_directory,
+        build,
+        &mut paths,
+    );
     Some(paths)
 }
 
-fn production_attributes(attrs: impl Iterator<Item = ast::Attr>) -> Option<Vec<String>> {
+fn active_attributes(
+    attrs: impl Iterator<Item = ast::Attr>,
+    build: ModuleBuild,
+) -> Option<Vec<String>> {
     attrs
         .map(|attr| {
             // Inner attributes of a module guard its items just like outer ones.
             let attribute = format!("#[{}]", attr.meta()?.syntax().text());
-            (attribute_build_availability(&attribute, false) == Some(true)).then_some(attribute)
+            (attribute_build_availability(&attribute, matches!(build, ModuleBuild::Test))
+                == Some(true))
+            .then_some(attribute)
         })
         .collect()
 }
@@ -82,13 +111,14 @@ fn collect(
     items: impl Iterator<Item = ast::Item>,
     directory: &Path,
     default_directory: &Path,
+    build: ModuleBuild,
     paths: &mut Vec<LibraryModulePath>,
 ) {
     for item in items {
         let ast::Item::Module(module) = item else {
             continue;
         };
-        let Some(attributes) = production_attributes(ast::attrs_including_inner(&module)) else {
+        let Some(attributes) = active_attributes(ast::attrs_including_inner(&module), build) else {
             continue;
         };
         let Some(name) = module.name() else { continue };
@@ -96,14 +126,16 @@ fn collect(
             ModulePathTarget::Default => LibraryModulePath::Default(
                 default_directory.join(name.text().trim_start_matches("r#")),
             ),
-            ModulePathTarget::Literal(target) => LibraryModulePath::Literal(directory.join(target)),
-            ModulePathTarget::Unknown => continue,
+            ModulePathTarget::Literal(target) if matches!(build, ModuleBuild::ManifestLibrary) => {
+                LibraryModulePath::Literal(directory.join(target))
+            }
+            ModulePathTarget::Literal(_) | ModulePathTarget::Unknown => continue,
         };
         if let Some(inline) = module.item_list() {
             // Within an inline module both literal and default declarations
             // resolve from its effective directory, including a path override.
             let (LibraryModulePath::Default(dir) | LibraryModulePath::Literal(dir)) = path;
-            collect(inline.items(), &dir, &dir, paths);
+            collect(inline.items(), &dir, &dir, build, paths);
         } else {
             paths.push(path);
         }
