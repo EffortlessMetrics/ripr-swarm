@@ -37,7 +37,9 @@ pub(super) fn bind_target_test_evidence(
     let file = normalized_path(&row.file);
     let mut lines = Vec::new();
     let oracle = row.oracle.as_deref();
-    if owner_async
+    // A pasted check waits for a rejection when the related one does, or when
+    // an error path of an `async` owner is asked for.
+    if (owner_async && finding.probe.family == ProbeFamily::ErrorPath)
         || oracle.is_some_and(|text| text.contains("rejects") || text.contains("throwsAsync"))
     {
         let mut forms = tests
