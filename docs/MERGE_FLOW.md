@@ -809,12 +809,15 @@ run.
 
 ## Existing implementation owners and cutover order
 
-Keep #8082's existing caller owner and the landed #8890/#8327 request work.
-Do not overwrite their branches or recreate their completed slices.
+Keep the routed caller on `main` and the landed #8890/#8327 request work. PR
+#8082, the staged caller draft, was closed unmerged on 2027-01-01: per-constituent
+admission (#14671) and the label-only request route (#8890, its first slice)
+have landed, and #12973 retired the auxiliary development Actions. Do not
+recreate completed slices.
 
 | Seam | Existing owner | Queue-specific work |
 |---|---|---|
-| Subject and trust | #4836 / #8082 | Replace PR-only assumptions with actual G identity and verified constituent admission; preserve source/control separation |
+| Subject and trust | #4836 | Replace PR-only assumptions with actual G identity and verified constituent admission; preserve source/control separation |
 | Review and request | #4985 / #4986 / #8157 | Exact-H admission and pre-enqueue final judgment; late finding/head-change withdrawal; no repeated expensive PR run |
 | Portfolio/event perimeter | #4987 / #4841 | One applicable G transaction, conservative selectors, required child completeness; retire duplicate broad callers only after replacement proof |
 | Cache and settings | #7827 / #4832 / #4834 / #4838 | Cold fixture/dependency preparation, safe cache writer, reviewed live enforcement apply/readback and rollback |
