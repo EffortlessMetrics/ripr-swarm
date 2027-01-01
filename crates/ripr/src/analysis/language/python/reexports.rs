@@ -601,7 +601,7 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
                         files.iter().all(|file| {
                             on_chain
                                 .iter()
-                                .any(|chained| is_module_above(file, chained))
+                                .any(|chained| is_module_above(file, chained, root))
                         })
                     })
                 })
@@ -617,11 +617,15 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
     }
 }
 
-/// Whether `file` is `on_chain` itself or a package `__init__.py` above it.
-fn is_module_above(file: &Path, on_chain: &Path) -> bool {
+/// Whether `file` is `on_chain` itself, or a package `__init__.py` above it
+/// that answers to `root` alone (`pkg/__init__.py`, `src/pkg/__init__.py`).
+/// A package that only a longer path names (`fakes/pkg/__init__.py`) is
+/// another `pkg`, even when a module of the chain lies inside it.
+fn is_module_above(file: &Path, on_chain: &Path, root: &str) -> bool {
     file == on_chain
         || (file.file_name().and_then(|name| name.to_str()) == Some("__init__.py")
-            && file.parent().is_some_and(|dir| on_chain.starts_with(dir)))
+            && file.parent().is_some_and(|dir| on_chain.starts_with(dir))
+            && owner_module_paths(file).iter().any(|path| path == root))
 }
 
 /// Whether the initializer beside a plain module may bind the module's name to

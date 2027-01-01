@@ -286,6 +286,16 @@ fn given_a_package_that_may_hold_another_value_then_no_credit_is_given() -> Resu
             )],
         ),
         (
+            "a second package of that name holds a module that re-exports the constant",
+            "from .limits import LIMIT\n",
+            MODULE,
+            TEST,
+            &[
+                ("fakes/pkg/__init__.py", "LIMIT = 5\n"),
+                ("fakes/pkg/compat.py", "from pkg.limits import LIMIT\n"),
+            ],
+        ),
+        (
             "a module beside the test has the package's name",
             "from .limits import LIMIT\n",
             MODULE,
