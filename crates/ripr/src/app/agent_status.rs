@@ -3241,7 +3241,7 @@ fn agent_status_artifact_json(
 }
 
 fn agent_status_repair_attempt_json(attempt: &AgentStatusRepairAttempt) -> Value {
-    serde_json::json!({
+    let value = serde_json::json!({
         "attempt_id": attempt.attempt_id,
         "seam_id": attempt.seam_id,
         "state": attempt.state,
@@ -3253,7 +3253,8 @@ fn agent_status_repair_attempt_json(attempt: &AgentStatusRepairAttempt) -> Value
         "command": attempt.command,
         "receipt": attempt_receipt_json(&attempt.receipt),
         "last_after_refusal": attempt.last_after_refusal.as_ref().map(AgentStatusAfterRefusal::json)
-    })
+    });
+    with_receipt_snapshot_scope(value, attempt_receipt_snapshot_scope_json(&attempt.receipt))
 }
 
 fn attempt_receipt_json(receipt: &AgentStatusAttemptReceipt) -> Value {
@@ -3283,7 +3284,7 @@ fn attempt_receipt_json(receipt: &AgentStatusAttemptReceipt) -> Value {
             (path.as_str(), Some(&**reading), None, false, None)
         }
     };
-    let mut value = serde_json::json!({
+    serde_json::json!({
         "path": path,
         "issued_for_attempt": reading.is_some(),
         "unreadable": unreadable,
@@ -3297,19 +3298,32 @@ fn attempt_receipt_json(receipt: &AgentStatusAttemptReceipt) -> Value {
         "recommended_action": reading.and_then(|reading| reading.recommended_action.as_deref()),
         "verification_status": reading.and_then(|reading| reading.verification_status.as_deref()),
         "analysis_outcome_error": reading.and_then(|reading| reading.analysis_outcome_error.as_deref())
-    });
-    // #23777: present only for a receipt whose snapshots covered one file, so
-    // every other status document is unchanged.
-    if let (Some(file), Some(object)) = (
-        reading.and_then(|reading| reading.snapshot_scope_file.as_deref()),
-        value.as_object_mut(),
-    ) {
-        object.insert(
-            "snapshot_scope".to_string(),
-            crate::output::outcome::snapshot_scope_json(file),
-        );
+    })
+}
+
+/// #23777: the scope of an issued receipt whose snapshots covered one
+/// production file, for the attempt's `receipt_snapshot_scope` member. It is
+/// a sibling of `receipt`, not a member of it: the published receipt shape
+/// sits under a `oneOf`, where the schema compatibility check accepts no new
+/// member without a version bump. Absent for every other receipt, so those
+/// documents are unchanged.
+fn attempt_receipt_snapshot_scope_json(receipt: &AgentStatusAttemptReceipt) -> Option<Value> {
+    let AgentStatusAttemptReceipt::Issued { reading, .. } = receipt else {
+        return None;
+    };
+    reading
+        .snapshot_scope_file
+        .as_deref()
+        .map(crate::output::outcome::snapshot_scope_json)
+}
+
+/// Add `receipt_snapshot_scope` to an attempt object when its receipt is
+/// seam-file scoped.
+fn with_receipt_snapshot_scope(mut attempt: Value, scope: Option<Value>) -> Value {
+    if let (Some(scope), Some(object)) = (scope, attempt.as_object_mut()) {
+        object.insert("receipt_snapshot_scope".to_string(), scope);
     }
-    value
+    attempt
 }
 
 /// One sentence for a repair receipt that records no test run: what the
@@ -4259,22 +4273,28 @@ pub(crate) fn render_agent_attempt_status_json(
             "location_class": report.store.location_class,
             "currentness": report.store.currentness,
         },
-        "attempt": {
-            "attempt_id": attempt.attempt_id,
-            "seam_id": attempt.seam_id,
-            "manifest": attempt.manifest,
-            "state": attempt.state,
-            "status_class": attempt.status_class,
-            "baseline_ambiguous": attempt.baseline_ambiguous,
-            "baseline_unavailable_reason": attempt.baseline_unavailable_reason,
-            "head_current": attempt.head_current,
-            "currentness": attempt.currentness,
-            "evidence_head": attempt.evidence_head,
-            "unreadable_reason": attempt.unreadable_reason,
-            "receipt": receipt,
-            "last_after_refusal": attempt.last_after_refusal.as_ref().map(AgentStatusAfterRefusal::json),
-            "diverged_recovery": diverged_recovery,
-        },
+        "attempt": with_receipt_snapshot_scope(
+            serde_json::json!({
+                "attempt_id": attempt.attempt_id,
+                "seam_id": attempt.seam_id,
+                "manifest": attempt.manifest,
+                "state": attempt.state,
+                "status_class": attempt.status_class,
+                "baseline_ambiguous": attempt.baseline_ambiguous,
+                "baseline_unavailable_reason": attempt.baseline_unavailable_reason,
+                "head_current": attempt.head_current,
+                "currentness": attempt.currentness,
+                "evidence_head": attempt.evidence_head,
+                "unreadable_reason": attempt.unreadable_reason,
+                "receipt": receipt,
+                "last_after_refusal": attempt.last_after_refusal.as_ref().map(AgentStatusAfterRefusal::json),
+                "diverged_recovery": diverged_recovery,
+            }),
+            attempt
+                .receipt
+                .as_ref()
+                .and_then(attempt_receipt_snapshot_scope_json),
+        ),
         "next_action": report.next_action.as_ref().map(agent_status_command_json),
         "canonical_next_action": report.canonical_next_action.as_ref().map(|action| {
             crate::output::next_action::render_next_action_json_value(action)

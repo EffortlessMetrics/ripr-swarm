@@ -4115,18 +4115,22 @@ fn seam_file_receipt_states_its_scope_in_every_status_reading() {
         };
         let scoped = scope.is_some();
 
+        // The receipt object keeps its published shape; the scope is the
+        // attempt's sibling member.
         let json = attempt_receipt_json(&receipt);
         assert_eq!(json["movement"], "unchanged", "{json}");
+        assert!(json.get("snapshot_scope").is_none(), "{json}");
+        let attempt = with_receipt_snapshot_scope(
+            serde_json::json!({"receipt": json}),
+            attempt_receipt_snapshot_scope_json(&receipt),
+        );
         if scoped {
-            assert_eq!(json["snapshot_scope"]["kind"], "seam_file", "{json}");
-            assert_eq!(json["snapshot_scope"]["file"], "src/pricing.rs", "{json}");
-            assert_eq!(
-                json["snapshot_scope"]["statement"],
-                format!("{STATEMENT}."),
-                "{json}"
-            );
+            let scope = &attempt["receipt_snapshot_scope"];
+            assert_eq!(scope["kind"], "seam_file", "{attempt}");
+            assert_eq!(scope["file"], "src/pricing.rs", "{attempt}");
+            assert_eq!(scope["statement"], format!("{STATEMENT}."), "{attempt}");
         } else {
-            assert!(json.get("snapshot_scope").is_none(), "{json}");
+            assert!(attempt.get("receipt_snapshot_scope").is_none(), "{attempt}");
         }
 
         let line = receipt_summary(&receipt);

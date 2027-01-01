@@ -20,7 +20,7 @@
       "enum": ["repo", "seam_file"]
     },
     "scope_file": {
-      "description": "Present only with `scope: \"seam_file\"`: the root-relative production file, with forward slashes, whose seams the snapshot holds.",
+      "description": "Present only with `scope: \"seam_file\"`, which always names it: the root-relative production file, with forward slashes, whose seams the snapshot holds. The pairing is a reader rule (ripr refuses a `seam_file` document without it and a `repo` document with it); this schema does not enforce it, because a new conditional would be a stricter schema under the same version.",
       "type": "string",
       "minLength": 1
     },
@@ -55,11 +55,6 @@
     "seams": {"type": "array", "items": {"$ref": "#/$defs/seam"}}
   },
   "allOf": [
-    {
-      "if": {"properties": {"scope": {"const": "seam_file"}}, "required": ["scope"]},
-      "then": {"required": ["scope_file"]},
-      "else": {"properties": {"scope_file": false}}
-    },
     {
       "if": {"properties": {"run_status": {"const": "refused"}}},
       "then": {

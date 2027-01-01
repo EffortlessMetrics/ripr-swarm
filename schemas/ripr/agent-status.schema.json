@@ -419,6 +419,29 @@
         "last_after_refusal"
       ],
       "properties": {
+        "receipt_snapshot_scope": {
+          "description": "Present only when `receipt` is an issued receipt whose snapshots were scoped to one production file (#23777): the movement comes from a comparison of that file's seams only, and seams in other files were not compared.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "file",
+            "statement"
+          ],
+          "properties": {
+            "kind": {
+              "const": "seam_file"
+            },
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
         "attempt_id": {
           "type": "string",
           "minLength": 1
@@ -615,29 +638,6 @@
             "string",
             "null"
           ]
-        },
-        "snapshot_scope": {
-          "description": "Present only when the receipt's snapshots were scoped to one production file (#23777): the movement comes from a comparison of that file's seams only, and seams in other files were not compared.",
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "file",
-            "statement"
-          ],
-          "properties": {
-            "kind": {
-              "const": "seam_file"
-            },
-            "file": {
-              "type": "string",
-              "minLength": 1
-            },
-            "statement": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
         }
       },
       "allOf": [

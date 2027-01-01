@@ -6518,8 +6518,9 @@ with the step that produces a whole-repository file:
 `ripr calibrate cargo-mutants --repo-exposure-json`, `ripr reports gap-ledger
 --repo-exposure` (and so a badge count read from that ledger), `ripr outcome`
 for a pair that is not one shared `seam_file` scope, and the PR evidence
-delta. Other readers of the document do not check `scope` yet (#23777). `scope_file` is the display spelling of the path (a literal
-`%` is written `%25`).
+delta. Other readers of the document do not check `scope` yet (#23777).
+`scope_file` is the display spelling of the path (a literal `%` is written
+`%25`).
 
 Every producer-generated `repo-exposure-json` snapshot also carries an
 additive top-level `artifact` envelope before it is suitable for
@@ -11354,7 +11355,8 @@ Field contract:
   compared. The member is absent for a whole pair, so those documents are
   byte-stable. `ripr agent receipt` copies it to the receipt, the after
   phase of `ripr agent repair` and `ripr continue` print it as a `scope:`
-  line, and `ripr agent status` repeats it under `receipt.snapshot_scope`.
+  line, and `ripr agent status` repeats it as the attempt's
+  `receipt_snapshot_scope` member, beside `receipt`.
   `current_before_historical_after` is a reachable accepted outcome when the
   checked-out HEAD is the before artifact's revision and the after artifact
   is bound to a descendant revision. A fully current pair (both artifacts
