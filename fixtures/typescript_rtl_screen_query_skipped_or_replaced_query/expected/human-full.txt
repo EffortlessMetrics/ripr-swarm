@@ -56,8 +56,8 @@ Evidence
   - observation weak: Strongest extracted oracle kind: `unknown` (rank 1)
   - discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `return value == <span>{n > 9 ? "10+" : String(n)}</span>`
   - local flow reaches returned value: return <span>{n > 9 ? "10+" : String(n)}</span>; (line 2)
-  - related test src/cond.test.tsx:5 caps the count when asked uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)
   - related test src/reassign.test.tsx:5 caps the count uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)
+  - related test src/cond.test.tsx:5 caps the count when asked uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)
   - related test src/template.test.tsx:7 <computed title, line 7> uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)
 
 Weakness
@@ -70,11 +70,11 @@ TypeScript preview card (advisory)
   owner: Badge
   owner kind: component
   changed behavior: return_value changed at src/Badge.tsx:2: `return <span>{n > 9 ? "10+" : String(n)}</span>;`
-  related test: src/cond.test.tsx:5 caps the count when asked
+  related test: src/reassign.test.tsx:5 caps the count
   oracle: unknown (unknown)
   missing discriminator: return value == <span>{n > 9 ? "10+" : String(n)}</span>
   suggested assertion shape: Add an exact return-value assertion for the changed output.
-  verify: npx --no-install vitest run src/cond.test.tsx
+  verify: npx --no-install vitest run src/reassign.test.tsx
   repair packet ready: false
   why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
   repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
@@ -95,4 +95,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_rtl_screen_query_skipped_or_replaced_query/input --diff <cwd>/fixtures/typescript_rtl_screen_query_skipped_or_replaced_query/diff.patch --mode fast probe:src_Badge.tsx:typescript_preview:67a539da
   ripr context --root <cwd>/fixtures/typescript_rtl_screen_query_skipped_or_replaced_query/input --diff <cwd>/fixtures/typescript_rtl_screen_query_skipped_or_replaced_query/diff.patch --mode fast --at probe:src_Badge.tsx:typescript_preview:67a539da
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
