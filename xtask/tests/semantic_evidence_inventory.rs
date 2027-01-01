@@ -122,6 +122,29 @@ fn retained_owners_keep_truth_output_runtime_and_approximations_separate() -> Re
             "selection and replay need distinct owner records for their shared source".into(),
         );
     }
+    // An authored label, the retained witnesses, and the observation
+    // are three roles of the same case. The historical verdict is a gap
+    // despite both runtime mutants failing.
+    let case = "fixtures/rust-verdict-corpus/cases/checkout-daily-limit-imported-const.json";
+    let label = &doc["artifacts"][format!("{case}#truth")];
+    let witness = &doc["artifacts"][format!("{case}#truth/mutants")];
+    let observation = &doc["artifacts"][format!("{case}#labeling_observation")];
+    if label["truth_authority"] != r#"runtime_mutant_kill: "discriminated""#
+        || label["product_output_authority"] != "unknown"
+        || witness["truth_authority"] != "unknown"
+        || witness["runtime_evidence_authority"]
+            .as_str()
+            .is_none_or(|v| !v.starts_with("cargo test ("))
+        || observation["truth_authority"] != "unknown"
+        || observation["disposition"] != "retain_as_output_contract_only"
+        || [label, witness, observation]
+            .iter()
+            .any(|row| row["source"] != case)
+    {
+        return Err(
+            "verdict label, runtime evidence and output must keep separate authority".into(),
+        );
+    }
     let python_panel =
         "fixtures/python-judged-pr-panel/starter-judged.json#tenacity-stop-after-attempt-boundary";
     let python_judgment = artifacts

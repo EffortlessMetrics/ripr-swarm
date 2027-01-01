@@ -9,6 +9,7 @@
 
 use super::fixtures::{ripr_fixture_binary, ripr_perl_fixture_binary};
 use super::mutation_spot_check::analyzer_version;
+pub(crate) use crate::corpus_identity::sha256_hex;
 use crate::normalize_path;
 use crate::run::run_output_owned_with_envs;
 use coverage::{Ledger, SpecExampleCoverage, SpecExamples};
@@ -20,7 +21,6 @@ use records::{corpus_value, in_file_name_order};
 use records::{parse_json, record_files};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1311,13 +1311,7 @@ pub(crate) fn expected_report(dir: &Path) -> Result<Report, String> {
     // fresh analyzer run or the retained-byte validation owned by `validate`.
     let corpus = load_corpus(dir)?;
     let rows_dir = dir.join("expected").join(ROWS_DIR);
-    let rows = record_files(&rows_dir, "case_id")?
-        .into_iter()
-        .map(|value| {
-            serde_json::from_value::<CaseRow>(value)
-                .map_err(|err| format!("parse a row under {}: {err}", normalize_path(&rows_dir)))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows: Vec<CaseRow> = record_files(&rows_dir, "case_id")?;
     // The rows must cover exactly the corpus's cases: a missing row would
     // otherwise shrink every denominator into a plausible, wrong rate.
     let cases: BTreeMap<_, _> = corpus
@@ -1557,11 +1551,6 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
     out
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| format!("read {}: {err}", normalize_path(path)))
 }
@@ -1772,19 +1761,7 @@ fn safe_relative(path: &str) -> bool {
 /// Structural and label-law validation. Runs without building or invoking
 /// ripr, so it can sit on the fast path.
 pub(crate) fn validate(corpus: &Corpus, dir: &Path) -> Vec<String> {
-    let mut violations = Vec::new();
-    if corpus.schema_version != CORPUS_SCHEMA {
-        violations.push(format!(
-            "schema_version `{}` is not `{CORPUS_SCHEMA}`",
-            corpus.schema_version
-        ));
-    }
-    if corpus.kind != "ripr_verdict_corpus" {
-        violations.push(format!(
-            "kind `{}` is not `ripr_verdict_corpus`",
-            corpus.kind
-        ));
-    }
+    let mut violations = records::identity_violations(&corpus.schema_version, &corpus.kind);
     for (field, value) in [
         ("spec", &corpus.spec),
         ("description", &corpus.description),
@@ -3809,15 +3786,17 @@ pub(crate) fn classify_affected_path(path: &str) -> AffectedPath {
         }
         return AffectedPath::All;
     }
-    // The scorer, fixture builders and process runner serve every corpus.
+    // The record reader, scorer, fixture builders and runner serve every corpus.
     // A Rust file in those xtask modules can change a non-Rust fixture run.
     if basename.ends_with(".rs")
         && (path.starts_with("xtask/src/reports/verdict_corpus")
+            || path.starts_with("xtask/src/corpus_identity/")
             || path.starts_with("xtask/src/reports/fixtures/")
             || path.starts_with("xtask/src/run/")
             || matches!(
                 path,
-                "xtask/src/reports/fixtures.rs"
+                "xtask/src/corpus_identity.rs"
+                    | "xtask/src/reports/fixtures.rs"
                     | "xtask/src/run.rs"
                     | "xtask/src/main.rs"
                     | "xtask/src/command.rs"
@@ -4263,6 +4242,10 @@ pub(crate) mod oracle;
 
 #[path = "verdict_corpus_known_false.rs"]
 pub(crate) mod known_false;
+
+#[cfg(test)]
+#[path = "verdict_corpus_record_tests.rs"]
+mod record_tests;
 
 #[cfg(test)]
 #[path = "verdict_corpus_tests.rs"]
