@@ -94,6 +94,10 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
         elif (perl, name) in (("job", PERL), ("evidence", EVIDENCE),
                               ("shard", f"{PREFIX} / Rust tests shard 1 of 2")):
             steps = [dict(name=PERL_STEP, status="completed", conclusion="success")]
+        elif perl == "shard" and name == f"{PREFIX} / Rust tests shard 2 of 2":
+            # The matrix twin of the shard 1 step: present and skipped (#22390's
+            # run 52980501946 is a real instance).
+            steps = [dict(name=PERL_STEP, status="completed", conclusion="skipped")]
         jobs.append(dict(id=job_id, name=name, run_id=RUN, run_attempt=ATTEMPT,
                          head_sha=SHA, head_branch=branch, status="completed", conclusion=conclusion,
                          check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/{job_id}",
@@ -344,6 +348,48 @@ class MainQualificationTests(unittest.TestCase):
         facts = fixture(failure_stops=True, perl="evidence")
         job(facts, f"{PREFIX} / Rust tests shard 1 of 2")["steps"] = copy.deepcopy(job(facts, EVIDENCE)["steps"])
         self.unknown(facts)
+        # The shard generation binds the exact owner: shard 1 ran the step and
+        # shard 2 skipped its copy or had none. Swapped, lone-twin, repeated,
+        # twice-run and evidence-mixed shapes are not that generation.
+        first, second = (f"{PREFIX} / Rust tests shard {i} of 2" for i in (1, 2))
+        ran = dict(name=PERL_STEP, status="completed", conclusion="success")
+        unused = dict(ran, conclusion="skipped")
+        facts = fixture(failure_stops=True, perl="shard")
+        self.assertEqual([unused], job(facts, second)["steps"])
+        job(facts, second)["steps"] = []
+        self.assertEqual("green", self.observe(facts)["verdict"])
+        for shape in (
+            {first: [unused], second: [ran]},
+            {first: [], second: [ran]},
+            {first: [], second: [unused]},
+            {first: [ran], second: [ran]},
+            {first: [ran, ran], second: [unused]},
+            {first: [ran], second: [unused, unused]},
+            {first: [dict(ran, status="in_progress")], second: [unused]},
+            {first: [ran], second: [unused], EVIDENCE: [ran]},
+            {first: [ran], second: [unused], EVIDENCE: [unused]},
+        ):
+            facts = fixture(failure_stops=True, perl="shard")
+            for name, steps in shape.items():
+                job(facts, name)["steps"] = copy.deepcopy(steps)
+            self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"], shape)
+        for shape in ([unused], [ran, ran], [dict(ran, status="in_progress")]):
+            facts = fixture(failure_stops=True, perl="evidence")
+            job(facts, EVIDENCE)["steps"] = copy.deepcopy(shape)
+            self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"], shape)
+        facts = fixture(failure_stops=True, perl="evidence")
+        job(facts, second)["steps"] = [unused]
+        self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
+        # The dedicated job must show its one green step, and no twin elsewhere.
+        for edit in (lambda steps: steps.clear(), lambda steps: steps.append(copy.deepcopy(steps[0])),
+                     lambda steps: steps[0].update(conclusion="skipped"),
+                     lambda steps: steps[0].update(status="in_progress")):
+            facts = fixture(failure_stops=True)
+            edit(job(facts, PERL)["steps"])
+            self.unknown(facts)
+        facts = fixture(failure_stops=True)
+        job(facts, second)["steps"] = [unused]
+        self.assertEqual("mixed_perl_generation", self.observe(facts)["reason"])
         # The docs route owes no Perl job.
         docs = fixture(docs=True, failure_stops=True)
         self.assertNotIn(PERL, [row["name"] for row in docs[JOBS]["jobs"]])
