@@ -27,7 +27,6 @@ mod override_tests;
 mod overrides;
 #[cfg(test)]
 mod perl_executable_tests;
-mod preview_excluded;
 mod python;
 #[cfg(test)]
 mod schema_parity_tests;
@@ -39,6 +38,7 @@ mod toolchain_file;
 #[cfg(test)]
 mod value_hint_tests;
 pub(crate) mod verification_contract;
+use ripr_contract::config::preview_excluded;
 // The exclusion path authorities are pure predicates, needed by the
 // diff-scope guard's admission counting in every feature lane (mirroring the
 // always-compiled Python authorities), so the module compiles unconditionally.
@@ -87,6 +87,7 @@ pub(crate) use python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 pub(crate) use python::{
     declared_python_handwritten_under, is_python_dir_pruned_from_repo_discovery,
 };
+pub(crate) use ripr_contract::config::package_json_declares_workspace;
 pub(crate) use toolchain_file::{repository_toolchain_path_pin, toolchain_path_pin_refusal};
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
@@ -435,15 +436,6 @@ fn config_link_leaves_repository(entry: &Path) -> bool {
         .find(|ancestor| std::fs::symlink_metadata(ancestor.join(".git")).is_ok())
         .unwrap_or(&directory);
     !target.starts_with(tree)
-}
-
-/// Structural package workspace marker shared by CLI roots and TypeScript
-/// package discovery. Arrays and objects (including Yarn's object form) mark
-/// workspaces; scalars do not. This does not validate members, globs, or schemas.
-pub(crate) fn package_json_declares_workspace(manifest: &serde_json::Value) -> bool {
-    manifest
-        .get("workspaces")
-        .is_some_and(|workspaces| workspaces.is_array() || workspaces.is_object())
 }
 
 fn is_repository_boundary(directory: &Path) -> bool {
