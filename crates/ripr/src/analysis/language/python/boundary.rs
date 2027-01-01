@@ -260,6 +260,17 @@ pub(super) struct PythonBoundaryEvidence {
     pub(super) reason: String,
 }
 
+/// Boundary discriminator when a guard edit only moves the inclusive end of a
+/// chained range comparison (`0 <= n < 10` -> `0 <= n <= 10`, #22412).
+pub(in crate::analysis::language::python) fn python_chained_guard_boundary_discriminator(
+    old_line: &str,
+    new_line: &str,
+) -> Option<String> {
+    let moved = chained_comparison::MovedEnd::read(old_line, new_line)?;
+    let (left, right) = moved.operands();
+    Some(format!("{left} == {right}"))
+}
+
 impl PythonBoundaryEvidence {
     fn assertion_is_witnessed(
         &self,

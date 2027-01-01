@@ -216,7 +216,9 @@ fn owner_literal_raises(
 }
 
 /// The exception name and message of `raise Exc("literal")`.
-fn literal_raise(raise: &ast::StmtRaise) -> Option<(String, String)> {
+pub(in crate::analysis::language::python) fn literal_raise(
+    raise: &ast::StmtRaise,
+) -> Option<(String, String)> {
     if raise.cause.is_some() {
         return None;
     }

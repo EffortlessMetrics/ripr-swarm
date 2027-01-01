@@ -3519,6 +3519,32 @@ fn the_withheld_repair_quotes_the_assertion_on_the_boundary() -> Result<(), Stri
     Ok(())
 }
 
+/// Inclusive comparison boundary when both `if` arms raise the same type (#22412).
+#[test]
+fn a_shared_match_on_both_raise_messages_is_weakly_exposed_on_a_boundary_edit() -> Result<(), String>
+{
+    let text = |second: &str| format!("def test_ten():\n    {second}\n");
+    let source = "def pick(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    raise ValueError('bad big')\n";
+    for (check, expected) in [
+        (
+            "with pytest.raises(ValueError, match='bad'):\n        pick(10)",
+            "weakly_exposed",
+        ),
+        (
+            "with pytest.raises(ValueError, match='bad big'):\n        pick(10)",
+            "exposed",
+        ),
+        (
+            "with pytest.raises(ValueError):\n        pick(10)",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = finding(source, "    if n < 10:", "    if n <= 10:", &text(check))?;
+        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+    }
+    Ok(())
+}
+
 fn asks_for_an_input(found: &Value) -> bool {
     !found["missing_discriminators"]
         .as_array()
@@ -3792,8 +3818,6 @@ fn the_functions_own_module_is_no_helper_for_a_changed_divisor() -> Result<(), S
     }
     Ok(())
 }
-
-/// Boundary rows from `f(*args)` must match the owner's fixed signature (#21837).
 mod parametrize_splat_arity {
     use super::*;
 
