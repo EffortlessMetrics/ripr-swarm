@@ -10,6 +10,7 @@ one says nothing about workloads it does not measure (#12906).
 | Startup | `cli_smoke::startup_budget` | `--version`, `--help`, `check --help`, `capabilities` | the process's own CPU time (#5213 receipt) and the memory it owns when it ends (#21259); best-of-five wall time against a loose ceiling; identical output from an unparsable working directory | with the `ripr` test suite |
 | Output size | `cli_smoke::agent_output_budget` | one five-gap Rust diff through the outputs an agent reads | bytes and lines per output (#13673) | with the `ripr` test suite |
 | Run time, classifier work | `cli_smoke::check_work_budget` | the same five-gap Rust diff, one worker | indexed reads the classifier reports per probe (`RIPR_PROBE_READ_TRACE`), summed (#15049) | with the `ripr` test suite |
+| Run time, scans per related test | `cli_smoke::related_test_scan_budget` | one changed Rust predicate with 3 and with 12 integration tests calling its owner, one worker | whole-set reads (`universe`) per call site from the `RIPR_PROBE_READ_TRACE` site tallies; no site may read more with more related tests (#23711) | with the `ripr` test suite |
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
 | Run time, large test file | `cli_smoke::large_test_file_work` | one changed line beside 300 and 600 Rust tests in one module, one worker | bytes of Rust text parsed, masked or walked for name scopes, from the `ripr_work_counts` trace line (#21393) | with the `ripr` test suite |
 | Run time, changed Python lines | `cli_smoke::python_changed_lines_work` | one Python file of 200 functions with 10 and with 40 changed lines, one worker | bytes of Python text parsed, lexed for strings or scanned whole, from the `ripr_work_counts` trace line (#20592) | with the `ripr` test suite |
@@ -99,14 +100,61 @@ Limits:
 - It counts indexed reads by the Rust classifier. Time spent inside one read,
   index construction, parsing, rendering and every other language are not
   counted, so a quadratic scan inside a single read passes.
-- One small diff. A cost that only appears with many files or many related
-  tests is left to the nightly lanes.
+- One small diff. A cost that only appears with many related tests is left to
+  the scans-per-related-test guard below, and one that only appears with many
+  files to the nightly lanes.
 - A row's `dropped_read_events` is not judged: it counts reads missing from the
   row's per-site detail (64 distinct reads per row), not reads missing from the
   total.
 
 `cargo test -p ripr --test cli_smoke -- check_work_budget --nocapture` prints
 the `check-work-budget` line.
+
+## Scans per related test
+
+The classifier work budget sums reads over a diff with one test per owner, so
+a whole-workspace scan that runs once per related test adds a few reads there
+and passes. On a workspace the size of this repository the same scan runs
+thousands of times per probe: #22064's rival check read the function set 2,334
+times for one probe, about 15 s of a 46 s editor save (#23706), and it more
+than doubled the pull-request evidence check of this repository (#23783).
+
+`cli_smoke::related_test_scan_budget` checks one changed predicate twice, with
+3 and with 12 integration tests calling its owner, on one worker. From each
+`ripr_probe_read_trace` row it takes the per-site tallies of `universe` reads
+(a read of the whole function, test or file set, recorded with its call site)
+and fails when any site reads more with 12 tests than with 3, whatever the
+other sites saved. It also fails when a row is incomplete or dropped a site,
+when no whole-set read was traced, or when the finding, its class or its
+related tests are not the ones the fixture was built for.
+
+Measured on 2027-01-01 (Linux x86_64): no site grows. Before the rival check
+kept its answer per test file and owner name, its site read the function set
+9 times with 3 tests and 36 times with 12 while the sum over all sites fell
+from 64 to 61, and the test failed naming that site.
+
+A site that fails keeps its answer per index (a memo keyed by what the answer
+depends on) or reads by key instead of taking the set.
+
+Limits:
+
+- It counts how often a site takes a whole set, not how often it walks it or
+  what one walk costs. A set taken once and walked per test passes, and so
+  does a walk of one file's own function list.
+- All the tests are in one file and call one owner, so a read per test file
+  or per owner name passes.
+- A trace row keeps 64 distinct read sites. A run that drops one fails as
+  incomplete; that is a reason to raise the cap, not a per-test scan.
+- One shape: a free owner called from an integration test file. A scan on a
+  path this fixture does not take (methods, same-file tests, helper chains) is
+  not seen.
+- Growth with files, probes or findings, and work after classification, are
+  not seen. #23104 (a rescan of the crate after classification, 22 s of a
+  save) and the `extern crate` alias scan of #23783 were of that kind; the
+  size scaling gate is the guard for growth with files.
+
+Run it with
+`cargo test -p ripr --test cli_smoke -- related_test_scan_budget`.
 
 ## Large test file
 
