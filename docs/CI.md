@@ -474,9 +474,11 @@ retired subscribers cannot be replaced with job guards that still allocate runs.
 
 The source retirement under #4842 removes 41 automatic event roots from 28
 workflow files. Auxiliary PR subscriptions and duplicate auxiliary main-push
-builds are gone. Callable qualification leaves remain available to the routed
-caller on `main` (PR #8082, the staged caller draft, was closed unmerged on
-2027-01-01; its landed slices stay); explicit manual proof and separately purposed security, corpus and
+builds are gone. The routed caller on `main` calls the Rust gates, the test
+shards and the VS Code e2e leaf. The printed-command, Python-wheel and
+Windows-subset leaves stay callable but have no caller: that wiring was staged
+in PR #8082, which was closed unmerged on 2027-01-01 (its landed slices stay).
+Explicit manual proof and separately purposed security, corpus and
 maintenance schedules retain their declared scope. #14500 retires main product
 replay and makes the sentinel a native-proof observer. The protected-base
 generation selects cheap H admission, with full G qualification retained;
@@ -859,8 +861,8 @@ budget/risk-pack policy files in the same PR.
 
 These labels are the documented target vocabulary. Callable qualification consumes
 explicit selection. A label alone starts no auxiliary workflow; legacy
-label-consumer branches are retained only until the existing caller migration is
-reconciled. The retained Rust release-surface proof includes package list,
+label-consumer branches are retained until a caller migration replaces them;
+the staged one (PR #8082) was closed unmerged on 2027-01-01. The retained Rust release-surface proof includes package list,
 publish dry-run (lockstep rehearsal, including unlocked install resolution), and
 release-readiness. Other label effects remain target vocabulary until a later PR
 wires them into a PR plan or workflow condition. The GitHub Settings App

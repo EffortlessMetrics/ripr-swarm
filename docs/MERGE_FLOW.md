@@ -801,8 +801,9 @@ run.
 
 Keep the routed caller on `main` and the landed #8890/#8327 request work. PR
 #8082, the staged caller draft, was closed unmerged on 2027-01-01: per-constituent
-admission (#14671) and the label-only request route (#12973) landed separately.
-Do not recreate completed slices.
+admission (#14671) and the label-only request route (#8890, its first slice)
+have landed, and #12973 retired the auxiliary development Actions. Do not
+recreate completed slices.
 
 | Seam | Existing owner | Queue-specific work |
 |---|---|---|
