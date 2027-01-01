@@ -635,31 +635,57 @@ fn one_unknown_file_list_among_three_passes_keeps_the_finding() -> Result<(), St
     Ok(())
 }
 
+/// The area, needed feature and relaxed flag `file_gate` reads, if any.
+fn gate_of(text: &str) -> Result<Option<(&str, Option<&str>, bool)>, String> {
+    Ok(file_gate(text)?.map(|gate| (gate.area, gate.feature, gate.relaxed)))
+}
+
 #[test]
-fn a_gate_is_read_in_one_form_only() {
+fn a_gate_is_read_in_known_forms_only() {
     let gate = "#![cfg(not(ripr_lib_test_skip = \"lsp\"))]";
     assert_eq!(
-        file_gate(&format!("{gate}\nfn f() {{}}\n")),
-        Ok(Some("lsp"))
+        gate_of(&format!("{gate}\nfn f() {{}}\n")),
+        Ok(Some(("lsp", None, false)))
     );
     // The gate may follow comments or other inner attributes.
-    assert_eq!(file_gate(&format!("//! doc\n\n{gate}\n")), Ok(Some("lsp")));
-    assert_eq!(file_gate("fn f() {}\n"), Ok(None));
+    assert_eq!(
+        gate_of(&format!("//! doc\n\n{gate}\n")),
+        Ok(Some(("lsp", None, false)))
+    );
+    assert_eq!(gate_of("fn f() {}\n"), Ok(None));
     // Text that only mentions the setting is not a use of it.
     assert_eq!(
-        file_gate("let x = line.starts_with(\"#![cfg(not(ripr_lib_test_skip\");\n"),
+        gate_of("let x = line.starts_with(\"#![cfg(not(ripr_lib_test_skip\");\n"),
         Ok(None)
     );
-    // Any other use could take a file out unseen: staging is declined.
+    // A gate may also need a feature; the plan checks that it is a default.
+    assert_eq!(
+        gate_of("#![cfg(all(not(ripr_lib_test_skip = \"mcp\"), feature = \"lang-rust\"))]\n"),
+        Ok(Some(("mcp", Some("lang-rust"), false)))
+    );
+    // A file that stays in the unit with lints relaxed while its area is
+    // skipped: a pass skipping the area must not count as judging it.
+    let relaxed = "//! Dormant.\n#![cfg_attr(\n    any(not(test), ripr_lib_test_skip = \"go\"),\n    expect(\n        dead_code,\n        reason = \"dormant\"\n    )\n)]\nmod a;\n";
+    assert_eq!(gate_of(relaxed), Ok(Some(("go", None, true))));
+    // Any other use could take a file out, or quiet it, unseen: staging is
+    // declined.
     for odd in [
         "#[cfg(not(ripr_lib_test_skip = \"lsp\"))]\nmod tests;\n",
         "#![cfg(all(test, not(ripr_lib_test_skip = \"lsp\")))]\n",
         "#![cfg(not(ripr_lib_test_skip=\"lsp\"))]\n",
+        "#![cfg(all(not(ripr_lib_test_skip = \"mcp\"), not(feature = \"lang-rust\")))]\n",
+        "#![cfg(all(not(ripr_lib_test_skip = \"mcp\"), feature = \"a\", feature = \"b\"))]\n",
+        // The relaxing predicate outside an inner `cfg_attr` of a lint level.
+        "#[cfg_attr(\n    any(not(test), ripr_lib_test_skip = \"go\"),\n    expect(\n",
+        "#![cfg_attr(\n    any(not(test), ripr_lib_test_skip = \"go\"),\n    path = \"x.rs\"\n)]\n",
+        "#![cfg_attr(\n    any(test, ripr_lib_test_skip = \"go\"),\n    expect(\n",
     ] {
-        assert_eq!(file_gate(odd).ok(), None, "{odd}");
+        assert_eq!(gate_of(odd).ok(), None, "{odd}");
     }
     let two = format!("{gate}\n#![cfg(not(ripr_lib_test_skip = \"cli\"))]\n");
-    assert_eq!(file_gate(&two).ok(), None);
+    assert_eq!(gate_of(&two).ok(), None);
+    // A gated file that also relaxes lints is not a shape read here.
+    assert_eq!(gate_of(&format!("{gate}\n{relaxed}")).ok(), None);
 }
 
 #[test]

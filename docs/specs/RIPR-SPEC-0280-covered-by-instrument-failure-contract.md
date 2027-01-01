@@ -521,11 +521,24 @@ any usage finding exists, any pass, passing ones included, whose dependency
 file cannot be identified. The failure shows the findings that were read and
 names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
 
+Three forms of the setting are read, each once per file. The one-line file
+gate `#![cfg(not(ripr_lib_test_skip = "<area>"))]` leaves the file out of a
+pass that skips the area. The same gate joined with one feature,
+`#![cfg(all(not(ripr_lib_test_skip = "<area>"), feature = "<name>"))]`, is
+read the same way when `default` names the feature, because the passes build
+with the default features; otherwise staging is not used. An inner
+`cfg_attr` whose predicate line is
+`any(not(test), ripr_lib_test_skip = "<area>"),` and which sets `expect` or
+`allow` keeps the file in the unit with lints relaxed while the area is
+skipped (the dormant Go parser, #6352). A pass that skips the area then says
+nothing about that file or the modules below it: its silence does not show
+use, and a usage finding it reports there fails the run.
+
 Staging is not used, and the single `--all-targets` call runs as before,
 when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` or
 `RIPR_LIB_TEST_AREAS` is set, when
-a file under `crates/ripr/src` sets `ripr_lib_test_skip` in any form other
-than the one-line file gate (it could leave a file out unseen), when
+a file under `crates/ripr/src` sets `ripr_lib_test_skip` in a form not read
+here (it could leave a file out, or quiet it, unseen), when
 `RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`
 package has a target the two calls of step 1 do not cover (a bench, a
 test or example with `bench = true`, an example built as a test, a binary

@@ -165,28 +165,80 @@ fn gate_area(line: &str) -> Option<&str> {
         .strip_suffix("\"))]")
 }
 
-/// The area whose gate takes `text`'s file out of the unit: `Ok(None)` for
-/// an ungated file. `Err` when the file sets the skip setting in any other
-/// form, because a file left out in a way this module does not read would
-/// count as linted by a pass that never held it.
-fn file_gate(text: &str) -> Result<Option<&str>, String> {
-    let mut area = None;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(gate) = gate_area(line) {
-            if area.is_some_and(|known| known != gate) {
-                return Err("two area gates in one file".to_string());
+/// A gate that also needs a Cargo feature: the area and the feature.
+fn feature_gate(line: &str) -> Option<(&str, &str)> {
+    let (area, feature) = line
+        .strip_prefix("#![cfg(all(not(ripr_lib_test_skip = \"")?
+        .strip_suffix("\"))]")?
+        .split_once("\"), feature = \"")?;
+    (!area.contains('"') && !feature.contains('"')).then_some((area, feature))
+}
+
+/// The area of an inner `cfg_attr` that relaxes lints for a whole file
+/// while the area is skipped, as the dormant Go parser does.
+fn relaxed_area<'a>(before: &str, line: &'a str, after: &str) -> Option<&'a str> {
+    let area = line
+        .strip_prefix("any(not(test), ripr_lib_test_skip = \"")?
+        .strip_suffix("\"),")?;
+    (before == "#![cfg_attr(" && matches!(after, "expect(" | "allow(") && !area.contains('"'))
+        .then_some(area)
+}
+
+/// How one file depends on the skip setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Gate<'a> {
+    /// The area whose skip changes the file.
+    pub(crate) area: &'a str,
+    /// A Cargo feature the gate needs besides the area.
+    pub(crate) feature: Option<&'a str>,
+    /// The file stays in the unit while the area is skipped, with lints
+    /// relaxed: such a pass says nothing about the file's usage lints.
+    pub(crate) relaxed: bool,
+}
+
+/// How `text`'s file depends on the skip setting: `Ok(None)` when it does
+/// not. `Err` when the file sets the skip setting in a form not read here,
+/// because a file left out or relaxed in a way this module does not read
+/// would count as linted by a pass that never judged it.
+fn file_gate(text: &str) -> Result<Option<Gate<'_>>, String> {
+    let lines = text.lines().map(str::trim).collect::<Vec<_>>();
+    let mut found: Option<Gate<'_>> = None;
+    for (index, line) in lines.iter().copied().enumerate() {
+        let before = index.checked_sub(1).and_then(|at| lines.get(at)).copied();
+        let after = lines.get(index + 1).copied();
+        let gate = if let Some(area) = gate_area(line).filter(|area| !area.contains('"')) {
+            Gate {
+                area,
+                feature: None,
+                relaxed: false,
             }
-            area = Some(gate);
+        } else if let Some((area, feature)) = feature_gate(line) {
+            Gate {
+                area,
+                feature: Some(feature),
+                relaxed: false,
+            }
+        } else if let Some(area) = relaxed_area(before.unwrap_or(""), line, after.unwrap_or("")) {
+            Gate {
+                area,
+                feature: None,
+                relaxed: true,
+            }
         } else if line
             .split(SKIP_SETTING)
             .skip(1)
             .any(|rest| rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("=="))
         {
             return Err(format!("an unread use of `{SKIP_SETTING}`: {line}"));
+        } else {
+            continue;
+        };
+        if found.is_some() {
+            return Err(format!("two uses of `{SKIP_SETTING}` in one file"));
         }
+        found = Some(gate);
     }
-    Ok(area)
+    Ok(found)
 }
 
 fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -208,10 +260,13 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String
 
 /// The gated files of a tree.
 pub(crate) struct GatedFiles {
-    /// Every gated file, as a path from the repository root, with its area.
+    /// Every file a skipped area takes out of a pass's judgment, as a path
+    /// from the repository root, with its area.
     pub(crate) gates: BTreeMap<String, String>,
-    /// The source bytes of each area.
+    /// The source bytes each area's skip leaves out of the unit.
     pub(crate) sizes: BTreeMap<String, u64>,
+    /// Cargo features some gate needs besides its area.
+    pub(crate) features: BTreeSet<String>,
 }
 
 /// Every gated file under `root`'s `crates/ripr/src`.
@@ -220,6 +275,7 @@ pub(crate) fn gated_files(root: &Path) -> Result<GatedFiles, String> {
     collect_rust_files(&root.join(SOURCE_ROOT), &mut files)?;
     let mut gates = BTreeMap::new();
     let mut sizes = BTreeMap::new();
+    let mut features = BTreeSet::new();
     for file in files {
         let text = std::fs::read_to_string(&file)
             .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -228,12 +284,20 @@ pub(crate) fn gated_files(root: &Path) -> Result<GatedFiles, String> {
             .unwrap_or(&file)
             .to_string_lossy()
             .replace('\\', "/");
-        if let Some(area) = file_gate(&text).map_err(|error| format!("{name}: {error}"))? {
-            *sizes.entry(area.to_string()).or_insert(0) += text.len() as u64;
-            gates.insert(name, area.to_string());
+        if let Some(gate) = file_gate(&text).map_err(|error| format!("{name}: {error}"))? {
+            // A relaxed file stays in the unit, so it adds no size to skip.
+            if !gate.relaxed {
+                *sizes.entry(gate.area.to_string()).or_insert(0) += text.len() as u64;
+            }
+            features.extend(gate.feature.map(str::to_string));
+            gates.insert(name, gate.area.to_string());
         }
     }
-    Ok(GatedFiles { gates, sizes })
+    Ok(GatedFiles {
+        gates,
+        sizes,
+        features,
+    })
 }
 
 /// Split the areas into `count` groups of similar source size: largest area
@@ -1010,7 +1074,21 @@ pub(crate) fn tree_plan(root: &Path) -> Result<Plan, String> {
         .as_array()
         .and_then(|targets| integration_tests(targets, &manifest))
         .ok_or_else(|| "the ripr package has a target staging does not cover".to_string())?;
-    let GatedFiles { gates, sizes } = gated_files(root)?;
+    let GatedFiles {
+        gates,
+        sizes,
+        features,
+    } = gated_files(root)?;
+    // The passes build with the default features, so a gate may need only
+    // a feature that `default` names directly.
+    let default = package["features"]["default"].as_array();
+    if let Some(feature) = features.iter().find(|feature| {
+        !default.is_some_and(|names| names.iter().any(|name| name.as_str() == Some(feature)))
+    }) {
+        return Err(format!(
+            "a lib test gate needs the feature `{feature}`, which is not a default feature"
+        ));
+    }
     let groups = group_areas(&sizes, LIB_TEST_GROUPS);
     if groups.len() < 2 {
         return Err("fewer than two lib test areas are gated".to_string());
