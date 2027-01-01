@@ -56,7 +56,9 @@ impl FileNames {
                 ..Scan::default()
             };
             scan.visit_program(program);
-            if scan.names.bound == scan.earlier.bound {
+            if scan.names.bound == scan.earlier.bound
+                && scan.names.assigned == scan.earlier.assigned
+            {
                 return scan.names;
             }
             earlier = scan.names;
@@ -587,10 +589,10 @@ impl<'a> Visit<'a> for Scan {
             .earlier
             .kind(name, at)
             .or_else(|| self.names.kind(name, at));
-        self.foreign_references += usize::from(matches!(
-            kind,
-            Some(Kind::Imported | Kind::Made | Kind::Open)
-        ));
+        // A name written after its declaration holds whatever was put there.
+        let written = self.names.assigned.contains(name) || self.earlier.assigned.contains(name);
+        self.foreign_references +=
+            usize::from(written || matches!(kind, Some(Kind::Imported | Kind::Made | Kind::Open)));
         let global_object = kind.is_none() && GLOBAL_OBJECTS.contains(&name);
         self.runner_references += usize::from(global_object || kind == Some(Kind::Holds));
         if self.names.is_runner(name, at) {
