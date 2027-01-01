@@ -535,7 +535,12 @@ fn disclose_worktree_head_state(
         analysis::WorktreeCommitMatch::UntrackedEvidence { files, total } => {
             let mut named = files
                 .iter()
-                .map(|file| format!("`{}`", output::path::human_path(Path::new(file))))
+                // One stderr line and one receipt sentence: a line break in a
+                // file name must not start a line that reads as ripr output.
+                .map(|file| {
+                    let shown = output::path::human_path(Path::new(file));
+                    format!("`{}`", crate::terminal_text::single_line(&shown))
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             if total > files.len() {
@@ -922,6 +927,7 @@ fn review_comments_with_admission(
         &input.root,
         &receipt.head_sha,
         cancellation.remaining_budget(),
+        config.languages().enabled(),
     );
     let worktree_head_warning = disclose_worktree_head_state(&mut receipt, worktree_head_state);
     if let Some(warning) = &worktree_head_warning {

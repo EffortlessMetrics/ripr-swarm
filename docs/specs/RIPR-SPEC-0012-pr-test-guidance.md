@@ -208,14 +208,17 @@ and stderr say the same. When the comparison cannot be made the limitation is
 `worktree_head_unverified`, with the same `null` identity: an unanswered
 comparison is never read as a match. A receipt without the identity is not a
 completed producer receipt for readers that require one. When the tracked
-files match, the command also lists the source files on disk that no commit
-holds: untracked files a language adapter reads, and gitignored ones, because
-discovery does not apply `.gitignore`. Any such file is evidence the head
-commit does not contain, so the run records the same
-`worktree_differs_from_head` limitation, with a repair route that names the
-files (at most five, then a count), and stderr names them too (#20354).
-Installed dependencies, build output, directories the workspace walk never
-enters and files no adapter reads (notes, data) are not listed. The tracked
+files match, the command also lists the source files this run reads from disk
+that no commit holds: an untracked file an enabled language adapter reads,
+including a gitignored one when the ignore rule leaves it inside a directory
+the workspace walk still enters. Any such file is evidence the head commit
+does not contain, so the run records the same `worktree_differs_from_head`
+limitation, with a repair route that names the files (at most five, then a
+count), and stderr names them too (#20354). A file the run does not read is
+not listed: notes and data, a file in a language the run did not enable, an
+installed Python environment, build output, and anything under a directory
+the walk skips (a gitignored directory, a nested checkout). Git does not
+report files added inside a submodule, so those are not listed either. The tracked
 comparison is
 git's own: paths git was told to skip
 (`assume-unchanged`, `skip-worktree`) or normalizes (line endings) read as

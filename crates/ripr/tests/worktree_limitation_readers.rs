@@ -657,25 +657,72 @@ fn an_untracked_source_file_is_not_the_head_commit() -> Result<(), String> {
         || format!("receipt: {:#}", comments["run_receipt"]),
     )?;
 
-    // The same file, gitignored: discovery does not apply `.gitignore`.
+    // One line of stderr per warning: a line break in a file name is spelled
+    // out, so its tail cannot print as a line of its own.
+    #[cfg(unix)]
+    {
+        let forged = root.join("tests/a\nripr: forged.rs");
+        std::fs::write(&forged, extra).map_err(|error| format!("write forged name: {error}"))?;
+        let (_, stderr, _) = gate_check(root)?;
+        require(
+            stderr.contains("tests/a\\u{0a}ripr: forged.rs")
+                && !stderr.lines().any(|line| line.starts_with("ripr: forged")),
+            || format!("file name with a line break:\n{stderr}"),
+        )?;
+        std::fs::remove_file(&forged).map_err(|error| format!("remove forged name: {error}"))?;
+    }
     std::fs::remove_file(root.join("tests/extra.rs"))
         .map_err(|error| format!("remove tests/extra.rs: {error}"))?;
-    std::fs::write(root.join(".gitignore"), "target/\nlocal/\n")
-        .map_err(|error| format!("write .gitignore: {error}"))?;
-    fixture_git_ok(root, &["add", ".gitignore"]).map_err(|error| format!("git add: {error}"))?;
-    commit(root, "ignore local")?;
+
+    // A file this run does not read is not evidence. The fixture enables Rust
+    // only, so an untracked Python script leaves the blocked commit blocked
+    // with no warning, as does a lock link that points nowhere.
+    std::fs::create_dir_all(root.join("scripts"))
+        .map_err(|error| format!("create scripts: {error}"))?;
+    std::fs::write(root.join("scripts/tool.py"), "print('x')\n")
+        .map_err(|error| format!("write scripts/tool.py: {error}"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("nobody@nowhere.1", root.join("src/.#lib.rs"))
+        .map_err(|error| format!("write lock link: {error}"))?;
     let (exit, stderr, decision) = gate_check(root)?;
     require(
-        !says_differs(&decision) && !stderr.contains(DIFFERS),
-        || format!("clean tree after the ignore commit: exit {exit:?}\n{stderr}\n{decision:#}"),
+        exit == Some(3) && !says_differs(&decision) && !stderr.contains(DIFFERS),
+        || format!("files the run does not read: exit {exit:?}\n{stderr}\n{decision:#}"),
     )?;
+    #[cfg(unix)]
+    std::fs::remove_file(root.join("src/.#lib.rs"))
+        .map_err(|error| format!("remove lock link: {error}"))?;
+
+    // Gitignored source. The walk skips a whole ignored directory, so a file
+    // there is not read and not named. An ignore rule for single files does
+    // not stop the walk, so such a file is read and named, also in a folder
+    // with a dependency-like name.
+    std::fs::write(
+        root.join(".gitignore"),
+        "target/\nlocal/\nscripts/\n*_local.rs\n",
+    )
+    .map_err(|error| format!("write .gitignore: {error}"))?;
+    fixture_git_ok(root, &["add", ".gitignore"]).map_err(|error| format!("git add: {error}"))?;
+    commit(root, "ignore local")?;
     std::fs::create_dir_all(root.join("local"))
         .map_err(|error| format!("create local: {error}"))?;
     std::fs::write(root.join("local/extra.rs"), extra)
         .map_err(|error| format!("write local/extra.rs: {error}"))?;
     let (exit, stderr, decision) = gate_check(root)?;
     require(
-        says_differs(&decision) && stderr.contains("`local/extra.rs`"),
-        || format!("gitignored source: exit {exit:?}\n{stderr}\n{decision:#}"),
+        !says_differs(&decision) && !stderr.contains(DIFFERS),
+        || format!("ignored directory: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+    std::fs::create_dir_all(root.join("tests/vendor"))
+        .map_err(|error| format!("create tests/vendor: {error}"))?;
+    std::fs::write(root.join("tests/vendor/extra_local.rs"), extra)
+        .map_err(|error| format!("write tests/vendor/extra_local.rs: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision)
+            && decision["status"] != "pass"
+            && stderr.contains("`tests/vendor/extra_local.rs`")
+            && !stderr.contains("local/extra.rs`,"),
+        || format!("gitignored source file: exit {exit:?}\n{stderr}\n{decision:#}"),
     )
 }

@@ -3749,7 +3749,9 @@ pub(crate) fn worktree_tracked_content_matches_commit(
     root: &Path,
     commit: &str,
     deadline: Option<Duration>,
+    enabled_languages: &[LanguageId],
 ) -> WorktreeCommitMatch {
+    let started = std::time::Instant::now();
     let is_object_id =
         matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !is_object_id {
@@ -3784,7 +3786,11 @@ pub(crate) fn worktree_tracked_content_matches_commit(
     );
     match result {
         Ok(out) => match out.status.code() {
-            Some(0) => untracked_evidence_files(root, deadline),
+            Some(0) => untracked_evidence_files(
+                root,
+                deadline.map(|left| left.saturating_sub(started.elapsed())),
+                enabled_languages,
+            ),
             // `--quiet` prints nothing for a real difference. Outside a
             // repository git falls back to its no-index mode and also exits
             // 1, with an error on stderr; that is not an answer.
@@ -3811,31 +3817,43 @@ pub(crate) fn worktree_tracked_content_matches_commit(
 pub(crate) const UNTRACKED_EVIDENCE_FILES_NAMED: usize = 5;
 
 /// The second half of [`worktree_tracked_content_matches_commit`]: tracked
-/// content matches, so ask for the local source files no commit holds. The
-/// list is the one the committed-history read already discloses
-/// ([`untracked_and_ignored_routed_paths`]): untracked files a language
-/// adapter routes, and gitignored ones, because discovery does not apply
-/// `.gitignore`. Installed dependencies and build output are not on it, and
-/// neither are notes, logs or data. A listing that did not answer is
-/// `Unverified`, never a match.
+/// content matches, so ask for the source files this run reads that no commit
+/// holds (#20354). The candidates come from the run's own walk
+/// ([`discover_enabled_source_files`]), so a file is named only when an
+/// enabled adapter reads it; Git then says which of them are untracked.
+/// `--others` without an exclude flag lists gitignored files too, because an
+/// ignore rule for a single file does not stop the walk reading it. Git does
+/// not look inside a submodule, so a file added there is not seen. A listing
+/// that did not answer is `Unverified`, never a match.
 ///
-/// [`untracked_and_ignored_routed_paths`]: crate::analysis::committed_source::untracked_and_ignored_routed_paths
-fn untracked_evidence_files(root: &Path, deadline: Option<Duration>) -> WorktreeCommitMatch {
-    let listed = crate::analysis::committed_source::untracked_and_ignored_routed_paths(
+/// [`discover_enabled_source_files`]: crate::analysis::workspace::discover_enabled_source_files
+fn untracked_evidence_files(
+    root: &Path,
+    deadline: Option<Duration>,
+    enabled_languages: &[LanguageId],
+) -> WorktreeCommitMatch {
+    let read_by_run: std::collections::BTreeSet<String> =
+        crate::analysis::workspace::discover_enabled_source_files(root, enabled_languages)
+            .into_iter()
+            .collect();
+    if read_by_run.is_empty() {
+        return WorktreeCommitMatch::Matches;
+    }
+    let listed = crate::git::run_git_output_with_deadline(
         root,
+        &["ls-files", "-z", "--others", "--", "."],
         Some(deadline.map_or(WORKING_TREE_PROBE_DEADLINE, |left| {
             left.min(WORKING_TREE_PROBE_DEADLINE)
         })),
     );
     match listed {
-        Ok((untracked, ignored)) => {
-            // Only what the workspace walk would read: a routed source file
-            // outside the directories the walk never enters.
-            let mut files: Vec<String> = untracked
-                .into_iter()
-                .chain(ignored)
-                .filter(|path| crate::analysis::language::route(Path::new(path)).is_some())
-                .filter(|path| !crate::analysis::workspace::path_enters_ignored_dir(path))
+        Ok(out) if out.status.success() => {
+            let mut files: Vec<String> = out
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter_map(|raw| std::str::from_utf8(raw).ok())
+                .filter(|path| read_by_run.contains(*path))
+                .map(str::to_string)
                 .collect();
             if files.is_empty() {
                 return WorktreeCommitMatch::Matches;
@@ -3846,6 +3864,10 @@ fn untracked_evidence_files(root: &Path, deadline: Option<Duration>) -> Worktree
             files.truncate(UNTRACKED_EVIDENCE_FILES_NAMED);
             WorktreeCommitMatch::UntrackedEvidence { files, total }
         }
+        Ok(out) => WorktreeCommitMatch::Unverified(format!(
+            "the untracked files could not be listed: git ls-files exited with {}",
+            out.status
+        )),
         Err(err) => WorktreeCommitMatch::Unverified(format!(
             "the untracked files could not be listed: {err}"
         )),
