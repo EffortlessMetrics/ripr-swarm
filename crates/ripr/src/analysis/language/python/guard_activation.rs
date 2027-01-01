@@ -2172,17 +2172,22 @@ fn multiline_header_end(lines: &[&str], start: usize, end: usize) -> Option<usiz
     case_header_closing_line(lines, start, end).or_else(per_line)
 }
 
-/// Whether line `start` begins inside a triple-quoted string: an odd number
-/// of one triple-quote spelling stands on the lines above it.
+/// Whether line `start` begins inside a triple-quoted string. Only a source
+/// with a triple quote above the line is lexed: the text above a line that
+/// sits in an open string does not lex to its end. A triple quote in a
+/// comment or inside another string (`# never use ''' here`) lexes fine and
+/// leaves the line in code.
 fn starts_inside_triple_quotes(lines: &[&str], start: usize) -> bool {
-    ["\"\"\"", "'''"].iter().any(|quotes| {
-        lines[..start.min(lines.len())]
-            .iter()
-            .map(|line| line.matches(quotes).count())
-            .sum::<usize>()
-            % 2
-            == 1
-    })
+    let above = &lines[..start.min(lines.len())];
+    if !above
+        .iter()
+        .any(|line| line.contains("\"\"\"") || line.contains("'''"))
+    {
+        return false;
+    }
+    let source = above.join("\n");
+    rustpython_parser::lexer::lex(&source, rustpython_parser::Mode::Module)
+        .any(|token| token.is_err())
 }
 
 /// The line on which the `case` header opening at `start` closes: the first

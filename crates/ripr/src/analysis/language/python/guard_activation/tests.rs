@@ -897,6 +897,13 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
     // header either.
     let keyed = split.replacen("\"a\": 1,", "\"\"\"a#\"\"\": 1, \"\"\"}:\"\"\": 2,", 1);
     assert!(parameter_rebound_before(&keyed, 1, 7, "total"));
+    // A triple quote in a comment above leaves the header in code.
+    let mentioned = split.replacen(
+        "    match rows():",
+        "    # never use ''' here\n    match rows():",
+        1,
+    );
+    assert!(parameter_rebound_before(&mentioned, 1, 8, "total"));
     // A docstring line that starts with `case` is no header: a line that
     // begins inside a triple-quoted string keeps the line-by-line reading,
     // so the span ends at the first line with a colon as before and the
