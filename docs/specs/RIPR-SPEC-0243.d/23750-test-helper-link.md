@@ -16,8 +16,10 @@ does not name the changed function is related to it as `test_helper_call` when
 - the file does not mock the changed function's module, holds no `spyOn(` or
   `replaceProperty(` whose first argument is anything but a runtime global
   (`console`, `window`, `document`, `global`, `globalThis`, `process`,
-  `navigator`, `Date`, `Math`, `localStorage`, `sessionStorage`), and assigns
-  to no member named like the changed function; and
+  `navigator`, `Date`, `Math`, `localStorage`, `sessionStorage`), spells
+  neither word in any other way (an import of `spyOn`, `jest.spyOn` held as a
+  value), and holds no plain assignment `.name =` to a member named like the
+  changed function; and
 - the test body calls `h(..)` outside strings and comments.
 
 `const setUp = (n) => renderHook(() => useCounter(n))` is the shape this reads.
@@ -40,3 +42,14 @@ default object's member that already reads unknown, the finding keeps that
 reading. The link says that the helper leads to the function, not that it
 runs: a call of the helper in an inner function the test never calls, and a
 call of the function in a callback the helper never runs, still link the test.
+
+Known limits. The refusals above read text, so other ways to replace a member
+are not seen and such a file still links: a computed or compound member
+assignment (`m['name'] =`, `.name ??=`), `Object.assign`,
+`Object.defineProperty`, `Reflect.set`, a stub library (`sinon.stub`), and a
+local that shadows a runtime global's name. A spy on another object
+(`Storage.prototype`, another module) refuses the whole file. Some real calls
+of a helper are not recognised as calls and leave the helper unread:
+`cond ? await h(1) : x`, `case h(1):`. `new h(1)` counts as a call. None of
+these changes a finding's class; a wrong link names a test under an unknown
+reading.
