@@ -47,7 +47,8 @@ fn parse_ordinary_summary(line: &str) -> Option<OrdinarySummary> {
                 if summary.undetermined == 0 {
                     return None;
                 }
-            } else if let Some(count) = detail.strip_suffix(" unreachable") {
+            } else {
+                let count = detail.strip_suffix(" unreachable")?;
                 if summary.unreachable != 0 {
                     return None;
                 }
@@ -55,8 +56,6 @@ fn parse_ordinary_summary(line: &str) -> Option<OrdinarySummary> {
                 if summary.unreachable == 0 {
                     return None;
                 }
-            } else {
-                return None;
             }
         }
     }
@@ -95,7 +94,7 @@ pub(super) fn validate_ordinary_summary(output: &str, expected_panic: bool) -> R
             description_open = description.len() == 1 || !description.ends_with('"');
             continue;
         }
-        if line.starts_with("**") && !line.contains(" cover properties satisfied") {
+        if line.starts_with("** ") && !line.contains(" cover properties satisfied") {
             summaries.push(line);
         }
     }
@@ -169,6 +168,8 @@ mod tests {
             " ** 0 of 1 failed (1 unreachable,1 unreachable)",
             " ** 0 of 18446744073709551615 failed (18446744073709551615 undetermined,1 unreachable)",
             " ** 0 of 1 failed (unknown)",
+            " ** 0 of 1 failed (0 undetermined)",
+            " ** 0 of 1 extra failed",
             " ** 0 of 1 passed",
         ] {
             let output = block(summary, "VERIFICATION:- SUCCESSFUL");
@@ -192,6 +193,32 @@ mod tests {
             matches!(&failure, HarnessStatus::NotEstablished(detail) if detail.contains("contradicts")),
             "{failure:?}"
         );
+    }
+
+    #[test]
+    fn counts_beyond_the_total_and_unknown_success_text_are_not_established() {
+        // One failed plus one unreachable cannot fit in a total of one.
+        let overfull = classify_output(&block(" ** 1 of 1 failed (1 unreachable)", PANIC_SUCCESS));
+        assert!(
+            matches!(&overfull, HarnessStatus::NotEstablished(detail) if detail.contains("malformed")),
+            "{overfull:?}"
+        );
+        let fits = classify_output(&block(" ** 1 of 2 failed (1 unreachable)", PANIC_SUCCESS));
+        assert_eq!(fits, HarnessStatus::Verified);
+        let unknown = classify_output(&block(
+            " ** 1 of 1 failed",
+            "VERIFICATION:- SUCCESSFUL (with reservations)",
+        ));
+        assert!(
+            matches!(&unknown, HarnessStatus::NotEstablished(detail) if detail.contains("unrecognized success verdict")),
+            "{unknown:?}"
+        );
+    }
+
+    #[test]
+    fn text_that_only_starts_with_stars_is_not_a_summary() {
+        let output = "Failed Checks: note\n**not a summary line\n ** 0 of 1 failed\n ** 1 of 1 cover properties satisfied\nVERIFICATION:- SUCCESSFUL\n";
+        assert_eq!(classify_output(output), HarnessStatus::Verified);
     }
 
     #[test]

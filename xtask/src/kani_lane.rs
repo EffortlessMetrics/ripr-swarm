@@ -230,9 +230,17 @@ pub(crate) fn classify_output(output: &str) -> HarnessStatus {
         );
     }
     if output.contains("VERIFICATION:- SUCCESSFUL") {
-        let expected_panic = verdicts
-            .first()
-            .is_some_and(|verdict| *verdict != "VERIFICATION:- SUCCESSFUL");
+        // Only Kani's two known success spellings are read. Any other text
+        // after the word is not a verdict this lane understands.
+        let expected_panic = match verdicts.first().copied() {
+            None | Some("VERIFICATION:- SUCCESSFUL") => false,
+            Some("VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)") => true,
+            Some(_) => {
+                return HarnessStatus::NotEstablished(
+                    "unrecognized success verdict in the kani output".to_string(),
+                );
+            }
+        };
         if let Err(reason) = ordinary_summary::validate_ordinary_summary(output, expected_panic) {
             return HarnessStatus::NotEstablished(reason);
         }

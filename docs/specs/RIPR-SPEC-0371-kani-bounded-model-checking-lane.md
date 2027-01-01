@@ -71,8 +71,11 @@ evidence could read as a pass.
   (`** N of M failed`) when the block has one. A summary that reports a failed
   or undetermined property under a plain success verdict, no failed property
   under the expected-panic verdict, more than one summary, a malformed summary
-  or more than one verdict line leaves the harness `NOT-ESTABLISHED`. A block
-  with no ordinary summary keeps its verdict.
+  or more than one verdict line leaves the harness `NOT-ESTABLISHED`. So does
+  a success line with other trailing text than Kani's expected-panic note, and
+  a property description that is unquoted or never closed, because a summary
+  cannot then be told from quoted text. A block with no ordinary summary keeps
+  its verdict.
 - Code Kani cannot model (heavy string or `HashMap` work, async, process or
   filesystem effects) is not forced through a harness. A smaller pure core is
   proved, or the limit is recorded; a pass is never fabricated.
@@ -477,6 +480,7 @@ platform coverage remain separate evidence.
 ## Implementation Mapping
 
 - `xtask/src/kani_lane.rs`: discovery, classification, report and verdict.
+- `xtask/src/kani_lane/ordinary_summary.rs`: the ordinary summary check.
 - `crates/ripr/src/kani_smoke.rs`: the smoke harness.
 - `crates/ripr/src/proof_domains.rs`: guarded application constructor domains.
 - `.github/workflows/kani.yml` and `policy/ci-lane-whitelist.toml`: the lane.
