@@ -25,7 +25,7 @@ Analysis outcome: limitations below (analysis incomplete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: add or strengthen a test by hand, then rerun `ripr check`. No repair is started for this finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: src/cart.ts:10
   Language: typescript
   Language status: preview
@@ -33,7 +33,7 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: if (total >= 20) {
-  Missing check (1 of 2): Related test reaches `points` but the strongest extracted oracle is
+  Missing check (1 of 3): Related test reaches `points` but the strongest extracted oracle is
     `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or
     a `toThrow` form with an exact payload (string, object, or class reference)
   Related test: tests/cart.test.ts:10 Cart counts points

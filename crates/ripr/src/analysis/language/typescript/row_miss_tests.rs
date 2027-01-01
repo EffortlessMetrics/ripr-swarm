@@ -214,6 +214,101 @@ fn established_no_assertion_row_keeps_no_miss() -> Result<(), String> {
     let finding = classify(&RETURN_CHANGE, &source)?;
     weakly(&finding);
     assert_eq!(miss_of(&finding, "calls only")?, None);
+    assert_eq!(
+        unread_setup_lines(&finding),
+        [
+            "No miss reason is given for related test `calls only` (tests/pricing.test.ts:2): \
+             ripr saw no assertion in its test file, but it does not check project setup files \
+             or runner plugins for assertions, so it cannot tell whether this test asserts"
+        ]
+    );
+    Ok(())
+}
+
+fn unread_setup_lines(finding: &Finding) -> Vec<&str> {
+    finding
+        .missing
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.contains("project setup files"))
+        .collect()
+}
+
+/// A setup file the runner config names can require assertions of every test.
+/// The admission scan does not read it, so the row states the limit and claims
+/// no miss.
+#[test]
+fn configured_setup_file_row_states_the_limit_and_claims_no_miss() -> Result<(), String> {
+    let root = ts_unique_tempdir("row-miss-setup")?;
+    let source = format!("{IMPORT}test('calls only', () => {{\n  applyDiscount(100);\n}});\n");
+    let result = std::fs::write(
+        root.join("vitest.config.ts"),
+        "export default { test: { setupFiles: ['./setup.ts'] } };\n",
+    )
+    .and_then(|()| {
+        std::fs::write(
+            root.join("setup.ts"),
+            "afterEach(() => expect.hasAssertions());\n",
+        )
+    })
+    .map_err(|err| format!("write setup: {err}"))
+    .and_then(|()| classify_in(&root, &RETURN_CHANGE, TEST_FILE, &source));
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result?;
+    weakly(&finding);
+    assert_eq!(miss_of(&finding, "calls only")?, None);
+    assert_eq!(
+        unread_setup_lines(&finding).len(),
+        1,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+/// Several withheld rows share one line; a row with an ordinary reason is not
+/// counted in it.
+#[test]
+fn withheld_rows_share_one_limit_line() -> Result<(), String> {
+    let source = format!(
+        "{IMPORT}{AT_WEAK}test('first', () => {{\n  applyDiscount(100);\n}});\ntest('second', () => {{\n  applyDiscount(50);\n}});\n"
+    );
+    let finding = classify(&RETURN_CHANGE, &source)?;
+    weakly(&finding);
+    assert_eq!(
+        miss_of(&finding, "at boundary weak")?,
+        Some(RelatedTestMiss::WeakAssertion)
+    );
+    assert_eq!(miss_of(&finding, "first")?, None);
+    assert_eq!(miss_of(&finding, "second")?, None);
+    let lines = unread_setup_lines(&finding);
+    assert!(
+        matches!(lines.as_slice(), [line] if line.contains("` (tests/pricing.test.ts:")
+            && line.contains(") and 1 more: ripr saw no assertion in their test files")
+            && line.ends_with("whether these tests assert")),
+        "{lines:?}"
+    );
+    Ok(())
+}
+
+/// Control: a row that carries its ordinary reason gets no limit line, and
+/// neither does a row withheld for an unresolved assertion-like helper.
+#[test]
+fn asserting_and_unresolved_rows_carry_no_setup_limit() -> Result<(), String> {
+    let weak = format!("{IMPORT}{AT_WEAK}");
+    let helper = format!(
+        "{IMPORT}function check(v: number) {{ if (v !== 1) throw new Error('bad'); }}\ntest('helper', () => {{\n  check(applyDiscount(1));\n}});\n"
+    );
+    for source in [weak, helper] {
+        let finding = classify(&RETURN_CHANGE, &source)?;
+        weakly(&finding);
+        assert!(!finding.related_tests.is_empty(), "{source}");
+        assert!(
+            unread_setup_lines(&finding).is_empty(),
+            "{:?}",
+            finding.missing
+        );
+    }
     Ok(())
 }
 

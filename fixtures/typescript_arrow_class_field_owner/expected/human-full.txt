@@ -130,6 +130,7 @@ Evidence
 
 Weakness
   - Related test reaches `points` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)
+  - No miss reason is given for related test `Cart counts points` (tests/cart.test.ts:10): ripr saw no assertion in its test file, but it does not check project setup files or runner plugins for assertions, so it cannot tell whether this test asserts
   - missing discriminator total == 20: changed TypeScript equality-boundary at line 10 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)

@@ -234,6 +234,20 @@ or runner plugins). Rows with unresolved admission, static-limited findings,
 `exposed`, `static_unknown`
 and Bun bridge findings keep `miss: null`.
 
+The withheld `no_assertion` is stated, not silent. In a `weakly_exposed`
+finding without a static limit, a row on an established or module-entry owner
+path whose test is `extraction_complete_no_assertion` keeps `miss: null`, and
+the finding's `missing` list gains one line: "No miss reason is given for
+related test `<name>` (<file>:<line>): ripr saw no assertion in its test file,
+but it does not check project setup files or runner plugins for assertions, so
+it cannot tell whether this test asserts". Further such rows are counted in the
+same line ("and N more"). The line applies whether or not the project
+configures a setup file, because admission reads none. It is an analyzer limit,
+not a miss or a missing check, and changes no class, stage, ranking or
+actionability. Rows withheld for another reason get no such line. The JSON
+`missing` array and the full human report carry it; the default digest and the
+agent finding row show their first entry or discriminator only.
+
 "Pending" means the producer has not mapped that reason yet; the row-evidence
 prerequisites for it are specified in this document. Perl's narrower coverage is
 a capability difference, not a parity failure.

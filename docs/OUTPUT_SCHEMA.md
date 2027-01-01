@@ -3307,6 +3307,11 @@ The evidence-first fields are additive in schema `0.2`:
   examined row (one per matched assertion, one per test that supplied none).
   Rows listed only as `assertion_not_observing` take only window slots the
   oracle rows leave free, so the oracle rows and their order are unchanged.
+  A TypeScript or JavaScript row in a `weakly_exposed` finding whose test has
+  no assertion carries no `miss`, because ripr does not check project setup
+  files or runner plugins for assertions. The finding's `missing` array states
+  that limit in one line naming the first such test; it is not a missing check
+  (RIPR-SPEC-0224).
 - `related_tests[].role` — (optional, additive, #5563) the row's decision
   role, a controlled `related_test_role` value, independent of `miss`.
   `examined_only` marks a row retained only to show an examined test whose

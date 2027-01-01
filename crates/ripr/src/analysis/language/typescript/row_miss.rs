@@ -36,7 +36,9 @@
 //!   leave unconfirmed.
 //! - `no_assertion`: the admission scan sees one file and cannot see project
 //!   setup files or runner plugins (`admission.rs` known blind spots), so
-//!   `NoAssertionLike` is not strong enough to claim absence.
+//!   `NoAssertionLike` is not strong enough to claim absence. The row stays
+//!   `miss: None`, and [`assign_row_misses`] returns the finding's `missing`
+//!   line that states this limit.
 //! - `assertion_not_credited`: reserved for a typed established refusal
 //!   (#5446), which TypeScript does not produce.
 //!
@@ -65,15 +67,19 @@ pub(crate) struct TsRowMissContext<'a> {
 
 /// The public rows were projected from these records in this order.
 /// Credited pins can strengthen a projected oracle but cannot reorder rows.
+///
+/// Returns the `missing` line for rows whose `no_assertion` reason is
+/// withheld, if any.
 pub(super) fn assign_row_misses(
     context: &TsRowMissContext<'_>,
     evidence: &[row_evidence::RowEvidence<'_>],
     rows: &mut [RelatedTest],
-) {
+) -> Option<String> {
     if !matches!(context.class, ExposureClass::WeaklyExposed) || context.static_limited {
-        return;
+        return None;
     }
     debug_assert_eq!(rows.len(), evidence.len());
+    let mut unread_setup = Vec::new();
     for (row, evidence) in rows.iter_mut().zip(evidence) {
         let observed = evidence.observation(context);
         row.miss = ts_row_miss(evidence, row, &observed);
@@ -86,7 +92,47 @@ pub(super) fn assign_row_misses(
             _ => None,
         };
         row.miss_support = support.map(RelatedTestMissSupport::from_fact);
+        if no_assertion_withheld(evidence, row) {
+            unread_setup.push(&*row);
+        }
     }
+    unread_setup_limit(&unread_setup)
+}
+
+/// A row that would read `no_assertion` if one file were the whole run: the
+/// path is established and the admission scan saw nothing assertion-like.
+fn no_assertion_withheld(evidence: &row_evidence::RowEvidence<'_>, row: &RelatedTest) -> bool {
+    use TypeScriptOwnerPathDisposition as Disp;
+    row.miss.is_none()
+        && row.oracle.is_none()
+        && matches!(
+            evidence.candidate.owner_path(),
+            Disp::TrustedOwnerPath | Disp::ModuleEntryPath
+        )
+        && evidence.candidate.test.assertion_admission
+            == TypeScriptAssertionAdmission::NoAssertionLike
+}
+
+/// One line for all such rows, naming the first. It is a limit of what RIPR
+/// read, not a missing check, and claims nothing about the test.
+fn unread_setup_limit(rows: &[&RelatedTest]) -> Option<String> {
+    let first = rows.first()?;
+    let name = first.name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let file = first.file.to_string_lossy().replace('\\', "/");
+    let (others, their, whether) = match rows.len() - 1 {
+        0 => (String::new(), "its test file", "this test asserts"),
+        more => (
+            format!(" and {more} more"),
+            "their test files",
+            "these tests assert",
+        ),
+    };
+    Some(format!(
+        "No miss reason is given for related test `{name}` ({file}:{line}){others}: ripr saw no \
+         assertion in {their}, but it does not check project setup files or runner plugins for \
+         assertions, so it cannot tell whether {whether}",
+        line = first.line
+    ))
 }
 
 fn is_strong(strength: &OracleStrength) -> bool {

@@ -16762,8 +16762,9 @@ fn classify_resolved_owner_once(
     missing.push(actionability.missing_summary());
 
     // #5495: the row-local miss is assigned last, from the final class, and
-    // writes only `RelatedTest::miss`; nothing above or below reads it.
-    assign_row_misses(
+    // writes only `RelatedTest::miss`; nothing above or below reads it. A
+    // reason withheld for unread setup files is stated in `missing`.
+    let withheld_row_reason = assign_row_misses(
         &TsRowMissContext {
             class: &class,
             static_limited: static_limit.is_some(),
@@ -16793,6 +16794,7 @@ fn classify_resolved_owner_once(
         &row_evidence,
         &mut related,
     );
+    missing.extend(withheld_row_reason);
 
     // #6594. Rule 4 grades the payload for this edit. The row retains the
     // extracted assertion (#5525). A changed cause can also set message_only
