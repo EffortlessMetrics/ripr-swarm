@@ -28,6 +28,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod restack;
+
 const REGENERATION_TIMEOUT: Duration = Duration::from_mins(2);
 const REGENERATION_ARGS: [&str; 5] = [
     "--mode",
@@ -198,6 +200,15 @@ pub(super) fn compare_reports(
             Ok(judge) => judge,
             Err(error) => return vec![format!("{case_label}: committed report: {error}")],
         };
+    compare_judged_seams(case_label, committed, regenerated, judge_evidence_path)
+}
+
+fn compare_judged_seams(
+    case_label: &str,
+    committed: &Value,
+    regenerated: &Value,
+    judge_evidence_path: bool,
+) -> Vec<String> {
     let (committed, regenerated) = match (
         judged_seams(committed, judge_evidence_path),
         judged_seams(regenerated, judge_evidence_path),
@@ -876,16 +887,19 @@ fn portable_capture(label: &str, text: &str, portable_root: &str) -> Result<Stri
     }
 }
 
-/// `cargo xtask honesty-report-recapture <case-id>`: regenerate one repo-seam
-/// case's committed report from its subject and write it with a repo-relative
-/// root. The subject is copied to a fresh scratch directory, and `ripr` runs
-/// with `GIT_CEILING_DIRECTORIES` at that directory: under `cargo xtask` the
-/// temp directory is forced into this checkout's `target/`, and without the
-/// ceiling Git would find the checkout and its head and dirty state would leak
-/// into the capture. [`portable_capture`] refuses a capture that saw a head.
+const USAGE: &str =
+    "usage: honesty-report-recapture <case-id> | --restack [--pins-from <corpus.json>] [--write]";
+
+/// A case id recaptures one reviewed report immediately. A restack previews
+/// the pin union and generation refresh unless explicitly asked to write.
 pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
+    if let [mode, rest @ ..] = args
+        && mode == "--restack"
+    {
+        return restack::run(rest);
+    }
     let [case_id] = args else {
-        return Err("usage: honesty-report-recapture <case-id>".to_string());
+        return Err(USAGE.into());
     };
     let corpus = read_evidence_promotion_corpus(Path::new(EVIDENCE_PROMOTION_HONESTY_CORPUS))?;
     let cases = corpus
@@ -902,14 +916,62 @@ pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
     if let Some(refusal) = pinned_refusal(&corpus, &report_path) {
         return Err(refusal);
     }
-    let subject = Path::new(&subject_path);
-    if !subject.join("Cargo.toml").is_file() {
+    require_cargo_subject(&subject_path)?;
+    let binary = build_producer()?;
+    let (portable, _) = capture(&report_path, Path::new(&subject_path), &binary)?;
+    std::fs::write(&report_path, portable)
+        .map_err(|error| format!("failed to write {report_path}: {error}"))?;
+    println!("recaptured {report_path} from {subject_path}");
+    Ok(())
+}
+
+fn require_cargo_subject(subject_path: &str) -> Result<(), String> {
+    if !Path::new(subject_path).join("Cargo.toml").is_file() {
         return Err(format!(
             "report_subject `{subject_path}` is not a Cargo subject (no Cargo.toml)"
         ));
     }
-    run("cargo", &["build", "-p", "ripr", "--quiet"])
-        .map_err(|error| format!("failed to build ripr to recapture {report_path}: {error}"))?;
+    Ok(())
+}
+
+// One build per invocation. Use Cargo's actual executable, including under
+// build.target or a relocated target directory, never a leftover debug binary.
+fn build_producer() -> Result<PathBuf, String> {
+    let bytes = crate::run::run_output_bytes(
+        "cargo",
+        &[
+            "build",
+            "--locked",
+            "-p",
+            "ripr",
+            "--bin",
+            "ripr",
+            "--message-format=json-render-diagnostics",
+        ],
+    )?;
+    let records = crate::native_libtest::cargo_json_messages(&bytes)?;
+    let mut bins = records
+        .iter()
+        .filter(|r| {
+            r["reason"] == "compiler-artifact"
+                && r["target"]["name"] == "ripr"
+                && r["target"]["kind"][0] == "bin"
+        })
+        .filter_map(|r| r["executable"].as_str().map(Path::new));
+    match (bins.next(), bins.next()) {
+        (Some(path), None) if path.is_absolute() && path.is_file() => Ok(path.to_owned()),
+        _ => Err("cargo build did not identify one ripr executable".into()),
+    }
+}
+
+/// Use an isolated copy even when temp lives inside this checkout's target/.
+/// Stop Git discovery at the scratch directory so no checkout state leaks
+/// into the capture. portable_capture independently refuses a visible HEAD.
+fn capture(
+    report_path: &str,
+    subject: &Path,
+    binary: &Path,
+) -> Result<(String, SubjectFiles), String> {
     let scratch = std::env::temp_dir().join(format!(
         "ripr-honesty-recapture-{}-{}",
         std::process::id(),
@@ -918,21 +980,34 @@ pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
             .map_err(|error| error.to_string())?
             .as_nanos()
     ));
+    std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let copy = scratch.join("subject");
     let ceiling = scratch.to_string_lossy().into_owned();
-    let captured = copy_subject(subject, &copy).and_then(|()| {
-        regenerate_text(
+    let captured = subject_files(subject, Some(&copy)).and_then(|files| {
+        let text = regenerate_text(
             &copy,
-            &ripr_debug_binary(),
+            binary,
             &[("GIT_CEILING_DIRECTORIES", ceiling.as_str())],
-        )
+        )?;
+        let report = super::parse_json_rejecting_duplicate_keys(&text)?;
+        let root = report
+            .pointer("/artifact/repository/root")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{report_path}: missing capture root"))?;
+        if std::fs::canonicalize(root).map_err(|e| format!("{root}: {e}"))?
+            != copy.canonicalize().map_err(|e| e.to_string())?
+        {
+            return Err(format!(
+                "{report_path}: producer analyzed the wrong root {root}"
+            ));
+        }
+        Ok((
+            portable_capture(report_path, &text, &normalize_path(subject))?,
+            files,
+        ))
     });
     let _ = std::fs::remove_dir_all(&scratch);
-    let portable = portable_capture(&report_path, &captured?, &normalize_path(subject))?;
-    std::fs::write(&report_path, portable)
-        .map_err(|error| format!("failed to write {report_path}: {error}"))?;
-    println!("recaptured {report_path} from {subject_path}");
-    Ok(())
+    captured
 }
 
 /// A capture held at an older generation by `report_cache_schema_pins` is not
@@ -947,22 +1022,34 @@ fn pinned_refusal(corpus: &Value, report_path: &str) -> Option<String> {
     })
 }
 
-/// Copy a corpus subject, skipping build output.
-fn copy_subject(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+type SubjectFiles = BTreeMap<PathBuf, [u8; 32]>;
+
+/// Hash the actual copied inputs, or recheck the same inventory at source
+/// before a batch write. In both passes skip only build output.
+fn subject_files(from: &Path, to: Option<&Path>) -> Result<SubjectFiles, String> {
+    let mut files = SubjectFiles::new();
+    if let Some(to) = to {
+        std::fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+    }
     let entries =
         std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
-        let target = to.join(entry.file_name());
+        let target = to.map(|dir| dir.join(entry.file_name()));
         let kind = entry.file_type().map_err(|error| error.to_string())?;
         if kind.is_dir() {
             if entry.file_name() != "target" {
-                copy_subject(&entry.path(), &target)?;
+                files.extend(subject_files(&entry.path(), target.as_deref())?);
             }
         } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)
-                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+            let source = entry.path();
+            if let Some(target) = &target {
+                std::fs::copy(&source, target)
+                    .map_err(|error| format!("{}: {error}", source.display()))?;
+            }
+            let input = target.as_ref().unwrap_or(&source);
+            let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+            files.insert(source, Sha256::digest(bytes).into());
         } else {
             return Err(format!(
                 "{}: a subject may hold only files and directories",
@@ -970,7 +1057,7 @@ fn copy_subject(from: &Path, to: &Path) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 /// Regenerate each repo-seam report from its subject with the current binary
