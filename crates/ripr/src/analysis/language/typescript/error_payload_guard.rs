@@ -545,6 +545,9 @@ pub(crate) struct ErrorChangeFacts {
     /// Both sides construct the same class of the project, which was read and
     /// gives them the same message (#23134).
     own_message_kept: bool,
+    /// Both sides construct a class of the project whose chain was followed
+    /// to a built-in error.
+    own_error_read: bool,
     /// Both sides throw under the same guard, one a primitive literal and
     /// the other a built-in error (`throw "bad"` to `throw new Error("bad")`,
     /// or back): a bare `Error` class check passes on one side only.
@@ -704,6 +707,7 @@ impl ErrorChangeFacts {
             old_message,
             new_message,
             own_message_kept: false,
+            own_error_read: false,
             primitive_throw_flips,
             old_string_form,
             new_string_form,
@@ -906,6 +910,7 @@ impl ErrorChangeFacts {
             && let Some((old, new)) = own_error_messages(root, file, old_line, new_line)
         {
             self.own_message_kept = old == new;
+            self.own_error_read = true;
             self.old_message = Some(old);
             self.new_message = Some(new);
         }
@@ -1583,8 +1588,9 @@ pub(crate) fn error_payload_credits(
 }
 
 /// Whether `payload` is a `toThrow` object that no version of the change can
-/// satisfy: both sides construct a built-in error, and the test file imports
-/// Vitest, where such an assertion fails on both versions (#23033): Vitest 3.2
+/// satisfy: both sides construct a built-in error, or a project error class
+/// that was followed to one, and the test file imports Vitest, where such an
+/// assertion fails on both versions (#23033): Vitest 3.2
 /// refuses a plain object as the expected value and Vitest 5 deep-compares the
 /// thrown `Error` with it. Jest compares `message` alone.
 pub(crate) fn vitest_object_never_matches(
@@ -1595,8 +1601,8 @@ pub(crate) fn vitest_object_never_matches(
     matches!(
         payload.kind,
         TypeScriptErrorPayloadKind::ThrowsObject | TypeScriptErrorPayloadKind::RejectsThrowObject
-    ) && facts.old_builtin_class.is_some()
-        && facts.new_builtin_class.is_some()
+    ) && (facts.own_error_read
+        || facts.old_builtin_class.is_some() && facts.new_builtin_class.is_some())
         && test
             .imports_in_file
             .iter()
