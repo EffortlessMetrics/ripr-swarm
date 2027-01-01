@@ -123,7 +123,9 @@ Compared with the 2026-11-08 pilot (#13051: n=1, larger model, 4 tasks):
 commits. The second commit changes behavior and leaves a weak (smoke-only or
 missing) test. The agent sees only the commit message.
 
-- `ab_*` (4): the #13051 task crates. Base is a scaffold; head adds the feature
+- `ab_*` (4): the #13051 task crates, in `benchmarks/agent_ab/tasks/` with
+  their reference solutions in `benchmarks/agent_ab/controls/` and the
+  evaluator-only `answer-keys.json`. Base is a scaffold; head adds the feature
   and one smoke test.
 - `ev_*` (6): the scenarios in `xtask/src/reports/agent_eval/scenarios.rs`.
   The answer key reverts each keyed changed line. `ev_tested_control` is
