@@ -1522,12 +1522,33 @@ fn interned_walk_agrees_with_the_walk_over_names() {
             );
         }
     }
-    // A start named twice is walked once.
     let call = |name: &str| CallFact {
         line: 1,
         name: name.to_string(),
         text: format!("{name}()").into(),
     };
+    // The per-name walk visits the same functions in the same order; a name
+    // the visitor settles is not visited by a later walk, and a name it does
+    // not settle is.
+    let from_a1 = vec![call("a1"), call("decode")];
+    let mut settled = Vec::new();
+    let mut visited: Vec<&FunctionSummary> = Vec::new();
+    reach.for_each_unsettled_name_reached_from(&from_a1, 5, &mut settled, |named| {
+        visited.extend_from_slice(named);
+        named.iter().any(|function| function.name == "a2")
+    });
+    assert_eq!(ids(visited), ids(reach.functions_reached_from(&from_a1, 5)));
+    let mut revisited: Vec<&FunctionSummary> = Vec::new();
+    reach.for_each_unsettled_name_reached_from(&from_a1, 5, &mut settled, |named| {
+        revisited.extend_from_slice(named);
+        false
+    });
+    let unsettled: Vec<String> = ids(reach.functions_reached_from(&from_a1, 5))
+        .into_iter()
+        .filter(|id| !id.ends_with("::a2"))
+        .collect();
+    assert_eq!(ids(revisited), unsettled);
+    // A start named twice is walked once.
     let repeated = vec![call("a1"), call("a1"), call("decode")];
     assert_eq!(
         ids(reach.functions_reached_from(&repeated, 2)),
