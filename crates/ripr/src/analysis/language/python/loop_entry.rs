@@ -532,6 +532,10 @@ pub(super) fn python_unentered_in_loop_if_gap(
 pub(super) const LOOP_CONDITION_REASON: &str =
     "every element the strong related test calls pass gets the same answer from";
 
+/// How the missing check of a changed-loop-condition gap starts when no
+/// element is named for it.
+pub(super) const LOOP_CONDITION_NO_ELEMENT: &str = "an element of ";
+
 /// Evidence that a changed `if` condition on a loop element gives every
 /// observed element the answer the old condition gave (#23715). The changed
 /// line is the `if` that opens the body of a `for` over an owner parameter,
@@ -582,18 +586,9 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
         return None;
     }
     // The owner's own file may call it, wrap it or rebind it after the `def`.
-    // An export list (`__all__ = ["tally"]`, or one quoted name on a line of
-    // it) only names it.
     let named_in_its_file = owner_source.lines().enumerate().any(|(index, line)| {
-        let code = strip_comment(line).trim();
-        let export = code.starts_with("__all__")
-            || code
-                .trim_end_matches(',')
-                .trim_matches(|quote| quote == '"' || quote == '\'')
-                == owner.name;
         index + 1 != owner.start_line
-            && !export
-            && super::added_condition::mentions(code, &owner.name) > 0
+            && super::added_condition::mentions(strip_comment(line), &owner.name) > 0
     });
     if named_in_its_file {
         return None;
@@ -717,8 +712,7 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
         discriminator: telling.map_or_else(
             || {
                 format!(
-                    "an element of {subject} that `{}` and `{old_condition}` decide differently",
-                    in_loop.condition
+                    "{LOOP_CONDITION_NO_ELEMENT}{subject} the two conditions decide differently"
                 )
             },
             |element| format!("{element} in {subject}"),

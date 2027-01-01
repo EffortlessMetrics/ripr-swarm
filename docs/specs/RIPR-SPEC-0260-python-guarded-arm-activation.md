@@ -553,7 +553,7 @@ call (a weaker assertion, an alias, `partial`, `map`, `getattr`), when
 code outside the test functions of a test file names it (a helper, a
 fixture, `setUp`, a module-level value, a class attribute) or that code
 was not read, when the owner's own file names it outside its `def` line
-and an `__all__` export list, when the owner has a decorator (it may keep
+(an `__all__` entry counts), when the owner has a decorator (it may keep
 the owner for a caller that never names it), and when the owner calls
 itself. Only a call written with its display is read: a parametrized or
 looped case hands the test a name, and the test may change that list

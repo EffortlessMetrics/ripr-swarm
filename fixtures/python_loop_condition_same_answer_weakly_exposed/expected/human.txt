@@ -36,7 +36,7 @@ Start here:
   Missing check: A strong Python oracle reaches `tally`, but every element the strong related test
     calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values:
     [15, 3]), so the loop takes the same path as before the change (observation_unverified). Add a
-    test input for the missing check `10 in xs`
+    test input that has `10 in xs`
   Related test: tests/test_lib.py:4 test_tally
   Suggested test file: tests/test_lib.py
   Suggested test: test_tally

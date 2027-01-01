@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if x >= 10:","line":4}
       ],
       "evidence": ["owner: tally", "owner_kind: function", "missing_discriminator: 10 in xs", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_tally", "suggested_test_node_id: tests/test_lib.py::test_tally", "suggested_verify_command: python -m pytest tests/test_lib.py::test_tally", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_tally)", "test_verify_command: python -m pytest tests/test_lib.py::test_tally (test_tally)", "related_test_relation: syntactic_call (test_tally)", "test_oracle: exact_value strong (test_tally)"],
-      "missing": ["A strong Python oracle reaches `tally`, but every element the strong related test calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values: [15, 3]), so the loop takes the same path as before the change (observation_unverified). Add a test input for the missing check `10 in xs`."],
+      "missing": ["A strong Python oracle reaches `tally`, but every element the strong related test calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values: [15, 3]), so the loop takes the same path as before the change (observation_unverified). Add a test input that has `10 in xs`."],
       "assertion_texts": {
         "5": "assert tally([15, 3]) == 1"
       },

@@ -11,7 +11,6 @@ tests = [
   "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_with_an_owner_use_no_row_holds_keeps_credit",
   "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_in_a_decorated_owner_keeps_credit",
   "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_under_a_parametrized_call_keeps_credit",
-  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_in_an_exported_owner_does_not_credit",
 ]
 fixtures = [
   "fixtures/python_loop_condition_same_answer_weakly_exposed",

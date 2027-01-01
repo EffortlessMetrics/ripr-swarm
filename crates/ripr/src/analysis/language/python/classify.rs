@@ -3928,6 +3928,15 @@ fn classify_change_for_owner_inner<'a>(
         let loop_condition_gap = gap
             .reason
             .starts_with(super::loop_entry::LOOP_CONDITION_REASON);
+        // A named element reads as code; the fallback is prose.
+        let loop_check = if gap
+            .discriminator
+            .starts_with(super::loop_entry::LOOP_CONDITION_NO_ELEMENT)
+        {
+            gap.discriminator.clone()
+        } else {
+            format!("`{}`", gap.discriminator)
+        };
         let message = if gap.passage_not_established() {
             format!(
                 "A strong Python oracle reaches `{}`, but {}; whether any observed input runs the changed line is not established (observation_unverified).",
@@ -3956,8 +3965,8 @@ fn classify_change_for_owner_inner<'a>(
             // The changed header runs for every element; what no element
             // does is get another answer from it than before.
             format!(
-                "A strong Python oracle reaches `{}`, but {}, so the loop takes the same path as before the change (observation_unverified). Add a test input for the missing check `{}`.",
-                owner.name, gap.reason, gap.discriminator,
+                "A strong Python oracle reaches `{}`, but {}, so the loop takes the same path as before the change (observation_unverified). Add a test input that has {}.",
+                owner.name, gap.reason, loop_check,
             )
         } else {
             format!(
@@ -3970,8 +3979,8 @@ fn classify_change_for_owner_inner<'a>(
         let message = match other_route.as_ref() {
             Some(route) if loop_condition_gap => {
                 format!(
-                    "A strong Python oracle reaches `{}`, but {}. Also, {route}, and static evidence does not read the inputs passed that way (observation_unverified). Check whether that test already covers the missing check `{}` before adding one.",
-                    owner.name, gap.reason, gap.discriminator,
+                    "A strong Python oracle reaches `{}`, but {}. Also, {route}, and static evidence does not read the inputs passed that way (observation_unverified). Check whether that test already has {loop_check} before adding one.",
+                    owner.name, gap.reason,
                 )
             }
             Some(route)

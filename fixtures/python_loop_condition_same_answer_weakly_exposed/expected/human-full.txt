@@ -49,7 +49,7 @@ Evidence
   - source function argument value xs = [15, 3] at line 5
 
 Weakness
-  - A strong Python oracle reaches `tally`, but every element the strong related test calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values: [15, 3]), so the loop takes the same path as before the change (observation_unverified). Add a test input for the missing check `10 in xs`
+  - A strong Python oracle reaches `tally`, but every element the strong related test calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values: [15, 3]), so the loop takes the same path as before the change (observation_unverified). Add a test input that has `10 in xs`
 
 Next step
   Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `10 in xs`

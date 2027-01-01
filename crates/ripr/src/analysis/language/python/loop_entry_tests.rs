@@ -735,17 +735,3 @@ fn a_loop_condition_under_a_parametrized_call_keeps_credit() -> Result<(), Strin
     }
     Ok(())
 }
-
-#[test]
-fn a_loop_condition_in_an_exported_owner_does_not_credit() -> Result<(), String> {
-    // An export list names the owner without running it.
-    let exported = format!("__all__ = [\"tally\"]\n\n\n{TALLY}");
-    let class = classify_at(
-        &exported,
-        7,
-        TALLY_OLD,
-        &test_of("tally", "assert tally([15]) == 1"),
-    )?;
-    assert_eq!(class, ExposureClass::WeaklyExposed);
-    Ok(())
-}
