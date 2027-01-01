@@ -44,12 +44,30 @@ fn production_membership_is_sorted_deduplicated_and_fails_closed() {
         "/abs/x.rs",
         "../x.rs",
         "src/x.py",
-        "target/gen.rs",
         "fixtures/c/src/lib.rs",
+        "node_modules/p/x.rs",
     ] {
         assert!(
             production_files_subject(&paths(&["src/ok.rs", bad])).is_none(),
             "{bad}"
+        );
+    }
+    // #23446: a walked file below a directory named `target` is a member like
+    // any other. The walk judged that directory by position; the path cannot.
+    for walked in [
+        "my_src/target/mod.rs",
+        "crates/target/foo/src/lib.rs",
+        "src/target/mod.rs",
+    ] {
+        assert_eq!(
+            production_files_subject(&paths(&["src/ok.rs", walked])),
+            Some(serde_json::json!(BTreeSet::from(["src/ok.rs", walked]))),
+            "{walked}"
+        );
+        let corpus = serde_json::json!({"analyzed_production_files": [walked]});
+        assert_eq!(
+            analyzed_production_files(&corpus),
+            Some(BTreeSet::from([walked]))
         );
     }
     let corpus = serde_json::json!({"analyzed_production_files": []});
