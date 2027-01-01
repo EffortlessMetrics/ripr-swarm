@@ -1504,7 +1504,7 @@ fn dynamic_writers_run_late(file: &Path, source: &str, pytest_monkeypatch: bool)
         let Some(body_text) = source.get(start..end) else {
             return false;
         };
-        if !super::module_constants::writes_namespace_dynamically(body_text) {
+        if !super::module_constants::text_writes_namespace_dynamically(body_text) {
             continue;
         }
         let spellings = spellings.get_or_insert_with(|| {
@@ -1536,7 +1536,7 @@ fn dynamic_writers_run_late(file: &Path, source: &str, pytest_monkeypatch: bool)
         remaining[start..end].copy_from_slice(restored.as_bytes());
     }
     String::from_utf8(remaining)
-        .is_ok_and(|text| !super::module_constants::writes_namespace_dynamically(&text))
+        .is_ok_and(|text| !super::module_constants::text_writes_namespace_dynamically(&text))
 }
 
 /// `body` with the writers that leave nothing behind blanked: a

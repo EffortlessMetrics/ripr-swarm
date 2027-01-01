@@ -2112,6 +2112,13 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
     Some(locals.names)
 }
 
+/// [`writes_namespace_dynamically`] for the fixture reading, which asks it
+/// of one function body and of a test module with its self-undoing writers
+/// blanked (#23798).
+pub(super) fn text_writes_namespace_dynamically(text: &str) -> bool {
+    writes_namespace_dynamically(text)
+}
+
 /// Whether `name` is bound exactly once in this function's own scope
 /// (parameters included), or false when the scope binds names the walk
 /// cannot enumerate (#17967).
@@ -2196,7 +2203,7 @@ fn contains_nested_scope(statements: &[Stmt]) -> bool {
 /// a comment about `--reload`) is not a writer (#10979); an f-string can run
 /// code, so its text still counts, and a module the lexer rejects falls back
 /// to the whole-text scan. A false match only leaves constants unresolved.
-pub(super) fn writes_namespace_dynamically(source: &str) -> bool {
+fn writes_namespace_dynamically(source: &str) -> bool {
     crate::analysis::work_counts::record_python_text_read(source.len());
     // In unescaped ASCII, a writer name in an identifier, string, f-string
     // or the lexer-error fallback must be present verbatim. A spaced

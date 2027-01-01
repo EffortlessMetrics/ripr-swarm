@@ -96,12 +96,14 @@ use std::path::Path;
 pub(super) mod silent_argument;
 
 pub(super) mod argument_raise;
-pub(super) mod fixture_text;
 pub(super) mod local_read;
 pub(super) mod membership;
 pub(super) mod other_raise;
 mod owner_run;
 mod several_arguments;
+
+// Held apart from the list above, which other open changes extend.
+pub(super) mod fixture_text;
 
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {
