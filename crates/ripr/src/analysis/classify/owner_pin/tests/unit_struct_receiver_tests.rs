@@ -74,6 +74,33 @@ fn inline_test_module_super_imports_still_resolve() {
 }
 
 #[test]
+fn local_mod_shadows_relative_crate_import() {
+    let lib = "pub struct Cap;\nimpl Cap { pub fn scale(&self, n: u32) -> u32 { n * 2 } }\n";
+    let body = "pub mod MODULE {
+    pub struct Proxy;
+    impl Proxy { pub fn scale(&self, n: u32) -> u32 { n + 2 } }
+    pub const Cap: Proxy = Proxy;
+}
+use PREFIX;
+#[test]
+fn scales() { assert_eq!(Cap.scale(2), 4); }
+";
+    for (module, import, admit) in [
+        ("spare", "util::Cap", true),
+        ("util", "::util::Cap", true),
+        ("util", "util::Cap", false),
+    ] {
+        let tests = body.replace("MODULE", module).replace("PREFIX", import);
+        let index = summarize_index(&[(LIB, lib), ("tests/scale.rs", &tests)], "util");
+        assert_eq!(
+            admits(&index, "Cap", "tests/scale.rs"),
+            Some(admit),
+            "mod={module} use {import}"
+        );
+    }
+}
+
+#[test]
 fn unrelated_workspace_glob_does_not_block_integration_credit() {
     let lib =
         "pub struct Request;\nimpl Request { pub fn provide(&self, x: u32) -> u32 { x + 7 } }\n";

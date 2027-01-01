@@ -190,8 +190,22 @@ fn resolve_crate_import_site(
         source: test_source,
         stack: &scope.stack,
     };
+    let absolute = binding.path.starts_with("::");
+    let middle_slice = middle.as_slice();
     let mut candidates = Vec::new();
     for root in library_roots_for_segment(test_file, first, index) {
+        if !absolute
+            && super::unseen_rebinding::crate_name_rebound(
+                (first, middle_slice),
+                name,
+                context,
+                &root,
+                index,
+                syntax,
+            )
+        {
+            continue;
+        }
         if let Some((file, stack)) =
             resolve_import_prefix(&root, first, &middle, context, index, syntax, 0)
         {
