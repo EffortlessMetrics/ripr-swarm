@@ -206,6 +206,24 @@ fn read_health_proof(path: &std::path::Path) -> Result<String, String> {
 fn parse_assistant_loop_proof_options(
     args: &[String],
 ) -> Result<AssistantLoopProofOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "assistant-loop proof",
+        &[
+            "--pr-guidance",
+            "--agent-packet",
+            "--before",
+            "--after",
+            "--receipt",
+            "--ledger",
+            "--coverage-frontier",
+            "--gate-decision",
+            "--out",
+            "--out-md",
+        ],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut pr_guidance = None;
@@ -353,6 +371,13 @@ fn parse_assistant_loop_proof_options(
 fn parse_assistant_loop_health_options(
     args: &[String],
 ) -> Result<AssistantLoopHealthOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "assistant-loop health",
+        &["--out", "--out-md"],
+        &["--root", "--proof"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut proofs = Vec::new();

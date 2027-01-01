@@ -11,6 +11,13 @@ pub(super) struct Options {
 }
 
 pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "swarm ingest",
+        &["--result"],
+        &["--root", "--format"],
+    )?;
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut result = None;

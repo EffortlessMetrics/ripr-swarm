@@ -33,6 +33,25 @@ fn run_named(args: &[String], command: &'static str) -> Result<(), String> {
 }
 
 fn parse_options(args: &[String], command: &'static str) -> Result<FirstPrOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats_aliased(
+        args,
+        command,
+        &[
+            "--base",
+            "--head",
+            "--check-output",
+            "--gap-ledger",
+            "--first-action",
+            "--review-comments",
+            "--agent-packet",
+            "--gate-decision",
+            "--receipts-dir",
+            "--output-dir",
+        ],
+        &[("--out-dir", "--output-dir")],
+        &["--root"],
+    )?;
     let mut options = FirstPrOptions {
         command,
         preflight: true,
