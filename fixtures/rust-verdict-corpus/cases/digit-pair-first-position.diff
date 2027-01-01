@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 467b4ab..11b0b84 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,7 @@ fn check_pair(pair: &[u8], start: usize) -> Result<(), Fault> {
+     if !pair[0].is_ascii_digit() {
+         return Err(Fault::BadDigit {
+             found: pair[0],
+-            position: start,
++            position: start + 1,
+         });
+     }
+     if !pair[1].is_ascii_digit() {

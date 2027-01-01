@@ -1,0 +1,103 @@
+#9619 | Error positions returned from a helper
+
+Retained source
+KokaKiwi/rust-hex e25a8701f7f6b5ec4acedffcb4a45cfb69cc34eb
+subjects/rust-hex.json | MIT OR Apache-2.0 | all eight file digests matched
+hex 0.4.3 | edition 2018 | rustc 1.100.0 (0ef1bc386 2026-11-09)
+Cargo 1.100.0 | x86_64-unknown-linux-gnu | libtest | pretty_assertions 1.4.1
+
+The retained manifest declares a hex benchmark absent from the excerpt.
+Cargo refused collection. In isolated library copies I removed only the
+[[bench]] declaration for hex, kept the source and tests, and used one
+resolved lock. Each version had its own Cargo target directory.
+Replay Cargo.toml SHA-256 48b6d450a2368549b3e4799b7f02319d713cf6c122189d0e531108e7f632ef3e
+Replay Cargo.lock SHA-256 25653ea8d482a57611dc8e218a0033d52e34403bd88155d06284a21890591b21
+
+cargo test --offline --locked --lib -- --test-threads=1 --list
+cargo test --offline --locked --lib -- --test-threads=1 --exact test::test_from_hex_whitespace test::test_invalid_char
+cargo test --offline --locked --lib -- --test-threads=1
+
+Default features (std implies alloc, serde off) collected the same 14 tests
+before and after each independent edit. The pair filtered out 12.
+SHA-256 of the 14 names in list order, one LF after each name
+97a3acce3ff43c7a1b5bba13f7f28612009c3c1c8eb01156ef68d2feb0f092b1
+
+src/lib.rs SHA-256 per version
+Baseline | pair exit 0 | library 14 passed
+e4c4d022b4661860431aa835e1058b2773c9dceda067fc0b79a10a0c7a2fe7c7
+test test::test_from_hex_whitespace ... ok
+test test::test_invalid_char ... ok
+
+Line 201, index: idx, -> index: idx + 1, | pair exit 101 | library 13 passed, 1 failed
+85ea0f1e4f6ae44d475d21e715e36e60fe9f7e830270e8026fbb920a08c0f8da
+test test::test_from_hex_whitespace ... FAILED
+test test::test_invalid_char ... ok
+src/lib.rs:558:9 | InvalidHexCharacter { c: ' ', index: 5 } | expected index 4
+
+Line 207, index: idx + 1, -> index: idx, | pair exit 101 | library 13 passed, 1 failed
+e1bf0fcb3f888d6672d40475e81e6e44e3c2bc6cf560c36c6e165b83137d5aae
+test test::test_from_hex_whitespace ... ok
+test test::test_invalid_char ... FAILED
+src/lib.rs:543:9 | InvalidHexCharacter { c: 'g', index: 2 } | expected index 3
+
+A separate instrumented baseline saw both tests enter val through
+Vec::from_hex and decode_to_slice. "666f 6f62617" reaches [32, 54] at
+offset 4 and takes the first return. "66ag" reaches [97, 103] at offset 2
+and takes the second. Both errors cross two ? sites unchanged. Each test
+compares the whole error after unwrap_err() on its own input.
+
+A direct rustc --test build of the retained library with the same feature
+cfgs and pretty_assertions reproduced all six individual test outcomes.
+With --no-default-features --features alloc the Cargo pair also agreed.
+With --no-default-features alone all three versions collected three other
+tests and selected zero. Exit 0 there leaves discrimination unknown.
+Full upstream checkout parity was not measured. These are observations
+on the retained library only and contribute no upstream corpus rows.
+
+Independent reproduction
+authored-digit-pair-index | cargo test --lib | whole stored crate
+The example keeps the pair loop, two error returns and ? propagation.
+It uses the same bad byte in both inputs and weakens the first check.
+
+Baseline | exit 0
+test tests::first_digit_rejected ... ok
+test tests::second_digit_position ... ok
+
+digit-pair-first-position | exit 0
+test tests::first_digit_rejected ... ok
+test tests::second_digit_position ... ok
+An isolated exact check of the first position passed before the edit and
+failed after it (3 instead of 2). The stored is_err() cannot see that change.
+
+digit-pair-second-position | exit 101
+test tests::first_digit_rejected ... ok
+test tests::second_digit_position ... FAILED
+src/lib.rs:41:9 | BadDigit { found: 120, position: 2 } | expected position 3
+An isolated replacement of this equality with is_err() let the edit pass.
+
+Separate static observations
+ripr 0.11.0 at 5218f8290cc4ff332ecf92a850f247a302976c91, default features
+cargo build --locked --offline -p ripr
+Binary SHA-256 092f3b666dc8ebc48a22d08a05dab2d9ad61b8e96dee481105ad09938364e9c6
+ripr check --root COPY --diff PATCH --json
+ripr context --root COPY --diff PATCH --at src/lib.rs:LINE --max-related-tests 30 --json
+
+Each copy contains one applied edit. The hex copies use the original
+retained manifest. All four analyses reported complete_with_findings,
+one candidate_current field_construction probe on the edited line each.
+
+Both hex edits gave propagation_unknown (propagation_evidence_unknown).
+Reach and possible activation read yes. Propagation stopped at
+helper_result_not_forwarded. Observation read yes and discrimination weak.
+The reach summary names test_decode_to_slice. This third test passed on
+all three versions. A separate baseline trace counted nine calls to val,
+all with valid pairs. Its odd-length input returns before the loop.
+Both reports displayed eight of 25 related entries. The whitespace test
+appears by file only (no_call_path). The invalid-char test is absent from
+the displayed entries. The remaining entries are unknown.
+
+Both authored rows gave infection_unknown (infection_evidence_unknown).
+Reach names both tests. The loop supplies a computed pair, so activation
+and propagation remain unknown. The analyzer recognizes a weak broad_error
+and a strong exact_error_variant but cannot tie that assertion to the
+edited return. The first row misses a gap. Only the second misses credit.
