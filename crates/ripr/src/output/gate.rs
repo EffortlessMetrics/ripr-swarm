@@ -572,7 +572,12 @@ pub(crate) fn build_gate_decision_report_for(
     let baseline_matches = match_baseline(&candidates, &baseline, &baseline_relocation);
     let mut decisions = candidates
         .iter()
-        .zip(&baseline_matches)
+        .zip(&baseline_match::follow_moved_files(
+            &candidates,
+            &baseline,
+            baseline_matches,
+            &input.root,
+        ))
         .map(|(candidate, baseline_match)| {
             gate_decision(
                 candidate,
@@ -1666,6 +1671,7 @@ fn gate_decision(
         changed_line_anchored,
         is_baseline_new,
         baseline_match_kind,
+        moved_from_gap_id: baseline_match.moved_from_gap_id().map(str::to_string),
         delta_attribution: causal_attribution,
         causal_delta: causal_projection
             .and_then(|projection| projection.delta_for(candidate.canonical_gap_id.as_deref()))
@@ -2013,6 +2019,11 @@ fn gate_reason(
         }
         _ if context.mode == GateMode::VisibleOnly => {
             "visible-only mode records evidence without blocking".to_string()
+        }
+        _ if let Some(gap_id) = context.baseline_match.moved_from_gap_id() => {
+            format!(
+                "the explicit baseline lists this gap as {gap_id}, in the file its function moved from"
+            )
         }
         _ if !context.baseline_match.is_new() => {
             "candidate identity is already present in the explicit baseline".to_string()

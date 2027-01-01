@@ -926,6 +926,20 @@ fn command_spec(
     }
 }
 
+/// The one value `text` spells, when `text` is exactly what
+/// `loop_commands::shell_arg` writes for it. Unlike [`shell_words_for`] this
+/// also reads a quoted `;`, `&` or `$`, which a directory name can hold.
+pub(crate) fn rendered_shell_arg(text: &str) -> Option<String> {
+    let value = if let Some(inner) = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
+        inner.replace(r"'\''", "'")
+    } else if let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        inner.replace("\"\"", "\"")
+    } else {
+        text.to_string()
+    };
+    (crate::agent::loop_commands::shell_arg(&value) == text).then_some(value)
+}
+
 fn shell_words(command: &str) -> Option<Vec<String>> {
     shell_words_for(command, cfg!(windows))
 }

@@ -4,17 +4,24 @@
 //! throwing for `n == 0` and for nothing else. `expect(() => f(0)).toThrow()`
 //! passes before the change and fails after it, so that one test is the
 //! check the gap asks for, even though `toThrow` alone reads as a broad
-//! error check.
+//! error check. The reverse edit starts throwing for `n == 0` alone, and the
+//! same test then fails before the change and passes after it (#21886).
 //!
 //! A one-line `if (<one comparison>) throw ...` can be read directly.
 //! With an operator-only edit and a parsed first statement, the throw
-//! may also stand alone in a block. The owner must contain no other
+//! may also stand alone in a block, the check may name the literal message of
+//! a built-in error, and the callback may be a block that holds only the call.
+//! The owner must contain no other
 //! `throw`, the test must call the owner with literal arguments only, and no
 //! assertion in that test may be negated. The literal argument for the
 //! compared parameter must equal the boundary literal, so a throw test at
 //! another input credits nothing and is not shown as a strong related test.
 
 use super::*;
+
+mod plain_code;
+
+use plain_code::{Kind, Module, Rest, argument_is, read_rest};
 
 /// Matchers that assert only that the call throws (or rejects).
 const THROW_MATCHERS: [&str; 2] = ["toThrow", "toThrowError"];
@@ -203,6 +210,19 @@ fn observed_always_rejects(body_text: &str, observed: &str) -> bool {
 
 struct ChangedThrow {
     class: Option<String>,
+    /// The literal message of a built-in error, which `toThrow("..")` reads as
+    /// a substring.
+    message: Option<String>,
+    /// The owner's file, when the code after the guard may throw and uses a
+    /// function or an object of that file, which can throw the same message.
+    beside: Option<String>,
+    /// On the version where the boundary input passes the guard, the code after
+    /// it may throw as well, such as `new Array(n - 101)`. Only the message, or
+    /// a class of the project, then tells the two versions apart.
+    rest: Rest,
+    /// That code calls something. Without a call it can still throw a
+    /// `TypeError` or a `ReferenceError`, but none of the other classes.
+    rest_calls: bool,
     // A broad throw check alone cannot distinguish another exception once
     // an integer size of zero is accepted by the owner.
     integer_snapshot: Option<(String, String)>,
@@ -251,12 +271,13 @@ fn integer_error_snapshot(
 }
 
 /// For the additional block, array and snapshot cases, require a one-line
-/// replacement that removes the equality from the owner's first guard.
+/// replacement that removes the equality from the owner's first guard or adds it.
 /// The sole throw must belong to that guard, not a later or nested branch.
 fn changed_throw_guard(
     owner: &TypeScriptOwner,
     current: &str,
     (line, old): (usize, &str),
+    workspace_root: Option<&Path>,
 ) -> Option<ChangedThrow> {
     let source = owner.source_text.as_deref()?;
     let offset = line.checked_sub(owner.source_start_line())?;
@@ -265,12 +286,16 @@ fn changed_throw_guard(
     }
     // Retain the position as well as the spelling. A comparison inside
     // another expression or the throw's message cannot stand for this edit.
-    let change = [("<=", "<"), (">=", ">")]
+    let change = [("<=", "<"), (">=", ">"), ("<", "<="), (">", ">=")]
         .into_iter()
         .find_map(|(before, after)| {
             let column = old.trim().find(before)?;
             (old.trim().replacen(before, after, 1) == current.trim()).then_some(column)
         })?;
+    let module =
+        workspace_root.and_then(|root| super::classifier::owner_module_source(owner, root));
+    let owner_name = owner.name.clone();
+    let owner_line = owner.start_line;
     parse_on_worker(&owner.file, source, move |file, source, allocator| {
         let expression = Parser::new(allocator, source, source_type_for(file))
             .parse_expression()
@@ -320,7 +345,10 @@ fn changed_throw_guard(
             || source[..branch.span.start as usize].matches('\n').count() != offset
             || !matches!(
                 test.operator,
-                oxc_ast::ast::BinaryOperator::LessThan | oxc_ast::ast::BinaryOperator::GreaterThan
+                oxc_ast::ast::BinaryOperator::LessThan
+                    | oxc_ast::ast::BinaryOperator::LessEqualThan
+                    | oxc_ast::ast::BinaryOperator::GreaterThan
+                    | oxc_ast::ast::BinaryOperator::GreaterEqualThan
             )
             || !(matches!(test.left, Expression::NumericLiteral(_))
                 || matches!(test.right, Expression::NumericLiteral(_)))
@@ -341,6 +369,36 @@ fn changed_throw_guard(
             },
             _ => None,
         };
+        let message = literal_error_message(&throw.argument);
+        let compared = [&test.left, &test.right]
+            .into_iter()
+            .find_map(|side| match side {
+                Expression::Identifier(name) => Some(name.name.as_str()),
+                _ => None,
+            });
+        // The names of the file decide what a call or a constant there means.
+        let program = module.as_deref().and_then(|text| {
+            nesting_over_budget(text, true)
+                .is_none()
+                .then(|| Parser::new(allocator, text, source_type_for(file)).parse())
+                .filter(|parsed| !parsed.panicked && parsed.errors.is_empty())
+                .map(|parsed| (text, parsed.program))
+        });
+        let names = program
+            .as_ref()
+            .and_then(|(text, program)| Module::read(&program.body, text, &owner_name, owner_line));
+        let rest = read_rest(
+            params,
+            compared,
+            body.statements.get(1..).unwrap_or_default(),
+            names.as_ref(),
+        );
+        let after = source.get(branch.span.end as usize..)?;
+        let code = ts_mask_literals_and_comments(after);
+        let rest_calls = after.contains('`')
+            || code.contains('(')
+            || code.split(|c| !is_identifier_char(c)).any(|w| w == "new");
+        let uses_file = names.as_ref().is_none_or(|names| names.is_used_in(&code));
         let integer_snapshot = match &branch.test {
             Expression::LogicalExpression(join) => {
                 Some(integer_error_snapshot(join, &throw.argument, source)?)
@@ -349,17 +407,90 @@ fn changed_throw_guard(
         };
         Some(ChangedThrow {
             class,
+            message,
+            beside: (uses_file && matches!(rest, Rest::MayThrow))
+                .then(|| module.clone())
+                .flatten(),
+            rest,
+            rest_calls,
             integer_snapshot,
         })
     })
     .ok()
     .flatten()
+    .map(|mut change| {
+        let message_is_known = change
+            .class
+            .as_deref()
+            .is_some_and(|name| is_unbound_builtin_error(owner, name));
+        change.message = change.message.filter(|_| message_is_known);
+        change
+    })
+}
+
+/// Whether an inline snapshot holds exactly `expected`.
+fn inline_snapshot_is(assertion: &TypeScriptAssertion, expected: &str) -> bool {
+    throw_snapshot(assertion)
+        && assertion.matcher == "toThrowErrorMatchingInlineSnapshot"
+        && assertion
+            .expected_value_or_variant
+            .as_deref()
+            .is_some_and(|literal| {
+                ['\'', '"', '`'].into_iter().any(|quote| {
+                    literal
+                        .strip_prefix(quote)
+                        .and_then(|text| text.strip_suffix(quote))
+                        == Some(expected)
+                })
+            })
+}
+
+fn is_builtin_error_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Error" | "RangeError" | "TypeError" | "SyntaxError" | "ReferenceError" | "URIError"
+    )
+}
+
+fn is_unbound_builtin_error(owner: &TypeScriptOwner, name: &str) -> bool {
+    is_builtin_error_name(name)
+        && !owner.params.iter().any(|param| param == name)
+        && !owner.imports.iter().any(|import| import.local == name)
+}
+
+fn literal_error_message(thrown: &Expression<'_>) -> Option<String> {
+    let Expression::NewExpression(new) = thrown else {
+        return None;
+    };
+    match new.arguments.first()? {
+        Argument::StringLiteral(message) => Some(message.value.to_string()),
+        Argument::TemplateLiteral(text) if text.expressions.is_empty() => {
+            Some(text.quasis.first()?.value.cooked.as_ref()?.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The call of a callback body: `f(0)`, `{ f(0); }` or `{ return f(0); }`.
+/// Anything more in the block is no single call, which `literal_call` refuses.
+fn callback_call(body: &str) -> &str {
+    let Some(inner) = body
+        .strip_prefix('{')
+        .and_then(|inner| inner.strip_suffix('}'))
+    else {
+        return body;
+    };
+    let inner = inner.trim();
+    let inner = inner.strip_suffix(';').unwrap_or(inner);
+    inner.strip_prefix("return ").unwrap_or(inner).trim()
 }
 
 /// Read the complete list, including arguments after a spread. A dynamic
-/// neighbor could itself throw before the owner runs.
-fn literal_call(file: &Path, text: &str) -> bool {
-    parse_on_worker(file, text, |file, text, allocator| {
+/// neighbor could itself throw before the owner runs. Each argument also has
+/// the kind that `kinds` names for its position.
+fn literal_call(file: &Path, text: &str, kinds: &[Kind]) -> bool {
+    let kinds = kinds.to_vec();
+    parse_on_worker(file, text, move |file, text, allocator| {
         let Ok(Expression::CallExpression(call)) =
             Parser::new(allocator, text, source_type_for(file)).parse_expression()
         else {
@@ -368,6 +499,10 @@ fn literal_call(file: &Path, text: &str) -> bool {
         call.arguments
             .iter()
             .all(|arg| is_scalar_literal_argument(arg) || is_literal_array_argument(arg))
+            && kinds
+                .iter()
+                .enumerate()
+                .all(|(index, kind)| argument_is(call.arguments.get(index), *kind))
     })
     .unwrap_or(false)
 }
@@ -403,12 +538,25 @@ pub(crate) fn ts_throw_boundary_pin_facts(
     {
         return facts;
     }
-    let changed = replacement.and_then(|edit| changed_throw_guard(owner, line_text, edit));
+    let changed =
+        replacement.and_then(|edit| changed_throw_guard(owner, line_text, edit, workspace_root));
     let expanded = changed.is_some();
-    let (thrown_class, integer_snapshot) = match changed {
-        Some(guard) => (guard.class, guard.integer_snapshot),
+    let beside = changed.as_ref().and_then(|guard| guard.beside.clone());
+    let named_once = |text: &str| {
+        beside
+            .as_deref()
+            .is_none_or(|file| file.matches(text).nth(1).is_none())
+    };
+    let rest_calls = changed.as_ref().is_some_and(|guard| guard.rest_calls);
+    let (thrown_class, thrown_message, integer_snapshot, rest) = match changed {
+        Some(guard) => (
+            guard.class,
+            guard.message,
+            guard.integer_snapshot,
+            guard.rest,
+        ),
         None => match guarded_throw_class(line_text) {
-            Some(class) => (class, None),
+            Some(class) => (class, None, None, Rest::Plain),
             None => return facts,
         },
     };
@@ -435,33 +583,52 @@ pub(crate) fn ts_throw_boundary_pin_facts(
     let Some((boundary_index, boundary_value)) = boundary else {
         return facts;
     };
-    let pins = |assertion: &TypeScriptAssertion| {
+    let thrown_snapshot = thrown_class
+        .as_deref()
+        .zip(thrown_message.as_deref())
+        .map(|(class, message)| format!("[{class}: {message}]"));
+    let pins = |assertion: &TypeScriptAssertion, rest_may_throw: bool| {
         if let Some((_, expected)) = &integer_snapshot {
-            return throw_snapshot(assertion)
-                && assertion.matcher == "toThrowErrorMatchingInlineSnapshot"
-                && assertion
-                    .expected_value_or_variant
-                    .as_deref()
-                    .is_some_and(|literal| {
-                        ['\'', '"', '`'].into_iter().any(|quote| {
-                            literal
-                                .strip_prefix(quote)
-                                .and_then(|text| text.strip_suffix(quote))
-                                == Some(expected.as_str())
-                        })
-                    });
+            return inline_snapshot_is(assertion, expected);
         }
-        (expanded && throw_snapshot(assertion))
+        // An inline snapshot of another error matches neither version.
+        let inline = assertion.matcher == "toThrowErrorMatchingInlineSnapshot";
+        let snapshot = match thrown_snapshot.as_deref().filter(|_| inline) {
+            Some(expected) => {
+                inline_snapshot_is(assertion, expected)
+                    && thrown_message.as_deref().is_some_and(named_once)
+            }
+            None => expanded && !rest_may_throw && throw_snapshot(assertion),
+        };
+        snapshot
             || THROW_MATCHERS.contains(&assertion.matcher.as_str())
                 && match (&assertion.error_payload, assertion.argument_count) {
-                    (None, 0) => true,
+                    (None, 0) => !rest_may_throw,
                     // The class the guard throws, written as a bare identifier.
+                    (Some(payload), 1)
+                        if payload.kind == TypeScriptErrorPayloadKind::ThrowsLiteral =>
+                    {
+                        super::error_payload_guard::string_literal_value(&payload.expected)
+                            .zip(thrown_message.as_deref())
+                            .is_some_and(|(expected, message)| {
+                                !expected.is_empty()
+                                    && message.contains(&expected)
+                                    && named_once(&expected)
+                            })
+                    }
                     (Some(payload), 1) => {
                         matches!(
                             payload.kind,
                             TypeScriptErrorPayloadKind::ThrowsClass
                                 | TypeScriptErrorPayloadKind::RejectsThrowClass
                         ) && thrown_class.as_deref() == Some(payload.expected.as_str())
+                            && !(rest_may_throw
+                                && is_builtin_error_name(&payload.expected)
+                                && (rest_calls
+                                    || matches!(
+                                        payload.expected.as_str(),
+                                        "Error" | "TypeError" | "ReferenceError"
+                                    )))
                     }
                     _ => false,
                 }
@@ -504,14 +671,26 @@ pub(crate) fn ts_throw_boundary_pin_facts(
         });
         let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
         let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
-        for assertion in test.assertions.iter().filter(|a| pins(a)) {
+        for assertion in test
+            .assertions
+            .iter()
+            .filter(|a| pins(a, matches!(rest, Rest::MayThrow)))
+        {
+            // The kinds the arguments need, for a check that counts only over
+            // plain code.
+            let kinds: &[Kind] = match &rest {
+                Rest::PlainFor(kinds) if !pins(assertion, true) => kinds,
+                _ => &[],
+            };
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 continue;
             };
-            // `() => f(0)`; an async or block-bodied callback is left out.
+            // `() => f(0)`, or `() => { f(0); }` for a read replacement; an
+            // async callback is left out.
             let observed = observed.trim();
             let call_text = match observed.strip_prefix("()") {
                 Some(rest) => match rest.trim_start().strip_prefix("=>") {
+                    Some(body) if expanded => callback_call(body.trim()),
                     Some(body) => body.trim(),
                     None => continue,
                 },
@@ -528,7 +707,7 @@ pub(crate) fn ts_throw_boundary_pin_facts(
                 ts_observed_owner_call_arguments(test, &call, &names, owner, &receivers)
                     .is_some_and(|arguments| {
                         (if expanded {
-                            literal_call(&test.file, call_text)
+                            literal_call(&test.file, call_text, kinds)
                         } else {
                             arguments
                                 .iter()

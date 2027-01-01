@@ -346,9 +346,19 @@ wrong credits.
    item-position macro call, carries no attribute on a direct item other than
    built-ins, std derives and resolved locks (`cfg_attr` and any other
    attribute or derive macro could emit a module), and imports no glob except
-   `super::*` into an enclosing in-file module that meets the same rule. The
-   crate name is trusted: a manifest `package = ..` rename that points
-   `serial_test` at another crate is outside what source can show. An
+   `super::*` into an enclosing in-file module that meets the same rule.
+   That whole rule is skipped for a crate whose name no source of the
+   workspace gives to anything else (#23036). A module that shadows the
+   crate has to write its name, so without a `mod`, an item, a rename, an
+   import (`use x::tokio`), a macro body or macro argument that does, no
+   derive, macro or glob of the workspace can bring one in, and a derive
+   from another crate beside the test does not void it. Files that an
+   `include!` of a literal path pastes are read too. The same holds for
+   every crate below. An unrelated item of this name that a macro of another
+   crate emits, or that a glob brings, does not compile beside the attribute:
+   rustc reports the name as ambiguous (E0659). Generated code outside the
+   repository, and a manifest `package = ..` rename that points `serial_test`
+   at another crate, are outside what source can show. An
    `async fn` test is admitted only under `#[tokio::test]` (#5040) (never a bare
    `test` imported from tokio), which runs the body to completion
    on a fresh runtime and fails the test when it panics, as libtest does for a
@@ -4906,6 +4916,36 @@ owner's call counts, and so does the owner's result passed to the other type's
 method. `let got = 100;` in its place reads nothing of the owner and stays
 refused.
 
+### A type of the same name in another file (#22947)
+
+Two files may each declare a `State` with a method `step`. An assertion that
+calls `step` on the other file's `State` does not observe the changed one,
+although both names match. It is set aside like an assertion on another type
+(#17875) when all of these are read:
+
+- each `State` is a `struct`, `enum` or `union` declared in the same module as
+  its own inherent `impl`, with no `cfg` around either, and the two files differ;
+- the name in the test means the other one: its own file declares it, or one
+  plain `use` names its module path in the same crate or through the library's
+  name. `use super::*` and `use super::State` are followed; any other glob, a
+  rename and an alias are not;
+- every mention of the method name in the assertion is a call on a variant, a
+  record, a constructor that returns the type, or a chain of its methods that
+  return it. A local counts as its one immutable `let`;
+- none of those methods may run the owner, and no trait of the workspace has a
+  method of the name.
+
+A changed `match` arm that no related test enters reads as weak also when
+another function has the method's name (#22961), a method of any other type or a
+free function, provided no trait method has it. Each related test must then be
+read: it holds only plain `let`s and standard assertions, and its calls of the
+name are all on values of the changed method's own type, or all on values of
+another type. A test of the second kind is left out of the question; the inputs
+of the first kind must each select another arm.
+
+Left as before: a `mut` local, a value from a helper or a field, and two types
+of one name in two modules of one file.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
@@ -5164,7 +5204,8 @@ file has the same limit. This is a recorded limit. The rows are in
   explanation, and so does a glob whose ambiguity does not depend on
   placement: a public glob is unconfined by construction, a scoped import is
   confined lexically, a glob whose own module composition did not resolve has
-  a separate cause, another disabling input (a lexical fallback, an unknown
+  a separate cause, another disabling input (a file that does not parse
+  and may mount another one, an unknown
   `#[path]` target or an unseen unindexed member) keeps placement off without
   the include, a glob in a file an unindexed member mounts stays unplaced
   without it, and a glob that reaches the assertion from an ancestor module
@@ -5282,12 +5323,22 @@ file has the same limit. This is a recorded limit. The rows are in
   `an_undeclared_file_outside_the_layout_stays_unplaced`). humantime's
   `benches/datetime_format.rs`
   (`#[macro_use] extern crate bencher;`) no longer refuses the library's
-  `tests/*.rs` assertions. An unresolved `#[macro_use] mod` may
-  `#[macro_export]` its macros, so it stays workspace-wide like exported
-  definitions. Exported definitions, `pub` imports, sites in
-  another macro's arguments, unparsed files, and any file or test whose
-  root is not recognized stay workspace-wide. So does any file another
-  crate can also compile: an `include!` fragment or a module below one (a
+  `tests/*.rs` assertions. Exported definitions, `pub` imports, sites in
+  another macro's arguments, and any file or test whose
+  root is not recognized stay workspace-wide. A file that does not parse,
+  an unresolved `#[macro_use] mod` and an exported `pin!` or `proptest!` that
+  replaces the audited one are charged to their own crate (#23182): another
+  crate takes a macro from it only through an import or a
+  `#[macro_use] extern crate` of its own, which reports its own site
+  (`a_file_that_does_not_parse_keeps_the_doubt_in_its_crate`,
+  `an_unread_module_and_an_own_pin_macro_stay_in_their_crate`). Such a file
+  leaves the placement of every other file alone unless it spells a `mod name;`,
+  an `include!` or a `#[path]`, whose target ripr then cannot place.
+  Its crates are those of the files that declare it as a module, or its own when
+  it is a target root; one that no module names stays workspace-wide.
+  A narrowed run indexes a dependent's file that does not parse, so its crate is
+  known there too. Workspace-wide
+  too is any file another crate can also compile: an `include!` fragment or a module below one (a
   recorded include target, include edge, or include target as a module
   parent), a non-root file under a flat `tests/*.rs` root (a shared
   `tests/common/mod.rs` composes under its first owner only), and, while any
@@ -5328,8 +5379,8 @@ file has the same limit. This is a recorded limit. The rows are in
   `src/main.rs`, `src/bin/*.rs`, or `src/bin/NAME/main.rs` root, so named
   mode matches the full closure; every other withheld site stays workspace-wide.
   Named dependent-scope admission must recover the same disable signals from
-  withheld bytes: a withheld sibling that would use lexical fallback in the full
-  index, and composition spelled through attribute-head comments or non-ASCII
+  withheld bytes: a withheld sibling that does not parse and may mount another
+  file, and composition spelled through attribute-head comments or non-ASCII
   gap whitespace after `[`, so crate-root macro routing does not stay path-local
   when the full index refuses it (#6919). When a literal out-of-line module
   mount names a withheld root with crate-confined macro bindings, named scope

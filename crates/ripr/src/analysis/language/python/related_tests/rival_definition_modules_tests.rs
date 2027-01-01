@@ -65,6 +65,12 @@ fn rival_module_paths_filter_the_owner_file_at_read_time() -> Result<(), String>
             .map(str::to_string)
             .collect();
         assert_eq!(actual, expected, "rival paths for {file}");
+        let with_kind: Vec<String> = owner
+            .rival_definition_modules
+            .iter_with_kind()
+            .map(|(path, _)| path.to_string())
+            .collect();
+        assert_eq!(with_kind, expected, "rival paths with kind for {file}");
         for path in owner_module_paths(Path::new(file)) {
             assert!(
                 !owner.rival_definition_modules.contains(path.as_str()),

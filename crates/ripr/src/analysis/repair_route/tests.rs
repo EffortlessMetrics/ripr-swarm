@@ -712,6 +712,83 @@ fn repair_ready_headline_seam_is_safe_for_repair_packet() -> Result<(), String> 
     Ok(())
 }
 
+fn returned_value_entry(expression: &str, kind: SeamKind, reach: StageState) -> ClassifiedSeam {
+    let mut entry = classified_with(
+        RepoSeam::new(
+            "src/pricing.rs",
+            "pricing::is_bulk",
+            kind,
+            42,
+            88,
+            expression,
+            RequiredDiscriminator::ReturnValue {
+                description: expression.to_string(),
+            },
+            ExpectedSink::ReturnValue,
+        ),
+        SeamGripClass::WeaklyGripped,
+        vec![rust_related_test(RelationReason::DirectOwnerCall)],
+    );
+    entry.evidence.reach = stage(reach);
+    entry.evidence.missing_discriminators = vec![MissingDiscriminatorFact {
+        value: expression.to_string(),
+        reason: "no related test asserts the exact changed return value".to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Other,
+        drafted_boundary: None,
+    }];
+    entry
+}
+
+#[test]
+fn a_reached_returned_ordering_comparison_is_no_repair_start() {
+    const BOUNDARY: &str = "producer-owned missing discriminator fact: boundary_value";
+    for expression in [
+        "s.len() >= 8",
+        "self.t <= 5",
+        "return total > LIMIT;",
+        "8 < count",
+    ] {
+        let entry = returned_value_entry(expression, SeamKind::ReturnValue, StageState::Yes);
+        let eligibility = repair_packet_eligibility(&entry);
+        assert_eq!(
+            eligibility.ineligibility,
+            Some(RepairPacketIneligibility::RouteNotReady),
+            "{expression}"
+        );
+        assert_eq!(
+            eligibility.readiness.missing_evidence,
+            [BOUNDARY],
+            "{expression}"
+        );
+        // Still shown to an agent, as something to inspect.
+        assert!(repair_packet_queue_visible(&entry), "{expression}");
+    }
+}
+
+#[test]
+fn other_returned_values_keep_their_repair_start() {
+    for expression in [
+        "a + 7",
+        // An input on either side of `==` can tell.
+        "kind == 3",
+        "total > 10 && member",
+        "limits.contains(total > 10)",
+        "items.iter().sum::<u64>() + 1",
+        "|total| total > 10",
+    ] {
+        let entry = returned_value_entry(expression, SeamKind::ReturnValue, StageState::Yes);
+        assert_eq!(
+            repair_packet_eligibility(&entry).ineligibility,
+            None,
+            "{expression}"
+        );
+    }
+    // The first test of code no test reaches is a repair of its own.
+    let entry = returned_value_entry("s.len() >= 8", SeamKind::ReturnValue, StageState::No);
+    assert_eq!(repair_packet_eligibility(&entry).ineligibility, None);
+}
+
 #[test]
 fn headline_seam_without_route_readiness_is_fail_closed() -> Result<(), String> {
     let entry = classified_with(boundary_seam(), SeamGripClass::WeaklyGripped, Vec::new());

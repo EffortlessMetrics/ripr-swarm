@@ -1,0 +1,755 @@
+//! Whether the code after a changed throw guard can throw (#21886).
+//!
+//! The boundary test calls the owner with literal numbers, strings, booleans,
+//! `null` and arrays of them. Code is plain when no such call can make it
+//! throw. Everything this reader does not name is not plain, so an unread
+//! shape keeps a check of any error uncredited.
+
+use super::super::*;
+use oxc_ast::ast::{
+    ArrayExpressionElement, AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern,
+    Declaration, ExportDefaultDeclarationKind, ForStatementInit, FormalParameter, FormalParameters,
+    ObjectPropertyKind, PropertyKey, PropertyKind, SimpleAssignmentTarget, TSType,
+    TSTypeOperatorOperator, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
+};
+
+/// What a value is known to be, as far as a read of a member needs it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Number,
+    Text,
+    List,
+    /// Never a BigInt or a symbol, and nothing else is known.
+    Any,
+}
+
+struct Name<'x> {
+    name: &'x str,
+    kind: Kind,
+    constant: bool,
+}
+
+#[derive(Clone, Copy)]
+enum TopLevel<'x, 'a> {
+    /// A `const` that holds a literal.
+    Literal(Kind),
+    Function(&'x FormalParameters<'a>, &'x [Statement<'a>]),
+    Other,
+}
+
+/// The names the owner's file declares at its top level.
+pub(super) struct Module<'x, 'a> {
+    names: Vec<(&'x str, TopLevel<'x, 'a>)>,
+}
+
+impl<'x, 'a> Module<'x, 'a> {
+    /// `None` unless `owner` is declared at the top level around `owner_line`:
+    /// another scope around it could rename what its body reads.
+    pub(super) fn read(
+        program: &'x [Statement<'a>],
+        source: &str,
+        owner: &str,
+        owner_line: usize,
+    ) -> Option<Self> {
+        let mut module = Self { names: Vec::new() };
+        let mut owner_found = false;
+        let line = |offset: u32| {
+            source
+                .get(..offset as usize)
+                .map(|text| text.matches('\n').count() + 1)
+        };
+        for statement in program {
+            let before = module.names.len();
+            module.declare(statement)?;
+            let span = statement.span();
+            owner_found |= module.names[before..]
+                .iter()
+                .any(|(name, _)| *name == owner)
+                && (line(span.start)?..=line(span.end)?).contains(&owner_line);
+        }
+        owner_found.then_some(module)
+    }
+
+    fn declare(&mut self, statement: &'x Statement<'a>) -> Option<()> {
+        match statement {
+            Statement::VariableDeclaration(item) => self.declare_variables(item)?,
+            Statement::FunctionDeclaration(function) => self.declare_function(function),
+            Statement::ClassDeclaration(class) => self.other(class.id.as_ref()?.name.as_str()),
+            Statement::TSEnumDeclaration(item) => self.other(item.id.name.as_str()),
+            Statement::ImportDeclaration(import) => {
+                for specifier in import.specifiers.iter().flatten() {
+                    self.other(specifier.local().name.as_str());
+                }
+            }
+            Statement::ExportNamedDeclaration(export) => match &export.declaration {
+                Some(Declaration::VariableDeclaration(item)) => self.declare_variables(item)?,
+                Some(Declaration::FunctionDeclaration(function)) => self.declare_function(function),
+                Some(Declaration::ClassDeclaration(class)) => {
+                    self.other(class.id.as_ref()?.name.as_str());
+                }
+                Some(Declaration::TSEnumDeclaration(item)) => self.other(item.id.name.as_str()),
+                None
+                | Some(
+                    Declaration::TSTypeAliasDeclaration(_) | Declaration::TSInterfaceDeclaration(_),
+                ) => {}
+                Some(_) => return None,
+            },
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                    self.declare_function(function);
+                }
+                ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                    if let Some(id) = &class.id {
+                        self.other(id.name.as_str());
+                    }
+                }
+                _ => {}
+            },
+            Statement::ExportAllDeclaration(_)
+            | Statement::ExpressionStatement(_)
+            | Statement::EmptyStatement(_)
+            | Statement::TSTypeAliasDeclaration(_)
+            | Statement::TSInterfaceDeclaration(_) => {}
+            // A nested `var`, a namespace or `import x = require(..)` may
+            // declare a name that this reader would miss.
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn other(&mut self, name: &'x str) {
+        self.names.push((name, TopLevel::Other));
+    }
+
+    fn declare_function(&mut self, function: &'x oxc_ast::ast::Function<'a>) {
+        let Some(id) = &function.id else {
+            return;
+        };
+        let name = id.name.as_str();
+        match &function.body {
+            Some(body) if !function.r#async && !function.generator => self
+                .names
+                .push((name, TopLevel::Function(&function.params, &body.statements))),
+            Some(_) => self.other(name),
+            None if function.declare => self.other(name),
+            // An overload signature; the body follows.
+            None => {}
+        }
+    }
+
+    fn declare_variables(&mut self, declaration: &'x VariableDeclaration<'a>) -> Option<()> {
+        for item in &declaration.declarations {
+            let name = bound_name(&item.id)?;
+            let found = match &item.init {
+                Some(value) if declaration.kind == VariableDeclarationKind::Const => {
+                    match unwrapped(value) {
+                        Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => {
+                            TopLevel::Function(&arrow.params, &arrow.body.statements)
+                        }
+                        value => literal_kind(value).map_or(TopLevel::Other, TopLevel::Literal),
+                    }
+                }
+                _ => TopLevel::Other,
+            };
+            self.names.push((name, found));
+        }
+        Some(())
+    }
+
+    /// Whether `code` calls a name of the file or reads a member of one.
+    pub(super) fn is_used_in(&self, code: &str) -> bool {
+        self.names.iter().any(|(name, _)| {
+            code.match_indices(name).any(|(at, _)| {
+                !code[..at].ends_with(super::is_identifier_char)
+                    && code[at + name.len()..]
+                        .trim_start()
+                        .starts_with(['(', '.', '?', '<'])
+            })
+        })
+    }
+
+    /// `None` for a name the file does not declare. A name declared twice is
+    /// not read.
+    fn get(&self, name: &str) -> Option<TopLevel<'x, 'a>> {
+        let mut found = self.names.iter().filter(|(declared, _)| *declared == name);
+        let first = found.next()?.1;
+        Some(if found.next().is_some() {
+            TopLevel::Other
+        } else {
+            first
+        })
+    }
+}
+
+/// A value without its parentheses and type assertions.
+fn unwrapped<'x, 'a>(mut value: &'x Expression<'a>) -> &'x Expression<'a> {
+    loop {
+        value = match value {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            other => return other,
+        }
+    }
+}
+
+fn literal_kind(value: &Expression<'_>) -> Option<Kind> {
+    match value {
+        Expression::NumericLiteral(_) => Some(Kind::Number),
+        Expression::StringLiteral(_) => Some(Kind::Text),
+        Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => Some(Kind::Any),
+        Expression::UnaryExpression(unary)
+            if matches!(
+                unary.operator,
+                UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus
+            ) && matches!(unary.argument, Expression::NumericLiteral(_)) =>
+        {
+            Some(Kind::Number)
+        }
+        _ => None,
+    }
+}
+
+fn bound_name<'x>(pattern: &'x BindingPattern<'_>) -> Option<&'x str> {
+    match pattern {
+        BindingPattern::BindingIdentifier(name) => Some(name.name.as_str()),
+        _ => None,
+    }
+}
+
+/// The kind a parameter's annotation names. The argument of the test is
+/// compared with it before the annotation is believed.
+fn annotated_kind(param: &FormalParameter<'_>) -> Kind {
+    let Some(annotation) = param.type_annotation.as_ref().filter(|_| !param.optional) else {
+        return Kind::Any;
+    };
+    match &annotation.type_annotation {
+        TSType::TSNumberKeyword(_) => Kind::Number,
+        TSType::TSStringKeyword(_) => Kind::Text,
+        TSType::TSArrayType(_) => Kind::List,
+        TSType::TSTypeOperatorType(operator)
+            if operator.operator == TSTypeOperatorOperator::Readonly
+                && matches!(operator.type_annotation, TSType::TSArrayType(_)) =>
+        {
+            Kind::List
+        }
+        _ => Kind::Any,
+    }
+}
+
+/// Whether a literal argument has the kind the code after the guard relies on.
+pub(super) fn argument_is(argument: Option<&Argument<'_>>, kind: Kind) -> bool {
+    let value = argument.and_then(Argument::as_expression);
+    match kind {
+        Kind::Any => true,
+        Kind::List => matches!(value, Some(Expression::ArrayExpression(_))),
+        Kind::Number | Kind::Text => value.and_then(literal_kind) == Some(kind),
+    }
+}
+
+/// How the code after the guard reads for a literal call.
+pub(super) enum Rest {
+    /// It cannot throw, whatever literals the test passes.
+    Plain,
+    /// It cannot throw when each argument has the kind its parameter names.
+    PlainFor(Vec<Kind>),
+    MayThrow,
+}
+
+/// `compared` is the parameter the guard reads: the test passes a number there.
+pub(super) fn read_rest<'x, 'a>(
+    params: &'x FormalParameters<'a>,
+    compared: Option<&str>,
+    statements: &'x [Statement<'a>],
+    module: Option<&Module<'x, 'a>>,
+) -> Rest {
+    let kinds = |annotated: bool| {
+        params
+            .items
+            .iter()
+            .map(|param| match bound_name(&param.pattern) {
+                Some(name) if Some(name) == compared => Kind::Number,
+                _ if annotated => annotated_kind(param),
+                _ => Kind::Any,
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = |kinds: &[Kind]| {
+        let mut reader = Reader {
+            module,
+            names: Vec::new(),
+            depth: 0,
+            steps: 5_000,
+        };
+        reader.body(params, kinds, statements).is_some()
+    };
+    let any = kinds(false);
+    if plain(&any) {
+        return Rest::Plain;
+    }
+    let annotated = kinds(true);
+    if annotated != any && plain(&annotated) {
+        return Rest::PlainFor(annotated);
+    }
+    Rest::MayThrow
+}
+
+/// Every method returns `None` for code that may throw or is not read.
+struct Reader<'m, 'x, 'a> {
+    module: Option<&'m Module<'x, 'a>>,
+    names: Vec<Name<'x>>,
+    /// Calls of functions of the same file that surround this code.
+    depth: usize,
+    /// Bounds the work on nested loops and calls.
+    steps: usize,
+}
+
+impl<'x, 'a> Reader<'_, 'x, 'a> {
+    fn step(&mut self) -> Option<()> {
+        self.steps = self.steps.checked_sub(1)?;
+        Some(())
+    }
+
+    fn body(
+        &mut self,
+        params: &'x FormalParameters<'a>,
+        kinds: &[Kind],
+        statements: &'x [Statement<'a>],
+    ) -> Option<()> {
+        if params.rest.is_some() {
+            return None;
+        }
+        for (index, param) in params.items.iter().enumerate() {
+            if param.initializer.is_some() {
+                return None;
+            }
+            self.names.push(Name {
+                name: bound_name(&param.pattern)?,
+                kind: kinds.get(index).copied().unwrap_or(Kind::Any),
+                constant: false,
+            });
+        }
+        self.block(statements)
+    }
+
+    fn block(&mut self, statements: &'x [Statement<'a>]) -> Option<()> {
+        let outer = self.names.len();
+        for statement in statements {
+            // A function declaration is bound before the first statement runs.
+            if let Statement::FunctionDeclaration(function) = statement {
+                self.names.push(Name {
+                    name: function.id.as_ref()?.name.as_str(),
+                    kind: Kind::Any,
+                    constant: true,
+                });
+            }
+        }
+        for statement in statements {
+            self.statement(statement)?;
+        }
+        self.names.truncate(outer);
+        Some(())
+    }
+
+    fn statement(&mut self, statement: &'x Statement<'a>) -> Option<()> {
+        self.step()?;
+        match statement {
+            Statement::ReturnStatement(result) => {
+                if let Some(value) = &result.argument {
+                    self.value(value)?;
+                }
+            }
+            Statement::ExpressionStatement(item) => {
+                self.value(&item.expression)?;
+            }
+            Statement::VariableDeclaration(item) => self.declaration(item)?,
+            Statement::BlockStatement(block) => self.block(&block.body)?,
+            Statement::IfStatement(branch) => {
+                self.value(&branch.test)?;
+                self.statement(&branch.consequent)?;
+                if let Some(other) = &branch.alternate {
+                    self.statement(other)?;
+                }
+            }
+            Statement::WhileStatement(item) => self.repeated(|reader| {
+                reader.value(&item.test)?;
+                reader.statement(&item.body)
+            })?,
+            Statement::ForStatement(item) => {
+                let outer = self.names.len();
+                match &item.init {
+                    Some(ForStatementInit::VariableDeclaration(init)) => self.declaration(init)?,
+                    Some(init) => {
+                        self.value(init.as_expression()?)?;
+                    }
+                    None => {}
+                }
+                self.repeated(|reader| {
+                    if let Some(test) = &item.test {
+                        reader.value(test)?;
+                    }
+                    reader.statement(&item.body)?;
+                    if let Some(update) = &item.update {
+                        reader.value(update)?;
+                    }
+                    Some(())
+                })?;
+                self.names.truncate(outer);
+            }
+            Statement::FunctionDeclaration(_)
+            | Statement::EmptyStatement(_)
+            | Statement::BreakStatement(_)
+            | Statement::ContinueStatement(_) => {}
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// A later round starts from what the round before assigned.
+    fn repeated(&mut self, mut round: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
+        loop {
+            let before = self.names.iter().map(|name| name.kind).collect::<Vec<_>>();
+            round(self)?;
+            if self.names.iter().map(|name| name.kind).eq(before) {
+                return Some(());
+            }
+        }
+    }
+
+    fn declaration(&mut self, declaration: &'x VariableDeclaration<'a>) -> Option<()> {
+        let constant = match declaration.kind {
+            VariableDeclarationKind::Const => true,
+            VariableDeclarationKind::Let => false,
+            _ => return None,
+        };
+        for item in &declaration.declarations {
+            let kind = match &item.init {
+                Some(value) => self.value(value)?,
+                None => Kind::Any,
+            };
+            self.names.push(Name {
+                name: bound_name(&item.id)?,
+                kind,
+                constant,
+            });
+        }
+        Some(())
+    }
+
+    /// A branch may not run, so a name keeps its kind only when every value
+    /// it is given has that kind.
+    fn assign(&mut self, name: &str, kind: Kind) -> Option<()> {
+        let bound = self
+            .names
+            .iter_mut()
+            .rev()
+            .find(|bound| bound.name == name)
+            .filter(|bound| !bound.constant)?;
+        bound.kind = either(bound.kind, kind);
+        Some(())
+    }
+
+    fn bound(&self, name: &str) -> Option<Kind> {
+        self.names
+            .iter()
+            .rev()
+            .find(|bound| bound.name == name)
+            .map(|bound| bound.kind)
+    }
+
+    /// `name` is the JavaScript global: neither the owner nor its file binds it.
+    fn is_global(&self, name: &str) -> bool {
+        self.bound(name).is_none() && self.module.is_some_and(|module| module.get(name).is_none())
+    }
+
+    fn arguments(&mut self, arguments: &'x [Argument<'a>]) -> Option<Vec<Kind>> {
+        arguments
+            .iter()
+            .map(|argument| self.value(argument.as_expression()?))
+            .collect()
+    }
+
+    fn value(&mut self, value: &'x Expression<'a>) -> Option<Kind> {
+        self.step()?;
+        let value = unwrapped(value);
+        if let Some(kind) = literal_kind(value) {
+            return Some(kind);
+        }
+        Some(match value {
+            Expression::Identifier(name) => {
+                let name = name.name.as_str();
+                if let Some(kind) = self.bound(name) {
+                    return Some(kind);
+                }
+                match self.module.and_then(|module| module.get(name)) {
+                    Some(TopLevel::Literal(kind)) => kind,
+                    None if name == "undefined" => Kind::Any,
+                    None if matches!(name, "Infinity" | "NaN") => Kind::Number,
+                    _ => return None,
+                }
+            }
+            Expression::TemplateLiteral(text) => {
+                for part in &text.expressions {
+                    self.value(part)?;
+                }
+                Kind::Text
+            }
+            Expression::UnaryExpression(unary) => {
+                self.value(&unary.argument)?;
+                match unary.operator {
+                    UnaryOperator::Delete => return None,
+                    UnaryOperator::UnaryNegation
+                    | UnaryOperator::UnaryPlus
+                    | UnaryOperator::BitwiseNot => Kind::Number,
+                    UnaryOperator::Typeof => Kind::Text,
+                    _ => Kind::Any,
+                }
+            }
+            Expression::BinaryExpression(binary) => {
+                let sides = (self.value(&binary.left)?, self.value(&binary.right)?);
+                match binary.operator {
+                    BinaryOperator::In | BinaryOperator::Instanceof => return None,
+                    BinaryOperator::Addition => sum(sides),
+                    operator if operator.is_arithmetic() || operator.is_bitwise() => Kind::Number,
+                    _ => Kind::Any,
+                }
+            }
+            Expression::LogicalExpression(join) => {
+                either(self.value(&join.left)?, self.value(&join.right)?)
+            }
+            Expression::ConditionalExpression(choice) => {
+                self.value(&choice.test)?;
+                either(
+                    self.value(&choice.consequent)?,
+                    self.value(&choice.alternate)?,
+                )
+            }
+            Expression::ArrayExpression(array) => {
+                for element in &array.elements {
+                    // A spread has no expression here, so it is not read.
+                    if !matches!(element, ArrayExpressionElement::Elision(_)) {
+                        self.value(element.as_expression()?)?;
+                    }
+                }
+                Kind::List
+            }
+            Expression::ObjectExpression(object) => {
+                for property in &object.properties {
+                    self.property(property)?;
+                }
+                Kind::Any
+            }
+            // Nothing that is read here runs it.
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => Kind::Any,
+            Expression::AssignmentExpression(item) => {
+                let AssignmentTarget::AssignmentTargetIdentifier(name) = &item.left else {
+                    return None;
+                };
+                let name = name.name.as_str();
+                let old = self.bound(name)?;
+                let new = self.value(&item.right)?;
+                let kind = match item.operator {
+                    AssignmentOperator::Assign => new,
+                    AssignmentOperator::Addition => sum((old, new)),
+                    operator if operator.is_logical() => either(old, new),
+                    _ => Kind::Number,
+                };
+                self.assign(name, kind)?;
+                kind
+            }
+            Expression::UpdateExpression(item) => {
+                let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) = &item.argument
+                else {
+                    return None;
+                };
+                self.assign(name.name.as_str(), Kind::Number)?;
+                Kind::Number
+            }
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let property = member.property.name.as_str();
+                if let Expression::Identifier(name) = &member.object
+                    && self.is_global(name.name.as_str())
+                    && is_global_number(name.name.as_str(), property)
+                {
+                    return Some(Kind::Number);
+                }
+                match self.value(&member.object)? {
+                    Kind::Text | Kind::List if property == "length" => Kind::Number,
+                    _ => return None,
+                }
+            }
+            // An index of a string or an array reads an element or nothing.
+            Expression::ComputedMemberExpression(member) if !member.optional => {
+                let object = self.value(&member.object)?;
+                self.value(&member.expression)?;
+                if !matches!(object, Kind::Text | Kind::List) {
+                    return None;
+                }
+                Kind::Any
+            }
+            Expression::CallExpression(call) if !call.optional => {
+                self.call(&call.callee, &call.arguments)?
+            }
+            Expression::NewExpression(new) => {
+                let Expression::Identifier(class) = &new.callee else {
+                    return None;
+                };
+                let class = class.name.as_str();
+                if !self.is_global(class) || !is_plain_construction(class, &new.arguments) {
+                    return None;
+                }
+                self.arguments(&new.arguments)?;
+                Kind::Any
+            }
+            _ => return None,
+        })
+    }
+
+    fn property(&mut self, property: &'x ObjectPropertyKind<'a>) -> Option<()> {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(name) => name.name.as_str(),
+            PropertyKey::StringLiteral(name) => name.value.as_str(),
+            _ => return None,
+        };
+        // These decide what happens when the object is made into a string.
+        if property.computed
+            || property.kind != PropertyKind::Init
+            || matches!(key, "toString" | "valueOf" | "__proto__")
+        {
+            return None;
+        }
+        self.value(&property.value).map(|_| ())
+    }
+
+    fn call(&mut self, callee: &'x Expression<'a>, given: &'x [Argument<'a>]) -> Option<Kind> {
+        match callee {
+            Expression::Identifier(name) => {
+                let name = name.name.as_str();
+                if self.bound(name).is_some() {
+                    return None;
+                }
+                let arguments = self.arguments(given)?;
+                match self.module?.get(name) {
+                    None => global_function(name),
+                    Some(TopLevel::Function(params, statements)) if self.depth < 2 => {
+                        let names = std::mem::take(&mut self.names);
+                        self.depth += 1;
+                        self.body(params, &arguments, statements)?;
+                        self.depth -= 1;
+                        self.names = names;
+                        Some(Kind::Any)
+                    }
+                    Some(_) => None,
+                }
+            }
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let method = member.property.name.as_str();
+                if let Expression::Identifier(name) = &member.object
+                    && self.is_global(name.name.as_str())
+                {
+                    self.arguments(given)?;
+                    return global_method(name.name.as_str(), method);
+                }
+                let object = self.value(&member.object)?;
+                self.arguments(given)?;
+                method_result(object, method, given)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn sum(sides: (Kind, Kind)) -> Kind {
+    match sides {
+        (Kind::Number, Kind::Number) => Kind::Number,
+        (Kind::Text, _) | (_, Kind::Text) => Kind::Text,
+        _ => Kind::Any,
+    }
+}
+
+fn either(one: Kind, other: Kind) -> Kind {
+    if one == other { one } else { Kind::Any }
+}
+
+fn is_plain_construction(class: &str, given: &[Argument<'_>]) -> bool {
+    match (class, given) {
+        ("Date", _) | ("Set" | "Map", []) | ("Set", [Argument::ArrayExpression(_)]) => true,
+        ("Map", [Argument::ArrayExpression(list)]) => list
+            .elements
+            .iter()
+            .all(|entry| matches!(entry, ArrayExpressionElement::ArrayExpression(_))),
+        _ => false,
+    }
+}
+
+/// Methods that return for every plain argument. `repeat`, `padStart` and a
+/// `toFixed` of more than 100 digits can be a `RangeError`.
+fn method_result(object: Kind, method: &str, given: &[Argument<'_>]) -> Option<Kind> {
+    match (object, method, given) {
+        (Kind::Number, "toString" | "toFixed", []) => Some(Kind::Text),
+        (Kind::Number, "toFixed", [Argument::NumericLiteral(digits)]) if digits.value <= 100.0 => {
+            Some(Kind::Text)
+        }
+        (
+            Kind::Text,
+            "slice" | "substring" | "trim" | "trimStart" | "trimEnd" | "toUpperCase"
+            | "toLowerCase" | "charAt" | "concat",
+            _,
+        )
+        | (Kind::List, "join", _) => Some(Kind::Text),
+        (Kind::Text, "charCodeAt", _)
+        | (Kind::Text | Kind::List, "indexOf" | "lastIndexOf", _)
+        | (Kind::List, "push" | "unshift", _) => Some(Kind::Number),
+        (Kind::Text, "split", _) | (Kind::List, "slice" | "concat", _) => Some(Kind::List),
+        (Kind::Text, "startsWith" | "endsWith", _)
+        | (Kind::Text | Kind::List, "includes" | "at", _)
+        | (Kind::List, "pop" | "shift", _) => Some(Kind::Any),
+        _ => None,
+    }
+}
+
+fn is_global_number(object: &str, property: &str) -> bool {
+    match object {
+        "Math" => matches!(property, "PI" | "E" | "LN2" | "LN10" | "SQRT2"),
+        "Number" => matches!(
+            property,
+            "MAX_SAFE_INTEGER"
+                | "MIN_SAFE_INTEGER"
+                | "MAX_VALUE"
+                | "MIN_VALUE"
+                | "EPSILON"
+                | "POSITIVE_INFINITY"
+                | "NEGATIVE_INFINITY"
+        ),
+        _ => false,
+    }
+}
+
+fn global_function(name: &str) -> Option<Kind> {
+    match name {
+        "Number" | "parseInt" | "parseFloat" => Some(Kind::Number),
+        "String" => Some(Kind::Text),
+        "Boolean" | "isNaN" | "isFinite" => Some(Kind::Any),
+        _ => None,
+    }
+}
+
+fn global_method(object: &str, method: &str) -> Option<Kind> {
+    match (object, method) {
+        (
+            "Math",
+            "abs" | "ceil" | "floor" | "round" | "trunc" | "sign" | "sqrt" | "cbrt" | "max" | "min"
+            | "pow" | "hypot" | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin"
+            | "acos" | "atan" | "atan2" | "random",
+        )
+        | ("Number", "parseInt" | "parseFloat") => Some(Kind::Number),
+        ("Number", "isInteger" | "isSafeInteger" | "isFinite" | "isNaN")
+        | ("Array", "isArray")
+        | ("console", "log" | "info" | "warn" | "error" | "debug") => Some(Kind::Any),
+        _ => None,
+    }
+}

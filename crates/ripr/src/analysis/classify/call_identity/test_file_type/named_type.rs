@@ -1,0 +1,177 @@
+//! Which file's type a type name means in a test.
+//!
+//! Two files of a crate may each declare a `State`. This module answers, for
+//! one method, whether the type name written in a test is the type declared
+//! beside that method's own `impl`. Only a positive reading answers `true`:
+//! an alias, a rename, a second binding, a glob other than `use super::*`, a
+//! `cfg` on the way, a spliced item and an unread path all answer `false`.
+
+use super::{
+    Binders, Context, FileFacts, Reading, attributes_are_inert, binders_in, declared_in,
+    enclosing_items_are_inert, is_module_scope, parent_module_scope, resolve_name, scope_chain,
+};
+use crate::analysis::classify::call_identity::{
+    anchored_rest, module_path_of, owner_module_chain_is_ungated, package_remaps_owner_module_paths,
+};
+use crate::analysis::classify::transitive_reach::indexed_declaration;
+use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
+use ra_ap_syntax::{AstNode, SyntaxNode, ast};
+use std::path::Path;
+
+/// How many `use super::*` steps an import is followed through.
+const MAX_PARENTS: usize = 4;
+
+/// The `struct`, `enum` or `union` named `type_name` that sits in the same
+/// module as the inherent `impl` block holding `method`.
+pub(in crate::analysis::classify) fn type_declared_beside(
+    index: &RustIndex,
+    method: &FunctionSummary,
+    type_name: &str,
+) -> Option<ast::Adt> {
+    if !file_is_read(index, &method.file) {
+        return None;
+    }
+    let declaration = indexed_declaration(index, method)?;
+    let block = declaration.syntax().ancestors().find_map(ast::Impl::cast)?;
+    let scope = block.syntax().parent()?;
+    if block.trait_().is_some()
+        || !attributes_are_inert(block.syntax())
+        || !attributes_are_inert(declaration.syntax())
+        || !enclosing_items_are_inert(block.syntax())
+        || !matches!(declared_in(&scope, type_name), Reading::TestFile(found) if found.adt)
+    {
+        return None;
+    }
+    binders_in(&scope, type_name)
+        .decls
+        .into_iter()
+        .find_map(ast::Adt::cast)
+}
+
+/// Whether `type_name`, written in the body of `test`, is the type declared
+/// beside `method`'s `impl` ([`type_declared_beside`]).
+pub(in crate::analysis::classify) fn test_names_type_beside(
+    index: &RustIndex,
+    test: &TestSummary,
+    method: &FunctionSummary,
+    type_name: &str,
+) -> bool {
+    if test.generated.is_some()
+        || index.doctest_source(test).is_some()
+        || !file_is_read(index, &test.file)
+    {
+        return false;
+    }
+    let Some(declared) = type_declared_beside(index, method, type_name) else {
+        return false;
+    };
+    let Some(function) = test_function(index, test) else {
+        return false;
+    };
+    let Some(body) = function.body().and_then(|body| body.stmt_list()) else {
+        return false;
+    };
+    // An item in the body may bind the name again where the call sits.
+    if body
+        .syntax()
+        .descendants()
+        .any(|node| ast::Item::can_cast(node.kind()) && !ast::MacroCall::can_cast(node.kind()))
+    {
+        return false;
+    }
+    let chain = scope_chain(function.syntax().ancestors().skip(1));
+    if test.file == method.file {
+        let Some(root) = function.syntax().ancestors().last() else {
+            return false;
+        };
+        let facts = FileFacts::ineligible();
+        let context = Context {
+            root,
+            facts: &facts,
+        };
+        return matches!(
+            resolve_name(&context, &chain, type_name, 0),
+            Reading::TestFile(found)
+                if found.scope == declared.syntax().parent().map(|scope| scope.text_range())
+        );
+    }
+    let Some(path) = imported_path(&chain, type_name, 0) else {
+        return false;
+    };
+    let Some((last, module)) = path.split_last() else {
+        return false;
+    };
+    let Some(first) = module.first() else {
+        return false;
+    };
+    last == type_name
+        && !chain
+            .iter()
+            .any(|scope| binders_in(scope, first).count() > 0)
+        && !package_remaps_owner_module_paths(index, method)
+        && owner_module_chain_is_ungated(index, &method.file)
+        && module_path_of(method, true).is_some_and(|found| {
+            anchored_rest(index, method, test, module) == Some(found.as_slice())
+        })
+}
+
+/// Whether the items of `file` are all written in it: no macro that may
+/// build items, no `include!` and no `#[path]`.
+fn file_is_read(index: &RustIndex, file: &Path) -> bool {
+    index.files().get(file).is_some_and(|facts| {
+        !super::source_may_splice_items(&facts.source, true)
+            && !super::has_path_attribute(&facts.source)
+            && !facts.source.contains("extern crate")
+    })
+}
+
+fn test_function(index: &RustIndex, test: &TestSummary) -> Option<ast::Fn> {
+    use ast::HasName;
+    let snapshot = index.source_syntax.get(index, &test.file)?;
+    let tree = snapshot.tree()?;
+    let mut found = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| {
+            item.name().is_some_and(|name| name.text() == test.name)
+                && item.fn_token().is_some_and(|token| {
+                    let first = snapshot.line(item.syntax().text_range().start());
+                    (first..=snapshot.line(token.text_range().start())).contains(&test.start_line)
+                })
+        });
+    let function = found.next()?;
+    found.next().is_none().then_some(function)
+}
+
+/// The full path of the one `use` that binds `name` in the module of
+/// `chain`, read through `use super::*` and `use super::name`.
+fn imported_path(chain: &[SyntaxNode], name: &str, depth: usize) -> Option<Vec<String>> {
+    if depth > MAX_PARENTS {
+        return None;
+    }
+    let scope = chain.iter().find(|scope| is_module_scope(scope))?;
+    let found: Binders = binders_in(scope, name);
+    if found.unreadable {
+        return None;
+    }
+    let through_parent = || {
+        let parent = parent_module_scope(scope)?;
+        imported_path(&[parent], name, depth + 1)
+    };
+    match (found.count(), found.imports.first()) {
+        (0, _) => {
+            let only_parent =
+                |glob: &Vec<String>| matches!(glob.as_slice(), [one] if one == "super");
+            (!found.globs.is_empty() && found.globs.iter().all(only_parent))
+                .then(through_parent)
+                .flatten()
+        }
+        (1, Some(leaf)) if !leaf.renamed => match leaf.path.as_slice() {
+            [parent, last] if parent == "super" && last == name => through_parent(),
+            [first, ..] if first == "super" || first == "self" => None,
+            path => Some(path.to_vec()),
+        },
+        _ => None,
+    }
+}

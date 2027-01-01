@@ -276,7 +276,21 @@ not the other alternative's, and is not related to a change there through a
 direct call; the changed file's own test keeps its credit. Any other
 `#[path]` in the package (a third remap, a `cfg_attr` path, an inline or
 nested declaration, a non-complementary pair, a `cfg(test)` pair, a parse
-error) keeps the rule off and the earlier behavior. Macro-generated items are
+error) keeps the rule off and the earlier behavior, unless every one of them
+settles (#21838). A plain `#[path = "file.rs"]` with no `..`, on a top-level
+out-of-line `mod name;` that its file declares once, moves the file it names
+from the module path its place spells to the declaring file's path plus
+`name`, and moves nothing else. It settles when the named file is an indexed
+`src/` file of the package that declares no out-of-line module or `#[path]` of
+its own, no other declaration names it, by `#[path]` or by its place, and no
+other file sits at the default place of `name`. The owner's identity is then
+read with the moved files at their declared paths, so `super::limit(10)` in
+`#[path = "x_tests.rs"] mod tests;` names the module that declares it. A bare
+`limit(10)` behind `use super::*` in such a file does so only while no other
+function of the package is named `limit`. The file name is read with its
+escapes. If one
+`#[path]` does not settle, the rule stays off for the package. The readings
+below that name a `#[path]` remap keep refusing every one. Macro-generated items are
 a residual that reads unsettled. A
 same-named `fn` in another crate of the package (an integration test's or a
 binary's root) or an `extern` declaration is no settled rival and keeps
