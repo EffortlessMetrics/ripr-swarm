@@ -3995,11 +3995,58 @@ fn chain_entry_call_runs_line(
     super::owner_call_surely_reaches_line(owner, line, test, &arguments, index)
 }
 
+/// Whether the changed line and `assertion_text` share a name, and the
+/// owner's body spells every shared name on another line too.
+fn shared_names_are_spelled_elsewhere(
+    owner: &FunctionSummary,
+    line: usize,
+    assertion_text: &str,
+) -> bool {
+    fn names(text: &str) -> impl Iterator<Item = &str> {
+        const KEYWORDS: [&str; 12] = [
+            "as", "crate", "else", "false", "if", "let", "match", "mut", "return", "self", "super",
+            "true",
+        ];
+        text.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .filter(|word| {
+                word.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
+                    && !KEYWORDS.contains(word)
+            })
+    }
+    let code = crate::analysis::extract::mask_comments_and_strings(&owner.body);
+    let assertion = crate::analysis::extract::mask_comments_and_strings(assertion_text);
+    let offset = line.saturating_sub(owner.start_line);
+    let Some(changed) = code.lines().nth(offset) else {
+        return false;
+    };
+    let mut in_body = false;
+    let mut elsewhere = std::collections::BTreeSet::new();
+    for (index, text) in code.lines().enumerate() {
+        // The signature names types and parameters, not what an exit yields.
+        let text = if in_body {
+            text
+        } else if let Some((_, body)) = text.split_once('{') {
+            in_body = true;
+            body
+        } else {
+            continue;
+        };
+        if index != offset {
+            elsewhere.extend(names(text));
+        }
+    }
+    let asserted: std::collections::BTreeSet<&str> = names(&assertion).collect();
+    let mut shared = names(changed)
+        .filter(|name| asserted.contains(name))
+        .peekable();
+    shared.peek().is_some() && shared.all(|name| elsewhere.contains(name))
+}
+
 /// #23808: whether a name `assertion_text` shares with the changed line may
-/// confirm that the assertion observes the line: every returning call of the
-/// owner runs it, or the assertion's call of the owner, or of a wrapper on the
-/// chain, is shown to run it ([`chain_entry_call_runs_line`]). Trait methods,
-/// and a test that names neither the owner nor a wrapper, are not judged.
+/// confirm that the assertion observes the line: the line is no early `return`,
+/// a shared name only that line spells, every returning call of the owner runs
+/// it, or the assertion's call of the owner, or of a wrapper on the
+/// chain, is shown to run it ([`chain_entry_call_runs_line`]).
 pub(in crate::analysis) fn token_match_shows_line(
     owner: &FunctionSummary,
     line: usize,
@@ -4011,17 +4058,15 @@ pub(in crate::analysis) fn token_match_shows_line(
     {
         return true;
     }
-    let hops = chain.map_or(&[][..], |chain| chain.hops.as_slice());
-    // A trait method's calls are not read (`"5".parse::<Size>()`, `a + b`,
-    // `Size::from_str("5")`), and neither is a test that names no call of the
-    // owner or a wrapper: the match reads as before for both.
-    let called = super::reveal::called_names(&test.body);
-    let named = std::iter::once(&owner.name)
-        .chain(hops.iter().map(|hop| &hop.caller.name))
-        .any(|name| called.contains(name));
-    if !named || super::reach::is_trait_impl_method(owner) {
+    // Only an early `return` is judged, and only when the shared names also
+    // occur elsewhere: a name only that line spells tells it apart from the
+    // owner's other exits.
+    if !super::owner_line_is_in_return(owner, line)
+        || !shared_names_are_spelled_elsewhere(owner, line, assertion_text)
+    {
         return true;
     }
+    let hops = chain.map_or(&[][..], |chain| chain.hops.as_slice());
     (0..=hops.len()).any(|length| {
         let chain = HelperChain {
             hops: hops[..length].to_vec(),

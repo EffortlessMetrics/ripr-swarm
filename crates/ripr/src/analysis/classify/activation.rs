@@ -336,6 +336,10 @@ pub(in crate::analysis) fn owner_invoked_macros(
     earlier_exit::invoked_macros(text)
 }
 
+pub(in crate::analysis) fn owner_line_is_in_return(owner: &FunctionSummary, line: usize) -> bool {
+    earlier_exit::line_is_in_return(owner, line)
+}
+
 /// #23808: whether every returning call of `owner` runs the code on `line`.
 pub(in crate::analysis) fn owner_line_is_unconditional(
     owner: &FunctionSummary,

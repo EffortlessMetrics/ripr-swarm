@@ -5,12 +5,13 @@ id = "RIPR-SPEC-0094"
 tests = [
   "crates/ripr/tests/shared_name_exit_reach.rs::a_shared_name_on_a_call_not_shown_to_run_the_line_is_not_credited",
   "crates/ripr/tests/shared_name_exit_reach.rs::a_call_that_takes_the_guard_stays_credited",
-  "crates/ripr/tests/shared_name_exit_reach.rs::a_shared_name_on_a_line_every_call_runs_stays_credited",
+  "crates/ripr/tests/shared_name_exit_reach.rs::a_shared_name_that_still_tells_the_line_apart_stays_credited",
   "fixtures/evidence-promotion-honesty-corpus/cases/23808-rust-shared-name-exit-reach.json",
 ]
 code = [
   "crates/ripr/src/analysis/classify/helper_transfer.rs::token_match_shows_line",
   "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::line_is_unconditional",
+  "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::line_is_in_return",
   "crates/ripr/src/analysis/classify/reveal.rs",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs::compared_owner_call_arguments",
 ]

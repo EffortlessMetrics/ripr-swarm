@@ -147,7 +147,7 @@ pub(in crate::analysis) use activation::prime_rebound_scans;
 pub(in crate::analysis) use activation::sort_value_facts;
 use activation::{
     LineGate, file_rebinds_crate_name, file_renames_extern_crate, is_falls_through_macro_name,
-    owner_call_surely_reaches_line, owner_invoked_macros, owner_line_gate,
+    owner_call_surely_reaches_line, owner_invoked_macros, owner_line_gate, owner_line_is_in_return,
     owner_line_is_unconditional, owner_module_binding, owner_result_comes_from_line,
 };
 pub(in crate::analysis) use activation::{

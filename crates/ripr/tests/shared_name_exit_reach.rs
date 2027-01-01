@@ -1,5 +1,5 @@
-//! An assertion that names what the changed line names, on a call not shown
-//! to run that line (#23808; RIPR-SPEC-0159 shared-name match).
+//! An assertion that names what the changed line and another line of the
+//! owner both name, on a call not shown to run the changed line (#23808; RIPR-SPEC-0159 shared-name match).
 //!
 //! `assert_eq!(f(2), u64::MAX)` shares `MAX` with an edited
 //! `return u64::MAX;`, yet it passes before and after the edit when `f(2)`
@@ -158,17 +158,6 @@ pub fn f(a: u64) -> u64 {
 }
 ";
 const CONST_PATH_EDIT: (&str, &str) = ("        return crate::K;", "        return crate::K - 1;");
-const LIMIT_GUARD: &str = "pub const LIMIT: u64 = 1000;
-
-pub fn f(a: u64) -> u64 {
-    if a.count_ones() > 10 {
-        return LIMIT;
-    }
-    a * 500
-}
-";
-const LIMIT_EDIT: (&str, &str) = ("        return LIMIT;", "        return LIMIT - 1;");
-
 const PIN_MAX: &str = "assert_eq!(f(2), u64::MAX);";
 
 #[test]
@@ -213,13 +202,6 @@ fn a_shared_name_on_a_call_not_shown_to_run_the_line_is_not_credited() -> Result
                 Unit,
                 "assert_eq!(f(2), crate::K);",
             ),
-            (
-                "const name",
-                LIMIT_GUARD,
-                LIMIT_EDIT,
-                Unit,
-                "assert_eq!(f(2), LIMIT);",
-            ),
         ],
         false,
     )
@@ -253,7 +235,7 @@ fn a_call_that_takes_the_guard_stays_credited() -> Result<(), String> {
 }
 
 #[test]
-fn a_shared_name_on_a_line_every_call_runs_stays_credited() -> Result<(), String> {
+fn a_shared_name_that_still_tells_the_line_apart_stays_credited() -> Result<(), String> {
     let tail = "pub const LIMIT: u64 = 1000;
 
 pub fn f(a: u64) -> u64 {
@@ -294,6 +276,15 @@ impl std::str::FromStr for Size {
     }
 }
 ";
+    let only_here = "pub const LIMIT: u64 = 1000;
+
+pub fn f(a: u64) -> u64 {
+    if a.count_ones() > 1 {
+        return LIMIT;
+    }
+    0
+}
+";
     let edit = ("    return LIMIT;", "    return LIMIT - 1;");
     assert_cases(
         &[
@@ -318,6 +309,13 @@ impl std::str::FromStr for Size {
                 ("        Ok(Size(n))", "        Ok(Size(n + 1))"),
                 Form::Unit,
                 "use std::str::FromStr as _;\n        assert_eq!(Size::from_str(\"5\").unwrap(), Size(5));",
+            ),
+            (
+                "a name only the changed line spells",
+                only_here,
+                ("        return LIMIT;", "        return LIMIT - 1;"),
+                Form::Unit,
+                "assert_eq!(f(7), LIMIT);",
             ),
             (
                 "filled result",

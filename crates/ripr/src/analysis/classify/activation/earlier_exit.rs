@@ -2095,6 +2095,34 @@ fn is_confining(node: &SyntaxNode) -> bool {
     }
 }
 
+/// #23808: whether a `return` of `owner` itself spans `line`, as opposed to a
+/// `return` of a closure, nested `fn` or `async` block inside it.
+pub(super) fn line_is_in_return(owner: &FunctionSummary, line: usize) -> bool {
+    let read = || -> Option<bool> {
+        let offset = line.checked_sub(owner.start_line)?;
+        let text = owner.body.as_str();
+        let start: usize = text.split_inclusive('\n').take(offset).map(str::len).sum();
+        let end = start + text.split_inclusive('\n').nth(offset)?.trim_end().len();
+        let (start, end) = (
+            TextSize::try_from(start).ok()?,
+            TextSize::try_from(end).ok()?,
+        );
+        let file = parse_clean_source_file_memoized(text)?.tree();
+        let function = file.syntax().descendants().find_map(ast::Fn::cast)?;
+        let body = function.body()?;
+        Some(body.syntax().descendants().any(|node| {
+            node.kind() == SyntaxKind::RETURN_EXPR
+                && node.text_range().start() < end
+                && node.text_range().end() > start
+                && !node
+                    .ancestors()
+                    .take_while(|outer| outer != body.syntax())
+                    .any(|outer| is_confining(&outer))
+        }))
+    };
+    read() == Some(true)
+}
+
 /// #23808: whether every call of `owner` that returns has run the code that
 /// starts on `line`: it sits under no condition ([`LineGate::Clear`]), no
 /// exit ends before it, and no `?` leaves on the line itself.
