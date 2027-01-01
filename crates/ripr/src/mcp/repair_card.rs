@@ -12,10 +12,9 @@
 //!
 //! Two transport facts are snapshot-bound instead of request-bound, because
 //! ADR 0022 forbids the adapter from launching git per read: the repository
-//! head and the evidence-scope dirty-state probe are captured once when
-//! `ripr_refresh` commits the snapshot (the one bounded analysis attempt),
-//! alongside the shared diff-scoped seam inventory the card producer
-//! consumes. A card therefore binds the *analyzed* head of its snapshot, and
+//! head and the evidence-scope dirty-state probe are bound at refresh.
+//! The inventory head must match both the start and end of the attempt.
+//! A card therefore binds the *analyzed* head of its snapshot, and
 //! post-refresh edits stay invisible until the next refresh — the session's
 //! existing freshness contract. The durable repair-attempt store, by
 //! contrast, is plain filesystem state and is re-read live at card-read time
@@ -80,7 +79,7 @@ pub(crate) const CODE_INCOMPLETE_INVENTORY: &str = "incomplete_inventory";
 /// store.
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotCardProducers {
-    /// The analyzed repository head (`git rev-parse HEAD` at commit time).
+    /// The inventory head, checked against HEAD at refresh start and finish.
     /// The card's semantic identity binds this head; the adapter never
     /// re-resolves git state per read.
     pub(crate) repository_head: String,

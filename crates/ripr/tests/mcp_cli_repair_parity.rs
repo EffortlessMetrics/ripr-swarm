@@ -83,14 +83,14 @@ impl Fixture {
         Ok(())
     }
 
-    fn git(&self, args: &[&str]) -> Result<(), String> {
+    fn git(&self, args: &[&str]) -> Result<String, String> {
         let output = Command::new("git")
             .current_dir(&self.0)
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;
         if output.status.success() {
-            Ok(())
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
         } else {
             Err(format!(
                 "git {args:?}: {}",
@@ -176,7 +176,11 @@ struct Mcp {
 
 impl Mcp {
     fn spawn(root: &Path) -> Result<Self, String> {
-        let mut child = ripr()
+        Self::spawn_with(root, ripr())
+    }
+
+    fn spawn_with(root: &Path, mut command: Command) -> Result<Self, String> {
+        let mut child = command
             .args(["mcp", "--stdio", "--root"])
             .arg(root)
             .stdin(Stdio::piped())
@@ -1900,9 +1904,110 @@ fn cli_start_policy(fixture: &Fixture) -> Result<Option<Value>, String> {
         .ok_or_else(|| format!("baseline has no policy: {baseline}"))
 }
 
-/// `ripr agent card --json` for the fixture's first repo-exposure seam. Both
-/// commands must exit successfully so a failed command cannot pass as "none".
-fn cli_card_for_first_seam(fixture: &Fixture) -> Result<(Option<i32>, Value), String> {
+/// Move only HEAD during the shared evidence probe, after seam selection.
+/// Identical bytes keep dirty-state and source-digest checks from masking a race.
+#[cfg(unix)]
+fn moving_card_command(fixture: &Fixture) -> Result<Command, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = fixture.0.join(".git/card-probe");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let git = dir.join("git");
+    std::fs::write(
+        &git,
+        r#"#!/bin/sh
+export PATH="$ORIGINAL_PATH"
+case " $* " in
+  *" --porcelain -z --ignored -- "*)
+    git -C "$CARD_ROOT" commit -q --allow-empty -m during-card || exit 1
+    ;;
+esac
+exec git "$@"
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::set_permissions(git, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+    let path = std::env::var_os("PATH").ok_or("missing PATH")?;
+    let mut command = ripr();
+    command
+        .env("CARD_ROOT", &fixture.0)
+        .env("ORIGINAL_PATH", &path)
+        .env(
+            "PATH",
+            std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path)))
+                .map_err(|e| e.to_string())?,
+        );
+    Ok(command)
+}
+
+#[cfg(unix)]
+const CARD_TEST: &str = "#[test]\nfn below() { assert_eq!(discounted_total(50,100),50); }\n#[test]\nfn above() { assert_eq!(discounted_total(10000,100),9990); }\n";
+
+#[cfg(unix)]
+#[test]
+fn cli_card_checks_analysis_head() -> Result<(), String> {
+    let fixture = Fixture::rust("cli-head", Some(CARD_TEST))?;
+    let head = fixture.git(&["rev-parse", "HEAD"])?;
+    let (code, card) = cli_card_for_first_seam(&fixture)?;
+    assert_eq!(code, Some(0), "{card}");
+    assert_eq!(card["snapshot"]["repository_head"], head);
+    fixture.write_all(&[("src/lib.rs", format!("{}\n// draft\n", rust_source(">")))])?;
+    let (_, dirty) = cli_card_for_first_seam(&fixture)?;
+    assert_eq!(dirty["snapshot"]["currentness"], "accepted_dirty_draft");
+    assert_eq!(dirty["snapshot"]["repository_head"], head);
+    let output = moving_card_command(&fixture)?
+        .current_dir(&fixture.0)
+        .args([
+            "agent",
+            "card",
+            "--seam-id",
+            first_seam(&fixture)?.as_str(),
+            "--json",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_ne!(head, fixture.git(&["rev-parse", "HEAD"])?);
+    assert!(!output.status.success(), "issued a card after HEAD moved");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("HEAD changed"),
+        "{output:?}"
+    );
+    assert!(output.stdout.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_card_checks_analysis_head() -> Result<(), String> {
+    for source in ["committed", "worktree"] {
+        let fixture = Fixture::rust(source, Some(CARD_TEST))?;
+        let head = fixture.git(&["rev-parse", "HEAD"])?;
+        let mut server = Mcp::spawn(&fixture.0)?;
+        let args = json!({"source":source});
+        let refresh = server.tool("ripr_refresh", args.clone())?;
+        assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
+        let gaps = server.tool("ripr_list_gaps", json!({}))?;
+        let id = gaps["items"][0]["canonical_id"]
+            .as_str()
+            .ok_or("missing canonical id")?;
+        let reply = server.tool("ripr_get_repair_card", json!({"canonical_id": id}))?;
+        assert_eq!(
+            reply["card"]["snapshot"]["repository_head"], head,
+            "{reply}"
+        );
+        drop(server);
+        let mut moving = Mcp::spawn_with(&fixture.0, moving_card_command(&fixture)?)?;
+        let result = moving.tool("ripr_refresh", args)?;
+        assert_ne!(head, fixture.git(&["rev-parse", "HEAD"])?);
+        assert!(result.to_string().contains("HEAD changed"), "{result}");
+        assert_ne!(result["attempt"]["state"], "completed");
+        let reply = moving.tool("ripr_get_repair_card", json!({"canonical_id": id}))?;
+        assert!(reply.get("card").is_none(), "{reply}");
+    }
+    Ok(())
+}
+
+fn first_seam(fixture: &Fixture) -> Result<String, String> {
     let seam_output = ripr()
         .current_dir(&fixture.0)
         .args([
@@ -1935,6 +2040,13 @@ fn cli_card_for_first_seam(fixture: &Fixture) -> Result<(Option<i32>, Value), St
         .pointer("/seams/0/seam_id")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("fixture produced no seam: {seams}"))?;
+    Ok(seam_id.to_string())
+}
+
+/// `ripr agent card --json` for the fixture's first repo-exposure seam. Both
+/// commands must exit successfully so a failed command cannot pass as "none".
+fn cli_card_for_first_seam(fixture: &Fixture) -> Result<(Option<i32>, Value), String> {
+    let seam_id = first_seam(fixture)?;
     let card_output = ripr()
         .current_dir(&fixture.0)
         .args([
@@ -1943,7 +2055,7 @@ fn cli_card_for_first_seam(fixture: &Fixture) -> Result<(Option<i32>, Value), St
             "--root",
             ".",
             "--seam-id",
-            seam_id,
+            &seam_id,
             "--json",
         ])
         .output()

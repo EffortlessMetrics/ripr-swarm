@@ -164,6 +164,22 @@ pub(crate) struct SeamCardFacts<'a> {
     pub(crate) analysis_base: Option<&'a str>,
 }
 
+/// Capture before resolving ids, configuration or findings. Keep the result
+/// until a card is available so unrelated refusals retain their own cause.
+pub(crate) fn card_analysis_head(root: &Path) -> Result<String, String> {
+    let head = git_output(root, &["rev-parse", "--verify", "HEAD"])?;
+    Ok(head.trim().to_string())
+}
+
+/// Both the card's bound revision and the final live revision must match
+/// the start of this analysis. Dirty evidence has its own separate policy.
+pub(crate) fn verify_card_head(root: &Path, start: &str, bound: &str) -> Result<(), String> {
+    if start != bound || start != card_analysis_head(root)? {
+        return Err("HEAD changed during repair card analysis".to_string());
+    }
+    Ok(())
+}
+
 /// Gather the live authorities for one classified seam and assemble its card.
 ///
 /// `base` is the diff base the caller was given (`ripr repair --base`), used
