@@ -1301,6 +1301,140 @@ fn a_closure_not_provably_run_on_the_owner_result_stays_uncredited() -> Result<(
     Ok(())
 }
 
+/// A hand-written test: `attrs` above it, `items` beside it, `body` inside.
+fn hand_written(items: &str, attrs: &str, body: &str) -> String {
+    format!("{items}    #[test]\n{attrs}    fn counts() {{\n{body}\n    }}\n")
+}
+
+const CHECK_CLOSURE: &str =
+    "let check = |status: Status| { assert_eq!(status, Status::Complete(5)); };";
+const CHECK_FN: &str = "fn check(status: Status) { assert_eq!(status, Status::Complete(5)); }";
+const CALL: &str = "check(header(&[1, 3, 0]));";
+const MODULE_CHECK: &str = "    fn check(_s: Status) {}\n";
+
+fn refused(label: &str, class: ExposureClass) -> Result<(), String> {
+    if class == ExposureClass::Exposed {
+        return Err(format!("expected no credit: {label}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_does_not_reach_the_closure_stays_uncredited() -> Result<(), String> {
+    let noop = "let check = |_s: Status| {};";
+    for (label, items, body) in [
+        (
+            "called before the let",
+            MODULE_CHECK,
+            format!("{CALL}\n{CHECK_CLOSURE}"),
+        ),
+        (
+            "called before and after the let",
+            MODULE_CHECK,
+            format!("{CALL}\n{CHECK_CLOSURE}\n{CALL}"),
+        ),
+        (
+            "nested fn shadowed by a later let",
+            "",
+            format!("{CHECK_FN}\n{noop}\n{CALL}"),
+        ),
+        (
+            "raw-identifier rebinding",
+            "",
+            format!("{CHECK_CLOSURE}\nlet r#check = |_s: Status| {{}};\n{CALL}"),
+        ),
+        (
+            "second closure after the call",
+            "",
+            format!("{CHECK_CLOSURE}\n{CALL}\n{noop}\n{CALL}"),
+        ),
+        (
+            "call in an inner block",
+            "",
+            format!("{CHECK_CLOSURE}\n{{ {CALL} }}"),
+        ),
+        (
+            "nested fn of an inner block",
+            MODULE_CHECK,
+            format!("{{ {CHECK_FN} }}\n{CALL}"),
+        ),
+    ] {
+        refused(label, header_arm(&hand_written(items, "", &body))?)?;
+    }
+    // A nested `fn` item is hoisted over the calls written before it.
+    let hoisted = hand_written("", "", &format!("{CALL}\n{CHECK_FN}"));
+    match header_arm(&hoisted)? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!("expected exposed, got {class:?} for:\n{hoisted}")),
+    }
+}
+
+#[test]
+fn a_statement_that_may_not_return_before_the_call_stays_uncredited() -> Result<(), String> {
+    for earlier in [
+        "let _x: () = std::process::exit(0);",
+        "let _x: () = std::process::abort();",
+        "let _x = leave();",
+        "let _x = 1_u32.leave();",
+        "let _x: () = panic!();",
+        "let _x: () = unreachable!();",
+        "let _x: () = todo!();",
+        "let _x = loop {};",
+        "let Some(_x) = None::<u8> else { std::process::exit(0) };",
+        "leave! {}",
+    ] {
+        let body = format!("{CHECK_CLOSURE}\n{earlier}\n{CALL}");
+        refused(earlier, header_arm(&hand_written("", "", &body))?)?;
+    }
+    let harmless = format!(
+        "{CHECK_CLOSURE}\nlet _input = [1, 3, 0];\nlet _want = Status::Complete(5);\n{CALL}"
+    );
+    match header_arm(&hand_written("", "", &harmless))? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!("expected exposed, got {class:?} for:\n{harmless}")),
+    }
+}
+
+#[test]
+fn an_assertion_that_may_not_pin_the_call_result_stays_uncredited() -> Result<(), String> {
+    let called = format!("{CHECK_CLOSURE}\n{CALL}");
+    refused(
+        "should_panic",
+        header_arm(&hand_written("", "    #[should_panic]\n", &called))?,
+    )?;
+    for closure_body in [
+        "{ assert_eq!(status, status); }",
+        "{ assert_eq!(status, header(&[1, 3, 0])); }",
+        "{ if false { assert_eq!(status, Status::Complete(5)); } }",
+        "{ return; assert_eq!(status, Status::Complete(5)); }",
+    ] {
+        let body = format!("let check = |status: Status| {closure_body};\n{CALL}");
+        refused(closure_body, header_arm(&hand_written("", "", &body))?)?;
+    }
+    Ok(())
+}
+
+/// A test module is set aside only when nothing in it reaches the owner's
+/// scope; each of these keeps its item macro call in view.
+#[test]
+fn a_test_module_that_can_reach_the_owner_keeps_the_binding_unread() -> Result<(), String> {
+    let tests = hand_written("", "", &format!("{CHECK_CLOSURE}\n{CALL}"));
+    for helpers in [
+        "#[cfg(test)]\nmod helpers {\n    fn header() {}\n    make_constants!();\n}\n",
+        "#[cfg(test)]\n#[macro_use]\nmod helpers {\n    make_constants!();\n}\n",
+        "#[cfg(test)]\nmod helpers {\n    #[macro_export]\n    macro_rules! k { () => {} }\n    make_constants!();\n}\n",
+    ] {
+        refused(helpers, header_arm_beside(helpers, &tests)?)?;
+    }
+    let sealed = "#[cfg(test)]\nmod helpers {\n    make_constants!();\n}\n";
+    match header_arm_beside(sealed, &tests)? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!(
+            "premise: a sealed test module is set aside, got {class:?}"
+        )),
+    }
+}
+
 #[test]
 fn a_slice_arm_is_selected_only_by_a_fitting_array_literal() -> Result<(), String> {
     let case = |input: &str| {

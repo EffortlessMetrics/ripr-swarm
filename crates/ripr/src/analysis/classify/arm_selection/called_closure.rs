@@ -15,9 +15,12 @@
 //!
 //! Everything else refuses. The closure or `fn` is a statement of the test's
 //! own top-level block, and its name appears only where it is defined and in
-//! top-level `name(argument);` calls. Before such a call stand only `let`s,
-//! items, assertions and other such calls, none able to leave the test
-//! early; inside the closure only other assertions run before the one read.
+//! top-level `name(argument);` calls. A closure is called only after its
+//! `let`; a nested `fn` is hoisted and may be called before its item. Before
+//! such a call stand only `let`s, items, assertions and other such calls,
+//! none able to leave the test early (a `let` that calls anything but the
+//! owner or a constructor, or uses a macro, may); inside the closure
+//! only other assertions run before the one read.
 
 use super::{ArmSelection, ArmSelector, owner_calls_in, whole_word_offsets};
 use crate::analysis::extract::mask_comments_and_strings;
@@ -54,7 +57,7 @@ impl ArmSelector {
         let Some(operands) = self.exact_operands(assertion_text) else {
             return false;
         };
-        let Some(call) = always_called_with(&test.body, assertion_text) else {
+        let Some(call) = always_called_with(&test.body, assertion_text, &self.owner) else {
             return false;
         };
         let [left, right] = operands.map(str::trim);
@@ -91,12 +94,12 @@ struct CalledWith {
 }
 
 #[cfg(not(feature = "lang-rust"))]
-fn always_called_with(_body: &str, _assertion: &str) -> Option<CalledWith> {
+fn always_called_with(_body: &str, _assertion: &str, _owner: &str) -> Option<CalledWith> {
     None
 }
 
 #[cfg(feature = "lang-rust")]
-fn always_called_with(body: &str, assertion: &str) -> Option<CalledWith> {
+fn always_called_with(body: &str, assertion: &str, owner: &str) -> Option<CalledWith> {
     use ra_ap_syntax::{
         AstNode, SyntaxKind, SyntaxNode,
         ast::{self, HasArgList, HasGenericParams, HasName},
@@ -159,6 +162,7 @@ fn always_called_with(body: &str, assertion: &str) -> Option<CalledWith> {
         .syntax()
         .ancestors()
         .find(|node| ast::ClosureExpr::can_cast(node.kind()) || ast::Fn::can_cast(node.kind()))?;
+    let is_closure = ast::ClosureExpr::can_cast(holder.kind());
     let (name, params, holder_body, definition) =
         if let Some(closure) = ast::ClosureExpr::cast(holder.clone()) {
             let statement = ast::LetStmt::cast(closure.syntax().parent()?)?;
@@ -237,8 +241,10 @@ fn always_called_with(body: &str, assertion: &str) -> Option<CalledWith> {
         .collect::<Vec<_>>();
     let mut arguments = Vec::new();
     let mut may_have_left = false;
+    let mut defined = false;
     for statement in &statements {
         if *statement == definition {
+            defined = true;
             continue;
         }
         let expression = ast::ExprStmt::cast(statement.clone())
@@ -251,13 +257,16 @@ fn always_called_with(body: &str, assertion: &str) -> Option<CalledWith> {
         {
             let mut passed = call.arg_list()?.args();
             let argument = passed.next()?;
-            if passed.next().is_some() || may_have_left {
+            // Before a closure's `let`, the name is some other function.
+            if passed.next().is_some() || (is_closure && !defined) || may_have_left {
                 return None;
             }
             arguments.push(argument.syntax().text().to_string());
-        } else if !(ast::LetStmt::can_cast(statement.kind())
-            || ast::Item::can_cast(statement.kind())
-            || is_assert(statement))
+        } else if ast::LetStmt::can_cast(statement.kind()) {
+            may_have_left |= may_not_return(statement, owner);
+        } else if !(is_assert(statement)
+            || (ast::Item::can_cast(statement.kind())
+                && !ast::MacroCall::can_cast(statement.kind())))
         {
             // Any other statement may leave or never return (an `if` that
             // exits the process, a loop that does not end).
@@ -280,7 +289,10 @@ fn always_called_with(body: &str, assertion: &str) -> Option<CalledWith> {
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
+        // `r#check` is the same name as `check`.
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT && token.text().trim_start_matches("r#") == name
+        })
         .count();
     // The definition and each call; anything else passes the closure away,
     // rebinds the name or calls it conditionally.
@@ -288,4 +300,36 @@ fn always_called_with(body: &str, assertion: &str) -> Option<CalledWith> {
         parameter,
         arguments,
     })
+}
+
+/// Whether running `node` might end the process, leave the test or never come
+/// back: it calls something other than the owner or an uppercase constructor
+/// (`std::process::exit`, a helper of unknown body), uses a macro (`todo!`),
+/// or loops. A closure literal runs nothing where it is written. `return`,
+/// `break` and `?` are read by the caller.
+#[cfg(feature = "lang-rust")]
+fn may_not_return(node: &ra_ap_syntax::SyntaxNode, owner: &str) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+    if ast::ClosureExpr::can_cast(node.kind()) {
+        return false;
+    }
+    let leaves = match node.kind() {
+        SyntaxKind::CALL_EXPR => !ast::CallExpr::cast(node.clone())
+            .and_then(|call| call.expr())
+            .is_some_and(|callee| {
+                let callee = callee.syntax().text().to_string();
+                callee == owner
+                    || callee
+                        .rsplit("::")
+                        .next()
+                        .is_some_and(|last| last.starts_with(char::is_uppercase))
+            }),
+        SyntaxKind::METHOD_CALL_EXPR
+        | SyntaxKind::MACRO_CALL
+        | SyntaxKind::LOOP_EXPR
+        | SyntaxKind::WHILE_EXPR
+        | SyntaxKind::FOR_EXPR => true,
+        _ => false,
+    };
+    leaves || node.children().any(|child| may_not_return(&child, owner))
 }
