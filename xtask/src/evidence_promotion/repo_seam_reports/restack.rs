@@ -207,14 +207,23 @@ fn plan(corpus: &Value, pins: &Pins, current: &str) -> Result<Vec<Target>, Strin
 // The recorded scratch root belongs to the producer's OS. Never open it or
 // interpret it relative to this host. A UNC root needs both server and share.
 fn legacy_absolute_root(root: &str) -> bool {
-    root.starts_with('/')
-        || crate::has_windows_drive_prefix(&repo_policy::normalize_slashes(root))
-        || root
-            .strip_prefix(r"\\")
-            .and_then(|unc| unc.split_once(['\\', '/']))
-            .is_some_and(|(server, tail)| {
-                !server.is_empty() && !tail.is_empty() && !tail.starts_with(['\\', '/'])
-            })
+    if root.starts_with('/') {
+        return true;
+    }
+    let path = repo_policy::normalize_slashes(root);
+    let has_share = |unc: &str| {
+        let mut parts = unc.split('/');
+        let named = |part: Option<&str>| !matches!(part, None | Some("" | "." | ".."));
+        named(parts.next()) && named(parts.next())
+    };
+    // Check verbatim forms before UNC so '?' cannot stand in for a server.
+    if let Some(rest) = path.strip_prefix("//?/") {
+        return crate::has_windows_drive_prefix(rest)
+            || rest
+                .split_once('/')
+                .is_some_and(|(kind, unc)| kind.eq_ignore_ascii_case("UNC") && has_share(unc));
+    }
+    crate::has_windows_drive_prefix(&path) || path.strip_prefix("//").is_some_and(has_share)
 }
 
 fn check_fresh_capture(target: &Target, fresh: &Value, current: &str) -> Result<(), String> {

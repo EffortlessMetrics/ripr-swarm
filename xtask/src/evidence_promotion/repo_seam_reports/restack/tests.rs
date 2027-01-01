@@ -180,6 +180,9 @@ fn a_schema_refresh_cannot_change_sources_inputs_or_judgments() -> Result<(), St
         r"\subject",
         r"\\host",
         r"\\host\\bad",
+        r"\\host\..\subject",
+        r"\\?\D:subject",
+        r"\\?\UNC\host",
     ] {
         target.report["artifact"]["repository"]["root"] = json!(root);
         assert!(
@@ -204,12 +207,17 @@ fn a_schema_refresh_cannot_change_sources_inputs_or_judgments() -> Result<(), St
             "changed",
         ),
     ];
+    let drive = ["D:", "scratch", "subject"].join("\\");
+    let slashed = ["d:", "scratch", "subject"].join("/");
+    let verbatim = format!(r"\\?\{drive}");
     for root in [
         "fixtures/a",
         "/tmp/subject",
-        r"D:\scratch\subject",
-        "d:/scratch/subject",
+        &drive,
+        &slashed,
+        &verbatim,
         r"\\host\share\subject",
+        r"\\?\UNC\host\share\subject",
     ] {
         target.report["artifact"]["repository"]["root"] = json!(root);
         check_fresh_capture(&target, &fresh, "1.10")?;
