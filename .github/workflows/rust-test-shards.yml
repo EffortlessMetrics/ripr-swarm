@@ -3,8 +3,9 @@ name: Rust Test Shards
 # The hosted required test phase, split into two jobs by kind of test target
 # (#10507, #20418).
 # `rust-gates.yml` runs every gate that needs no test run (policy, Clippy, goldens,
-# fixtures, corpora, doctests, PR evidence) and, called with `test-shards: 2`,
-# leaves `cargo nextest run --workspace --profile ci` to this workflow. The caller
+# fixtures, corpora, PR evidence) and, called with `test-shards: 2`, leaves
+# `cargo nextest run --workspace --profile ci`, the doctests and the Rust-only
+# lint to this workflow. The caller
 # starts the shards alongside those gates so the required context fits inside the
 # merge queue's status-check timeout (#4838); a gate failure therefore still spends
 # the shard minutes (#10346 traded for latency), and the caller's result requires
@@ -525,6 +526,16 @@ jobs:
             target/ripr/reports/blind-journey-execute.md
           if-no-files-found: warn
           retention-days: 5
+
+      # The doctests rust-gates.yml runs itself when it owns the tests. Shard 1
+      # already built the libraries they link, with the same features, so only
+      # rustdoc is left to run (#20418). They run after the shard's results are
+      # uploaded, also when a test failed, and a doctest failure fails this job
+      # and the caller's result.
+      - name: Required Rust doctests
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' }}
+        timeout-minutes: 15
+        run: cargo test --workspace --doc
 
       # #14263: the Rust-only library lint that rust-gates.yml runs itself when
       # it owns the tests. Shard 2 carries it here because the gates job is the

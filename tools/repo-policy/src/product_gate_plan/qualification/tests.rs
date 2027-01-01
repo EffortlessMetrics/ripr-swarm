@@ -120,12 +120,55 @@ fn full_portfolio_covers_each_independent_required_proposition() -> Result<(), S
     ] {
         assert_ne!(rows[id].domain, prep.domain);
     }
+    let doctests = rows["product.rust.workspace_doc_tests"];
+    assert_eq!(doctests.producer, "rust-github-tests");
+    assert_eq!(
+        doctests.dependencies,
+        ["product.rust.workspace_preparation"]
+    );
     let mut missing = plan.obligations;
     missing.retain(|r| r.id != "product.rust.partition_2");
     assert_eq!(
         Portfolio::from_rows(missing).err().as_deref(),
         Some("missing dependency for product.rust.workspace_tests")
     );
+    Ok(())
+}
+
+/// The Result reader refuses a plan whose producer differs from its own table,
+/// and its Python tests build their plan from that table. Compare the two here.
+#[test]
+fn every_producer_matches_the_result_reader() -> Result<(), String> {
+    let reader = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/actions/pr-candidate-admission/qualification_result.py"
+    ));
+    let (_, owners) = reader
+        .split_once("OWNERS = {")
+        .ok_or("reader has no OWNERS table")?;
+    let (owners, _) = owners.split_once('}').ok_or("unterminated OWNERS table")?;
+    let owners = owners
+        .split(',')
+        .filter_map(|entry| entry.split_once(':'))
+        .map(|(job, owner)| (job.trim(), owner.trim().trim_matches('"')))
+        .collect::<BTreeMap<_, _>>();
+    let (_, steps) = reader
+        .split_once("STEPS = {\n")
+        .ok_or("reader has no STEPS table")?;
+    let (steps, _) = steps.split_once("\n}").ok_or("unterminated STEPS table")?;
+    let mut read = BTreeMap::new();
+    for line in steps.lines() {
+        let (id, rest) = line.split_once(": (").ok_or("unreadable STEPS row")?;
+        let (job, _) = rest.split_once(',').ok_or("STEPS row without a job")?;
+        let owner = owners.get(job).ok_or("STEPS row with an unknown job")?;
+        read.insert(format!("product.{}", id.trim().trim_matches('"')), *owner);
+    }
+    let issued = queue(&["crates/ripr/src/lib.rs"])?
+        .obligations
+        .iter()
+        .map(|row| (row.id.to_owned(), row.producer))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(issued, read);
     Ok(())
 }
 
