@@ -37,8 +37,8 @@
 use super::{
     TypeScriptAssertion, assertion_oracle_text, strongest_assertion, ts_oracle_kind_matches_seam,
 };
-use crate::domain::ProbeFamily;
-use std::cmp::Ordering;
+use crate::domain::{OracleKind, ProbeFamily};
+use std::cmp::{Ordering, Reverse};
 
 /// The selected assertion of one test, or why there is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +132,58 @@ pub(crate) fn row_projection_move(
         }
         TypeScriptAssertionSelection::NoAssertion => None,
     }
+}
+
+/// Which of two oracle kinds of equal strength speaks for a finding: the lower
+/// value wins (RIPR-SPEC-0243, tied related tests).
+///
+/// A check of a value comes before a check that only something was thrown,
+/// which says nothing about a returned value or a side effect. On a changed
+/// `throw` (`ErrorPath`) the error checks come first instead.
+pub(super) fn oracle_kind_precedence(kind: &OracleKind, probe_family: Option<&ProbeFamily>) -> u8 {
+    let error_path = matches!(probe_family, Some(ProbeFamily::ErrorPath));
+    match kind {
+        OracleKind::ExactValue
+        | OracleKind::WholeObjectEquality
+        | OracleKind::GuardedResultMatch => 2,
+        OracleKind::ExactErrorVariant if error_path => 0,
+        OracleKind::BroadError if error_path => 1,
+        OracleKind::ExactErrorVariant => 3,
+        OracleKind::Snapshot => 4,
+        OracleKind::MockExpectation => 5,
+        OracleKind::RelationalCheck => 6,
+        OracleKind::BroadError => 7,
+        OracleKind::SmokeOnly => 8,
+        OracleKind::Unknown => 9,
+    }
+}
+
+/// What the strongest assertion of a test checks, without anything that names
+/// the test's file: strength, kind, whether it states an expected value, then
+/// the assertion's own text. The smaller key is the preferred check.
+pub(super) type TypeScriptCheckKey<'a> = (
+    Reverse<u8>,
+    u8,
+    bool,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+pub(super) fn best_check_key(assertions: &[TypeScriptAssertion]) -> Option<TypeScriptCheckKey<'_>> {
+    assertions
+        .iter()
+        .map(|assertion| {
+            (
+                Reverse(assertion.oracle_strength.rank()),
+                oracle_kind_precedence(&assertion.oracle_kind, None),
+                assertion.expected_value_or_variant.is_none(),
+                assertion.matcher.as_str(),
+                assertion.observed_expression.as_deref(),
+                assertion.expected_value_or_variant.as_deref(),
+            )
+        })
+        .min()
 }
 
 /// Total order where the selected assertion sorts first: strength, then the

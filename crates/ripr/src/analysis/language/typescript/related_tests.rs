@@ -3995,9 +3995,17 @@ pub(crate) fn sort_related_candidates(
                 shared_directory_depth(owner_file, &right.test.file)
                     .cmp(&shared_directory_depth(owner_file, &left.test.file))
             })
-            .then_with(|| left.test.file.cmp(&right.test.file))
+            // #23792: tests that tie are ordered by what they check and what
+            // they hold, never by their file name, because the first and last
+            // of a tie are read below. The path only separates two tests with
+            // the same check, line, name and body.
+            .then_with(|| {
+                best_check_key(&left.test.assertions).cmp(&best_check_key(&right.test.assertions))
+            })
             .then_with(|| left.test.line.cmp(&right.test.line))
             .then_with(|| left.test.name.cmp(&right.test.name))
+            .then_with(|| left.test.body_text.cmp(&right.test.body_text))
+            .then_with(|| left.test.file.cmp(&right.test.file))
     });
 }
 

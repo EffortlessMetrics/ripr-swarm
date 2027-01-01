@@ -5193,14 +5193,24 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
         .filter(|candidate| candidate_observes_owner_call(candidate))
         // Each test contributes the assertion its related-test row shows
         // (#5525), so the metadata and the row never describe different
-        // assertions of one test; across tests the last strongest wins, the
-        // same rule the repair packet uses to pick its target row.
+        // assertions of one test. Across tests of equal strength the kind
+        // precedence, then a stated expected value, decide (#23792); the
+        // last of a full tie wins in the candidates' content order.
         .filter_map(|candidate| {
             select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
                 .assertion()
                 .map(|assertion| (assertion, candidate))
         })
-        .max_by_key(|(assertion, _)| assertion.oracle_strength.rank());
+        .max_by_key(|(assertion, _)| {
+            (
+                assertion.oracle_strength.rank(),
+                std::cmp::Reverse(oracle_kind_precedence(
+                    &assertion.oracle_kind,
+                    Some(probe_family),
+                )),
+                assertion.expected_value_or_variant.is_some(),
+            )
+        });
 
     match strongest_assertion_with_file {
         Some((assertion, candidate)) => {
