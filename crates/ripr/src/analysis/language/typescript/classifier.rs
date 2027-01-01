@@ -22760,7 +22760,8 @@ fn ts_one_hop_owner_binding<'a>(
 /// The names a related test calls the owner by: its own name, plus the
 /// `import { owner as local }` locals behind an `ImportAliasOwnerCall`
 /// relation and the RIPR-SPEC-0251 default-import locals behind an
-/// `ImportedOwnerCall` relation.
+/// `ImportedOwnerCall` relation, and the locals that reach it through a
+/// re-export or a second exported name (#21415).
 pub(crate) fn ts_owner_call_names<'a>(
     candidate: &TypeScriptRelatedCandidate<'a>,
     owner: &'a TypeScriptOwner,
@@ -22783,6 +22784,11 @@ pub(crate) fn ts_owner_call_names<'a>(
             alias_map,
             workspace_root,
         ));
+    }
+    for local in candidate.second_names() {
+        if !names.contains(&local) {
+            names.push(local);
+        }
     }
     names
 }
