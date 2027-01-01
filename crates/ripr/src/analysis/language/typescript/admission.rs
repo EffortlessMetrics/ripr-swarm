@@ -3422,7 +3422,7 @@ fn registration_kind(name: &str) -> Option<RegistrationKind> {
     }
 }
 
-/// `vi.mock(path)` / `jest.doMock(path, options)`: without a factory the
+/// `vi.mock(path)` / `vitest.mock(path)` / `jest.doMock(path, options)`: without a factory the
 /// runner substitutes a manual mock from `__mocks__/`, test-support code that
 /// can fail the test under the production module's name.
 fn is_module_mock_without_factory(callee: &Expression<'_>, arguments: &[Argument<'_>]) -> bool {
@@ -3431,7 +3431,8 @@ fn is_module_mock_without_factory(callee: &Expression<'_>, arguments: &[Argument
     };
     let is_runner_object = matches!(
         member.object.get_inner_expression(),
-        Expression::Identifier(object) if matches!(object.name.as_str(), "vi" | "jest")
+        Expression::Identifier(object)
+            if matches!(object.name.as_str(), "vi" | "vitest" | "jest")
     );
     if !is_runner_object || !matches!(member.property.name.as_str(), "mock" | "doMock") {
         return false;

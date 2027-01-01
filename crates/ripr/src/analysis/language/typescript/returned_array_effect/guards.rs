@@ -4,14 +4,18 @@
 
 use super::*;
 use oxc_ast::ast::{
-    AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, CallExpression,
-    Declaration, ExportDefaultDeclarationKind, FormalParameters, FunctionBody, IdentifierReference,
-    Program, SimpleAssignmentTarget, TSType, TSTypeAnnotation, VariableDeclaration,
+    ArrowFunctionExpression, AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern,
+    BlockStatement, CallExpression, CatchClause, Class, Declaration, ExportDefaultDeclarationKind,
+    ForInStatement, ForOfStatement, ForStatement, FormalParameter, FormalParameterRest,
+    FormalParameters, Function, FunctionBody, IdentifierReference, Program, SimpleAssignmentTarget,
+    StaticBlock, SwitchStatement, TSType, TSTypeAnnotation, VariableDeclaration,
     VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::GetSpan;
-use std::collections::HashMap;
+use oxc_span::{GetSpan, Span};
+use oxc_syntax::scope::ScopeFlags;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// Whether every declaration in the owner is one the evaluator scopes exactly
 /// as JavaScript does, in code it runs and in code it does not. Only `const`,
@@ -345,11 +349,101 @@ struct Reached {
     first: usize,
     last: usize,
     text: String,
+    /// The statement, and the declaration of each local its test body makes.
+    span: Span,
+    declared: Arc<HashMap<String, Span>>,
 }
 
 /// The assertion statements of a test file that run whenever their test does,
 /// keyed by the line the `test(..)` / `it(..)` call starts on.
-pub(super) struct TestFile(HashMap<usize, Vec<Reached>>);
+pub(super) struct TestFile {
+    reached: HashMap<usize, Vec<Reached>>,
+    names: Names,
+}
+
+/// Where the names of a test file are bound, read and written.
+#[derive(Default)]
+struct Names {
+    bound: HashMap<String, Vec<Binding>>,
+    read: HashMap<String, Vec<u32>>,
+    written: HashMap<String, Vec<u32>>,
+    /// Each `const name = callee(..)`, awaited or not.
+    made: HashMap<String, Vec<Made>>,
+}
+
+struct Made {
+    scope: Span,
+    declarator: Span,
+    /// The name the called chain starts from.
+    root: String,
+}
+
+/// One binding: the offsets it is visible at, and the specifier of the import
+/// or `require` that makes it (`None` for any other binding).
+struct Binding {
+    scope: Span,
+    from: Option<String>,
+}
+
+impl Binding {
+    fn covers(&self, at: u32) -> bool {
+        self.scope.start <= at && at < self.scope.end
+    }
+}
+
+impl Names {
+    /// Whether `name`, read at `at`, may be something else than its import.
+    fn rebound_at(&self, name: &str, at: u32) -> bool {
+        let Some(bound) = self.bound.get(name) else {
+            return false;
+        };
+        let mut specifiers = BTreeSet::new();
+        for binding in bound.iter().filter(|binding| binding.covers(at)) {
+            match &binding.from {
+                Some(from) => specifiers.insert(from),
+                None => return true,
+            };
+        }
+        specifiers.len() > 1
+    }
+
+    /// The `const` declarator that gives `name`, read at `at`, the result of
+    /// a call through one of `callees`: a suite's or the module's local. The
+    /// innermost binding of `name` there has to be that one.
+    fn made_outside(&self, name: &str, at: u32, callees: &[&str]) -> Option<Span> {
+        let scope = self
+            .bound
+            .get(name)?
+            .iter()
+            .filter(|binding| binding.covers(at))
+            .map(|binding| binding.scope)
+            .min_by_key(|scope| scope.end - scope.start)?;
+        let mut there = self
+            .made
+            .get(name)?
+            .iter()
+            .filter(|made| made.scope == scope);
+        let made = there.next()?;
+        let calls_one = callees
+            .iter()
+            .any(|callee| callee.split('.').next() == Some(made.root.as_str()));
+        (there.next().is_none() && calls_one).then_some(made.declarator)
+    }
+
+    /// Whether some write to `name` reaches no local binding of its own, so
+    /// it replaces what the whole file sees.
+    fn rebound_for_the_file(&self, name: &str) -> bool {
+        self.written.get(name).is_some_and(|writes| {
+            writes.iter().any(|at| {
+                !self.bound.get(name).is_some_and(|bound| {
+                    bound
+                        .iter()
+                        .any(|binding| binding.from.is_none() && binding.covers(*at))
+                })
+            })
+        })
+    }
+}
 
 fn squeeze(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
@@ -376,6 +470,9 @@ impl TestFile {
             }
             let mut runner = Runner::default();
             runner.visit_program(&parsed.program);
+            for reads in runner.names.read.values_mut() {
+                reads.sort_unstable();
+            }
             if runner.refused {
                 return None;
             }
@@ -387,10 +484,65 @@ impl TestFile {
                 reached: HashMap::new(),
             };
             tests.visit_program(&parsed.program);
-            Some(TestFile(tests.reached))
+            Some(TestFile {
+                reached: tests.reached,
+                names: runner.names,
+            })
         })
         .ok()
         .flatten()
+    }
+
+    /// Whether one of the owner's `names` may stand for something else than
+    /// the import where `assertion` of `test` makes its call: a binding of
+    /// that name visible there, or a write that reaches the module's. A
+    /// binding in another test or helper is not visible there.
+    pub(super) fn rebinds(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+        names: &[&str],
+    ) -> bool {
+        let observed = assertion
+            .observed_expression
+            .as_deref()
+            .unwrap_or_default()
+            .trim();
+        let Some(statement) = self.statement(test, assertion) else {
+            return true;
+        };
+        // The statement that asserts, and the one that declares the observed
+        // local, in the test body or as a `const` of an enclosing scope. A
+        // local bound anywhere else hides where the call is made.
+        let mut sites = vec![statement.span];
+        sites.extend(statement.declared.get(observed).copied());
+        let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+        if sites.len() == 1 && !observed.is_empty() && observed.chars().all(identifier) {
+            let Some(declarator) = self
+                .names
+                .made_outside(observed, statement.span.start, names)
+            else {
+                return true;
+            };
+            sites.push(declarator);
+        }
+        names.iter().any(|name| {
+            let name = name.split('.').next().unwrap_or(name);
+            if self.names.rebound_for_the_file(name) {
+                return true;
+            }
+            // `read` is in source order.
+            self.names.read.get(name).is_some_and(|reads| {
+                sites.iter().any(|site| {
+                    let from = reads.partition_point(|at| *at < site.start);
+                    reads
+                        .iter()
+                        .skip(from)
+                        .take_while(|at| **at < site.end)
+                        .any(|at| self.names.rebound_at(name, *at))
+                })
+            })
+        })
     }
 
     /// Whether the assertion is a direct statement of its test callback with
@@ -401,6 +553,14 @@ impl TestFile {
         test: &TypeScriptTest,
         assertion: &TypeScriptAssertion,
     ) -> bool {
+        self.statement(test, assertion).is_some()
+    }
+
+    fn statement(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+    ) -> Option<&Reached> {
         let observed = squeeze(assertion.observed_expression.as_deref().unwrap_or_default());
         let expected = squeeze(
             assertion
@@ -408,14 +568,12 @@ impl TestFile {
                 .as_deref()
                 .unwrap_or_default(),
         );
-        self.0.get(&test.line).is_some_and(|statements| {
-            statements.iter().any(|statement| {
-                statement.first <= assertion.line
-                    && assertion.line <= statement.last
-                    && statement.text.contains(&assertion.matcher)
-                    && statement.text.contains(&observed)
-                    && statement.text.contains(&expected)
-            })
+        self.reached.get(&test.line)?.iter().find(|statement| {
+            statement.first <= assertion.line
+                && assertion.line <= statement.last
+                && statement.text.contains(&assertion.matcher)
+                && statement.text.contains(&observed)
+                && statement.text.contains(&expected)
         })
     }
 }
@@ -467,12 +625,85 @@ struct Runner {
     /// Offsets of the `expect`, `process` and hook references seen in a
     /// position that is allowed.
     allowed: Vec<u32>,
+    names: Names,
+    /// Enclosing scopes, innermost last, and which of them are functions.
+    scopes: Vec<(Span, bool)>,
     refused: bool,
 }
 
 impl Runner {
     fn name(&mut self, name: &str) {
         self.refused |= matches!(name, "skip" | "extend" | "arguments");
+    }
+
+    /// The innermost scope, or for `var` the function's.
+    fn scope(&self, hoisted: bool) -> Span {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|(_, function)| !hoisted || *function)
+            .map_or(Span::new(0, u32::MAX), |(span, _)| *span)
+    }
+
+    /// Bind `name` in the innermost scope, or for `var` in the function's.
+    fn bind(&mut self, name: &str, from: Option<&str>, hoisted: bool) {
+        let scope = self.scope(hoisted);
+        self.names
+            .bound
+            .entry(name.to_string())
+            .or_default()
+            .push(Binding {
+                scope,
+                from: from.map(str::to_string),
+            });
+    }
+
+    fn write(&mut self, name: &str, at: u32) {
+        self.names
+            .written
+            .entry(name.to_string())
+            .or_default()
+            .push(at);
+    }
+
+    fn scoped(&mut self, span: Span, function: bool, walk: impl FnOnce(&mut Self)) {
+        self.scopes.push((span, function));
+        walk(self);
+        self.scopes.pop();
+    }
+}
+
+/// The name `a(..)`, `a.b(..)` or `await a(..)` starts from.
+fn called_root<'e>(init: &'e Expression<'_>) -> Option<&'e str> {
+    let mut callee = match init.get_inner_expression() {
+        Expression::CallExpression(call) => &call.callee,
+        Expression::AwaitExpression(awaited) => return called_root(&awaited.argument),
+        _ => return None,
+    };
+    loop {
+        match callee.get_inner_expression() {
+            Expression::Identifier(id) => return Some(id.name.as_str()),
+            Expression::StaticMemberExpression(member) => callee = &member.object,
+            _ => return None,
+        }
+    }
+}
+
+/// The specifier of `require("..")` or `await import("..")`.
+fn loaded_specifier<'e>(init: &'e Expression<'_>) -> Option<&'e str> {
+    let source = match init {
+        Expression::CallExpression(call) if matches!(&call.callee, Expression::Identifier(id) if id.name == "require") => {
+            call.arguments.first()?.as_expression()?
+        }
+        Expression::AwaitExpression(awaited) => match &awaited.argument {
+            Expression::ImportExpression(import) => &import.source,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match source {
+        Expression::StringLiteral(source) => Some(source.value.as_str()),
+        _ => None,
     }
 }
 
@@ -486,6 +717,11 @@ impl<'a> Visit<'a> for Runner {
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         let name = identifier.name.as_str();
         self.name(name);
+        self.names
+            .read
+            .entry(name.to_string())
+            .or_default()
+            .push(identifier.span.start);
         if (matches!(name, "expect" | "process") || HOOKS.contains(&name))
             && !self.allowed.contains(&identifier.span.start)
         {
@@ -512,6 +748,8 @@ impl<'a> Visit<'a> for Runner {
             .is_none_or(|list| list.is_empty())
             && import.source.value.starts_with('.');
         for specifier in import.specifiers.iter().flatten() {
+            let local = specifier.local().name.as_str();
+            self.bind(local, Some(import.source.value.as_str()), false);
             if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named) = specifier {
                 let imported = named.imported.name();
                 self.name(imported.as_str());
@@ -530,6 +768,177 @@ impl<'a> Visit<'a> for Runner {
             }
         }
         walk::walk_variable_declarator(self, declarator);
+    }
+
+    // `const x = require("..")` or `const { x } = require("..")` binds what
+    // an import of the same name would.
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        let hoisted = declaration.kind == VariableDeclarationKind::Var;
+        for declarator in &declaration.declarations {
+            let specifier = declarator.init.as_ref().and_then(loaded_specifier);
+            // `const { a: b } = require(..)` renames: `b` is not the import
+            // of that name.
+            let renamed: Vec<u32> = match &declarator.id {
+                BindingPattern::ObjectPattern(pattern) => pattern
+                    .properties
+                    .iter()
+                    .filter_map(|property| match &property.value {
+                        BindingPattern::BindingIdentifier(id)
+                            if property.key.static_name().as_deref() == Some(id.name.as_str()) =>
+                        {
+                            None
+                        }
+                        other => Some(other.get_binding_identifiers()),
+                    })
+                    .flatten()
+                    .map(|id| id.span.start)
+                    .collect(),
+                BindingPattern::ArrayPattern(pattern) => pattern
+                    .elements
+                    .iter()
+                    .flatten()
+                    .flat_map(|element| element.get_binding_identifiers())
+                    .map(|id| id.span.start)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if declaration.kind == VariableDeclarationKind::Const
+                && let BindingPattern::BindingIdentifier(id) = &declarator.id
+                && let Some(root) = declarator.init.as_ref().and_then(called_root)
+            {
+                let made = Made {
+                    scope: self.scope(false),
+                    declarator: declarator.span,
+                    root: root.to_string(),
+                };
+                self.names
+                    .made
+                    .entry(id.name.to_string())
+                    .or_default()
+                    .push(made);
+            }
+            for id in declarator.id.get_binding_identifiers() {
+                let from = specifier.filter(|_| !renamed.contains(&id.span.start));
+                self.bind(id.name.as_str(), from, hoisted);
+            }
+        }
+        walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        for id in parameter.pattern.get_binding_identifiers() {
+            self.bind(id.name.as_str(), None, true);
+        }
+        walk::walk_formal_parameter(self, parameter);
+    }
+
+    fn visit_formal_parameter_rest(&mut self, parameter: &FormalParameterRest<'a>) {
+        for id in parameter.rest.argument.get_binding_identifiers() {
+            self.bind(id.name.as_str(), None, true);
+        }
+        walk::walk_formal_parameter_rest(self, parameter);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        // A declaration's name belongs to the scope around it.
+        if function.is_declaration()
+            && let Some(id) = &function.id
+        {
+            self.bind(id.name.as_str(), None, false);
+        }
+        self.scoped(function.span, true, |runner| {
+            if !function.is_declaration()
+                && let Some(id) = &function.id
+            {
+                runner.bind(id.name.as_str(), None, false);
+            }
+            walk::walk_function(runner, function, flags);
+        });
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.scoped(arrow.span, true, |runner| {
+            walk::walk_arrow_function_expression(runner, arrow);
+        });
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if class.is_declaration()
+            && let Some(id) = &class.id
+        {
+            self.bind(id.name.as_str(), None, false);
+        }
+        self.scoped(class.span, false, |runner| {
+            if !class.is_declaration()
+                && let Some(id) = &class.id
+            {
+                runner.bind(id.name.as_str(), None, false);
+            }
+            walk::walk_class(runner, class);
+        });
+    }
+
+    fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+        self.scoped(block.span, false, |runner| {
+            walk::walk_block_statement(runner, block);
+        });
+    }
+
+    fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        self.scoped(block.span, true, |runner| {
+            walk::walk_static_block(runner, block);
+        });
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.scoped(statement.span, false, |runner| {
+            walk::walk_switch_statement(runner, statement);
+        });
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        self.scoped(statement.span, false, |runner| {
+            walk::walk_for_statement(runner, statement);
+        });
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        self.scoped(statement.span, false, |runner| {
+            walk::walk_for_in_statement(runner, statement);
+        });
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.scoped(statement.span, false, |runner| {
+            walk::walk_for_of_statement(runner, statement);
+        });
+    }
+
+    fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
+        self.scoped(clause.span, false, |runner| {
+            if let Some(parameter) = &clause.param {
+                for id in parameter.pattern.get_binding_identifiers() {
+                    runner.bind(id.name.as_str(), None, false);
+                }
+            }
+            walk::walk_catch_clause(runner, clause);
+        });
+    }
+
+    // `[build] = ..` and `build = ..` replace what a binding held.
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) = target {
+            self.write(identifier.name.as_str(), identifier.span.start);
+        }
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.write(property.binding.name.as_str(), property.binding.span.start);
+        walk::walk_assignment_target_property_identifier(self, property);
     }
 
     fn visit_static_member_expression(
@@ -638,6 +1047,24 @@ impl Tests<'_> {
     }
 
     fn body(&mut self, test_line: usize, body: &FunctionBody<'_>) {
+        let declared: HashMap<String, Span> = body
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::VariableDeclaration(declaration) => Some(declaration),
+                _ => None,
+            })
+            .flat_map(|declaration| {
+                declaration.declarations.iter().flat_map(|declarator| {
+                    declarator
+                        .id
+                        .get_binding_identifiers()
+                        .into_iter()
+                        .map(|id| (id.name.to_string(), declaration.span))
+                })
+            })
+            .collect();
+        let declared = Arc::new(declared);
         for statement in &body.statements {
             if let Statement::ExpressionStatement(expression) = statement {
                 let called = match &expression.expression {
@@ -655,6 +1082,8 @@ impl Tests<'_> {
                         first: self.line(span.start),
                         last: self.line(span.end),
                         text: squeeze(&self.source[span.start as usize..span.end as usize]),
+                        span,
+                        declared: Arc::clone(&declared),
                     };
                     self.reached.entry(test_line).or_default().push(reached);
                 }
@@ -679,8 +1108,9 @@ impl<'a> Visit<'a> for Tests<'_> {
                     {
                         self.body(line, &arrow.body);
                     }
+                    // A generator's body never runs.
                     Some(Expression::FunctionExpression(function))
-                        if takes_nothing(&function.params) =>
+                        if takes_nothing(&function.params) && !function.generator =>
                     {
                         if let Some(body) = function.body.as_ref() {
                             self.body(line, body);

@@ -245,7 +245,9 @@ impl<'a> Visit<'a> for Reader<'_> {
             }
         }
         if let Expression::StaticMemberExpression(member) = &call.callee
-            && (member.object.is_specific_id("jest") || member.object.is_specific_id("vi"))
+            && ["jest", "vi", "vitest"]
+                .iter()
+                .any(|runner| member.object.is_specific_id(runner))
             && matches!(
                 member.property.name.as_str(),
                 "mock" | "doMock" | "setMock" | "unstable_mockModule"

@@ -73,7 +73,9 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// changed owner as a bare argument (#18334). `28`: that entry also names
 /// the decorating wrapper and the source of a decorated matcher's symbol key.
 /// `29`: assertions of an awaited `waitFor` callback are collected (#21732).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "29";
+/// `30`: which tests are read as unfocused widens, and `vitest` object mocks
+/// are recorded (#23031).
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "30";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips

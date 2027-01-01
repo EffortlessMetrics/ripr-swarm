@@ -873,7 +873,7 @@ fn keep_offsets_within_original_prefix(
 /// the classifier to surface the `mocked_module` static-limit per
 /// RIPR-SPEC-0026, and by the owner-module mock guard.
 ///
-/// The runner object may be `vi`/`jest`, a renamed or namespace import of
+/// The runner object may be `vi`/`vitest`/`jest`, a renamed or namespace import of
 /// either from a test runner module, or a `const` alias or destructured
 /// method bound anywhere in the file (#4294). Aliases ignore lexical scope,
 /// which only errs toward recording a mock. Parentheses,
@@ -907,7 +907,7 @@ pub(crate) fn extract_mocks_from_statements(
 /// (#4294).
 pub(crate) const UNRESOLVED_MOCK_SPECIFIER: &str = "<unresolved mock specifier>";
 
-const RUNNER_OBJECTS: [&str; 2] = ["vi", "jest"];
+const RUNNER_OBJECTS: [&str; 3] = ["vi", "vitest", "jest"];
 
 /// Runner-object methods that replace a module for the importing test.
 const RUNNER_MOCK_METHODS: [&str; 4] = ["mock", "doMock", "unstable_mockModule", "setMock"];
@@ -919,7 +919,7 @@ const MOCK_MODULE_RUNNERS: [&str; 2] = ["bun:test", "node:test"];
 /// The names through which a test file reaches a runner's mock API.
 #[derive(Default)]
 struct MockRunner {
-    /// Identifiers bound to the runner object (`vi`, `jest`, aliases).
+    /// Identifiers bound to the runner object (`vi`, `vitest`, `jest`, aliases).
     objects: Vec<String>,
     /// Namespace imports of a runner module (`import * as vt from "vitest"`).
     namespaces: Vec<String>,
@@ -2448,7 +2448,7 @@ fn member_use_in_text(text: &str, name: &str) -> bool {
 }
 
 /// Modules whose `beforeEach`/`beforeAll` run before every test in scope.
-const TEST_RUNNER_MODULES: [&str; 5] = [
+pub(super) const TEST_RUNNER_MODULES: [&str; 5] = [
     "vitest",
     "@jest/globals",
     "bun:test",

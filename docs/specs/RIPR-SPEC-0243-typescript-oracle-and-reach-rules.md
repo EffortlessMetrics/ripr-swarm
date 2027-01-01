@@ -509,14 +509,51 @@ limitation says the runner skips the file's other tests. A test inside a
 focused suite keeps its reading, also beside a focused sibling, where the
 runners disagree. A file that imports `node:test` keeps its reading: that
 runner honours `only` just under `--test-only`. A member named `only` on
-any other object is not a focus.
+any other object is not a focus, except as in the next paragraph.
 
-Amended 2026-12-30 (#17986, other spellings of a focus): `fit(..)`,
-`fit.each(..)(..)` and `fdescribe(..)` with a title and a body are focused
-registrations too, unless the file binds `fit` or `fdescribe` itself. So is a
-test or suite registered with a literal `{ only: true }` options object in a
-file that imports `vitest`; Jest and mocha read no such object. The limitation
-names the spelling.
+Amended 2026-12-31 (#23031, other spellings of a focus): a runner name
+(`test`, `it`, `specify`, `describe`, `context`, `suite`, or a local bound
+from a runner-module import or from one of those) is a root however it is
+bound, including an import from a local module and a callback parameter,
+unless the file builds the value itself from expressions that hold no runner.
+An expression holds one when it names a runner, reads the global object in any
+wrapper, loads a runner module with `require` or `import()` (or loads a module
+named only at run time), or names a local value, function or class that does,
+also one declared further down the file.
+On such a root a file holds a focused registration when it (a) calls `.only`
+with any arguments; (b) reads `.only`, `["only"]` or a literal template key
+off it (`const o = test.only`, `test["only"](..)`, `(test.only)(..)`,
+`const t = test.extend({}); t.only(..)`, `globalThis.test.only(..)`), or
+destructures `only` from it, except that a member read off a parameter, off an
+imported `context` / `suite` or off what a call that takes no runner returned
+is no focus; or (c) gives a registration an options object with an `only` key
+whose value is not written `false`, inline, spread, chosen by a condition or
+held in a local (on an imported, returned or parameter root, a member the
+runner does not register through, such as `suite.run(..)`, counts only a
+written `only: true`). (d) It also does when it refers to Jest's `fit` /
+`fdescribe` without declaring or importing that name itself (`@jest/globals`
+excepted). (c) applies in a file that imports `vitest`, or to an imported
+root: Jest and mocha read no options object. A call of `fit` / `fdescribe`
+with fewer than two arguments registers nothing. The callback of
+`import("vitest").then(..)` binds a runner. The limitation names the spelling:
+`.only`, `fit` or `fdescribe`, or `only: true` (#17986).
+
+Any other name is never a focus when it is imported from a module that is no
+runner or holds what a call that takes no runner returned
+(`route.only("/x", fn)`, `app.get("/users", schema, fn)`). Otherwise it is one
+only in a file that passes a runner around as a value (`[test]`,
+`{ t: test }`, `reg(test)`), for `<name>.only("title", fn)` or for a titled
+call with a callback whose `only` value can be a flag (not written as an
+array, object, string, number or `null`, inline or through a local).
+
+A registration is itself focused by an `only` member, `fit` / `fdescribe` or a
+literal `{ only: true }`; one focused only through a local or a computed value
+is read as unfocused. Not read: options imported from another module, returned
+by a call, held in a member or filled by `Object.assign`, a key built at run
+time, a runner handed out under another name by a local module (`t.only(..)`,
+`myTest.only(..)`, `get().only(..)`), a focus registered by a helper module,
+`.only` read off a parameter and called later, and a `globals: true` run's
+options in a file with no `vitest` import.
 
 Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
 the files its `test.include` patterns match (by default
@@ -4770,6 +4807,7 @@ file-local mocks of every related test the mock collector selects
 is appended to `missing` after the class is chosen.
 
 A module mock is file-scoped (#17532): `vi.mock(...)` / `jest.mock(...)`
+(Vitest also exports the object as `vitest`, read the same, #23031)
 replaces a module only for the tests of the file that declares it, and a
 runner setup file's mock reaches every test the config governs (it is
 copied into each governed test's `mocks_in_file`). An inherited mock
@@ -6251,7 +6289,16 @@ Required, all together:
   that assertion;
 - the assertion is a direct statement of its `test` / `it` callback body, with
   no earlier statement there that can `return` or `throw`, and that callback
-  takes no parameter (a test context can skip the test);
+  takes no parameter (a test context can skip the test) and is not a generator
+  (its body never runs);
+- where the asserting statement, or the declaration of the local it observes,
+  reads the owner's local name, the name is the `import`, `require` or
+  `await import` of one module: no declaration, parameter or destructuring of
+  that name is in scope there, and no assignment in the file replaces the
+  module-wide binding. A binding in another test or helper does not count. An
+  observed local is declared directly in the test body, or is the innermost
+  `const` of that name in an enclosing suite or the module, whose value is a
+  call through the owner's local name; any other grants nothing (#23031);
 - every argument and the expected value are literals (ASCII strings, numbers,
   booleans, `null`, arrays of these);
 - both bodies evaluate completely in the bounded evaluator, which reads
