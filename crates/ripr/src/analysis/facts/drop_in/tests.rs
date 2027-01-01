@@ -582,3 +582,28 @@ fn harness_rebinding_reads_renames_and_keeps_ordinary_declarations() -> Result<(
     }
     Ok(())
 }
+
+/// #5040: one analysis reads a directory's manifest chain once per harness
+/// name; a new index reads it again.
+#[test]
+fn harness_rebinding_is_kept_per_directory_for_one_analysis() -> Result<(), String> {
+    let manifest = "[package]\nname = \"owner\"\nversion = \"0.1.0\"\n\
+                    [dependencies]\ntokio = { package = \"fake\", version = \"1\" }\n";
+    let root = temp_workspace("harness-rebinding-kept", &[("Cargo.toml", manifest)])?;
+    let authority = DropInManifests::new(&root);
+    let first = authority.harness_rebinding(Path::new(FILE), "tokio");
+    std::fs::remove_file(root.join("Cargo.toml")).map_err(|error| error.to_string())?;
+    let kept = authority.harness_rebinding(Path::new(FILE), "tokio");
+    let fresh = DropInManifests::new(&root).harness_rebinding(Path::new(FILE), "tokio");
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    assert_eq!(first, Some(HarnessRebinding::OtherPackage("fake".into())));
+    assert_eq!(
+        kept, first,
+        "the same analysis does not read the manifest again"
+    );
+    assert_eq!(
+        fresh, None,
+        "a new index reads the manifests as they are now"
+    );
+    Ok(())
+}

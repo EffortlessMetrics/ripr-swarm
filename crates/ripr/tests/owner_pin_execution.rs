@@ -2185,6 +2185,93 @@ fn async_harness_credit_needs_the_manifest_to_keep_the_crate_name() -> Result<()
     Ok(())
 }
 
+/// #5040: a changed or added match arm reads its equality through its own
+/// macro-identity rule, and some shapes skip the family gate. Both still have
+/// to ask what the manifest binds the harness name to.
+#[test]
+fn renamed_async_harness_withholds_match_arm_credit() -> Result<(), String> {
+    let package = "[package]\nname = \"owner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let real = "[dependencies]\ntokio = \"1\"\n";
+    let renamed = "[dependencies]\ntokio = { package = \"faketokio\", version = \"1\" }\n";
+    let changed = (
+        "        K::A => 2,\n",
+        "@@ -3,3 +3,3 @@\n     match k {\n-        K::A => 1,\n+        K::A => 2,\n         K::B => 3,\n",
+    );
+    let added = (
+        "        K::A => 2,\n",
+        "@@ -3,2 +3,3 @@\n     match k {\n+        K::A => 2,\n         K::B => 3,\n",
+    );
+    for (label, (arm, hunk), assertion, expected) in [
+        (
+            "changed arm",
+            changed,
+            "assert_eq!(f(K::A), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "added arm",
+            added,
+            "assert_eq!(f(K::A), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "qualified assertion",
+            changed,
+            "std::assert_eq!(f(K::A), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ungated shape",
+            changed,
+            "assert_matches!(f(K::A), 2);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        for (dependencies, expected) in [
+            (real, expected.clone()),
+            (renamed, ExposureClass::StaticUnknown),
+        ] {
+            let scratch = Scratch::create()?;
+            std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+            std::fs::write(
+                scratch.0.join("Cargo.toml"),
+                format!("{package}{dependencies}"),
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::write(
+                scratch.0.join("src/lib.rs"),
+                format!(
+                    "pub enum K {{ A, B, C }}\npub fn f(k: K) -> i32 {{\n    match k {{\n{arm}        K::B => 3,\n        _ => 4,\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[tokio::test]\n    async fn arm() {{\n        {assertion}\n    }}\n}}\n"
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            let diff = scratch.0.join("diff.patch");
+            std::fs::write(&diff, format!("--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunk}"))
+                .map_err(|error| error.to_string())?;
+            let report = check_workspace(CheckInput {
+                root: scratch.0.clone(),
+                diff_file: Some(diff),
+                mode: Mode::Fast,
+                format: OutputFormat::Json,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            })?;
+            let rendered = render_check(&report, &OutputFormat::Json)?;
+            assert!(!report.findings.is_empty(), "{label}: {rendered}");
+            for finding in &report.findings {
+                assert_eq!(finding.probe.family, ProbeFamily::MatchArm, "{label}");
+                assert_eq!(finding.class, expected, "{label}: {rendered}");
+            }
+            assert_eq!(
+                rendered.contains("binds `tokio` to the package `faketokio`"),
+                dependencies == renamed,
+                "{label}: {rendered}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// RIPR-SPEC-0197: an assertion inside `tokio::spawn(async { .. })` counts only
 /// where the awaited handle's `JoinError` is re-raised on the test task.
 #[test]

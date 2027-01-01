@@ -2,7 +2,9 @@
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/owner_pin_execution.rs::async_harness_credit_needs_the_manifest_to_keep_the_crate_name",
+  "crates/ripr/tests/owner_pin_execution.rs::renamed_async_harness_withholds_match_arm_credit",
   "crates/ripr/src/analysis/facts/drop_in/tests.rs::harness_rebinding_reads_renames_and_keeps_ordinary_declarations",
+  "crates/ripr/src/analysis/facts/drop_in/tests.rs::harness_rebinding_is_kept_per_directory_for_one_analysis",
 ]
 code = [
   "crates/ripr/src/analysis/facts/drop_in.rs::harness_rebinding",

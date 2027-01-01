@@ -259,7 +259,10 @@ pub(crate) struct DropInManifests {
     json_verdicts: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     verdicts: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
     standard_roots: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
+    harness_rebindings: Arc<Mutex<HarnessRebindingVerdicts>>,
 }
+
+type HarnessRebindingVerdicts = BTreeMap<(PathBuf, String), Option<HarnessRebinding>>;
 
 impl DropInManifests {
     /// The workspace root the manifests are read under, `None` for an index
@@ -279,6 +282,7 @@ impl DropInManifests {
             json_verdicts: Arc::default(),
             verdicts: Arc::default(),
             standard_roots: Arc::default(),
+            harness_rebindings: Arc::default(),
         }
     }
 
@@ -377,10 +381,26 @@ impl DropInManifests {
 
     /// [`harness_rebinding`] for the manifests above `file`; `None` for an
     /// index assembled without a workspace root, which has no manifests.
+    /// Kept per directory like [`Self::verified`]: every assertion of a
+    /// harness test asks, and each answer reads the whole manifest chain.
     pub(crate) fn harness_rebinding(&self, file: &Path, krate: &str) -> Option<HarnessRebinding> {
         let root = self.root()?;
         let file = root.join(file);
-        harness_rebinding(root, file.parent()?, krate)
+        let directory = file.parent()?;
+        let key = (directory.to_path_buf(), krate.to_string());
+        if let Some(verdict) = self
+            .harness_rebindings
+            .lock()
+            .ok()
+            .and_then(|verdicts| verdicts.get(&key).cloned())
+        {
+            return verdict;
+        }
+        let verdict = harness_rebinding(root, directory, krate);
+        if let Ok(mut verdicts) = self.harness_rebindings.lock() {
+            verdicts.insert(key, verdict.clone());
+        }
+        verdict
     }
 
     /// Whether `krate`, named by a `#[macro_use] extern crate` in `file`, is

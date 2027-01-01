@@ -1429,6 +1429,9 @@ impl OwnerPinSyntax {
         index: &RustIndex,
     ) -> bool {
         self.admits_assertion_family(probe.family.clone(), owner, test, assertion, index)
+            // #5040: a replaced harness replaces the whole test body, so it
+            // also withholds the shapes the family admission does not gate.
+            && self.rebound_harness_refusal(test, index).is_none()
             && self
                 .matches_expected_panic_refusal(probe, test, assertion, index)
                 .is_none()
@@ -1488,6 +1491,7 @@ impl OwnerPinSyntax {
     ) -> bool {
         !test.attrs.iter().any(|attr| attr.contains("should_panic"))
             && self.admits_assertion_family(ProbeFamily::ReturnValue, None, test, assertion, index)
+            && self.rebound_harness_refusal(test, index).is_none()
     }
 
     fn matches_expected_panic_refusal(
@@ -1548,6 +1552,15 @@ impl OwnerPinSyntax {
                 Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
             )
         {
+            // #5040: the shared gate orders a rebound harness against the
+            // outcomes that hold whatever runs the body (`#[ignore]`).
+            if self.rebound_harness_refusal(test, index).is_some() {
+                return if matches_context {
+                    self.context_refusal(test, assertion, index, true)
+                } else {
+                    self.refusal(test, assertion, index)
+                };
+            }
             return self
                 .rebound_assertion_macro_refusal(test, assertion, index)
                 .or_else(|| {

@@ -404,14 +404,21 @@ wrong credits.
    The harness crate name is not trusted the way `serial_test`'s is (#5040):
    `tokio`, `async_std`, `actix_rt` and `actix_web` earn this reading only when
    the test's package manifest, and that of each target that compiles the
-   file, keeps the name on that package. A `package = ..` naming another
+   file, keeps the name on that package. The refusal applies to `ripr check`
+   diff findings, including a changed match arm and the assertion shapes the
+   family gate does not read. A `package = ..` naming another
    package in `dependencies`, `dev-dependencies` or a `[target.*]` table,
    directly or through `workspace = true`, refuses the test's assertions and
    the finding names the package. So does a `Cargo.toml` above the test that
    cannot be read. This reads only for a rename: a `path`, `git` or `[patch]`
    source keeps the package name and stays admitted, as do a name no manifest
    declares and an inherited entry whose workspace lies above the analyzed
-   root.
+   root. Known limit: the repo-exposure grip (`--format repo-exposure-json`)
+   still counts such a test.
+   Known limit: a target-specific rename (for example a wasm32 shim beside a
+   plain `tokio`) refuses native tests too. Known limit: an unreadable
+   `Cargo.toml` in any directory between the test and `--root` refuses harness
+   tests below it.
    A plain `#[test]` reads the same value through a test-local polling
    helper (#9478): `assert_eq!(block_on(total(&[1, 2])), 3)`, where `block_on`
    is a function in the workspace whose whole source is one generic
