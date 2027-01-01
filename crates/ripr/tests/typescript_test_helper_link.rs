@@ -122,6 +122,8 @@ fn a_test_that_calls_a_one_expression_helper_is_named_and_earns_no_credit() -> R
         "const setUp = <T extends number>(n: T) => renderHook(() => useCount(n));",
         // The helper calls the hook itself.
         "const setUp = (n: number) => useCount(n);",
+        // No semicolons, and another declaration right below.
+        "const setUp = (n: number) => renderHook(() => useCount(n))\nconst other = () => useOther(1)",
     ] {
         let finding = finding(helper, THROUGH_SET_UP)?;
         assert_eq!(related(&finding), ["counts"], "{helper}: {finding}");
@@ -190,6 +192,63 @@ fn a_helper_that_is_not_one_expression_over_the_owner_links_nothing() -> Result<
             SET_UP,
             "test('counts', () => {\n  const kit = { setUp: (n: number) => renderHook(() => useOther(n)) };\n  const { result } = kit.setUp(1);\n  expect(result.current.count).toBe(1);\n});",
         ),
+        // Without semicolons the helper ends where its expression ends: the
+        // hook in the next declaration is not the helper's.
+        (
+            "const setUp = (n: number) => renderHook(() => useOther(n))\nconst later = () => useCount(1)",
+            "test('counts', () => {\n  const { result } = setUp(1);\n  expect(result.current.count).toBe(1);\n  later;\n});",
+        ),
+        // A parameter of the helper has the hook's name.
+        (
+            "const setUp = (useCount: (n: number) => { count: number }) => useCount(1);",
+            "test('counts', () => {\n  expect(setUp(useOther).count).toBe(1);\n});",
+        ),
+        // The hook is named in a type only.
+        (
+            "const setUp = (n: number) => useOther(n) as ReturnType<typeof useCount>;",
+            "test('counts', () => {\n  expect(setUp(1).count).toBe(1);\n});",
+        ),
+        // The hook is passed on, not called.
+        (
+            "const setUp = (n: number) => [n].map(useCount);",
+            "test('counts', () => {\n  expect(setUp(1).length).toBe(1);\n});",
+        ),
+        // `let`, `function` and a helper inside `describe` are not read.
+        (
+            "let setUp = (n: number) => renderHook(() => useCount(n));",
+            THROUGH_SET_UP,
+        ),
+        (
+            "function setUp(n: number) {\n  return renderHook(() => useCount(n));\n}",
+            THROUGH_SET_UP,
+        ),
+        (
+            "",
+            "describe('group', () => {\n  const setUp = (n: number) => renderHook(() => useCount(n));\n  test('counts', () => {\n    const { result } = setUp(1);\n    expect(result.current.count).toBe(2);\n  });\n});",
+        ),
+        // The file uses the helper's name another way: compared, passed on,
+        // as a method of an object, bound again by a destructuring.
+        (
+            SET_UP,
+            "test('counts', () => {\n  expect(setUp < 2).toBe(false);\n});",
+        ),
+        (
+            SET_UP,
+            "test('counts', () => {\n  const all = [1].map(setUp);\n  const { result } = setUp(1);\n  expect(result.current.count).toBe(2);\n});",
+        ),
+        (
+            SET_UP,
+            "test('counts', () => {\n  const kit = { setUp() { return 1; } };\n  expect(kit.setUp()).toBe(1);\n});",
+        ),
+        (
+            SET_UP,
+            "test('counts', async () => {\n  const { setUp } = await import('../src/other');\n  expect(setUp(1)).toBe(1);\n});",
+        ),
+        // The file mocks the hook's module, so the helper runs a stand-in.
+        (
+            "jest.mock('../src/count');\nconst setUp = (n: number) => renderHook(() => useCount(n));",
+            THROUGH_SET_UP,
+        ),
         // The name only appears in a string.
         (
             SET_UP,
@@ -198,7 +257,11 @@ fn a_helper_that_is_not_one_expression_over_the_owner_links_nothing() -> Result<
     ] {
         let finding = finding(helper, tests)?;
         assert!(related(&finding).is_empty(), "{helper}\n{tests}\n{finding}");
-        assert_ne!(finding["classification"], "exposed", "{helper}\n{tests}");
+        let missing = finding["missing"][0].as_str().unwrap_or_default();
+        assert!(
+            !missing.contains("through a helper of their own file"),
+            "{missing}"
+        );
     }
     Ok(())
 }
@@ -215,5 +278,21 @@ fn a_direct_test_keeps_its_reading_beside_a_helper_test() -> Result<(), String> 
         "{beside}"
     );
     assert_eq!(related(&beside), ["direct"], "{beside}");
+    Ok(())
+}
+
+/// Beside a test that names the hook without calling it in a shape ripr
+/// reads, the helper test is listed and the finding still earns no credit.
+#[test]
+fn a_helper_test_beside_another_heuristic_link_earns_no_credit() -> Result<(), String> {
+    let named = "test('useCount is a function', () => {\n  const hook = useCount;\n  expect(typeof hook).toBe('function');\n});";
+    let alone = finding("", named)?;
+    let beside = finding(SET_UP, &format!("{named}\n\n{THROUGH_SET_UP}"))?;
+    assert_ne!(alone["classification"], "exposed", "{alone}");
+    assert_eq!(
+        beside["classification"], alone["classification"],
+        "{beside}"
+    );
+    assert!(related(&beside).contains(&"counts".to_string()), "{beside}");
     Ok(())
 }

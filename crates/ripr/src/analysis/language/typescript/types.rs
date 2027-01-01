@@ -393,6 +393,12 @@ pub(crate) struct TypeScriptTest {
     /// Named imports whose namespace object retains its identity also carry
     /// the `(local, member)` pairs they call directly (#18443).
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
+    /// Top-level `const h = (params) => expression;` helpers of the test file
+    /// whose name the whole file uses only as that declaration and as direct
+    /// calls `h(` (#23750): `(name, parameters, expression)`, the last two as
+    /// masked source text. Populated once per file by `extract_tests`.
+    #[serde(default)]
+    pub(crate) expression_helpers_in_file: Shared<(String, String, String)>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the
     /// bounded re-export chain (#15923). Derived from the workspace's
@@ -800,6 +806,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.identity_helpers_in_file);
         test.default_member_only_locals_in_file
             .share_with(&previous.default_member_only_locals_in_file);
+        test.expression_helpers_in_file
+            .share_with(&previous.expression_helpers_in_file);
         test.written_locals_in_file
             .share_with(&previous.written_locals_in_file);
         test.member_replacements_in_file

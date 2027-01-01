@@ -8959,6 +8959,68 @@ fn heuristic_relation(
     None
 }
 
+/// Whether the test body calls a one-expression helper of its own file
+/// (`expression_helpers_in_file`) whose expression calls the owner through
+/// an import of the owner's module. A helper whose parameter has that name,
+/// a namespace import and a file that mocks the owner's module link nothing.
+fn test_helper_references_owner(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if test.expression_helpers_in_file.is_empty() {
+        return false;
+    }
+    let mut from_owner = same_source_once(|import| {
+        import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
+    let locals: Vec<&str> = test
+        .imports_in_file
+        .iter()
+        .filter(|import| {
+            !import.namespace
+                && from_owner(import)
+                && import.imported.as_deref().is_some_and(|imported| {
+                    (imported == owner.name
+                        && import_of_owner_name_reaches_declaration(imported, owner))
+                        || (imported == "default"
+                            && owner.exported_as_default
+                            && !owner.commonjs_whole_function)
+                })
+        })
+        .map(|import| import.local.as_str())
+        .collect();
+    let helpers: Vec<&str> = test
+        .expression_helpers_in_file
+        .iter()
+        .filter(|(_, parameters, expression)| {
+            locals.iter().any(|local| {
+                contains_bare_call(expression, local)
+                    && !contains_identifier_reference(parameters, local)
+            })
+        })
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    if helpers.is_empty() || test_mocks_owner_module(test, owner, alias_map, workspace_root) {
+        return false;
+    }
+    // A name in a string or a comment is no call.
+    let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+    helpers.iter().any(|name| contains_bare_call(&body, name))
+}
+
+/// `name(` as a bare call: no identifier character, `.` or `#` before it.
+fn contains_bare_call(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| is_javascript_identifier_char(c) || matches!(c, '.' | '#'))
+            && text[at + name.len()..].starts_with('(')
+    })
+}
+
 /// Whether the test body references the changed owner by name, even when the
 /// reference is not a recognized direct call.
 ///
@@ -8980,101 +9042,7 @@ fn test_references_owner(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    text_references_owner(test, &test.body_text, owner, alias_map, workspace_root)
-}
-
-/// Whether the test body calls a helper that its file declares at the top
-/// level as one arrow expression, and that expression references the owner.
-/// A helper with a block body, a second declaration of the name, or a name the
-/// test body declares itself is not read.
-fn test_helper_references_owner(
-    test: &TypeScriptTest,
-    owner: &TypeScriptOwner,
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
-) -> bool {
-    // A name in a string or a comment is no call.
-    let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
-    one_expression_helpers(test.masked_file_text.first().map_or("", String::as_str))
-        .into_iter()
-        .any(|(name, expression)| {
-            !local_identifier_declared_in_test_body(&test.body_text, name)
-                && contains_bare_call(&body, name)
-                && text_references_owner(test, expression, owner, alias_map, workspace_root)
-        })
-}
-
-/// Top-level `const name = (..) => expression;` declarations of a masked
-/// file, each with its expression. A name declared twice is left out.
-fn one_expression_helpers(masked: &str) -> Vec<(&str, &str)> {
-    let mut helpers: Vec<(&str, &str)> = Vec::new();
-    let mut twice: Vec<&str> = Vec::new();
-    let mut offset = 0;
-    for line in masked.split_inclusive('\n') {
-        let start = offset;
-        offset += line.len();
-        let Some(rest) = line.strip_prefix("const ") else {
-            continue;
-        };
-        let name_len = rest
-            .find(|c: char| !is_javascript_identifier_char(c))
-            .unwrap_or(rest.len());
-        let name = &rest[..name_len];
-        if name.is_empty() || !rest[name_len..].trim_start().starts_with('=') {
-            continue;
-        }
-        if helpers.iter().any(|(known, _)| *known == name) {
-            twice.push(name);
-            continue;
-        }
-        let Some(statement) = top_level_statement(&masked[start..]) else {
-            continue;
-        };
-        let Some((_, expression)) = statement.split_once("=>") else {
-            continue;
-        };
-        let expression = expression.trim();
-        if expression.is_empty() || expression.starts_with('{') {
-            continue;
-        }
-        helpers.push((name, expression));
-    }
-    helpers.retain(|(name, _)| !twice.contains(name));
-    helpers
-}
-
-/// The statement `text` starts with, up to its `;` outside every bracket.
-fn top_level_statement(text: &str) -> Option<&str> {
-    let mut depth = 0usize;
-    for (at, c) in text.char_indices() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
-            ';' if depth == 0 => return text.get(..at),
-            _ => {}
-        }
-    }
-    None
-}
-
-/// `name(` as a bare call: no identifier character or `.` before the name.
-fn contains_bare_call(text: &str, name: &str) -> bool {
-    text.match_indices(name).any(|(at, _)| {
-        !text[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|c| is_javascript_identifier_char(c) || c == '.')
-            && text[at + name.len()..].trim_start().starts_with(['(', '<'])
-    })
-}
-
-fn text_references_owner(
-    test: &TypeScriptTest,
-    body: &str,
-    owner: &TypeScriptOwner,
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
-) -> bool {
+    let body = &test.body_text;
     if !local_identifier_declared_in_test_body(body, &owner.name)
         && contains_identifier_reference(body, &owner.name)
     {

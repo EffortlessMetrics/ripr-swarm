@@ -651,6 +651,13 @@ fn extract_tests_expanding_suite_factories(
                 test.identity_helpers_in_file = helpers.clone();
             }
         }
+        let helpers = expression_helpers(&ret.program.body, &code);
+        if !helpers.is_empty() {
+            let helpers: Shared<_> = helpers.into();
+            for test in &mut tests {
+                test.expression_helpers_in_file = helpers.clone();
+            }
+        }
         let mut member_only =
             default_member_only_locals(&imports, &code, (source, source_type_for(file)));
         member_only.extend(namespace_member_call_locals(
@@ -3204,6 +3211,53 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
         .collect()
 }
 
+/// Top-level `const h = (params) => expression;` helpers (#23750), each with
+/// the masked text of its parameters and of its expression. A helper counts
+/// only when the whole file uses its name as that declaration and as direct
+/// calls `h(`, so nothing rebinds, shadows, passes on or replaces it.
+fn expression_helpers(statements: &[Statement<'_>], code: &str) -> Vec<(String, String, String)> {
+    if file_is_opaque(code) {
+        return Vec::new();
+    }
+    statements
+        .iter()
+        .filter_map(|statement| {
+            let Statement::VariableDeclaration(declaration) = statement else {
+                return None;
+            };
+            if declaration.declare
+                || declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const
+                || declaration.declarations.len() != 1
+            {
+                return None;
+            }
+            let declarator = declaration.declarations.first()?;
+            let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+                return None;
+            };
+            let Some(Expression::ArrowFunctionExpression(arrow)) = &declarator.init else {
+                return None;
+            };
+            if !arrow.expression || arrow.r#async || !arrow.body.directives.is_empty() {
+                return None;
+            }
+            let [Statement::ExpressionStatement(body)] = arrow.body.statements.as_slice() else {
+                return None;
+            };
+            let text = |span: oxc_span::Span| {
+                code.get(span.start as usize..span.end as usize)
+                    .map(str::to_string)
+            };
+            let name = id.name.to_string();
+            let declared_at = id.span.start as usize;
+            word_occurrences(code, &name)
+                .all(|at| at == declared_at || is_direct_call(code, at, &name))
+                .then_some(())?;
+            Some((name, text(arrow.params.span)?, text(body.span)?))
+        })
+        .collect()
+}
+
 /// Literal specifiers of dynamic `import(`, `require(`, `requireActual(` and
 /// `importActual(` calls anywhere in the file (#13750), with optional ASCII
 /// whitespace between the callee and `(`. Textual and whole-file, so it
@@ -5055,6 +5109,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        expression_helpers_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
