@@ -1,0 +1,6 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1 +1 @@
+-export const pick = (x: number, enabled = true): boolean => x > 5 && enabled;
++export const pick = (x: number, enabled = true): boolean => x >= 5 && enabled;

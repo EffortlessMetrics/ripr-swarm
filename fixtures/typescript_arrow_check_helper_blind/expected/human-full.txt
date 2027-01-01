@@ -1,0 +1,106 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_arrow_check_helper_blind/input
+config: <cwd>/fixtures/typescript_arrow_check_helper_blind/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: limitations below (analysis incomplete; partial_with_limitations)
+  The 1 finding(s) below cover only the analyzed scope; behavior outside it has no finding.
+  Limitation: some files were not fully analyzed during language analysis (language_scope_unsupported at language_adapter); file: src/m.test.ts; affected items: 1; typescript_test_extraction_partial: test/it call in loop/callback/nested body at src/m.test.ts:8; recovery: check the tests ripr could not index (inspect_unindexed_tests) — Some test files (affected items) register tests in shapes the TypeScript extractor does not index; the JSON limitation detail names samples. Check whether they exercise the changed code before trusting a no-path or weak result, or register them as top-level `test`/`it` calls with plain string titles (array-form `.each` is indexed).
+
+WARNING src/m.ts:2
+  id: probe:src_m.ts:typescript_preview:93cdf7c7
+
+Changed
+  after:    return quantity * 3;
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  typescript:src/m.ts::fee
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: actionable
+  category: complete_repair_packet
+  repair packet ready: true
+  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
+  repair action: add a focused assertion for the missing check `return value == quantity * 3` in the related test, shaped like `expect(fee(nothing)).toBe(expected)`
+  raw evidence: src/m.ts:2 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:93cdf7c7 owner=fee
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `fee`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: Every related assertion calls `fee` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `fee(2)` gives `4` before the change and `6` after it
+  - local flow reaches returned value: return quantity * 3; (line 2)
+  - related test src/m.test.ts:8 charges nothing for an empty order uses strong exact value oracle: expect(...).toBe(...)
+
+Weakness
+  - Every related assertion calls `fee` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `fee(2)` gives `4` before the change and `6` after it
+  - missing discriminator return value == quantity * 3: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: fee
+  owner kind: function
+  changed behavior: return_value changed at src/m.ts:2: `return quantity * 3;`
+  related test: src/m.test.ts:8 charges nothing for an empty order
+  oracle: exact_value (strong)
+  missing discriminator: return value == quantity * 3
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  verify: npx --no-install vitest run src/m.test.ts
+  repair packet ready: true
+  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
+  repair action: add a focused assertion for the missing check `return value == quantity * 3` in the related test, shaped like `expect(fee(nothing)).toBe(expected)`
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
+
+TypeScript repair packet (advisory)
+  canonical gap: gap:typescript:typescript_preview:93cdf7c7
+  source: fee at src/m.ts:2
+  related test: src/m.test.ts::charges nothing for an empty order
+  oracle: expect(fee(nothing)).toBe(expected)
+  edit surface: src/m.test.ts
+  verify: npx --no-install vitest run src/m.test.ts
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:93cdf7c7 --verify-command 'npx --no-install vitest run src/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A93cdf7c7.json'
+  must not change:
+    - Do not edit production code unless the focused proof exposes a real product defect.
+    - Do not broaden the change beyond this GapRecord and its repair route.
+    - Do not treat static evidence as runtime mutation, coverage, or correctness proof.
+    - Do not generate tests or call external providers from this packet.
+    - Do not treat preview-language evidence as gate authority.
+  why actionable: complete-contract TypeScript finding — package root, runner, owner, oracle all resolved; no blocking limitation
+  authority: preview_advisory_only
+
+Next step
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == quantity * 3`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_arrow_check_helper_blind/input --diff <cwd>/fixtures/typescript_arrow_check_helper_blind/diff.patch --mode fast probe:src_m.ts:typescript_preview:93cdf7c7
+  ripr context --root <cwd>/fixtures/typescript_arrow_check_helper_blind/input --diff <cwd>/fixtures/typescript_arrow_check_helper_blind/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:93cdf7c7
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

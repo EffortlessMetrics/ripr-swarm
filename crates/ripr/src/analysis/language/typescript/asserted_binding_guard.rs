@@ -1497,7 +1497,7 @@ pub(crate) fn asserted_binding_demotions(
         };
         accounted.push((file.path.clone(), uses));
     }
-    if ts_use_beside_may_notice(owner, candidates, &accounted, sources, alias_map) {
+    if ts_use_beside_may_notice(owner, candidates, &accounted, sources, alias_map, &|_| None) {
         return demotions;
     }
     for (index, reasons) in demoted {
