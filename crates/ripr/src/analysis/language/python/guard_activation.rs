@@ -1758,10 +1758,12 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
 /// possible target (review on #23716).
 fn has_case_line(lines: &[&str]) -> bool {
     // Python also ends a line at a bare carriage return, which `str::lines`
-    // does not.
+    // does not, so a line holding one is several lines read as one: a call
+    // on the first would seem to hold a target on the next. Such a source
+    // keeps the earlier reading as well.
     lines.iter().any(|line| {
-        line.split('\r')
-            .any(|part| case_header_opens(part.trim_start()))
+        let text = line.strip_suffix('\r').unwrap_or(line);
+        text.contains('\r') || case_header_opens(text.trim_start())
     })
 }
 

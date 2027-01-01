@@ -888,6 +888,9 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
     assert!(parameter_rebound_before(matched, 1, 5, "total"));
     let carriage = "def quote(total):\n    match value():\r        case Point(x=total, y=1):\n            pass\n    if total > 1000:\n        return 42\n";
     assert!(parameter_rebound_before(carriage, 1, 3, "total"));
+    // A bare carriage return joins a call to the tuple target after it.
+    let joined = "def quote(total):\n    noop()\r    (total, other) = (2000, 0)\n    if total > 1000:\n        return 42\n";
+    assert!(parameter_rebound_before(joined, 1, 2, "total"));
     // A `case` pattern split over lines keeps its capture, whatever its
     // lines hold (review on #23716).
     let split = "def quote(total):\n    match rows():\n        case {\n            \"a\": 1,\n            \"b\": Point(x=total, y=1),\n        }:\n            pass\n    if total > 1000:\n        return 42\n";
