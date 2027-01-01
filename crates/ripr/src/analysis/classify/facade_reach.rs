@@ -151,7 +151,8 @@ pub(in crate::analysis) fn facade_reach_witness(
 /// at a non-default path, or the name is a std crate that a path could mean
 /// instead.
 fn manifest_lib_crate_name(root: &Path, directory: &str) -> Option<String> {
-    let text = std::fs::read_to_string(root.join(directory).join("Cargo.toml")).ok()?;
+    let text =
+        crate::bounded_input::read_metadata_toml(root.join(directory).join("Cargo.toml")).ok()?;
     let value: toml::Value = toml::from_str(&text).ok()?;
     let package_name = value
         .get("package")
@@ -172,7 +173,9 @@ fn manifest_lib_crate_name(root: &Path, directory: &str) -> Option<String> {
         .replace('-', "_");
     let identifier = !name.is_empty()
         && !name.as_bytes()[0].is_ascii_digit()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        && name
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     (identifier
         && !matches!(
             name.as_str(),
@@ -367,7 +370,7 @@ fn declares_pub_item(statement: &str, keyword: &str, name: &str) -> bool {
         !after
             .bytes()
             .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            .is_some_and(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
     })
 }
 
@@ -474,7 +477,7 @@ fn strip_attributes(statement: &str, strict: bool) -> Option<&str> {
             let name: String = body
                 .trim_start()
                 .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
                 .collect();
             let allowed = if strict {
                 matches!(
@@ -508,7 +511,7 @@ fn pub_use_tree(statement: &str) -> Option<String> {
     // means the statement splitter swallowed more than one item.
     tree.chars()
         .all(|c| {
-            c.is_ascii_alphanumeric()
+            crate::analysis::name_letter::is_settled_name_letter(c)
                 || c.is_whitespace()
                 || matches!(c, '_' | ':' | '{' | '}' | ',' | '*')
         })
@@ -534,7 +537,7 @@ fn use_tree_covers(tree: &str, crate_name: &str, owner_path: &[String]) -> bool 
     if rest
         .bytes()
         .next()
-        .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        .is_some_and(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
     {
         return false;
     }
@@ -566,7 +569,7 @@ fn path_covers(path: &str, owner: &[String]) -> bool {
     let name: String = segment
         .trim()
         .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
         .collect();
     if name.is_empty() || owner.first() != Some(&name) {
         return false;
@@ -623,10 +626,9 @@ fn file_names_path_root(index: &RustIndex, file: &std::path::Path, root: &str) -
     stripped.match_indices(root).any(|(at, _)| {
         let end = at + root.len();
         let before_ok = at == 0
-            || !stripped
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b':');
+            || !stripped.as_bytes().get(at - 1).is_some_and(|b| {
+                (b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_' || *b == b':'
+            });
         before_ok && stripped[end..].starts_with("::")
     })
 }
@@ -654,10 +656,9 @@ fn file_ties_to_owner(
 fn globs_root(stripped: &str, root: &str) -> bool {
     stripped.match_indices(root).any(|(at, _)| {
         let before_ok = at == 0
-            || !stripped
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b':');
+            || !stripped.as_bytes().get(at - 1).is_some_and(|b| {
+                (b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_' || *b == b':'
+            });
         let Some(after) = stripped[at + root.len()..].strip_prefix("::") else {
             return false;
         };
@@ -689,7 +690,7 @@ fn braced_prefix(text: &str) -> Option<&str> {
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
-    let ident = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let ident = |b: &u8| (b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_';
     !word.is_empty()
         && text.match_indices(word).any(|(at, _)| {
             let before = at.checked_sub(1).and_then(|i| text.as_bytes().get(i));
@@ -749,113 +750,4 @@ pub(in crate::analysis) fn facade_reach_limitation_detail_lines(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn path(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
-    }
-
-    fn covers(source: &str, owner: &[&str]) -> bool {
-        root_pub_use_trees(source)
-            .iter()
-            .any(|tree| use_tree_covers(tree, "inner", &path(owner)))
-    }
-
-    #[test]
-    fn whole_crate_reexports_cover_any_owner() {
-        for source in [
-            "pub use inner::*;",
-            "pub use inner as other;",
-            "pub use ::inner::*;",
-            "mod x {}\npub use inner;\n",
-            "pub use inner::{self};",
-            "pub use {inner::*, other::A};",
-        ] {
-            assert!(covers(source, &["sub", "f"]), "{source}");
-        }
-    }
-
-    #[test]
-    fn paths_must_be_a_prefix_of_the_owners_path() {
-        assert!(covers("pub use inner::{Ext, f};", &["f"]));
-        assert!(covers("pub use inner::f;", &["f"]));
-        assert!(covers("pub use inner::sub::*;", &["sub", "f"]));
-        assert!(covers("pub use inner::sub::f;", &["sub", "f"]));
-        assert!(covers("pub use inner::sub;", &["sub", "f"]));
-        assert!(covers("pub use inner::sub::{x, *};", &["sub", "f"]));
-        assert!(covers("pub use inner::sub::{self};", &["sub", "f"]));
-        assert!(covers("pub use inner::sub::Ty as T;", &["sub", "Ty"]));
-        assert!(!covers("pub use inner::{Other};", &["f"]));
-        assert!(!covers("pub use inner::Other;", &["f"]));
-        assert!(!covers("pub use inner::sub::Other;", &["sub", "f"]));
-        assert!(!covers("pub use inner::sub::*;", &["f"]));
-        assert!(!covers("pub use inner::other::*;", &["sub", "f"]));
-        assert!(!covers("pub use inner::{Other, nested::{g}};", &["f"]));
-        // Below the type is not the method: `Ty::*`, `Ty::Variant`.
-        assert!(covers("pub use inner::Ty;", &["Ty"]));
-        assert!(!covers("pub use inner::Ty::*;", &["Ty"]));
-        assert!(!covers("pub use inner::Ty::Variant;", &["Ty"]));
-    }
-
-    #[test]
-    fn only_crate_root_unconditional_public_uses_count() {
-        for source in [
-            "pub(crate) use inner::*;",
-            "use inner::*;",
-            "pub use inner_extra::*;",
-            "pub use other::inner::*;",
-            "#[cfg(feature = \"x\")]\npub use inner::*;",
-            "#[cfg_attr(unix, allow(unused))]\npub use inner::*;",
-            "mod x { pub use inner::*; }",
-            "fn f() { pub use inner::*; }",
-            "macro_rules! m { () => { pub use inner::*; } }",
-            "m! { pub use inner::*; }",
-            "impl X { }\n}\npub use inner::*;",
-            "mod x { \npub use inner::*;",
-        ] {
-            assert!(!covers(source, &["f"]), "{source}");
-        }
-        // Text around a valid `pub use` is never part of its tree.
-        for source in [
-            "pub use other::X; const A: [u8; 2] = [1, 2];\n",
-            "pub use inner::{Other};\n#[cfg(feature = \"x\")]\nfn f() {}\n",
-            "pub use other::X\n#[cfg(feature = \"x\")]\npub use inner::*;\n",
-            "pub use other::X; // pub use inner::*;\n",
-        ] {
-            assert!(!covers(source, &["f"]), "{source}");
-        }
-        assert!(covers("#[doc(hidden)]\npub use inner::*;", &["f"]));
-        assert!(covers("mod x { }\nfn f() {}\npub use inner::*;", &["f"]));
-    }
-
-    #[test]
-    fn facade_tests_tie_by_owner_name_type_or_glob() {
-        assert!(globs_root("use facade::*;", "facade"));
-        assert!(globs_root("use facade::{Ext, *};", "facade"));
-        assert!(!globs_root("use facade::{Ext};", "facade"));
-        assert!(!globs_root("use other_facade::*;", "facade"));
-        assert!(contains_word("facade::bump_counter(1)", "bump_counter"));
-        assert!(!contains_word("facade::bump_counter_x(1)", "bump_counter"));
-        assert!(!contains_word("facade::VERSION", "bump_counter"));
-    }
-
-    #[test]
-    fn pub_items_need_pub_attribute_free_declarations() {
-        assert!(declares_pub_item(
-            "#[derive(Debug)]\npub struct T {}",
-            "struct",
-            "T"
-        ));
-        assert!(!declares_pub_item(
-            "#[cfg(x)]\npub struct T {}",
-            "struct",
-            "T"
-        ));
-        assert!(!declares_pub_item("pub(crate) struct T {}", "struct", "T"));
-        assert!(!declares_pub_item("pub (crate) struct T {}", "struct", "T"));
-        assert!(!declares_pub_item("pub struct Tx {}", "struct", "T"));
-        assert!(declares_pub_item("pub mod a;", "mod", "a"));
-        assert!(!declares_pub_item("mod a;", "mod", "a"));
-    }
-}
+mod tests;

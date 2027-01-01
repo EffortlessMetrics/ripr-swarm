@@ -164,6 +164,85 @@ pub(crate) fn analyzed_production_files(corpus: &Value) -> Option<BTreeSet<&str>
     (paths.len() == files.len()).then_some(paths)
 }
 
+pub(crate) enum CoverageAdmission {
+    Admitted { in_tree_only: bool },
+    Refused(Vec<&'static str>),
+}
+
+/// Gate-owned marker on a verified coverage disclosure admitted on in-tree
+/// inputs only; `gap_ledger_analysis_scope_json` turns it into the scope's
+/// plain-words disclosure.
+pub(crate) const IN_TREE_ONLY_KEY: &str = "accepted_on_in_tree_inputs";
+
+/// What the gate says when coverage was admitted on in-tree inputs only.
+pub(crate) const IN_TREE_ONLY_NOTE: &str = "Workspace coverage was accepted on the inputs inside the checkout (source files, Cargo.toml and Cargo.lock files, .cargo/config and rust-toolchain files kept in the repository). The Cargo setup outside the checkout (parent directories, Cargo home, PATH, CARGO_* and RUSTUP_* environment values and the toolchain choice) was not compared with the machine that made the ledger. The dependency information Cargo reports for this machine (including crate registry contents used to recognize some test libraries) was not compared either.";
+
+/// Classes whose value depends on the machine rather than the tree.
+const MACHINE_BOUND_CLASSES: [&str; 2] = ["workspace_manifests", "toolchain"];
+
+/// The gate's admission decision (#10166): the machine-bound
+/// `workspace_manifests` (absolute checkout path, ancestor and Cargo-home
+/// configuration, `PATH`, `CARGO_*` values) and `toolchain` (environment
+/// label) classes differ on every runner for a byte-identical tree. The route
+/// is defined by the differing classes, so it also admits a same-path rerun
+/// whose machine-level setup drifted. When they are the only differences, at
+/// least `workspace_manifests` is among them, and the ledger's checkout-path
+/// independent `portable_workspace_identity` equals the gated tree's, the
+/// coverage is admitted on in-tree inputs and says so
+/// ([`CoverageAdmission::Admitted`] with `in_tree_only`). A ledger without the
+/// identity (older producer, or a tree that cannot be described by itself) and
+/// any other differing class stay refused. A `toolchain` difference alone is
+/// never admitted: the machine-bound identity then matched, so nothing
+/// explains it but a real change of environment.
+pub(crate) fn rust_workspace_coverage_admission(
+    root: &Path,
+    coverage: &Value,
+    config: &RiprConfig,
+) -> CoverageAdmission {
+    let mismatched = rust_workspace_coverage_mismatches(root, coverage, config);
+    // The standalone identity walks the workspace, so it is read only when
+    // the machine-bound classes already differ.
+    let current = mismatched
+        .contains(&"workspace_manifests")
+        .then(|| {
+            crate::analysis::seam_cache::portable_workspace_identity(root, &config.languages().rust)
+        })
+        .flatten();
+    admission_from(mismatched, ledger_portable_identity(coverage), current)
+}
+
+fn ledger_portable_identity(coverage: &Value) -> Option<String> {
+    coverage
+        .pointer("/corpus/portable_workspace_identity")
+        .and_then(Value::as_str)
+        .filter(|identity| !identity.is_empty())
+        .map(str::to_string)
+}
+
+/// The decision itself, from the differing classes and both identities.
+/// Absent on either side (older producer, unreadable or out-of-root input)
+/// never matches.
+fn admission_from(
+    mismatched: Vec<&'static str>,
+    ledger_identity: Option<String>,
+    current_identity: Option<String>,
+) -> CoverageAdmission {
+    if mismatched.is_empty() {
+        return CoverageAdmission::Admitted {
+            in_tree_only: false,
+        };
+    }
+    if mismatched.contains(&"workspace_manifests")
+        && mismatched
+            .iter()
+            .all(|class| MACHINE_BOUND_CLASSES.contains(class))
+        && matches!((&ledger_identity, &current_identity), (Some(left), Some(right)) if left == right)
+    {
+        return CoverageAdmission::Admitted { in_tree_only: true };
+    }
+    CoverageAdmission::Refused(mismatched)
+}
+
 /// Gate admission uses the same discovery/role owner as the producer. A
 /// matching Rust content hash alone cannot establish production membership or
 /// the non-Rust analysis inputs. Returns the classes that differ from the
@@ -173,7 +252,7 @@ pub(crate) fn analyzed_production_files(corpus: &Value) -> Option<BTreeSet<&str>
 /// disclosure is malformed or the current workspace cannot be read. Empty
 /// means current. The hashes are the cache key's 64-bit FNV digests:
 /// non-adversarial change detection, not authentication.
-pub(crate) fn rust_workspace_coverage_mismatches(
+fn rust_workspace_coverage_mismatches(
     root: &Path,
     coverage: &Value,
     config: &RiprConfig,
@@ -255,61 +334,4 @@ pub(crate) fn rust_workspace_path_gap(raw: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rust_workspace_path_gap_refuses_aliased_spellings() {
-        for aliased in [
-            "src/../src/lib.rs",
-            "./src/lib.rs",
-            "src\\lib.rs",
-            "src//lib.rs",
-        ] {
-            assert!(
-                rust_workspace_path_gap(aliased).is_some(),
-                "{aliased} must be refused by the shape owner"
-            );
-        }
-        assert_eq!(rust_workspace_path_gap("src/lib.rs"), None);
-    }
-
-    #[test]
-    fn a_colon_after_the_first_character_is_a_legal_unix_filename_but_drive_forms_are_refused() {
-        assert_eq!(rust_workspace_path_gap("weird:name.rs"), None);
-        assert_eq!(rust_workspace_path_gap("src/a:b.rs"), None);
-        for drive in ["c:x.rs", "a:b.rs", "Z:"] {
-            assert_eq!(
-                rust_workspace_path_gap(drive),
-                Some("the path is absolute or carries a drive prefix"),
-                "{drive}"
-            );
-        }
-    }
-
-    #[test]
-    fn production_membership_is_sorted_deduplicated_and_fails_closed() {
-        let paths = |items: &[&str]| items.iter().map(PathBuf::from).collect::<Vec<_>>();
-        let subject =
-            production_files_subject(&paths(&["src/z.rs", "crates/a/src/lib.rs", "src/z.rs"]));
-        assert_eq!(
-            subject,
-            Some(serde_json::json!(["crates/a/src/lib.rs", "src/z.rs"]))
-        );
-        // One unrepresentable path withholds the whole list, never a partial one.
-        for bad in [
-            "/abs/x.rs",
-            "../x.rs",
-            "src/x.py",
-            "target/gen.rs",
-            "fixtures/c/src/lib.rs",
-        ] {
-            assert!(
-                production_files_subject(&paths(&["src/ok.rs", bad])).is_none(),
-                "{bad}"
-            );
-        }
-        let corpus = serde_json::json!({"analyzed_production_files": []});
-        assert_eq!(analyzed_production_files(&corpus), Some(BTreeSet::new()));
-    }
-}
+mod tests;

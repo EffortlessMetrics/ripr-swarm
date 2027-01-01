@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/tests/associated_import_affinity.rs::an_inherent_owner_relates_only_to_paths_through_its_type",
+  "crates/ripr/src/analysis/test_grip_evidence/tests/associated_import_affinity.rs::a_trait_impl_owner_relates_through_its_type_or_its_trait",
+  "crates/ripr/src/analysis/test_grip_evidence/tests/associated_import_affinity.rs::a_free_owner_keeps_the_module_path_rule",
+  "crates/ripr/src/analysis/test_grip_evidence/tests/associated_import_affinity.rs::a_generic_impl_owner_is_named_by_its_bare_type",
+  "crates/ripr/src/analysis/test_grip_evidence/tests/associated_import_affinity.rs::a_raw_identifier_type_is_named_by_its_raw_path",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/related_tests.rs",
+]

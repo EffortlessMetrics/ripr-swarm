@@ -78,6 +78,23 @@ in `crates/ripr-contract/src/domain/classification.rs`, re-exported through
 assertion in `analysis::classifier` reference this single const; the literal is
 not duplicated.
 
+For a candidate-current Rust function with this generic advice, a diff run
+whose complete workspace index finds zero Rust tests suggests a first Rust
+test that exercises the changed line and checks its result or effect (#17440).
+A registered harness, an evidence file, a test-like attribute, or incomplete
+source inspection withholds this suggestion. The existing classification and
+repair eligibility still govern the finding.
+
+A `no_static_path` finding with either of these two steps whose owner is the
+crate-level `main` of a binary (`src/main.rs`, `src/bin/<name>.rs` or
+`src/bin/<name>/main.rs`) gets `PROGRAM_ENTRY_NEXT_STEP` instead (#23112): a
+test runs a program, it does not call its `main`. The step names a test under
+`tests/` that runs the program, or a move of the changed code into a function.
+The hand-written step and the footer Note say the same, and `explain` prints no
+recipe that calls `main`. When a test of the package already runs the program,
+the subprocess limitation keeps its own step. A binary at another `[[bin]]`
+path keeps the ordinary words.
+
 ### All-no-path disclosure Note (human output)
 
 When all findings in a diff are `no_static_path / infection_unknown /
@@ -158,9 +175,9 @@ static path alone does not establish that another test is needed.
 
 - `crates/ripr/src/analysis/classifier.rs::tests::recommended_next_step_returns_guidance_by_class`
   — asserts `ExposureClass::NoStaticPath` yields `NO_STATIC_PATH_NEXT_STEP` (shared const)
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
   — asserts "A test may already exercise these changes through macros" appears in human output
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
   — asserts the Note fires for infection_unknown/static_unknown classes
 
 ## Implementation Mapping

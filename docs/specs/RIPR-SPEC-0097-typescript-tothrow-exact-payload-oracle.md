@@ -99,7 +99,10 @@ packets.
 
 ## Non-Goals
 
-- Upgrading `.toThrow(dynamicExpression)` or template-literal arguments.
+- Upgrading `.toThrow(dynamicExpression)` or a template-literal argument
+  with a `${...}` substitution, a backslash or a line break. A template
+  with none of them is exactly a string and reads as one (#18987,
+  RIPR-SPEC-0243 rule 3).
 - Type inference to distinguish class references from variable references.
 - Runtime validation of whether the exact payload matches the actual thrown error.
 - Emitting actionable repair packets from TypeScript preview findings
@@ -213,6 +216,76 @@ joined; a non-literal operand reads BroadError). Both otherwise pass on
 the old and new versions. On any other change, including this spec's
 fixture `typescript_tothrow_exact_oracle` (a condition change), every
 payload keeps this spec's reading.
+
+### Throw test at the exact boundary input (2026-11-08, #13601)
+
+A bare or class-named `toThrow` / `toThrowError` still reads BroadError /
+Weak as an oracle. On a Predicate seam whose changed line is one
+`if (<one comparison>) throw ...` line, a positive `toThrow` /
+`toThrowError` (or `rejects.toThrow`) on a call to the owner with only
+scalar literal arguments is credited as the check for that call, so the
+usual boundary witness decides whether the literal equals the missing
+boundary. A throw test at another input credits nothing. The credit needs
+all of these:
+
+- the owner is a function or arrow function with exactly one `throw` and no
+  other syntactically visible failure route: any `Promise.`, `new Promise`,
+  `reject`, `await`, `yield`, `.then(` or `.catch(` in the masked owner text
+  declines (a failure inside a called helper stays invisible and keeps the
+  weak reading);
+- the condition compares an owner parameter with a numeric literal, and the
+  call's argument for that parameter equals that literal, so a throw test at
+  another input is neither exposed nor projected as a strong related test;
+- the condition has no `&&`, `||` or `??`;
+- the matcher has no argument, or its one argument is the class the line
+  throws, written as a bare identifier (`toThrow(RangeError)` for
+  `throw new RangeError(...)`); a message string, pattern or other class
+  is not credited;
+- the observed value is a callback `() => owner(...)` or, for
+  `rejects.toThrow`, the owner call itself, where every `expect(<owner call>)`
+  of that call in the test carries its own `.rejects` modifier;
+- the test has no negated check (`.not.`) and does not declare its own
+  owner name.
+
+Anything else keeps the reading above. Test mapping:
+`crates/ripr/src/analysis/language/typescript/throw_boundary_tests.rs`.
+Implementation: `throw_boundary_guard.rs` (`ts_throw_boundary_pin_facts`).
+
+### Throw snapshots and a braced boundary guard (#18988)
+
+For a single replacement of `<=` with `<` or `>=` with `>` on the first
+statement of a synchronous function or arrow, the positive callback check
+above also covers a block containing only the throw. The owner must have
+plain parameters, one numeric comparison and no `else`. Other arguments to
+the call may be dense arrays of literals. A hole, spread, computed value or
+second throw withholds this additional credit.
+
+An explicit Vitest or Jest `expect` import also admits
+`toThrowErrorMatchingSnapshot()` and `toThrowErrorMatchingInlineSnapshot`
+with one nonempty literal string or template without interpolation. Both fail
+when the callback returns normally, before reading or writing a snapshot.
+The check supplies broad throw evidence and gains exact credit only at the
+changed boundary. It establishes neither snapshot contents nor an error
+payload. An async modifier, negation, visible matcher registration or a
+dynamic snapshot receives no such credit.
+`crates/ripr/tests/typescript_throw_snapshot_boundary.rs` checks the
+rendered finding and the uncredited controls.
+
+### A positive integer guard and an inline error snapshot (#18988)
+
+For `!Number.isInteger(n) || n <= 0` changed to
+`!Number.isInteger(n) || n < 0`, the literal zero passes the integer
+check. A Vitest callback at that input can pin the removed
+`throw new Error('message')` with the exact inline snapshot
+`[Error: message]`. The message must be a nonempty single-line string
+literal. The first-statement, binding and argument restrictions above
+still apply. Only the comparison operator may change.
+
+Accepting zero can lead to a different exception, for example
+`Array(Infinity)` raises a `RangeError`. Both `toThrow()` and
+`toThrow(Error)` accept that exception. Neither supplies this evidence.
+An external snapshot, another message or class, or a computed expectation
+also receives no credit under this rule.
 
 ## Metrics
 

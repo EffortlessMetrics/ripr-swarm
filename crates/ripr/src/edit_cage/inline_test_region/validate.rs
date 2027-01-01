@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use super::{
     InlineTestRegionAuthority, InlineTestRegionRejectReason, InlineTestRegionVerdict, digest_bytes,
-    observe,
+    observe, split_byte_order_mark,
 };
 
 /// Validate that `after` is a pure insertion of test-role items into the
@@ -12,6 +12,52 @@ use super::{
 /// before body survives in order, and the inserted spans hold only new test
 /// functions (with optional helper `fn` and `use` companions), comments, and
 /// whitespace.
+/// Validate that `after` is a pure insertion of test-role items relative to
+/// `before` for an entire external Rust test file (#8710).
+pub(crate) fn validate_external_test_file_edit(
+    before: &str,
+    after: &str,
+) -> InlineTestRegionVerdict {
+    if split_byte_order_mark(before).0 != split_byte_order_mark(after).0 {
+        return InlineTestRegionVerdict::rejected(
+            InlineTestRegionRejectReason::NotPureInsertion,
+            first_changed_range(before, after),
+        );
+    }
+    let before_body = match observe::source_file_body(before) {
+        Ok(body) => body,
+        Err(error) => {
+            return InlineTestRegionVerdict::rejected(
+                error
+                    .reason()
+                    .unwrap_or(InlineTestRegionRejectReason::Unparseable),
+                None,
+            );
+        }
+    };
+    let after_body = match observe::source_file_body(after) {
+        Ok(body) => body,
+        Err(error) => {
+            let range = first_changed_range(before, after);
+            return InlineTestRegionVerdict::rejected(
+                error
+                    .reason()
+                    .unwrap_or(InlineTestRegionRejectReason::Unparseable),
+                range,
+            );
+        }
+    };
+    match classify_body_delta(&before_body, &after_body) {
+        ItemDelta::Admitted => InlineTestRegionVerdict::admitted(),
+        ItemDelta::NotARepair => {
+            InlineTestRegionVerdict::not_a_repair(InlineTestRegionRejectReason::NonTestSubject)
+        }
+        ItemDelta::Rejected(reason) => {
+            InlineTestRegionVerdict::rejected(reason, first_changed_range(before, after))
+        }
+    }
+}
+
 pub(crate) fn validate_inline_test_region_edit(
     before: &str,
     authority: &InlineTestRegionAuthority,

@@ -1,0 +1,93 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_dyn_box_dyn_level_impl/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":1,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:599aabe5a84e7bd78eab3bcce28661a7841c25c2a00c483d7288b2ec105e5954","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:d889d419",
+      "classification": "reachable_unrevealed",
+      "severity": "warning",
+      "confidence": 0.66,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:d889d419",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 9,
+        "expression": "self.0 + 1"
+       },
+      "ripr": {
+        "reach": {"state":"weak","confidence":"low","summary":"No test is seen calling len; tests share only a name token"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: self.0 + 1"},
+        "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"weak","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach weak: No test is seen calling len; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: self.0 + 1", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: self.0 + 1 (line 9)", "related test src/lib.rs:30 boxed_square_len uses strong exact value oracle: assert_eq!(s.len(), 4);", "source assertion argument value 4 at line 32"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"self.0 + 1","line":9}
+      ],
+      "evidence": ["Complete propagation witness reaches returned value: self.0 + 1", "No test is seen calling len; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "`boxed_square_len` (src/lib.rs:30) calls a `len` and has a value of type `Square`. ripr does not read which value that call runs on."],
+      "missing": ["A trait implementation method may run through formatting, comparison, or other generic call syntax without naming the method. ripr does not trace trait dispatch; this is a named reach limitation, not a coverage claim."],
+      "assertion_texts": {
+        "32": "assert_eq!(s.len(), 4);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 32,
+            "value": "4",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 32,
+          "value": "4",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "boxed_square_len",
+          "file": "src/lib.rs",
+          "line": 30,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(s.len(), 4);",
+          "relation_reason": "weak_token_substring",
+          "relation_confidence": "low",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by name only"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "`boxed_square_len` (src/lib.rs:30) calls a `len` and has a value of type `Square`. ripr cannot tell whether that test would notice this change. Read it. If it would not fail when this line is wrong, add a test that would.",
+      "suggested_next_action": "`boxed_square_len` (src/lib.rs:30) calls a `len` and has a value of type `Square`. ripr cannot tell whether that test would notice this change. Read it. If it would not fail when this line is wrong, add a test that would.",
+      "language": "rust",
+      "static_limit_kind": "rust_trait_dispatch_unresolved",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

@@ -280,3 +280,6 @@ fn is_drop_of(statement: &ast::Stmt, receiver: &str) -> bool {
         .iter()
         .any(|path| text == format!("{path}drop({receiver});"))
 }
+
+#[cfg(test)]
+mod tests;

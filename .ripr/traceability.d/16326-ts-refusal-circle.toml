@@ -1,0 +1,12 @@
+# Registers the #16326 check/agent-repair refusal agreement proof under RIPR-SPEC-0311.
+[[extend]]
+id = "RIPR-SPEC-0311"
+tests = [
+  "crates/ripr/tests/typescript_preview_refusal_circle.rs::check_and_agent_repair_stop_pointing_at_output_the_other_never_prints",
+]
+code = [
+  "crates/ripr/src/app/task_first.rs",
+  "crates/ripr/src/cli/agent.rs",
+  "crates/ripr/src/cli/commands/agent.rs",
+  "crates/ripr/src/output/typescript_packet_projection.rs",
+]

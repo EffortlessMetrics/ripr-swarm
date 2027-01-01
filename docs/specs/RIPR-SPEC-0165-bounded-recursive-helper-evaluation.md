@@ -86,14 +86,17 @@ recursion unrolls trivially on distinct inputs.
 2. Reject: `_ => label_of(kind)` (a repeated state) does not resolve
    (controls fixture).
 3. Reject: a d->c->b->a chain (four evaluations) does not resolve.
-4. Reject: a computed nested argument does not resolve.
+4. Reject: evaluating a computed nested argument; that hop is left
+   unevaluated. It forbids one route only: a test row that reaches the
+   boundary without the nested call (`classify_rc("a")` beside
+   `classify_rc("word")`) still exposes the change.
 5. Reject: a non-unique nested callee does not resolve.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/match_transfer.rs::tests` —
+- `crates/ripr/src/analysis/classify/match_transfer/tests.rs` —
   nested resolution, repeated state, at-bound and beyond-bound chains.
-- `crates/ripr/src/analysis/classify/helper_transfer.rs::tests` — the
+- `crates/ripr/src/analysis/classify/helper_transfer/tests.rs` — the
   context threads the existing evaluator bodies unchanged.
 - `fixtures/recursive_positive` / `fixtures/recursive_controls` — the
   flip and the four fail-closed variants.
@@ -112,11 +115,11 @@ recursion unrolls trivially on distinct inputs.
 
 ## Implementation Mapping
 
-- `analysis/classify/helper_transfer.rs` — `HelperEval`, the entry
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — `HelperEval`, the entry
   gate, and `nested_call_value` (new).
-- `analysis/classify/match_transfer.rs` — `MatchValue::Call` arm
+- `crates/ripr/src/analysis/classify/match_transfer.rs` — `MatchValue::Call` arm
   values resolved through the shared context.
-- `analysis/classify/activation.rs` — `resolve_direct_call` and
+- `crates/ripr/src/analysis/classify/activation.rs` — `resolve_direct_call` and
   `function_parameters` become `pub(crate)` shared authorities; the
   operand path builds the root context.
 

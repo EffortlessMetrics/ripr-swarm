@@ -89,8 +89,7 @@ fn load_case_files<T: CaseEntry>(corpus_dir: &Path, dir_name: &str) -> Result<Ve
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|err| format!("read {}: {err}", path.display()))?;
-        let entry: T =
-            toml::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))?;
+        let entry: T = crate::corpus_identity::parse_toml(&text, &path)?;
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         if stem != entry.case() {
             return Err(format!(
@@ -121,8 +120,7 @@ pub(crate) fn load_missed_credit_entries(corpus_dir: &Path) -> Result<Vec<Missed
     }
     let text =
         std::fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
-    let file: MissedCreditFile =
-        toml::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let file: MissedCreditFile = crate::corpus_identity::parse_toml(&text, &path)?;
     for pair in file.entry.windows(2) {
         if pair[0].case >= pair[1].case {
             return Err(format!(

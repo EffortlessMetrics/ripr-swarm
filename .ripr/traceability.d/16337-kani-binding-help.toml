@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0135"
+tests = ["crates/ripr/tests/kani_report_cli.rs::documented_binding_imports_the_retained_failure"]
+fixtures = ["docs/verification/kani-binding-v1.example.json"]

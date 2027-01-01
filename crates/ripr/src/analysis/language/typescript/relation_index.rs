@@ -23,9 +23,12 @@
 //! so restricting the scan to the indexed candidates is a pre-filter, not a
 //! semantic change: every identity guard (#4102/#4103 shadowing, mock-module,
 //! fabrication, declaration anchors) still runs unchanged on the survivors.
-//! The module-entry and heuristic fallback passes only run when pass 1 found
-//! nothing and CAN credit name-less tests, so they keep scanning the full
-//! workspace slice exactly as before.
+//! The module-entry pass checks each entry's stand-in owner through the same
+//! `owner_call_relation` arms, so it pre-filters by each stand-in's keys the
+//! same way (#13592); `candidate_reached_entries` relies on that completeness
+//! when it recomputes over every entry. The heuristic fallback pass only runs
+//! when both found nothing and CAN credit name-less tests, so it keeps
+//! scanning the full workspace slice exactly as before.
 //!
 //! [`RelationIndex::empty`] (test-only) preserves the full scan so the 1527
 //! unit tests that call the pure functions directly need no fixture changes —
@@ -40,10 +43,17 @@ use super::types::{TypeScriptOwner, TypeScriptTest};
 /// Inverted index over the workspace test corpus. Built once per analysis.
 #[derive(Debug, Default)]
 pub(crate) struct RelationIndex {
+    /// Length of the test file's own mock list before runner setup mocks were appended.
+    /// Only files with inherited mocks have an entry. All mocks still participate
+    /// in resolving whether a test reaches a real module.
+    pub(super) local_mock_counts: HashMap<std::path::PathBuf, usize>,
     /// Tests that mention a name anywhere in the body (identifier and
     /// string-literal runs, comments included — over-approximation is sound)
     /// or import it (`import { N }`, `import N from`, `import { a as N }`).
     by_name: HashMap<String, Vec<u32>>,
+    /// Original positions for the call scans in tests that can skip some
+    /// named bindings (#21944). All other guards see the complete file.
+    pub(super) call_imports: HashMap<u32, Vec<usize>>,
     /// Tests with a default import (`import D from "..."`).
     default_imports: Vec<u32>,
     /// Tests with a bare side-effect import (`import "..."`).
@@ -84,6 +94,32 @@ impl RelationIndex {
             for token in body_name_tokens(&test.body_text) {
                 if seen.insert(token) {
                     index.by_name.entry(token.to_string()).or_default().push(i);
+                }
+            }
+            // A bare, generic, optional or JSX call needs its local as an
+            // identifier in the execution body. Only the call scans use
+            // these extra tokens. Keep every candidate key below.
+            if test.imports_in_file.len() > 1 {
+                if let Some(body) = &test.reach_body_text {
+                    seen.extend(body_name_tokens(body));
+                }
+                let mut sources = HashSet::new();
+                let mut calls = Vec::new();
+                for (position, import) in test.imports_in_file.iter().enumerate() {
+                    // Even an uncalled name observes its module and missing
+                    // siblings. Keep the first non-namespace binding of each
+                    // raw specifier, including unresolved ones, in source order.
+                    if import.namespace
+                        || sources.insert(import.source.as_str())
+                        || matches!(import.imported.as_deref(), None | Some("default"))
+                        || seen.contains(import.local.as_str())
+                        || !super::oracle::is_safe_javascript_identifier(&import.local)
+                    {
+                        calls.push(position);
+                    }
+                }
+                if calls.len() < test.imports_in_file.len() {
+                    index.call_imports.insert(i, calls);
                 }
             }
             for import in &test.imports_in_file {
@@ -129,7 +165,14 @@ impl RelationIndex {
             return (0..all_tests_len as u32).collect();
         }
         let mut set: BTreeSet<u32> = BTreeSet::new();
-        if let Some(indices) = self.by_name.get(&owner.name) {
+        for name in std::iter::once(&owner.name).chain(&owner.default_object_keys) {
+            if let Some(indices) = self.by_name.get(name) {
+                set.extend(indices.iter().copied());
+            }
+        }
+        if let Some((_, member)) = super::namespace_functions::member_name(owner)
+            && let Some(indices) = self.by_name.get(member)
+        {
             set.extend(indices.iter().copied());
         }
         // Receiver/construction arms: a Method owner runs when the test
@@ -218,177 +261,9 @@ thread_local! {
 /// literal (`spyOn(obj, "name")`) and the unresolved-ownership reference
 /// check without context-aware parsing.
 fn body_name_tokens(body: &str) -> impl Iterator<Item = &str> {
-    body.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+    body.split(|ch| !super::related_tests::is_javascript_identifier_char(ch))
         .filter(|token| !token.is_empty())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::admission::TypeScriptAssertionAdmission;
-    use super::super::types::{TypeScriptImport, TypeScriptMethodKind};
-    use super::*;
-    use std::path::PathBuf;
-
-    fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> TypeScriptTest {
-        TypeScriptTest {
-            name: file.to_string(),
-            local_name: file.to_string(),
-            describe_names: Vec::new(),
-            file: PathBuf::from(file),
-            line: 1,
-            body_text: body.to_string(),
-            reach_body_text: None,
-            assertions: Vec::new(),
-            mocks_in_file: Default::default(),
-            imports_in_file: imports.into(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
-        }
-    }
-
-    fn import(source: &str, imported: Option<&str>, local: &str) -> TypeScriptImport {
-        TypeScriptImport {
-            source: source.to_string(),
-            imported: imported.map(str::to_string),
-            local: local.to_string(),
-            namespace: false,
-        }
-    }
-
-    fn owner(name: &str) -> TypeScriptOwner {
-        TypeScriptOwner {
-            name: name.to_string(),
-            file: PathBuf::from("src/lib.ts"),
-            start_line: 1,
-            end_line: 10,
-            owner_kind: OwnerKind::Function,
-            class_name: None,
-            decorated: false,
-            exported_as_default: false,
-            imports: Default::default(),
-            params: Vec::new(),
-            method_kind: TypeScriptMethodKind::Ordinary,
-            class_default_export: false,
-            default_object_member: false,
-            commonjs_default_export: false,
-            commonjs_whole_function: false,
-            module_entries: Vec::new(),
-            arity: None,
-            source_text: None,
-        }
-    }
-
-    #[test]
-    fn candidates_match_body_name_import_and_alias() {
-        let tests = vec![
-            test_with_body("a.test.ts", "f1(1);", vec![]),
-            test_with_body(
-                "b.test.ts",
-                "other()",
-                vec![import("./src/lib", Some("f1"), "renamed")],
-            ),
-            test_with_body("c.test.ts", "nothing here", vec![]),
-        ];
-        let index = RelationIndex::build(&tests, &ReExportIndex::default());
-        let owner = owner("f1");
-        let candidates = index.candidates(&owner, &tests);
-        let files: Vec<_> = candidates
-            .iter()
-            .map(|t| t.file.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(files, vec!["a.test.ts", "b.test.ts"]);
-    }
-
-    #[test]
-    fn default_side_effect_and_namespace_imports_are_admitted() {
-        let tests = vec![
-            test_with_body("d.test.ts", "", vec![import("./m", Some("default"), "D")]),
-            test_with_body("s.test.ts", "", vec![import("./m", None, "")]),
-            test_with_body(
-                "n.test.ts",
-                "",
-                vec![TypeScriptImport {
-                    source: "./m".to_string(),
-                    imported: None,
-                    local: "ns".to_string(),
-                    namespace: true,
-                }],
-            ),
-            test_with_body("z.test.ts", "unrelated", vec![]),
-        ];
-        let index = RelationIndex::build(&tests, &ReExportIndex::default());
-
-        let mut default_owner = owner("anything");
-        default_owner.exported_as_default = true;
-        let files: Vec<_> = index
-            .candidates(&default_owner, &tests)
-            .iter()
-            .map(|t| t.file.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(files, vec!["d.test.ts", "n.test.ts"]);
-
-        let mut module_owner = owner("init");
-        module_owner.owner_kind = OwnerKind::ModuleFunction;
-        let files: Vec<_> = index
-            .candidates(&module_owner, &tests)
-            .iter()
-            .map(|t| t.file.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(files, vec!["s.test.ts", "n.test.ts"]);
-    }
-
-    #[test]
-    fn empty_index_scans_everything() {
-        let tests = vec![test_with_body("a.test.ts", "x", vec![])];
-        let index = RelationIndex::empty();
-        assert_eq!(index.candidates(&owner("nobody"), &tests).len(), 1);
-    }
-
-    #[test]
-    fn default_owner_admits_fabricated_default_spy_and_barrel_alias() {
-        // A fabricated `vi.spyOn(ns, "default")` and a barrel
-        // `export { default as fp }` alias both reach a default-exported
-        // owner without ever naming it; the pre-filter must admit both or
-        // the indexed scan drops relations the full scan credits.
-        let tests = vec![
-            test_with_body(
-                "spy.test.ts",
-                "vi.spyOn(mod, \"default\").mockReturnValue(1);",
-                vec![],
-            ),
-            test_with_body(
-                "barrel.test.ts",
-                "fp();",
-                vec![import("./barrel", Some("fp"), "fp")],
-            ),
-            test_with_body("quiet.test.ts", "unrelated()", vec![]),
-        ];
-        let reexport = ReExportIndex::from_parts(
-            vec![(
-                ("barrel".to_string(), "fp".to_string()),
-                ("default".to_string(), "src/lib".to_string()),
-            )],
-            vec![],
-            vec![("src/lib".to_string(), "default".to_string())],
-        );
-        let index = RelationIndex::build(&tests, &reexport);
-        let mut default_owner = owner("formatPrice");
-        default_owner.exported_as_default = true;
-        let files: Vec<_> = index
-            .candidates(&default_owner, &tests)
-            .iter()
-            .map(|t| t.file.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(files, vec!["spy.test.ts", "barrel.test.ts"]);
-    }
-}
+mod tests;

@@ -79,6 +79,14 @@ an imported runtime calibration artifact explicitly supplies that vocabulary.
 
 ## Behavior
 
+Without `--root`, `ripr pr-ledger record` resolves the workspace root the way
+`ripr check` does (#18180); the default and relative `--out`, `--out-md` and
+`--out-jsonl` paths are written under that root, never the invocation
+directory, after being judged against that root so a committed `.ripr` or
+`target` link is refused. Supplied input paths, `--history` included, are read
+as typed from the invocation directory. `--out-jsonl` is compared with the
+reports and inputs by its anchored destination, not its typed spelling.
+
 The PR evidence ledger reads existing artifacts and writes one advisory PR
 record. It should:
 
@@ -301,6 +309,17 @@ The JSON report uses schema version `0.1`:
 
 Field contract:
 
+- `inputs.*` records the paths as supplied. A named input that could not be read
+  or parsed is also listed by its `inputs` key in `unavailable_inputs`, which is
+  absent when every named input was read, and it has a `warnings` entry. In
+  Markdown, the gate decision, baseline debt delta, RIPR Zero status, gap
+  decision ledger and agent receipt have a `Receipts:` row, marked
+  `(unavailable, not used; see Warnings)`. Coverage is reported on the
+  Coverage/grip frontier lines, history omits the History section, and PR
+  guidance and recommendation calibration appear only under `Warnings:`. A
+  named coverage or history input that is unavailable is never reported as
+  `not supplied`. A history file whose non-blank lines all fail to parse is
+  unavailable; an empty one is a history with no records.
 - `status` is `advisory` unless required PR identity or all evidence sources
   are missing, in which case the report may use `incomplete`.
 - `movement.*` is copied or derived from existing gate, baseline delta, and
@@ -319,8 +338,13 @@ Field contract:
   must not infer receipt success from a missing artifact.
   `repair_receipts[].canonical_gap_id` is copied from receipt or
   recommendation provenance when supplied.
+  A receipt that names only its seam takes the canonical gap id the supplied
+  gap decision ledger maps that seam to, when exactly one id is mapped;
+  otherwise it stays null.
 - `coverage_grip_frontier.status` is `available`, `not_available`, or
-  `unsupported`.
+  `unsupported`. `not_available` means no coverage input was named;
+  `unsupported` means the named one has no supported fields or could not be
+  read or parsed.
 - `coverage_grip_frontier.*` must keep coverage movement separate from RIPR
   evidence movement. Coverage movement is execution evidence, not test
   adequacy.
@@ -488,6 +512,10 @@ totals or marks them `unknown`.
 
 ## Test Mapping
 
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_matches_fixture_contract`
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_joins_primary_artifacts`
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_reports_incomplete_without_evidence`
+
 The implementation adds tests for:
 
 - CLI parsing for `ripr pr-ledger record`;
@@ -508,6 +536,10 @@ The implementation adds tests for:
 - JSON and Markdown report shape;
 - generated CI fixture behavior proving the ledger stays advisory and gate
   decision remains the pass/fail authority.
+
+Root anchoring (#18180) is pinned by
+`crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::pr_ledger_record_anchors_reports_to_the_resolved_root`,
+which checks report paths from a foreign directory and a subdirectory.
 
 ## Implementation Mapping
 

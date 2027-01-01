@@ -465,6 +465,28 @@ to an unrelated regression all remain representable, and a passing execution
 alone can never mark an attempt accepted or closed because the schema admits
 no lifecycle state at all.
 
+## Cohort reporting
+
+`cargo xtask python-repair-trust report [--manifest <path>] [--attempts <file-or-dir>] [--receipts <file-or-dir>]`
+reads the same validated evidence as `check` and `check-verification`. It emits
+`target/ripr/reports/python-repair-trust/report.json` and `report.md` from
+one set of rows. Every selected attempt appears, including an attempt with
+no lifecycle envelope or verification receipt. An absent default manifest
+yields an unestablished denominator and `not_run`. A provided selection
+manifest can establish its denominator before a single attempt starts.
+
+Counts cover the recorded lifecycle stages, final states, repository and
+family diversity, target states, relation, oracle, and strata. Executed
+verification, static movement, currentness of an execution, and rollback
+are separate observations. One verification receipt per selected identity
+may enter a report. Its repository head must match the accepted selection head.
+Shared patch, analyzer, config, execution, or movement
+identities must agree with the lifecycle envelope where both record them.
+The output retains the selection, envelope, and receipt digests. Reports
+disclose independently adjudicated target correctness, command scope
+validity, and severe false-actionable cases as unmeasured by these inputs.
+The report performs no selection, edits, verification execution, or acceptance.
+
 ## Acceptance Examples
 
 - A corpus with six selections across four strata and six attempt rows —
@@ -489,25 +511,42 @@ test-runner cache output. For an attempt whose selected target is a `.py` or
 `.pyi` file, untracked or git-ignored paths of these shapes are not observed:
 
 - `.pyc`/`.pyo` files directly under a `__pycache__` directory;
-- files inside `.pytest_cache`, `.mypy_cache` and `.ruff_cache` directories
-  that are not `.py`, `.pyi`, `.pyc`, `.pyo`, `.so`, `.pyd` or `.pth`;
-- `.coverage` and `.coverage.*` at the repository root.
+- files inside `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.hypothesis`
+  and `htmlcov` directories that are not `.py`, `.pyi`, `.pyc`, `.pyo`, `.so`,
+  `.pyd` or `.pth`;
+- `.coverage`, `.coverage.*` and `coverage.xml` at the repository root;
+- `.tox/<env>/log/<name>.log` at the repository root, only when git ignores
+  it, it is untracked, and it is a regular non-executable file reached without
+  a symlink or reparse point (matched case-sensitively). No other `.tox` or
+  `.nox` path is added: a symlink, `tmp/`, `.tox-info.json`, a built
+  distribution, environment contents and a `.tox` below the root stay
+  observed, so creating, recreating or reinstalling into an environment still
+  violates.
 
 Boundaries: a tracked path is never exempt; importable source and extension
 files stay observed everywhere; `.pyc`/`.pyo` outside `__pycache__` stay
-observed; a Rust attempt gets no exemption. The same predicate is applied to
-both sides of the comparison, so a baseline saved before the exemption (which
-still lists cache files) does not read as deleting them. Accepted residuals: a
-a `__pycache__` `.pyc` can be forged outside the path filter: a hash-based pyc is loaded when its source hash matches (checked-hash) or with no source check at all (unchecked-hash), so an agent could compile modified production source into `__pycache__` and leave the `.py` untouched, invisible to the cage (and an mtime/size-matching timestamp pyc has the same effect), and the 10,000-path inventory cap is applied before the
-cache filter (tracked in #10801).
+observed; a Rust attempt gets no exemption. The cache-shape predicate is applied
+to both sides of the comparison, so a baseline saved before the exemption (which
+still lists cache files) does not read as deleting them. The tox log rule differs
+by side: the capture omits a log only when it is ignored, untracked, plain and
+reached without links, while the comparison skips a log only when the after side
+is absent and the saved baseline holds it as an untracked, non-executable
+ignored file. Accepted residual: a `__pycache__` `.pyc` can be forged outside
+the path filter: a hash-based pyc is loaded when its source hash matches
+(checked-hash) or with no source check at all (unchecked-hash), so an agent
+could compile modified production source into `__pycache__` and leave the `.py`
+untouched, invisible to the cage (and an mtime/size-matching timestamp pyc has
+the same effect; tracked in #10801). Only observed (non-exempt) paths count
+toward the 10,000-path inventory cap; each Git listing the inventory is built
+from is still bounded to 4 MiB before the filter runs.
 
 ## Test Mapping
 
-- `xtask/src/reports/python_repair_trust.rs::python_repair_trust` — the
+- Test module `xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics` — the
   validator test module (data-driven acceptance, every fail-closed rule,
   verdict precedence, deterministic report rendering). Listed in
   `.ripr/traceability.toml` under this spec.
-- `xtask/src/reports/python_repair_driver.rs::python_repair_driver_binding` —
+- `xtask/src/reports/python_repair_driver/tests.rs` —
   the driver binding validator test module (digest anchors, target identity
   agreement, denied surfaces, authorization, non-claims, apply-phase shapes,
   end-to-end file and directory inputs). Listed in
@@ -516,6 +555,9 @@ cache filter (tracked in #10801).
   (production edit, importable and misplaced files, positive controls,
   untracked deletion, tracked cache-named files, legacy baselines, Rust
   repair). Listed in `.ripr/traceability.toml` under this spec.
+- `crates/ripr/src/edit_cage/tests.rs` unit tests `python_env_exemption_*`
+  (reused tox run output, off-allowlist paths, links and executables,
+  non-ignored and tracked files, legacy baselines including executables). Listed in `.ripr/traceability.toml` under this spec.
 - `crates/ripr/tests/python_repair_attempt.rs` — the end-to-end driver
   binding case matrix (clean test-only positive, stale packet, wrong target,
   zero and ambiguous target matches, denied surfaces, outside-root manifest,
@@ -526,12 +568,12 @@ cache filter (tracked in #10801).
   tree, stale command packet, receipt immutability, rollback proof with head
   pin and worktree preservation, the latest-apply verification boundary).
   Listed in `.ripr/traceability.toml` under this spec.
-- `crates/ripr/src/app/python_repair_binding.rs::tests::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
+- `crates/ripr/src/app/python_repair_binding/tests.rs::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
   and
-  `crates/ripr/src/app/python_repair_verification.rs::python_repair_verification_semantics::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
+  `crates/ripr/src/app/python_repair_verification/python_repair_verification_semantics_tests.rs::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
   — a dangling `ripr.toml` is the subject config profile, not built-in
   defaults.
-- `xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics`
+- `xtask/src/reports/python_repair_verification/tests.rs`
   — the verification-receipt validator test module (the issue's example
   execution/movement pairs, every execution state, disposition agreement,
   output commitments, degradation reasons, unrelated visibility, rollback

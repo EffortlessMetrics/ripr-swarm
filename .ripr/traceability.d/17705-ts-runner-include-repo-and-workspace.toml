@@ -1,0 +1,8 @@
+# Registers the #17705 follow-up tests: repo mode shares diff mode's runner-include test predicate, and Vitest workspace files and root includes beside listed projects add nothing.
+[[extend]]
+id = "RIPR-SPEC-0095"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::a_vitest_workspace_file_adds_nothing_and_its_project_configs_still_read",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::a_root_include_beside_listed_projects_adds_nothing",
+  "crates/ripr/src/analysis/language/typescript/repo_tests.rs::a_runner_included_test_file_is_a_test_in_repo_mode_as_in_diff_mode",
+]

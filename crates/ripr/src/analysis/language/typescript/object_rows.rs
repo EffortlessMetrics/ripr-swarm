@@ -84,7 +84,8 @@ pub(crate) fn object_array_rows(
     let text: &str = source;
     let mut rows = Vec::new();
     for element in &table.elements {
-        let Expression::ObjectExpression(object) = element.as_expression()? else {
+        let row = super::tests_extract::runtime_expression(element.as_expression()?);
+        let Expression::ObjectExpression(object) = row else {
             return None;
         };
         let mut cells: Vec<(String, Option<String>)> = Vec::new();
@@ -154,7 +155,7 @@ pub(crate) fn row_loop_of(
     };
     let param = param.name.to_string();
     let table_name = table_name.name.to_string();
-    if !param.is_ascii() || param == table_name {
+    if param == table_name {
         return None;
     }
     // The loop registers exactly one test and nothing else, so no sibling
@@ -342,10 +343,10 @@ pub(crate) fn object_each_assertions(
     source: &SourceText<'_>,
     bindings: &TypeScriptAssertionBindings,
 ) -> Option<Vec<TypeScriptAssertion>> {
-    let [oxc_ast::ast::Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+    let [table] = each_call.arguments.as_slice() else {
         return None;
     };
-    let rows = object_array_rows(table, source)?;
+    let rows = object_array_rows(super::table_rows::table_array(table)?, source)?;
     let params = match callback {
         oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => &arrow.params,
         oxc_ast::ast::Argument::FunctionExpression(function) => &function.params,
@@ -359,19 +360,14 @@ pub(crate) fn object_each_assertions(
         return None;
     }
     match &param.pattern {
-        oxc_ast::ast::BindingPattern::BindingIdentifier(ident) => {
-            if !ident.name.is_ascii() {
-                return None;
-            }
-            member_case_assertions(
-                callback_span,
-                body_span,
-                ident.name.as_str(),
-                &rows,
-                source,
-                bindings,
-            )
-        }
+        oxc_ast::ast::BindingPattern::BindingIdentifier(ident) => member_case_assertions(
+            callback_span,
+            body_span,
+            ident.name.as_str(),
+            &rows,
+            source,
+            bindings,
+        ),
         oxc_ast::ast::BindingPattern::ObjectPattern(pattern) => {
             if pattern.rest.is_some() {
                 return None;
@@ -388,9 +384,6 @@ pub(crate) fn object_each_assertions(
                 let oxc_ast::ast::BindingPattern::BindingIdentifier(local) = &property.value else {
                     return None;
                 };
-                if !local.name.is_ascii() || !key.name.is_ascii() {
-                    return None;
-                }
                 // A repeated key (`{ input: a, input: b }`) binds two names to
                 // one shared cell: refuse it.
                 if locals.iter().any(|(name, row_key)| {
@@ -400,7 +393,11 @@ pub(crate) fn object_each_assertions(
                 }
                 locals.push((local.name.to_string(), key.name.to_string()));
             }
-            if locals.is_empty() {
+            if locals.is_empty()
+                || super::table_rows::callback_writes_row(callback, |p| {
+                    locals.iter().any(|(name, _)| name == p)
+                })
+            {
                 return None;
             }
             destructured_case_assertions(callback_span, body_span, &locals, &rows, source, bindings)
@@ -441,9 +438,9 @@ fn member_case_assertions(
 ) -> Option<Vec<TypeScriptAssertion>> {
     let text: &str = source;
     let body = text.get(body_span.clone())?;
-    // A non-ASCII identifier could abut the parameter name the ASCII scanner
-    // would then substitute inside it: fail closed.
-    if !body.is_ascii() || local_identifier_declared_in_test_body(body, param) {
+    if super::table_rows::has_unicode_space(body)
+        || local_identifier_declared_in_test_body(body, param)
+    {
         return None;
     }
     let mut assertions = Vec::new();
@@ -474,7 +471,7 @@ fn destructured_case_assertions(
 ) -> Option<Vec<TypeScriptAssertion>> {
     let text: &str = source;
     let body = text.get(body_span.clone())?;
-    if !body.is_ascii()
+    if super::table_rows::has_unicode_space(body)
         || locals
             .iter()
             .any(|(local, _)| local_identifier_declared_in_test_body(body, local))
@@ -513,7 +510,15 @@ fn reparse_row_callback(
         substituted,
         text.get(body_span.end..callback_span.end)?
     );
-    reparse_row_assertions(text, callback_span.start, &callback_text, bindings, true)
+    let original_callback = text.get(callback_span.start..callback_span.end)?;
+    reparse_row_assertions(
+        text,
+        callback_span.start,
+        &callback_text,
+        original_callback,
+        bindings,
+        true,
+    )
 }
 
 /// The body with every `param.key` read replaced by that row's literal for
@@ -625,7 +630,7 @@ pub(crate) fn substitute_member_row(
 }
 
 fn ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$'
+    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
 }
 
 fn ident_part(byte: u8) -> bool {
@@ -734,7 +739,7 @@ fn skip_comment(bytes: &[u8], idx: usize) -> Option<usize> {
         }
         Some(b'*') => {
             let rest = bytes.get(idx + 2..)?;
-            let end = rest.windows(2).position(|w| w == [b'*', b'/'])?;
+            let end = rest.windows(2).position(|w| w == b"*/")?;
             Some(idx + 2 + end + 2)
         }
         _ => None,
@@ -768,7 +773,9 @@ pub(crate) fn container_read_is_direct(
     // Callee: the identifier run before `(`.
     let head = body[..open].trim_end();
     let name_start = head
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        // A non-ASCII char continues the identifier (`größe`), so the char
+        // found here is ASCII and one byte wide (#14089).
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()))
         .map_or(0, |at| at + 1);
     let name = &head[name_start..];
     if name.is_empty() {
@@ -777,7 +784,8 @@ pub(crate) fn container_read_is_direct(
     let before_name = head[..name_start].trim_end();
     // `expect(owner(<read>))`: the callee is the whole argument of expect(.
     if before_name.strip_suffix("expect(").is_some_and(|rest| {
-        !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        !rest
+            .ends_with(|c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
     }) {
         return true;
     }
@@ -789,54 +797,4 @@ pub(crate) fn container_read_is_direct(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn single_expect_statement_accepts_only_one_expect_chain() {
-        for body in [
-            "{ expect(f(x)).toBe(y); }",
-            "expect(f(x)).toEqual(y)",
-            "{ await expect(f(x)).resolves.toBe(y) }",
-            "{ return expect(f(x)).not.toBe(y); }",
-            "{ // a plain note\n expect(f(x)).toBe(y); }",
-            "{ /* a plain note */ expect(f(x)).toBe(y); }",
-            "{ expect(f(a)).toBe(y) // note\n }",
-            "{ expect(f(x)).toBe(y); /* note */ }",
-            "{ /* a */ expect(f(x)) /* b */ .toBe(y); // c\n }",
-        ] {
-            assert!(single_expect_statement(body), "{body}");
-        }
-        for body in [
-            "{ Object.assign(a, b); expect(f(a)).toBe(y); }",
-            "{ fix(a)\n expect(f(a)).toBe(y) }",
-            "{ expect(f(a)).toBe(y); expect(g(a)).toBe(y); }",
-            "{ const z = 1; expect(f(a)).toBe(z); }",
-            "{ if (a) expect(f(a)).toBe(y); }",
-            "{ \"s\"; expect(f(a)).toBe(y); }",
-            "{ expect(f(a)).toBe(y) /* open }",
-            "{ expect(f(a)).toBe(y); // note\n g(a); }",
-            "{ expect(f(a)).toBe(y) // note\n g(a) }",
-            "{ \"//x\"; expect(f(a)).toBe(y); }",
-            "{ }",
-            "{ foo(expect(f(a)).toBe(y)); }",
-        ] {
-            assert!(!single_expect_statement(body), "{body}");
-        }
-    }
-
-    #[test]
-    fn container_read_needs_a_word_bounded_direct_expect_or_matcher() {
-        let direct = |body: &str, key: &str| {
-            let at = body.find(key).unwrap_or(0);
-            let open = body[..at].rfind('(');
-            container_read_is_direct(body, at, at + key.len(), open)
-        };
-        assert!(direct("expect(f(t.input)).toEqual(1)", "t.input"));
-        assert!(direct("expect(f(1)).toEqual(t.out)", "t.out"));
-        assert!(!direct("myexpect(f(t.input)).toEqual(1)", "t.input"));
-        assert!(!direct("x.expect(f(t.input)).toEqual(1)", "t.input"));
-        assert!(!direct("expect(f(g(t.input))).toEqual(1)", "t.input"));
-        assert!(!direct("expect(f((t.input).pop())).toEqual(1)", "t.input"));
-    }
-}
+mod tests;

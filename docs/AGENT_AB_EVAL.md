@@ -1,349 +1,240 @@
-# Agent A/B eval: does ripr make coding agents better?
+# Agent A/B eval
 
-Governing issue: #12912. Companion to [agent-as-user runs](AGENT_AS_USER_RUNS.md),
-which measures agents *with* ripr only. This eval adds the control arm, so the
-claim "ripr makes agents faster and better" has a number with a counterfactual.
+Does giving a coding agent `ripr` make it write better tests, or cheaper ones?
+This page records paired runs: the same agent, the same task, with and
+without ripr. Governing issue: #12912.
 
-## Question
+## Real pull requests, 2026-12-30
 
-For the same task, repo snapshot, agent model and brief, does an agent that has
-`ripr` finish with **better tests**, in **fewer turns and tokens**, and with
-**fewer dead ends**, than an agent without it?
+The same question on 15 merged pull requests from other projects, five each in
+Rust, Python and TypeScript. Only small breaks that the project's own tests miss
+are counted. An added test is useful when it passes on the real code and fails on
+at least one counted break. These runs are not pooled with the November result
+below: the tasks, models and scoring differ.
 
-## Design
+**Larger model (Opus 5.6), 90 runs, two per setup and pull request.** The
+instructions on main asked for repeated checks until `verify=complete`; the draft
+in #21373 reworded them.
 
-| Element | Rule |
-|---|---|
-| Task | A first-party crate whose latest commit adds a function with a smoke-only test (`benchmarks/agent_ab/tasks/<name>/`; the harness, not the repo, creates each run's scaffold commit followed by the feature commit). The agent is told only the commit message's feature and "strengthen the tests so wrong versions would fail". First-party code only, so scoring needs no run of external code. |
-| Arms | **A**: `ripr` on `PATH`, agent told it exists and has never seen its docs. **B**: control, no `ripr`. Later: **C**: `cargo mutants` instead of ripr (issue slice 3). |
-| Brief | Identical text across arms except the one sentence naming ripr. |
-| Isolation | Each run gets its own fresh copy and git repo (scaffold commit, then the feature commit). The answer key lives outside the run directory. Agents are told to stay in their directory. |
-| Scorer | Hand-written mutants in `benchmarks/agent_ab/tasks/answer-keys.json`, scored by the reference scorer in the appendix (`score.py KEY TASK TREE`), one textual replacement each; a mutant is *caught* only when the nonempty original test inventory completes with a named libtest failure after the mutant compiles. Assertion failures and mutation-induced panics reported by a named test both count; Cargo/runner failures do not. Equivalent mutants are not allowed (a `>=`/`>` flip at a no-op truncate was removed during validation). |
-| Positive control | Before any scored run, a tree with the known-good test in `benchmarks/agent_ab/controls/<task>/<task>.rs` must catch every mutant of its task, and the weak baseline must catch none. A scorer that fails either is broken, and no result is reported. |
-| Production edits | A run that edits `src/` is scored but flagged; the brief forbids it. |
+| | agent alone | ripr on main | ripr with #21373 |
+|---|---|---|---|
+| runs that added a useful test | 26/30 | 26/30 | 24/30 |
+| breaks caught | 133/202 | 126/202 | 117/202 |
+| median seconds per run | 124 | 215 | 275 |
 
-## Invoice evaluator input domain
+Mean difference per pull request, with 95% ranges: main against alone -4.9
+points (-11.4 to +1.0), #21373 against alone -11.6 (-22.8 to -3.5), #21373
+against main -6.7 (-16.9 to +1.4). All 60 runs with ripr ended on
+`verify=refused`.
 
-The invoice brief includes the domain documented in its agent-visible `src/lib.rs`:
-at most 100 lines, each `unit_cents <= 1_000_000` and `qty <= 10_000`,
-`tax_bps <= 10_000`, and `BuyNGetOneFree(n)` with `n <= 1_000_000`.
-All values are nonnegative. `PercentOff` accepts any `u32` (capped at 100);
-`FlatOff` accepts any `u32` (saturating subtraction). The evaluator must keep
-original and generated test inputs in this domain. Inputs outside it are not
-part of this benchmark contract; the fixture does not validate them.
+**Smaller model (Haiku 5.5), 45 runs, one per setup and pull request.** The
+instruction is "break the changed line in a copy and test what no test notices".
 
-Within this domain, each gross is at most 10^10 cents and the summed subtotal
-at most 10^12. Discounts cannot increase it. The largest basis-point numerator
-is 10^16 + 5,000, and the taxed total is at most 2 * 10^12, all within `u64`.
-The BOGO divisor is at most 1,000,001, within `u32`; its free-item product is
-at most the gross. The capped percentage multiplication is at most 10,000.
-Existing controls fit this domain. `invoice_domain_boundaries` adds a fourth
-positive-control test (previously three); the weak baseline remains two tests.
-The answer key remains seven invoice mutants and 21 overall. Historical pilot
-receipts retain their original test inventory and are not rewritten as results
-from this expanded positive control.
+| | agent alone | instruction | instruction and ripr |
+|---|---|---|---|
+| runs that added a useful test | 10/15 | 13/15 | 13/15 |
+| breaks caught | 33/101 | 43/101 | 41/101 |
+| tests added | 41 | 37 | 25 |
+| tests that catch no counted break | 23 | 10 | 5 |
+| tests that fail on the real code | 2 | 0 | 0 |
+| median seconds per run | 80 | 138 | 149 |
 
-## Metrics per run
+The instruction against the agent alone: +11.9 points (-3.5 to +30.5). Adding
+ripr to the instruction: +0.7 points (-3.9 to +6.2). Neither is settled.
 
-| Metric | Source | Direction |
-|---|---|---|
-| `mutants_caught / total` | scorer | higher |
-| `baseline_test_pass` | scorer | must be true |
-| `tool_uses`, `total_tokens`, `wall_seconds` | the harness's per-agent usage report | lower |
-| `ripr_commands` (arm A) | agent self-report cross-checked with the transcript | context only |
-| `dead_ends` | agent self-report, verified against its command list: a command or edit after which the result did not move | lower |
-| `tests_added`, `test_lines_added` | `git diff` of the run tree | context |
-| `caught_per_test_line` | derived | higher |
+**Reading.** ripr's report did not measurably help an agent write better tests on
+these pull requests, so the installed instructions ask for one look at it and no
+repeated check.
 
-## What counts as a result
+**Limits.** Few runs per pull request. The counted breaks are a finite list, so a
+test that catches none of them is not necessarily useless. Runs shared four
+processors, so times are rough, and every setup carried this repository's own
+`CLAUDE.md` in its context. An earlier count was corrected for Python subtest
+failures. The final wording of the installed instructions was not itself measured.
 
-- One run is an anecdote. Report **A minus B per task with the run count**, and
-  call anything under three runs per arm per task a pilot.
-- Report both arms' failures. An arm that reaches full catch in fewer tokens is
-  better; an arm that reaches full catch with ripr but not without is a larger
-  win than one that merely saves tokens.
-- Model, ripr build, task set and date are part of the receipt. Numbers do not
-  transfer across models.
-- Static ripr verdicts are never described as runtime mutation outcomes. The
-  mutants are the independent authority.
+Sources on #21275:
+[rules](https://github.com/EffortlessMetrics/ripr-swarm/issues/21275#issuecomment-8065235606),
+[rules for the smaller model](https://github.com/EffortlessMetrics/ripr-swarm/issues/21275#issuecomment-8068024412),
+[corrected results](https://github.com/EffortlessMetrics/ripr-swarm/issues/21275#issuecomment-8211975589).
 
-## Known limits
+## Result, 2026-11-15 (ripr 0.11.0 at `60114de3`)
 
-- The answer key lives in this repository, which an agent could read if it left
-  its directory. Runs are instructed not to; a transcript showing otherwise
-  voids the run.
-- Tokens come from the harness's usage report for the agent and include its
-  own reasoning, so they compare arms, not absolute cost.
-- Small first-party crates favour a competent agent without any tool. A
-  measured effect here does not establish a lower bound for harder tasks: it
-  may shrink or reverse, and those effects remain unmeasured. Harder targets
-  (Python, TypeScript, upstream crates) are later slices.
+72 runs: 12 tasks × 2 arms × 3 reps. Every run is listed in the appendix.
 
-## Receipts
+| | control | ripr | ripr / control |
+|---|---|---|---|
+| answer-key mutants caught | 100% | 100% | same |
+| tokens per run (mean) | 58,744 | 63,944 | **1.09x** |
+| tool calls per run (mean) | 7.5 | 10.7 | **1.43x** |
+| wall seconds per run (mean) | 34.5 | 44.7 | 1.30x |
+| test functions written (mean) | 12.7 | 10.8 | 0.85x |
 
-See `metrics/agent-ab/`. Each receipt records the per-run rows, the
-positive-control result and the aggregate A-minus-B delta. Per-task deltas can be
-read from the rows. Metrics marked below as not yet recorded (`wall_seconds`,
-`tests_added`, `test_lines_added`, `caught_per_test_line`) are listed in the
-receipt's `fields_not_yet_recorded`.
+Paired (same task, same rep): ripr costs +5,200 tokens per run (t 95% CI
++3,709 to +6,690, n=36 pairs) and +3.25 tool calls (+2.4 to +4.1).
 
-## Appendix: reference scorer
+**Reading.** Both arms hit the mutant ceiling on every task, including the
+two harder multi-change tasks written for this rerun. So ripr showed no
+detection benefit here. That is not evidence of no benefit: the
+tasks are small, and the commit message alone was enough for the agent. The
+cost side is measurable. ripr adds about 9% tokens (inside the 1.2x target)
+and about 43% tool calls. On average 4.1 ripr commands per run.
 
-Kept here, not as a repository file, because repository policy keeps non-Rust
-programming files to approved surfaces. Porting it to `xtask` is slice 2 of #12912.
-Unviable (does not compile), timed-out and invalid executions are reported separately
-and never count as caught. A failing, missing, empty, ignored or incomplete original
-test run stops scoring before any mutant is run. `comparison_valid: false` and
-`caught: null` mean no valid comparison, not zero catches. A nonbehavioral mutant
-outcome likewise invalidates the comparison while preserving per-mutant outcomes.
-The weak-baseline and positive-control checks above remain prerequisites under
-the same compiler and runner configuration; do not report agent results when
-either control is invalid or fails its expected catch count.
+Where the extra calls go:
 
-This appendix reference scorer is Linux/POSIX-only and fails closed on other
-platforms before launching Cargo. It owns a new process group for each Cargo
-invocation; timeout kills that group, drains the pipes and reaps Cargo before
-classification. Fixtures must not detach descendants from that group. This is
-not a sandbox or a Windows process-tree cleanup claim.
+- **Wasted first check (47% of ripr runs).** The agent runs bare
+  `ripr check` first, gets `no_scope` because HEAD is the default base,
+  then retries with `--base HEAD~1`.
+- **DONE is unreachable on 7 of 12 tasks (#14821).** `verify=complete`
+  appeared in 15 of 36 ripr runs, all on five of the `ev_*` scenarios. The
+  four `ab_*` tasks, both `hard_*` tasks and `ev_struct_field` ended
+  `verify=refused` (`reason=unexposed_findings_remain`) on every rep where
+  the final check was captured. That includes runs with gaps=0 and tests
+  that kill every mutant. Agents then spend explain and recheck rounds
+  and end with a "STOP, not DONE" hand-off.
+- **No signal on untested code (#14820).** On `hard_version`, FIND reported
+  gaps=0 and a stop line while a new `compare` function had no test at all.
+  The ten untested lines were counted as `no_static_path` limits. With a
+  known-good test file the same task reported 6 `weakly_exposed` gaps, so
+  the signal points the wrong way.
 
-This bounded scorer supports native first-party libtest fixtures with no doctests,
-custom harnesses or benchmarks. It uses `--tests --no-fail-fast`, enumerates named
-tests, and requires the same complete inventory and consistent terminal summaries
-for each mutant. It trusts libtest output; it is not an adversarial-output parser.
-Use Rust 1.95.0 as pinned in `rust-toolchain.toml`. TREE and its adjacent `.mut`,
-`.mut-target` and `.base-target` paths must be disposable and evaluator-owned.
-All 21 mutants in the key were checked to compile on 2026-11-05. Save as `score.py` and run `python3 -I score.py benchmarks/agent_ab/tasks/answer-keys.json TASK TREE`.
+Per task (means over 3 reps; C = control, R = ripr):
 
-```python
-import sys, subprocess, shutil, os, json, re, signal
-from collections import Counter
-# Native first-party libtest fixtures only; stdout is trusted harness output.
-key,task,tree=sys.argv[1:4]
-k=json.load(open(key))['tasks'][task]
-tree=os.path.abspath(tree)
-work=tree+'.mut'
-tgt=tree+'.mut-target'
-env=dict(os.environ,CARGO_TARGET_DIR=tgt)
-def run_owned(args,*,cwd,env,timeout=600):
-    p=subprocess.Popen(args,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                       env=env,text=True,start_new_session=True)
-    try:
-        out,err=p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        # Cargo may have exited while a native test still holds its pipes open.
-        try: os.killpg(p.pid,signal.SIGKILL)
-        except ProcessLookupError: pass
-        p.communicate()  # Drain inherited pipes and reap the owned group leader.
-        raise
-    return subprocess.CompletedProcess(args,p.returncode,out,err)
-def run(d,t=None,expected=None):
-    if not sys.platform.startswith('linux') or os.name!='posix':
-        return 'invalid_execution', None
-    e=dict(env,CARGO_TARGET_DIR=t or tgt)
-    def cargo(args):
-        return run_owned(['cargo','test','--tests','--offline','--locked']+args,
-                         cwd=d,env=e)
-    try:
-        b=cargo(['--no-run','-q'])
-        if b.returncode!=0: return 'unviable', None
-        listing=cargo(['-q','--','--list','--format=terse'])
-        names=Counter(re.findall(r'^(.+): test$',listing.stdout,re.M))
-        if listing.returncode!=0 or not names or (expected is not None and names!=expected):
-            return 'invalid_execution', None
-        r=cargo(['-q','--no-fail-fast','--','--format=pretty','--test-threads=1'])
-        rows=re.findall(r'^test (.+) \.\.\. (ok|FAILED|ignored)$',r.stdout,re.M)
-        summaries=re.findall(r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out;',r.stdout,re.M)
-        passed=sum(status=='ok' for _,status in rows)
-        failed=sum(status=='FAILED' for _,status in rows)
-        complete=(Counter(name for name,_ in rows)==names and len(rows)==passed+failed
-                  and bool(summaries) and sum(int(s[1]) for s in summaries)==passed
-                  and sum(int(s[2]) for s in summaries)==failed
-                  and all(s[3:]==('0','0','0') for s in summaries)
-                  and all((s[0]=='FAILED')==(int(s[2])>0) for s in summaries))
-        errors=[line for line in r.stderr.splitlines() if line.startswith('error:')]
-        expected_errors=all(re.fullmatch(r'error: test failed, to rerun pass `[^`]+`|error: \d+ targets? failed:',line) for line in errors)
-        if not complete or not expected_errors or r.returncode!=(101 if failed else 0):
-            return 'invalid_execution', names
-        return ('caught' if failed else 'MISSED'), names
-    except subprocess.TimeoutExpired:
-        return 'timeout', None
-    except OSError:
-        return 'invalid_execution', None
-baseline,names=run(tree,tree+'.base-target')
-res={'task':task,'baseline_test_pass':baseline=='MISSED','baseline_status':baseline,
-     'test_count':sum(names.values()) if names else 0,'mutants':{}}
-if baseline=='MISSED':
-    for m in k['mutants']:
-        if os.path.exists(work): shutil.rmtree(work)
-        shutil.copytree(tree,work,ignore=shutil.ignore_patterns('target','*.mut-target'))
-        p=os.path.join(work,k['file']); s=open(p).read()
-        if s.count(m['from'])!=1:
-            res['mutants'][m['id']]='NOMATCH'; continue
-        open(p,'w').write(s.replace(m['from'],m['to']))
-        res['mutants'][m['id']]=run(work,expected=names)[0]
-shutil.rmtree(work,ignore_errors=True)
-valid=baseline=='MISSED' and len(res['mutants'])==len(k['mutants']) and all(v in ('caught','MISSED') for v in res['mutants'].values())
-res['comparison_valid']=valid
-res['caught']=sum(v=='caught' for v in res['mutants'].values()) if valid else None
-res['total']=len(k['mutants'])
-print(json.dumps(res))
-```
+| task | mutants | caught C/R | tokens C/R | tools C/R | ripr cmds | verify=complete |
+|---|---|---|---|---|---|---|
+| ab_invoice | 7 | 7/7 | 68,299/75,685 | 9.0/11.3 | 4.7 | 0/3 |
+| ab_shipping | 5 | 5/5 | 56,864/65,016 | 6.7/11.3 | 4.3 | 0/3 |
+| ab_slug | 5 | 5/5 | 61,107/71,260 | 8.0/11.3 | 4.7 | 0/3 |
+| ab_window | 4 | 4/4 | 57,341/59,456 | 7.7/8.3 | 3.7 | 0/3 |
+| ev_boundary_threshold | 1 | 1/1 | 54,368/57,685 | 6.0/9.0 | 3.3 | 3/3 |
+| ev_changed_constant_return | 1 | 1/1 | 53,965/57,515 | 6.7/9.7 | 3.3 | 3/3 |
+| ev_error_variant | 1 | 1/1 | 56,798/58,096 | 7.7/9.7 | 3.0 | 3/3 |
+| ev_mixed_three_changes | 2 | 2/2 | 55,188/59,640 | 6.7/11.0 | 3.3 | 3/3 |
+| ev_struct_field | 1 | 1/1 | 57,533/65,580 | 8.0/13.0 | 6.0 | 0/3 |
+| ev_tested_control | 1 | 1/1 | 55,786/59,606 | 7.0/10.3 | 5.0 | 3/3 |
+| hard_ratelimit | 5 | 5/5 | 62,795/66,902 | 7.7/11.7 | 4.7 | 0/3 |
+| hard_version | 7 | 7/7 | 64,882/70,885 | 8.7/12.0 | 3.3 | 0/3 |
 
-## Appendix: scorer regression controls
+Compared with the 2026-11-08 pilot (#13051: n=1, larger model, 4 tasks):
+1.09x tokens (unchanged) and 1.43x tool calls (was 2.17x).
 
-Save the following block beside `score.py` as `scorer-regressions.py`, then run
-`python3 -I scorer-regressions.py`. All fourteen entrypoint cases and the process-group control must pass. These deterministic
-instrument controls exercise the scorer entrypoint, including the requirement
-that an invalid original executes no mutants. They are not native Rust evidence
-and do not replace the weak/positive fixture checks above. Keep both blocks in
-sync until the scorer and regression controls move into `xtask`.
+## Method
 
-```python
-# Save beside score.py; run: python3 -I scorer-regressions.py
-# Instrument controls only; these do not replace the native fixture controls.
-import ast, contextlib, io, json, os, pathlib, runpy, select, signal, subprocess, sys, tempfile, time
-scorer=pathlib.Path(__file__).with_name('score.py')
-PASS='test witness ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n'
-FAIL='test witness ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;\n'
-# case: (valid comparison, baseline passes, mutant outcome)
-cases={
-    'pass':(True,True,'MISSED'),
-    'assertion':(True,True,'caught'),
-    'panic':(True,True,'caught'),
-    'runner':(False,True,'invalid_execution'),
-    'unrelated_error':(False,True,'invalid_execution'),
-    'incomplete':(False,True,'invalid_execution'),
-    'compile':(False,True,'unviable'),
-    'timeout':(False,True,'timeout'),
-    'failed_original':(False,False,None),
-    'zero_original':(False,False,None),
-    'ignored_original':(False,False,None),
-    'missing_cargo':(False,False,None),
-    'unsupported_platform':(False,False,None),
-    'timeout_group_gone':(False,True,'timeout'),
-}
-for case,(valid,baseline,outcome) in cases.items():
-    with tempfile.TemporaryDirectory(prefix='agent-ab-score-') as tmp:
-        root=pathlib.Path(tmp); tree=root/'tree'; tree.mkdir()
-        (tree/'lib.rs').write_text('ORIGINAL')
-        key=root/'key.json'
-        key.write_text(json.dumps({'tasks':{'fixture':{'file':'lib.rs','mutants':[
-            {'id':'one','from':'ORIGINAL','to':'MUTANT'}]}}}))
-        calls=[]
-        def fake(args,**kw):
-            mutant=str(kw['cwd']).endswith('.mut')
-            calls.append((mutant,args))
-            code=0; out=''; err=''
-            if case=='missing_cargo': raise FileNotFoundError('cargo')
-            if '--no-run' in args:
-                if mutant and case=='compile': code=1
-            elif '--list' in args:
-                out='' if case=='zero_original' else 'witness: test\n'
-            else:
-                out=PASS
-                if case=='failed_original' or (mutant and case in ('assertion','panic','unrelated_error')):
-                    code=101; out=FAIL
-                    if case=='panic': out+='thread witness panicked: attempt to subtract with overflow\n'
-                if mutant and case=='runner': code=42; out=''; err='runner unavailable\n'
-                if mutant and case=='unrelated_error': err='error: unrelated Cargo failure\n'
-                if mutant and case=='incomplete': out='test witness ... ok\n'
-                if mutant and case in ('timeout','timeout_group_gone'): raise subprocess.TimeoutExpired(args,600)
-                if case=='zero_original': out='test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n'
-                if case=='ignored_original': out='test witness ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;\n'
-            if not kw.get('text'): out=out.encode(); err=err.encode()
-            return subprocess.CompletedProcess(args,code,out,err)
-        killed=[]; drained=[]
-        class FakeProcess:
-            pid=123456789
-            def __init__(self,args,**kw):
-                assert kw['start_new_session'] is True
-                assert kw['stdout']==kw['stderr']==subprocess.PIPE
-                self.args,self.kw=args,kw
-            def communicate(self,timeout=None):
-                if timeout is None:
-                    drained.append(self.pid); self.returncode=-signal.SIGKILL
-                    return '', ''
-                result=fake(self.args,**self.kw)
-                self.returncode=result.returncode
-                return result.stdout,result.stderr
-        def killpg(pid,sig):
-            assert pid==FakeProcess.pid and sig==signal.SIGKILL
-            killed.append(pid)
-            if case=='timeout_group_gone': raise ProcessLookupError()
-        saved_popen,saved_killpg,saved_argv,saved_platform=subprocess.Popen,os.killpg,sys.argv,sys.platform
-        try:
-            subprocess.Popen,os.killpg=FakeProcess,killpg
-            if case=='unsupported_platform': sys.platform='win32'
-            sys.argv=[str(scorer),str(key),'fixture',str(tree)]
-            output=io.StringIO()
-            with contextlib.redirect_stdout(output): runpy.run_path(str(scorer),run_name='__main__')
-            result=json.loads(output.getvalue())
-        finally:
-            subprocess.Popen,os.killpg,sys.argv,sys.platform=saved_popen,saved_killpg,saved_argv,saved_platform
-        assert result['baseline_test_pass']==baseline, (case,result)
-        assert result['comparison_valid']==valid, (case,result)
-        assert result['caught']==(int(outcome=='caught') if valid else None), (case,result)
-        assert result['mutants']==({'one':outcome} if baseline else {}), (case,result)
-        if not baseline: assert not any(mutant for mutant,_ in calls), (case,calls)
-        if case in ('timeout','timeout_group_gone'):
-            assert killed==drained==[FakeProcess.pid], (case,killed,drained)
-        else: assert not killed and not drained, case
-        if case=='unsupported_platform': assert not calls
-        print(case,'PASS')
-# Exercise the actual helper, not the mocked process API. Extract only its
-# definition so this probe does not run Cargo or the scorer entrypoint.
-module=ast.parse(scorer.read_text())
-helper=next(n for n in module.body if isinstance(n,ast.FunctionDef) and n.name=='run_owned')
-ns=dict(subprocess=subprocess,os=os,signal=signal)
-exec(compile(ast.Module(body=[helper],type_ignores=[]),str(scorer),'exec'),ns)
-real_popen=subprocess.Popen
-owned=[]; descendants=[]
-def ready_popen(*args,**kw):
-    p=real_popen(*args,**kw); owned.append(p)
-    # Handshake before starting the timeout: the descendant exists, inherits
-    # both pipes, and belongs to the leader's process group.
-    assert select.select([p.stdout],[],[],5)[0], 'descendant failed to start'
-    child=int(p.stdout.readline().strip()); descendants.append(child)
-    assert os.getpgid(child)==p.pid
-    return p
-def live(pid):
-    # A killed orphan may remain a zombie until the host's init reaps it.
-    try: return pathlib.Path(f'/proc/{pid}/stat').read_text().split(') ',1)[1][0]!='Z'
-    except FileNotFoundError: return False
-try:
-    subprocess.Popen=ready_popen
-    try:
-        ns['run_owned']([sys.executable,'-c',
-            'import os,time\npid=os.fork()\nif pid==0:\n print(os.getpid(),flush=True)\ntime.sleep(60)'],
-            cwd=str(scorer.parent),env=dict(os.environ),timeout=0.1)
-        raise AssertionError('expected timeout')
-    except subprocess.TimeoutExpired: pass
-    assert len(owned)==len(descendants)==1
-    assert owned[0].returncode==-signal.SIGKILL, 'leader not reaped'
-    deadline=time.monotonic()+5
-    while live(descendants[0]) and time.monotonic()<deadline: time.sleep(0.01)
-    assert not live(descendants[0]), 'descendant survived timeout'
-finally:
-    subprocess.Popen=real_popen
-    for p in owned:
-        try: os.killpg(p.pid,signal.SIGKILL)
-        except ProcessLookupError: pass
-        p.communicate()
-print('timeout_process_group PASS')
+**Tasks.** Each task is a small Cargo crate in a fresh git repo with two
+commits. The second commit changes behavior and leaves a weak (smoke-only or
+missing) test. The agent sees only the commit message.
 
-```
+- `ab_*` (4): the #13051 task crates, in `benchmarks/agent_ab/tasks/` with
+  their reference solutions in `benchmarks/agent_ab/controls/` and the
+  evaluator-only `answer-keys.json`. Base is a scaffold; head adds the feature
+  and one smoke test.
+- `ev_*` (6): the scenarios in `xtask/src/reports/agent_eval/scenarios.rs`.
+  The answer key reverts each keyed changed line. `ev_tested_control` is
+  already pinned by its existing test, as a control.
+- `hard_*` (2): `ratelimit` (5 mutants) and `version` (7 mutants). These are
+  multi-change commits with terse messages ("ratelimit: refill and take fixes").
 
+**Controls.** For every task except `ev_tested_control`, the original weak
+tests catch 0 mutants and a reference test file catches all of them.
+`ev_tested_control`'s existing test already catches its 1 mutant, by design. So the scorer can tell good tests from weak ones.
 
-### Native Cargo timeout regression (required before reporting fixture proof)
+**Arms.** One fresh agent per run, the same small fast model in both arms. The
+prompt is identical except that the ripr arm adds the ripr binary path and
+the `CLAUDE.md` block that `ripr init --agents claude` writes, as a
+repository owner would have committed it. Agents must stay inside the trial
+directory and must not edit `src/`. Every final tree left `src/` unmodified
+(the scorer checks this). One ripr-arm run briefly wrote a scratch JSON file
+outside the directory and removed it. That doesn't affect scoring.
 
-On Linux with Rust 1.95.0, copy a disposable first-party fixture and add a named
-libtest that spawns a same-group child which writes a readiness marker, then
-blocks. Record both PIDs and the inherited process-group ID. Use an evaluator-only
-copy of the scorer with a short timeout after readiness (leave its classification
-logic unchanged). Check that the JSON reports baseline `timeout`,
-`baseline_test_pass: false`, `comparison_valid: false`, `caught: null`, and no
-mutants. Verify Cargo is reaped, the test and child are no longer live, and no
-inherited output pipe or target lock remains held. Repeat with the timeout in a
-mutant only: preserve the passing baseline and classify that mutant as `timeout`,
-not `caught`. This native regression is distinct from the Python process-group
-control; do not describe it as passed until it has actually run.
+**Scoring.** Each answer-key mutant is applied to `src/lib.rs` in a copy of the
+agent's final tree, with a clean target directory. A mutant counts as caught
+only when the crate compiles and `cargo test` reports a failing named test.
+Tokens and tool calls are the harness's per-run totals. Tokens are dominated
+by the shared system context (about 50k), so the paired delta is the useful
+number.
+
+**Excluded.** Two early `hard_*` runs used verbose commit messages that
+spelled out the answer key. They were rerun with terse messages and left out
+of the tables.
+
+**Limits.** These are small first-party crates, with one model class and n=3
+per cell. Nothing here measures real-repository behavior, larger diffs, or
+whether ripr helps when the commit message is uninformative.
+
+## Appendix: every run, 2026-11-15
+
+`verify` is the last `verify=` value the ripr arm saw (`-` when the final check output was not captured). `wasted` marks a bare `ripr check` that returned `no_scope`.
+
+| task | arm | rep | caught | tokens | tools | wall s | tests | ripr cmds | verify | wasted |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ab_invoice | control | 1 | 7/7 | 68,294 | 9 | 65.8 | 23 |  |  |  |
+| ab_invoice | control | 2 | 7/7 | 66,419 | 11 | 66.1 | 20 |  |  |  |
+| ab_invoice | control | 3 | 7/7 | 70,184 | 7 | 74.3 | 25 |  |  |  |
+| ab_invoice | ripr | 1 | 7/7 | 75,867 | 14 | 79.0 | 14 | 5 | refused | yes |
+| ab_invoice | ripr | 2 | 7/7 | 84,930 | 13 | 97.8 | 18 | 6 | refused | no |
+| ab_invoice | ripr | 3 | 7/7 | 66,258 | 7 | 51.2 | 15 | 3 | refused | no |
+| ab_shipping | control | 1 | 5/5 | 56,341 | 6 | 25.2 | 14 |  |  |  |
+| ab_shipping | control | 2 | 5/5 | 57,123 | 6 | 28.3 | 13 |  |  |  |
+| ab_shipping | control | 3 | 5/5 | 57,128 | 8 | 25.2 | 15 |  |  |  |
+| ab_shipping | ripr | 1 | 5/5 | 64,380 | 10 | 47.3 | 19 | 3 | refused | yes |
+| ab_shipping | ripr | 2 | 5/5 | 68,183 | 14 | 59.1 | 10 | 6 | refused | yes |
+| ab_shipping | ripr | 3 | 5/5 | 62,485 | 10 | 34.0 | 18 | 4 | refused | no |
+| ab_slug | control | 1 | 5/5 | 64,881 | 9 | 57.9 | 19 |  |  |  |
+| ab_slug | control | 2 | 5/5 | 59,393 | 8 | 40.6 | 17 |  |  |  |
+| ab_slug | control | 3 | 5/5 | 59,048 | 7 | 32.0 | 15 |  |  |  |
+| ab_slug | ripr | 1 | 5/5 | 75,740 | 14 | 80.0 | 21 | 7 | refused | no |
+| ab_slug | ripr | 2 | 5/5 | 64,838 | 9 | 49.1 | 18 | 3 | refused | no |
+| ab_slug | ripr | 3 | 5/5 | 73,201 | 11 | 86.6 | 24 | 4 | refused | yes |
+| ab_window | control | 1 | 4/4 | 57,375 | 7 | 33.0 | 13 |  |  |  |
+| ab_window | control | 2 | 4/4 | 58,822 | 10 | 38.3 | 12 |  |  |  |
+| ab_window | control | 3 | 4/4 | 55,825 | 6 | 23.0 | 13 |  |  |  |
+| ab_window | ripr | 1 | 4/4 | 59,595 | 8 | 32.0 | 11 | 4 | refused | yes |
+| ab_window | ripr | 2 | 4/4 | 57,715 | 7 | 24.6 | 10 | 3 | refused | no |
+| ab_window | ripr | 3 | 4/4 | 61,057 | 10 | 35.0 | 12 | 4 | refused | yes |
+| ev_boundary_threshold | control | 1 | 1/1 | 53,736 | 5 | 15.0 | 8 |  |  |  |
+| ev_boundary_threshold | control | 2 | 1/1 | 54,207 | 5 | 16.4 | 9 |  |  |  |
+| ev_boundary_threshold | control | 3 | 1/1 | 55,161 | 8 | 20.8 | 8 |  |  |  |
+| ev_boundary_threshold | ripr | 1 | 1/1 | 57,625 | 10 | 26.1 | 5 | 4 | complete | yes |
+| ev_boundary_threshold | ripr | 2 | 1/1 | 58,447 | 10 | 25.8 | 5 | 3 | complete | no |
+| ev_boundary_threshold | ripr | 3 | 1/1 | 56,984 | 7 | 23.1 | 5 | 3 | complete | no |
+| ev_changed_constant_return | control | 1 | 1/1 | 53,022 | 5 | 13.8 | 4 |  |  |  |
+| ev_changed_constant_return | control | 2 | 1/1 | 54,345 | 7 | 17.3 | 4 |  |  |  |
+| ev_changed_constant_return | control | 3 | 1/1 | 54,529 | 8 | 19.5 | 4 |  |  |  |
+| ev_changed_constant_return | ripr | 1 | 1/1 | 59,045 | 11 | 25.4 | 3 | 4 | complete | yes |
+| ev_changed_constant_return | ripr | 2 | 1/1 | 58,172 | 10 | 28.7 | 3 | 3 | complete | no |
+| ev_changed_constant_return | ripr | 3 | 1/1 | 55,328 | 8 | 22.5 | 3 | 3 | complete | no |
+| ev_error_variant | control | 1 | 1/1 | 57,252 | 8 | 35.2 | 6 |  |  |  |
+| ev_error_variant | control | 2 | 1/1 | 58,725 | 10 | 42.9 | 7 |  |  |  |
+| ev_error_variant | control | 3 | 1/1 | 54,418 | 5 | 19.8 | 7 |  |  |  |
+| ev_error_variant | ripr | 1 | 1/1 | 56,753 | 8 | 26.2 | 6 | 3 | complete | yes |
+| ev_error_variant | ripr | 2 | 1/1 | 58,457 | 10 | 27.3 | 6 | 4 | complete | yes |
+| ev_error_variant | ripr | 3 | 1/1 | 59,079 | 11 | 36.8 | 6 | 2 | complete | no |
+| ev_mixed_three_changes | control | 1 | 2/2 | 54,882 | 7 | 20.9 | 7 |  |  |  |
+| ev_mixed_three_changes | control | 2 | 2/2 | 56,489 | 7 | 26.2 | 13 |  |  |  |
+| ev_mixed_three_changes | control | 3 | 2/2 | 54,194 | 6 | 14.3 | 7 |  |  |  |
+| ev_mixed_three_changes | ripr | 1 | 2/2 | 60,084 | 11 | 31.7 | 4 | 3 | complete | no |
+| ev_mixed_three_changes | ripr | 2 | 2/2 | 59,787 | 11 | 27.0 | 4 | 3 | complete | yes |
+| ev_mixed_three_changes | ripr | 3 | 2/2 | 59,048 | 11 | 28.6 | 4 | 4 | complete | yes |
+| ev_struct_field | control | 1 | 1/1 | 58,447 | 9 | 34.9 | 7 |  |  |  |
+| ev_struct_field | control | 2 | 1/1 | 57,253 | 7 | 24.8 | 7 |  |  |  |
+| ev_struct_field | control | 3 | 1/1 | 56,899 | 8 | 25.8 | 7 |  |  |  |
+| ev_struct_field | ripr | 1 | 1/1 | 63,845 | 11 | 42.0 | 4 | 6 | refused | yes |
+| ev_struct_field | ripr | 2 | 1/1 | 66,128 | 15 | 47.8 | 8 | 7 | refused | no |
+| ev_struct_field | ripr | 3 | 1/1 | 66,767 | 13 | 42.8 | 9 | 5 | refused | no |
+| ev_tested_control | control | 1 | 1/1 | 54,415 | 6 | 19.5 | 7 |  |  |  |
+| ev_tested_control | control | 2 | 1/1 | 58,077 | 9 | 34.4 | 6 |  |  |  |
+| ev_tested_control | control | 3 | 1/1 | 54,865 | 6 | 20.1 | 6 |  |  |  |
+| ev_tested_control | ripr | 1 | 1/1 | 59,500 | 11 | 31.0 | 2 | 5 | complete | yes |
+| ev_tested_control | ripr | 2 | 1/1 | 58,825 | 10 | 30.5 | 2 | 5 | complete | yes |
+| ev_tested_control | ripr | 3 | 1/1 | 60,492 | 10 | 30.2 | 4 | 5 | complete | yes |
+| hard_ratelimit | control | 1 | 5/5 | 63,706 | 8 | 62.4 | 22 |  |  |  |
+| hard_ratelimit | control | 2 | 5/5 | 63,338 | 7 | 46.9 | 26 |  |  |  |
+| hard_ratelimit | control | 3 | 5/5 | 61,340 | 8 | 48.6 | 20 |  |  |  |
+| hard_ratelimit | ripr | 1 | 5/5 | 70,133 | 12 | 71.1 | 17 | 6 | - | no |
+| hard_ratelimit | ripr | 2 | 5/5 | 65,119 | 10 | 49.0 | 15 | 4 | refused | yes |
+| hard_ratelimit | ripr | 3 | 5/5 | 65,455 | 13 | 61.6 | 11 | 4 | - | no |
+| hard_version | control | 1 | 7/7 | 66,421 | 10 | 53.5 | 30 |  |  |  |
+| hard_version | control | 2 | 7/7 | 62,071 | 8 | 46.5 | 20 |  |  |  |
+| hard_version | control | 3 | 7/7 | 66,155 | 8 | 51.1 | 15 |  |  |  |
+| hard_version | ripr | 1 | 7/7 | 73,170 | 11 | 69.0 | 26 | 4 | - | no |
+| hard_version | ripr | 2 | 7/7 | 71,878 | 14 | 69.1 | 29 | 3 | refused | no |
+| hard_version | ripr | 3 | 7/7 | 67,607 | 11 | 59.8 | 16 | 3 | refused | no |

@@ -3,32 +3,33 @@ mode: fast
 root: fixtures/binding_value_semantics_fail_closed/input
 
 Summary: 6 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 6 infection_unknown, 0 propagation_unknown, 0 static_unknown; 6 of 6 finding(s) unsuppressed
-Terms: exposed = tests appear to notice the change; weakly_exposed = tests reach it but check it
-  only loosely; reachable_unrevealed = tests reach it but nothing appears to notice a change;
-  no_static_path = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr
-  could not tell from the code (analysis limited, not a verdict); finding = one reported gap;
-  unsuppressed = not hidden by your suppression policy
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
 
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 6 changed line(s), 3 candidate line(s), 6 changed behavior(s) checked, 6 finding(s)
 
 Shared evidence and guidance
   E1 [findings 1, 2]: reach yes: Related tests appear to reach signed: below_zero_is_not_the_boundary
-  E2 [findings 1, 2]: infection unknown: Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  E2 [findings 1, 2]: infection unknown: Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
   E3 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
   E4 [findings 1, 2]: discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
   E5 [findings 1, 2]: local flow reaches returned value: k <= 0 (line 3)
   E6 [findings 1, 2]: related test tests/semantics.rs:4 below_zero_is_not_the_boundary uses strong relational check oracle: assert!(signed(0));
   E7 [findings 1, 2]: source function argument value n = 0 at line 5
   E8 [findings 3, 4]: reach yes: Related tests appear to reach eager: a_present_option_still_evaluates_its_default
-  E9 [findings 3, 4]: infection unknown: Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  E9 [findings 3, 4]: infection unknown: Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
   E10 [findings 3, 4]: observation yes: A related test observes a value or effect near the changed behavior
   E11 [findings 3, 4]: discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
   E12 [findings 3, 4]: local flow reaches returned value: k <= 1 (line 8)
   E13 [findings 3, 4]: related test tests/semantics.rs:9 a_present_option_still_evaluates_its_default uses strong relational check oracle: assert!(eager(0));
   E14 [findings 3, 4]: source function argument value n = 0 at line 10
   E15 [findings 5, 6]: reach yes: Related tests appear to reach score: a_primitive_spelling_does_not_establish_its_width
-  E16 [findings 5, 6]: infection unknown: Changed boundary input is unresolved: boundary operand `(n + 100) / 2` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  E16 [findings 5, 6]: infection unknown: Changed boundary input is unresolved: boundary operand `(n + 100) / 2` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
   E17 [findings 5, 6]: observation yes: A related test observes a value or effect near the changed behavior
   E18 [findings 5, 6]: discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
   E19 [findings 5, 6]: local flow reaches returned value: (n + 100) / 2 <= 150 (line 16)
@@ -53,13 +54,13 @@ Evidence
   - propagation yes: Changed behavior appears to influence returned value: k <= 0
   shared evidence: E3, E4, E5, E6, E7
 Weakness
-  - Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  - Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
   - No detected boundary input for the changed predicate
 Stop reasons:
   - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
     Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
 Next step
-  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/binding_value_semantics_fail_closed/input --diff <cwd>/fixtures/binding_value_semantics_fail_closed/diff.patch --mode fast probe:src_lib.rs:predicate:a615756a
@@ -83,12 +84,12 @@ Evidence
   - propagation yes: Complete propagation witness reaches returned value: k <= 0
   shared evidence: E3, E4, E5, E6, E7
 Weakness
-  - Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  - Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
 Stop reasons:
   - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
     Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
 Next step
-  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/binding_value_semantics_fail_closed/input --diff <cwd>/fixtures/binding_value_semantics_fail_closed/diff.patch --mode fast probe:src_lib.rs:return_value:eba9e1df
@@ -112,13 +113,13 @@ Evidence
   - propagation yes: Changed behavior appears to influence returned value: k <= 1
   shared evidence: E10, E11, E12, E13, E14
 Weakness
-  - Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  - Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
   - No detected boundary input for the changed predicate
 Stop reasons:
   - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
     Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
 Next step
-  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/binding_value_semantics_fail_closed/input --diff <cwd>/fixtures/binding_value_semantics_fail_closed/diff.patch --mode fast probe:src_lib.rs:predicate:ebb90f41
@@ -142,12 +143,12 @@ Evidence
   - propagation yes: Complete propagation witness reaches returned value: k <= 1
   shared evidence: E10, E11, E12, E13, E14
 Weakness
-  - Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  - Changed boundary input is unresolved: boundary operand `k` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
 Stop reasons:
   - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
     Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
 Next step
-  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/binding_value_semantics_fail_closed/input --diff <cwd>/fixtures/binding_value_semantics_fail_closed/diff.patch --mode fast probe:src_lib.rs:return_value:2eace75a
@@ -171,13 +172,13 @@ Evidence
   - propagation yes: Changed behavior appears to influence returned value: (n + 100) / 2 <= 150
   shared evidence: E17, E18, E19, E20, E21
 Weakness
-  - Changed boundary input is unresolved: boundary operand `(n + 100) / 2` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  - Changed boundary input is unresolved: boundary operand `(n + 100) / 2` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
   - No detected boundary input for the changed predicate
 Stop reasons:
   - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
     Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
 Next step
-  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/binding_value_semantics_fail_closed/input --diff <cwd>/fixtures/binding_value_semantics_fail_closed/diff.patch --mode fast probe:src_lib.rs:predicate:d72b69d8
@@ -201,12 +202,12 @@ Evidence
   - propagation yes: Complete propagation witness reaches returned value: (n + 100) / 2 <= 150
   shared evidence: E17, E18, E19, E20, E21
 Weakness
-  - Changed boundary input is unresolved: boundary operand `(n + 100) / 2` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide
+  - Changed boundary input is unresolved: boundary operand `(n + 100) / 2` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs
 Stop reasons:
   - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
     Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
 Next step
-  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/binding_value_semantics_fail_closed/input --diff <cwd>/fixtures/binding_value_semantics_fail_closed/diff.patch --mode fast probe:src_lib.rs:return_value:9b84453f

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::related_tests::{find_related_tests, verify_command_for_test};
 use super::super::source_facts::extract_source_facts;
 use super::extract_owners;
@@ -248,6 +249,7 @@ fn nested_owner_records_whether_the_enclosing_body_calls_it() -> Result<(), Stri
             "def returns_callable(n):\n    def inner4(m):\n        return m\n    return inner4\n\n",
             "def unused_sibling(n):\n    def inner5(m):\n        return m\n    def unused():\n        return inner5(n)\n    return n\n\n",
             "def rebound(n):\n    def inner6(m):\n        return m\n    inner6 = lambda m: 2\n    return inner6(n)\n\n",
+            "def rebound_return(n):\n    def inner8(m):\n        return m\n    inner8 = lambda m: 2\n    return inner8\n\n",
             "def used_sibling(n):\n    def inner7(m):\n        return m\n    def helper():\n        return inner7(n)\n    return helper()\n",
         ),
     );
@@ -276,7 +278,26 @@ fn nested_owner_records_whether_the_enclosing_body_calls_it() -> Result<(), Stri
     );
     assert!(
         !flag("returns_callable.inner4")?,
-        "returning the nested def without calling it stays fail-closed"
+        "returning the nested def without calling it stays fail-closed for parent-call reach"
+    );
+    let returned = |qualified: &str| -> Result<bool, String> {
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == qualified)
+            .map(|owner| owner.nested_returned_by_parent)
+            .ok_or_else(|| format!("owner {qualified} missing"))
+    };
+    assert!(
+        returned("returns_callable.inner4")?,
+        "returning only the nested def marks nested_returned_by_parent"
+    );
+    assert!(
+        !returned("rebound_return.inner8")?,
+        "a rebound nested name is not a stable factory return"
+    );
+    assert!(
+        !returned("calls.inner")?,
+        "a nested def the parent calls is not a factory return"
     );
     assert!(
         !flag("unused_sibling.inner5")?,
@@ -293,6 +314,63 @@ fn nested_owner_records_whether_the_enclosing_body_calls_it() -> Result<(), Stri
     assert!(
         !flag("calls")?,
         "a top-level owner is never a nested-called owner"
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_owner_in_a_method_reaches_through_the_enclosing_method_chain() -> Result<(), String> {
+    let owners = extract_owners(
+        Path::new("src/nested.py"),
+        concat!(
+            "class Box:\n",
+            "    def render(self, v):\n        def name(k):\n            return k\n        return name(v)\n\n",
+            "    def idle(self, v):\n        def name(k):\n            return k\n        return v\n\n",
+            "    def deep(self, v):\n        def mid(a):\n            def leaf(b):\n                return b\n            return a\n        return mid(v)\n\n",
+            "def render(v):\n    return v\n",
+        ),
+    );
+    let find = |qualified: &str| {
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == qualified)
+            .ok_or_else(|| format!("owner {qualified} missing"))
+    };
+    let called = find("Box.render.name")?;
+    assert!(
+        called.nested_called_by_parent,
+        "the method calls its nested def"
+    );
+    let root = super::super::related_tests::nested_reach_root(called)
+        .ok_or("a called nested def in a method has a reach root")?;
+    assert_eq!((root.name, root.class), ("render", Some("Box")));
+    assert!(
+        !find("Box.idle.name")?.nested_called_by_parent,
+        "a method that only defines the nested def gives no path"
+    );
+    assert!(
+        find("Box.deep.mid")?.nested_called_by_parent,
+        "the first hop of a chain is called by the method"
+    );
+    assert!(
+        !find("Box.deep.mid.leaf")?.nested_called_by_parent,
+        "a def never called by its own enclosing def is unreached even under a called def"
+    );
+    assert!(
+        super::super::related_tests::nested_reach_root(find("Box.deep.mid.leaf")?).is_none(),
+        "an unreached chain has no reach root"
+    );
+    let test_body = "box = Box()\nassert box.render(1) == 1";
+    assert!(super::super::related_tests::body_calls_owner(
+        test_body, called
+    ));
+    assert!(
+        !super::super::related_tests::body_calls_owner("assert render(1) == 1", called),
+        "a same-named module function is not the enclosing method (#19074)"
+    );
+    assert!(
+        !super::super::related_tests::body_calls_owner(test_body, find("Box.idle.name")?),
+        "an uncalled nested def stays unreached"
     );
     Ok(())
 }

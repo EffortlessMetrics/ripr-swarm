@@ -1,0 +1,21 @@
+{
+  "id": "python_collapsing_wrapper_sorted_value_edit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_collapsing_wrapper_sorted_value_edit",
+  "vector": "order_collapsing_wrapper_keeps_credit_for_a_value_edit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+# Registers the owner-value masking helper honesty pairs (#17066, #17276)
+# under RIPR-SPEC-0108: an ignoring helper beside a forwarding one.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_owner_value_ignoring_helper_weak",
+  "fixtures/rust_owner_value_forwarding_helper_exposed",
+  "fixtures/rust_owner_value_ignoring_helper_raw_identifier_weak",
+  "fixtures/rust_owner_value_ignoring_helper_deferred_local_exposed",
+  "fixtures/rust_owner_value_local_ignoring_helper_weak",
+  "fixtures/rust_owner_value_glob_imported_helper_exposed",
+]

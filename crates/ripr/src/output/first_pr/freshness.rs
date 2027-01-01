@@ -1,9 +1,11 @@
-//! Producer-version freshness for on-disk start-here packets.
+//! Freshness of on-disk start-here packets and of the evidence behind them.
 //!
 //! A 0.10 packet has no `ripr_version`, so `doctor` and `first-pr --check`
 //! cannot tell it from a current packet. Missing or mismatched values are
 //! `stale_evidence`; they are not schema violations on additive `0.1`.
 
+use super::resolve_path;
+use super::selection::TopGapSelection;
 use crate::output::start_here_state::START_HERE_STALE_EVIDENCE;
 use serde_json::Value;
 use std::fs;
@@ -24,7 +26,9 @@ pub(crate) enum StartHereVersionFreshness {
 }
 
 pub(crate) fn start_here_json_version_freshness(json_path: &Path) -> StartHereVersionFreshness {
-    let Ok(text) = fs::read_to_string(json_path) else {
+    // `ripr doctor` reads this fixed checkout path; a FIFO there must read as
+    // unreadable, not block (#19025).
+    let Ok(text) = crate::bounded_input::read_repository_artifact(json_path) else {
         return StartHereVersionFreshness::Unreadable;
     };
     let Ok(packet) = serde_json::from_str::<Value>(&text) else {
@@ -68,68 +72,28 @@ pub(crate) fn start_here_version_stale_detail(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn current_version_is_fresh() {
-        let packet = json!({ START_HERE_RIPR_VERSION_FIELD: producing_ripr_version() });
-        assert_eq!(
-            start_here_packet_version_freshness(&packet),
-            StartHereVersionFreshness::Current
-        );
-        assert_eq!(
-            start_here_version_stale_detail(&StartHereVersionFreshness::Current),
-            None
-        );
-    }
-
-    #[test]
-    fn missing_version_is_stale_evidence() -> Result<(), String> {
-        let packet = json!({ "schema_version": "0.1", "tool": "ripr" });
-        let freshness = start_here_packet_version_freshness(&packet);
-        assert_eq!(freshness, StartHereVersionFreshness::Missing);
-        let detail = start_here_version_stale_detail(&freshness)
-            .ok_or_else(|| "missing version should be stale".to_string())?;
-        assert!(detail.contains(START_HERE_STALE_EVIDENCE), "{detail}");
-        assert!(detail.contains("missing ripr_version"), "{detail}");
-        Ok(())
-    }
-
-    #[test]
-    fn other_version_is_stale_evidence() -> Result<(), String> {
-        let recorded = if producing_ripr_version() == "0.10.0" {
-            "0.9.0"
-        } else {
-            "0.10.0"
-        };
-        let packet = json!({ START_HERE_RIPR_VERSION_FIELD: recorded });
-        let freshness = start_here_packet_version_freshness(&packet);
-        assert_eq!(
-            freshness,
-            StartHereVersionFreshness::Mismatch {
-                recorded: recorded.to_string()
-            }
-        );
-        let detail = start_here_version_stale_detail(&freshness)
-            .ok_or_else(|| "mismatched version should be stale".to_string())?;
-        assert!(detail.contains(START_HERE_STALE_EVIDENCE), "{detail}");
-        assert!(detail.contains(recorded), "{detail}");
-        assert!(detail.contains(producing_ripr_version()), "{detail}");
-        Ok(())
-    }
-
-    #[test]
-    fn missing_file_is_unreadable_stale_evidence() -> Result<(), String> {
-        let freshness = start_here_json_version_freshness(Path::new(
-            "/nonexistent-ripr-start-here-packet.json",
-        ));
-        assert_eq!(freshness, StartHereVersionFreshness::Unreadable);
-        let detail = start_here_version_stale_detail(&freshness)
-            .ok_or_else(|| "unreadable packet should be stale".to_string())?;
-        assert!(detail.contains(START_HERE_STALE_EVIDENCE), "{detail}");
-        Ok(())
-    }
+/// The test file or changed source a selected gap names, when it was modified
+/// after the oldest of the `evidence` artifacts was written. The gap may
+/// already be repaired then, so the selection is stale. An evidence path that
+/// is missing says nothing, and a named file that is missing or whose
+/// timestamp cannot be read is not treated as an edit.
+pub(super) fn edited_after_evidence(
+    root: &Path,
+    evidence: &[&str],
+    top_gap: &TopGapSelection,
+) -> Option<String> {
+    let modified = |path: &str| {
+        fs::metadata(resolve_path(root, path))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    };
+    let evidence_written = evidence.iter().filter_map(|path| modified(path)).min()?;
+    [&top_gap.target_file, &top_gap.anchor_file]
+        .into_iter()
+        .flatten()
+        .find(|file| modified(file).is_some_and(|edited| edited > evidence_written))
+        .cloned()
 }
+
+#[cfg(test)]
+mod tests;

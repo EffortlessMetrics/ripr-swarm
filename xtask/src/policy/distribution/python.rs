@@ -166,6 +166,23 @@ pub(super) fn validate_python_adapter(
         true,
         &mut violations,
     );
+    check_bool(
+        sources.manifest_path,
+        &value,
+        &["tool", "maturin", "no-default-features"],
+        true,
+        &mut violations,
+    );
+    let all_features = &["tool", "maturin", "all-features"];
+    if value_at(&value, all_features).is_some() {
+        check_bool(
+            sources.manifest_path,
+            &value,
+            all_features,
+            false,
+            &mut violations,
+        );
+    }
     check_string_set(
         sources.manifest_path,
         &value,
@@ -256,6 +273,8 @@ fn validate_package_readme(path: &str, text: &str, violations: &mut Vec<String>)
     for required in [
         "# ripr",
         "PyPI distribution name is `ripr-rs`",
+        "Release status: alpha, Linux x86-64 only.",
+        "macOS, Windows, ARM64 and musl/Alpine have no PyPI wheel yet",
         "uv tool install ripr-rs",
         "uvx --from ripr-rs ripr check",
         "does not provide `import ripr`",

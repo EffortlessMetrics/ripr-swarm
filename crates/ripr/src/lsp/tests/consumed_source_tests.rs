@@ -66,8 +66,18 @@ fn clean_open_rust_file_is_indexed_without_seeding_findings() -> Result<(), Stri
             ));
         }
     }
-    if cold.snapshot.rust_consumed_sources.file_fact_cache.misses == 0
-        || warm.snapshot.rust_consumed_sources.file_fact_cache.hits == 0
+    if cold
+        .snapshot
+        .rust_consumed_sources
+        .file_fact_cache
+        .as_ref()
+        .is_none_or(|stats| stats.misses == 0)
+        || warm
+            .snapshot
+            .rust_consumed_sources
+            .file_fact_cache
+            .as_ref()
+            .is_none_or(|stats| stats.hits == 0)
     {
         return Err("clean open file did not exercise cold and warm fact-cache loads".into());
     }
@@ -222,7 +232,12 @@ fn actual_saved_producer_commits_raw_bytes_on_cold_and_warm_cache_paths() -> Res
             content_digest(&fs::read(&path).map_err(|error| format!("read {label}: {error}"))?);
         let cold =
             crate::lsp::diagnostics::workspace_diagnostics_with_config(root.path(), &config, true)?;
-        let cold_stats = &cold.snapshot.rust_consumed_sources.file_fact_cache;
+        let cold_stats = cold
+            .snapshot
+            .rust_consumed_sources
+            .file_fact_cache
+            .as_ref()
+            .ok_or("SETUP: cold run produced no file_fact_cache stats")?;
         if cold.snapshot.findings.is_empty() || cold_stats.misses == 0 || cold_stats.stores == 0 {
             return Err(format!(
                 "SETUP: {label} lacks actual nonempty cold producer: {cold_stats:?}"
@@ -230,7 +245,12 @@ fn actual_saved_producer_commits_raw_bytes_on_cold_and_warm_cache_paths() -> Res
         }
         let warm =
             crate::lsp::diagnostics::workspace_diagnostics_with_config(root.path(), &config, true)?;
-        let warm_stats = &warm.snapshot.rust_consumed_sources.file_fact_cache;
+        let warm_stats = warm
+            .snapshot
+            .rust_consumed_sources
+            .file_fact_cache
+            .as_ref()
+            .ok_or("SETUP: warm run produced no file_fact_cache stats")?;
         if warm.snapshot.findings.is_empty() || warm_stats.hits == 0 || warm_stats.misses != 0 {
             return Err(format!(
                 "SETUP: {label} lacks actual nonempty warm hit: {warm_stats:?}"
@@ -1021,6 +1041,7 @@ fn snapshot_alias_index_refuses_changed_roots_and_same_count_keys() -> Result<()
         .collect();
     let plan = crate::lsp::diagnostics::diagnostic_refresh_plan(&Default::default(), batches);
     backend
+        .refresh_execution_for_test()
         .commit_refresh_snapshot(snapshot.clone(), &plan, &Default::default(), &[])
         .ok_or_else(|| "stale-index direct commit failed".to_string())?;
     let committed = backend
@@ -1475,6 +1496,60 @@ async fn save_and_watched_file_handlers_invalidate_only_affected_index_keys() ->
                 })
                 .await;
         }
+    }
+    Ok(())
+}
+
+/// A file the diff scope leaves out is read for its `cfg` gates (#15037). The
+/// snapshot rests on those bytes, but the file was not analyzed, so it has no
+/// digest a clean open could adopt the snapshot on; opened, it is indexed.
+#[test]
+#[serial]
+fn a_file_read_only_for_its_gates_has_no_analyzed_digest() -> Result<(), String> {
+    let fixture = boundary_gap_git_fixture_root("gate-only-read")?;
+    let root = fixture.path();
+    let gated = Path::new("src/gated_alias.rs");
+    let bytes = b"#[cfg(test)]\npub use crate::fake::stub as ready;\n";
+    fs::write(root.join(gated), bytes).map_err(|error| error.to_string())?;
+    run_lsp_scope_git(root, &["add", "src/gated_alias.rs"])?;
+    run_lsp_scope_git(
+        root,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "tracked gate file",
+        ],
+    )?;
+    let lib = root.join("src/lib.rs");
+    let edited = fs::read_to_string(&lib)
+        .map_err(|error| error.to_string())?
+        .replace(">=", ">");
+    fs::write(&lib, edited).map_err(|error| error.to_string())?;
+    let config = boundary_gap_lsp_config(crate::config::RiprConfig::default());
+    for (open_paths, digest) in [
+        (std::collections::BTreeSet::new(), None),
+        (
+            std::collections::BTreeSet::from([gated.to_path_buf()]),
+            Some(content_digest(bytes)),
+        ),
+    ] {
+        let result =
+            crate::lsp::diagnostics::workspace_diagnostics_with_config_and_open_rust_paths(
+                root,
+                &config,
+                true,
+                &open_paths,
+            )?;
+        assert!(!result.snapshot.findings.is_empty(), "the edit is analyzed");
+        let consumed = &result.snapshot.rust_consumed_sources;
+        assert!(consumed.is_captured_input(gated), "{open_paths:?}");
+        assert_eq!(consumed.digest(gated), digest, "{open_paths:?}");
     }
     Ok(())
 }

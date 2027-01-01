@@ -9,6 +9,8 @@ export interface RootExpectation {
   testContents: string;
   symbol: string;
   changedExpression: string;
+  /** Concrete boundary draft (#13461): equality-boundary input folded through the owner's branch. */
+  suggestedAssertion: string;
   relatedTest: string;
   testNames: readonly string[];
 }
@@ -47,7 +49,7 @@ export function assertContextPacket(value: unknown, expected: RootExpectation): 
   assert.deepStrictEqual(packet.forbidden_files, [expected.source]);
   const recommended = object(packet.recommended_test);
   assert.strictEqual(recommended.file, expected.relatedTest);
-  assert.strictEqual(recommended.name, `${expected.symbol}_boundary_discriminator`);
+  assert.strictEqual(recommended.name, `${expected.symbol}_boundary_test`);
   assert.ok(Array.isArray(packet.related_existing_tests));
   assert.deepStrictEqual(packet.related_existing_tests.map((test: unknown) => {
     const entry = object(test);
@@ -67,11 +69,12 @@ const artifactFields = {
   agent_receipt_json: 'target/ripr/agent/agent-receipt.json',
 };
 
-// Repair-packet agent repair is gated on fix_site_ready (#1663); multi-root
-// fixtures do not project that state, so omit it from required loop commands.
+// The repair start is checked separately below: its target is the repair
+// attempt directory, not one of the loop artifacts above.
 const commandArtifacts: Record<string, string> = {
   'ripr.copyAgentPacketCommand': artifactFields.agent_packet_json,
   'ripr.copyAgentBriefCommand': artifactFields.agent_brief_json,
+  'ripr.copyBeforeSnapshotCommand': artifactFields.before_snapshot,
   'ripr.copyAfterSnapshotCommand': artifactFields.after_snapshot,
   'ripr.copyAgentVerifyCommand': artifactFields.agent_verify_json,
   'ripr.copyAgentReceiptCommand': artifactFields.agent_receipt_json,
@@ -118,7 +121,14 @@ export function assertActionTargets(commands: CommandObservation[], expected: Ro
         assert.strictEqual(typeof target.command, 'string');
         const tokens = assertCommandRoot(target.command, expected);
         if (['ripr.copyAgentPacketCommand', 'ripr.copyAgentBriefCommand',
-          'ripr.copyAfterSnapshotCommand', 'ripr.copyAgentVerifyCommand'].includes(command.command)) {
+          'ripr.copyAgentVerifyCommand'].includes(command.command)) {
+          assert.deepStrictEqual(tokens.slice(-2), ['--out', artifact]);
+        }
+        if (command.command === 'ripr.copyBeforeSnapshotCommand') {
+          assert.deepStrictEqual(tokens.slice(0, 2), ['ripr', 'pilot']);
+        }
+        if (command.command === 'ripr.copyAfterSnapshotCommand') {
+          assert.ok(!tokens.includes('--base'));
           assert.strictEqual(tokens[tokens.length - 2], '>');
           assert.strictEqual(normalized(tokens[tokens.length - 1]), normalized(path.join(expected.root, artifact)));
         }
@@ -146,11 +156,19 @@ export function assertActionTargets(commands: CommandObservation[], expected: Ro
         assert.ok(target.brief.includes(`- Suggested file: ${expected.relatedTest}\n`));
       }
       if (command.command === 'ripr.copySuggestedAssertion') {
-        assert.strictEqual(target.assertion,
-          `assert_eq!(${expected.symbol}(/* boundary input where ${expected.changedExpression} */), /* expected */)`);
+        assert.strictEqual(target.assertion, expected.suggestedAssertion);
       }
     }
   }
+  // #13716: the committed boundary change passes the seam's repair gate, so
+  // the real server offers the repair start that `ripr agent repair` accepts.
+  const repairStarts = commands.filter(command => command.command === 'ripr.copyAgentRepairCommand');
+  assert.strictEqual(repairStarts.length, 1,
+    `fixture must offer the repair start (ripr actions: ${commands.map(command => command.command).join(', ')})`);
+  const start = object(repairStarts[0].arguments?.[0]);
+  const startTokens = assertCommandRoot(start.command as string, expected);
+  assert.deepStrictEqual(startTokens.slice(0, 3), ['ripr', 'agent', 'repair']);
+  assert.strictEqual(startTokens[startTokens.indexOf('--phase') + 1], 'before');
   for (const name of Object.keys(commandArtifacts)) {
     const found = commands.filter(command => command.command === name).length;
     assert.strictEqual(found, 1,

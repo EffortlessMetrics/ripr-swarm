@@ -49,6 +49,8 @@ use super::related_tests::PythonRelatedCandidate;
 use crate::domain::OwnerKind;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
 
+mod attribute_writes;
+
 /// One single-operand test of a bare name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Test {
@@ -108,8 +110,8 @@ fn identifier(text: &str) -> Option<String> {
     }
     let mut chars = text.chars();
     let first = chars.next()?;
-    let plain = (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    let plain = (first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let keyword = matches!(
         text,
         "None" | "True" | "False" | "not" | "and" | "or" | "is" | "in" | "if" | "else" | "lambda"
@@ -193,6 +195,11 @@ fn keyword_at(text: &str, idx: usize, word: &str) -> bool {
             .as_bytes()
             .get(end)
             .is_none_or(|byte| !is_ident_byte(*byte))
+}
+
+/// Whether the edit is the swap this module reads, so that its refusals stand.
+pub(super) fn is_truthiness_swap(old_condition: &str, new_condition: &str) -> bool {
+    swapped_operand(old_condition, new_condition).is_some()
 }
 
 /// The one swapped single-operand test, or None when the change is not a
@@ -358,6 +365,7 @@ pub(super) fn python_truthiness_swap_evidence(
     let discriminator = distinguishing_example(&name, old_test, new_test)?;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     Some(PythonBoundaryEvidence {
+        observed_calls: Default::default(),
         activation: BoundaryActivation::Missing,
         discriminator: Some(discriminator),
         observed_values,
@@ -399,7 +407,7 @@ fn once_init_attr_mapping(source: &str, owner: &PythonOwner, attr: &str) -> Opti
         .copied()
         .filter(|line| line_writes_self_attr(line, attr))
         .collect();
-    if writes.len() != 1 {
+    if writes.len() != 1 || attribute_writes::may_replace(source, owner, attr) {
         return None;
     }
     let write = writes[0];
@@ -429,7 +437,7 @@ fn class_body_lines<'a>(source: &'a str, class_name: &str) -> Option<Vec<&'a str
         let boundary = rest
             .chars()
             .next()
-            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+            .is_none_or(|ch| !crate::analysis::is_name_letter(ch) && ch != '_');
         if !boundary {
             continue;
         }
@@ -755,7 +763,10 @@ fn parameter_only_read(
     // The changed line is a plain read statement itself: an assignment that
     // holds the swapped condition (`x = i if not x else x`) rebinds the
     // parameter. It is also subject to the f-string and non-ASCII refusals.
-    if !plain_read_statement(changed) || has_fstring(changed_line) || has_unicode_name(changed) {
+    if !plain_read_statement(changed)
+        || has_fstring(changed_line)
+        || unicode_name_may_alias(changed, name)
+    {
         return false;
     }
     owner_source
@@ -768,7 +779,7 @@ fn parameter_only_read(
             // f-string. A non-ASCII letter can NFKC-normalize to the
             // parameter name (fullwidth `ｘ`), so refuse those too.
             // An owner docstring doctest (`>>>`) can call the owner too.
-            if has_fstring(raw) || has_unicode_name(raw) || raw.contains(">>>") {
+            if has_fstring(raw) || unicode_name_may_alias(raw, name) || raw.contains(">>>") {
                 return false;
             }
             let line = strip_trailing_comment(raw).trim();
@@ -782,27 +793,82 @@ fn parameter_only_read(
         })
 }
 
-/// Whether the text holds a non-ASCII letter or digit (an identifier
-/// character that Python NFKC-normalizes).
-fn has_unicode_name(text: &str) -> bool {
-    text.chars()
-        .any(|ch| !ch.is_ascii() && ch.is_alphanumeric())
+/// Whether `text` may spell `name`, or one of its own names, in a second way
+/// that Python reads as the same name: it NFKC-normalizes identifiers, so a
+/// fullwidth `ｘ` is `x`, and `e` with a combining accent is `é`. A letter
+/// that normalizes to itself (`é`, Greek, Cyrillic, kana, Han, Hangul) is
+/// no second spelling unless combining marks are used beside it.
+fn unicode_name_may_alias(text: &str, name: &str) -> bool {
+    let (mut plain, mut marks) = (false, false);
+    for ch in text.chars().chain(name.chars()) {
+        match ch {
+            '\u{300}'..='\u{36f}' | '\u{3099}' | '\u{309a}' => marks = true,
+            '\u{c0}'..='\u{ff}'
+            | '\u{391}'..='\u{3a9}'
+            | '\u{3ac}'..='\u{3ce}'
+            | '\u{400}'..='\u{45f}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{30a1}'..='\u{30fa}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7a3}' => plain = true,
+            _ if !ch.is_ascii() && ch.is_alphanumeric() => return true,
+            _ => {}
+        }
+    }
+    plain && marks
 }
 
 /// Whether the text holds an f-string literal (`f"`, `rf'`, `Fr"`).
 fn has_fstring(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.iter().enumerate().any(|(index, byte)| {
-        if !matches!(byte, b'"' | b'\'') {
-            return false;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'#' => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            quote @ (b'"' | b'\'') => {
+                let mut start = index;
+                while start > 0
+                    && matches!(
+                        bytes[start - 1],
+                        b'r' | b'R' | b'f' | b'F' | b'b' | b'B' | b'u' | b'U'
+                    )
+                {
+                    start -= 1;
+                }
+                let standalone = start == 0 || !is_ident_byte(bytes[start - 1]);
+                if standalone && bytes[start..index].iter().any(|p| matches!(p, b'f' | b'F')) {
+                    return true;
+                }
+                // The closing quote of `"f"` opens nothing (#23015).
+                index = string_end(bytes, index, quote);
+            }
+            _ => index += 1,
         }
-        let mut start = index;
-        while start > 0 && matches!(bytes[start - 1], b'r' | b'R' | b'f' | b'F' | b'b' | b'B') {
-            start -= 1;
+    }
+    false
+}
+
+/// The index after the string literal that `quote` opens at `start`. A plain
+/// string left open ends with its line.
+fn string_end(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let triple = bytes.get(start..start + 3) == Some(&[quote; 3][..]);
+    let mut index = start + if triple { 3 } else { 1 };
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            index += 2;
+        } else if triple && bytes.get(index..index + 3) == Some(&[quote; 3][..]) {
+            return index + 3;
+        } else if !triple && (bytes[index] == b'\n' || bytes[index] == quote) {
+            return index + 1;
+        } else {
+            index += 1;
         }
-        let standalone = start == 0 || !is_ident_byte(bytes[start - 1]);
-        standalone && bytes[start..index].iter().any(|p| matches!(p, b'f' | b'F'))
-    })
+    }
+    bytes.len()
 }
 
 /// Calls that read or write the local scope by name.
@@ -870,28 +936,40 @@ fn has_assignment(line: &str) -> bool {
 /// call (`map(pick, ..)`, `alias = pick`, a callback argument), or calls a
 /// bare name the test may define itself (`w(0)` where `w` forwards to the
 /// owner), so the rows do not cover every strong input.
-fn owner_reached_indirectly(
+pub(super) fn owner_reached_indirectly(
     owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    extra_callees: &[&str],
+) -> bool {
+    reached_indirectly_by(
+        owner,
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle()),
+        extra_callees,
+    )
+}
+
+/// [`owner_reached_indirectly`] for the tests a caller picks.
+pub(super) fn reached_indirectly_by<'a, 'b: 'a>(
+    owner: &PythonOwner,
+    mut candidates: impl Iterator<Item = &'a PythonRelatedCandidate<'b>>,
     extra_callees: &[&str],
 ) -> bool {
     let method_call = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    related_candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .any(|candidate| {
-            let text = candidate.test.body_text.as_str();
-            let names = owner_call_names(owner, candidate.test, method_call);
-            has_unicode_name(text)
-                || has_fstring(text)
-                || calls_through_a_result(text)
-                || owner_call_nested_in_owner_call(text, &names, method_call)
-                || names.iter().any(|name| mentions_without_call(text, name))
-                || calls_unrecognized_callee(text, &names, method_call, extra_callees)
-        })
+    candidates.any(|candidate| {
+        let text = candidate.test.body_text.as_str();
+        let names = owner_call_names(owner, candidate.test, method_call);
+        names.iter().any(|name| unicode_name_may_alias(text, name))
+            || has_fstring(text)
+            || calls_through_a_result(text)
+            || owner_call_nested_in_owner_call(text, &names, method_call)
+            || names.iter().any(|name| mentions_without_call(text, name))
+            || calls_unrecognized_callee(text, &names, method_call, extra_callees)
+    })
 }
 
 /// Whether an owner call appears inside another owner call's argument list
@@ -1057,7 +1135,7 @@ fn calls_unrecognized_callee(
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Whether `name` (the last segment of a dotted alias) occurs as a whole
@@ -1074,528 +1152,4 @@ fn mentions_without_call(text: &str, name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_test_reads_only_one_single_operand_test_of_a_bare_name() {
-        assert_eq!(parse_test("x is None"), Some(("x".into(), Test::IsNone)));
-        assert_eq!(
-            parse_test("x is not None"),
-            Some(("x".into(), Test::IsNotNone))
-        );
-        assert_eq!(parse_test("not x"), Some(("x".into(), Test::Falsy)));
-        assert_eq!(parse_test("x"), Some(("x".into(), Test::Truthy)));
-        // #11890: a `self.<attr>` operand is the tested name, not a compound.
-        assert_eq!(
-            parse_test("self.port"),
-            Some(("self.port".into(), Test::Truthy))
-        );
-        assert_eq!(
-            parse_test("self.port is not None"),
-            Some(("self.port".into(), Test::IsNotNone))
-        );
-        assert_eq!(
-            parse_test("not self.port"),
-            Some(("self.port".into(), Test::Falsy))
-        );
-        for compound in [
-            "x is None or y",
-            "not x.y",
-            "not (x)",
-            "x == 1",
-            "len(x)",
-            "not None",
-            "True",
-            "x is y",
-            "self.port != 80",
-            "self.port.x",
-            "cls.port",
-        ] {
-            assert_eq!(parse_test(compound), None, "{compound}");
-        }
-    }
-
-    #[test]
-    fn split_boolean_condition_keeps_top_level_and_or_operands() {
-        assert_eq!(
-            split_boolean_condition("self.port and self.port != 80"),
-            Some((vec!["self.port", "self.port != 80"], vec!["and"]))
-        );
-        assert_eq!(
-            split_boolean_condition("self.port is not None and self.port != 80"),
-            Some((
-                vec!["self.port is not None", "self.port != 80"],
-                vec!["and"]
-            ))
-        );
-        assert_eq!(split_boolean_condition("x"), None);
-        assert_eq!(
-            swapped_operand(
-                "self.port and self.port != 80",
-                "self.port is not None and self.port != 80"
-            ),
-            Some(("self.port".into(), Test::Truthy, Test::IsNotNone))
-        );
-        assert_eq!(
-            swapped_operand("x and y", "x is not None and y is not None"),
-            None
-        );
-    }
-
-    #[test]
-    fn outside_matches_whole_identifiers_once() {
-        assert_eq!(outside("    if x:", "x").as_deref(), Some("if \u{0}:"));
-        // `x` inside `max` is not the condition, so the span is still unique.
-        assert_eq!(
-            outside("    return max(1, 2) if x else 0", "x").as_deref(),
-            Some("return max(1, 2) if \u{0} else 0")
-        );
-        // Two whole occurrences are ambiguous.
-        assert_eq!(outside("    return x if x else 0", "x"), None);
-        assert_eq!(outside("    return 0", "x"), None);
-    }
-
-    #[test]
-    fn strip_trailing_comment_ignores_hashes_in_strings() {
-        assert_eq!(strip_trailing_comment("if x:  # note"), "if x:");
-        assert_eq!(
-            strip_trailing_comment("if x == '#':  # note"),
-            "if x == '#':"
-        );
-        assert_eq!(strip_trailing_comment("if x:"), "if x:");
-    }
-
-    #[test]
-    fn indirect_reach_is_any_mention_other_than_a_direct_call() {
-        let names = vec!["pick".to_string()];
-        assert!(!mentions_without_call("assert pick(1, 2) == 1", "pick"));
-        assert!(!mentions_without_call("assert test_pick(1)", "pick"));
-        assert!(mentions_without_call("list(map(pick, a, b))", "pick"));
-        assert!(mentions_without_call("alias = pick", "pick"));
-        assert!(!calls_unrecognized_callee(
-            "def test_pick():\n    assert len(pick(1)) == 1\n    pytest.raises(E)\n    self.assertEqual(pick(1), 1)\n",
-            &names,
-            false,
-            &[]
-        ));
-        for unknown in [
-            "assert w(0) == 3",
-            "assert helpers.run(0) == 3",
-            "assert self.check(0) == 3",
-            "mock.patch('a')",
-            "assert str(pick(1)).strip()",
-        ] {
-            assert!(
-                calls_unrecognized_callee(unknown, &names, false, &[]),
-                "{unknown}"
-            );
-        }
-    }
-
-    #[test]
-    fn plain_read_statements_are_a_closed_allow_list() {
-        for read in [
-            "return x",
-            "if x is None:",
-            "elif not x:",
-            "while x > 0:",
-            "return d if x >= 1 else 0",
-            "raise ValueError(x)",
-        ] {
-            assert!(plain_read_statement(read), "{read}");
-        }
-        for binding in [
-            "(a, x) = d",
-            "[a, x] = d",
-            "x = 0",
-            "if flag: x = 0",
-            "return [x for x in d]",
-            "with open(p) as x:",
-            "return (x := 1)",
-            "x) = d",
-            "for x in d:",
-            "del x",
-            "def inner(x):",
-            "case x:",
-            "import x",
-            "return lambda x: x",
-            "x <<= 1",
-        ] {
-            assert!(!plain_read_statement(binding), "{binding}");
-        }
-        // The changed line is held to the same rule.
-        assert!(!plain_read_statement("x = i if not x else x"));
-        assert!(plain_read_statement("return i if not x else x"));
-        assert!(has_fstring("s = f'{d}'"));
-        assert!(has_fstring("print(Rf\"{d}\")"));
-        assert!(!has_fstring("s = 'if'") && !has_fstring("buf = b'a'"));
-        assert!(has_unicode_name("\u{ff58} = 0") && !has_unicode_name("x = 'a'"));
-        assert!(calls_through_a_result("RUNNERS[0](0)"));
-        assert!(calls_through_a_result("make()(0)"));
-        assert!(!calls_through_a_result("assert pick(1)[0] == 1"));
-        let names = vec!["pick".to_string()];
-        // A function owner accepts only a recognized name; a method owner
-        // accepts any receiver.
-        assert!(calls_unrecognized_callee(
-            "m.pick(0, 3)",
-            &names,
-            false,
-            &[]
-        ));
-        assert!(!calls_unrecognized_callee(
-            "m.pick(0, 3)",
-            &names,
-            true,
-            &[]
-        ));
-        assert!(has_fstring("f\"{pick(0, 3)}\""));
-        assert!(calls_unrecognized_callee(
-            "assert_pick(0, 3)",
-            &names,
-            false,
-            &[]
-        ));
-        assert!(calls_unrecognized_callee(
-            "self.assertHelper(0)",
-            &names,
-            false,
-            &[]
-        ));
-        assert!(!calls_unrecognized_callee(
-            "self.assertEqual(pick(1), 1)",
-            &names,
-            false,
-            &[]
-        ));
-        assert!(!calls_unrecognized_callee(
-            "assert Addr(\"h\").authority() == \"h\"",
-            &["authority".to_string()],
-            true,
-            &["Addr"]
-        ));
-        assert!(has_assignment("x <<= 1"));
-        assert!(!has_assignment("a >= b and c <= d != e == f"));
-    }
-
-    #[test]
-    fn parameter_only_read_refuses_every_alias_or_rebind_of_the_parameter() {
-        let changed = "    return 1 if not x else 2";
-        let owner_for = |lines: usize| {
-            let mut owner = super::super::static_limits::tests::owner_with(&[], Vec::new());
-            owner.start_line = 1;
-            owner.end_line = lines;
-            owner
-        };
-        let check = |body: &str| {
-            let source = format!("def f(x):\n{body}\n{changed}\n");
-            let owner = owner_for(source.lines().count());
-            parameter_only_read(&source, &owner, "x", changed)
-        };
-        // Positive control: a plain read elsewhere in the body is accepted.
-        assert!(check("    if x is None:\n        pass"));
-        for shape in [
-            "    y = x",
-            "    y = [x]",
-            "    x = x or 1",
-            "    x = other",
-            "    x: int = x",
-            "    for x in range(3):",
-            "    with ctx() as x:",
-            "    del x",
-            "    global x",
-            "    nonlocal x",
-            "    a, x = pair",
-            "    (a, x) = pair",
-            "    x += 1",
-            "    x",
-            "    other = lambda: x",
-            "    if (y := x):",
-        ] {
-            assert!(!check(shape), "{shape}");
-        }
-    }
-
-    #[test]
-    fn read_input_reads_only_plain_scalar_literals() {
-        assert_eq!(read_input("None"), Some(Input::None));
-        assert_eq!(read_input("5"), Some(Input::Truthy));
-        assert_eq!(read_input("0"), Some(Input::Falsy));
-        assert_eq!(read_input("0.0"), Some(Input::Falsy));
-        assert_eq!(read_input("''"), Some(Input::Falsy));
-        assert_eq!(read_input("\"a\""), Some(Input::Truthy));
-        assert_eq!(read_input("False"), Some(Input::Falsy));
-        for unread in ["[]", "x", "\"\"\"a\"\"\"", "'a\\n'", "1.2.3", "-", "f'{a}'"] {
-            assert_eq!(read_input(unread), None, "{unread}");
-        }
-    }
-
-    #[test]
-    fn tests_disagree_only_where_the_swap_changes_the_branch() {
-        // `x is None` -> `not x` differ on a falsy non-None value alone.
-        assert_eq!(
-            distinguishing_example("x", Test::IsNone, Test::Falsy),
-            Some("x == 0".to_string())
-        );
-        for input in [Input::None, Input::Truthy] {
-            assert_eq!(Test::IsNone.holds(input), Test::Falsy.holds(input));
-        }
-        // `x` -> `not x` inverts every input.
-        assert_eq!(
-            distinguishing_example("x", Test::Truthy, Test::Falsy),
-            Some("x == 0".to_string())
-        );
-        // `x is None` -> `x` agree on a falsy non-None value only.
-        assert_eq!(
-            distinguishing_example("x", Test::IsNone, Test::Truthy),
-            Some("x is None".to_string())
-        );
-        assert_eq!(
-            Test::IsNone.holds(Input::Falsy),
-            Test::Truthy.holds(Input::Falsy)
-        );
-    }
-
-    use super::super::classify_change_with_source;
-    use super::super::owners_tests::{extract_owners, extract_tests};
-    use crate::domain::{ExposureClass, Finding};
-    use std::path::Path;
-
-    fn classify_swap(
-        source: &str,
-        old_line: &str,
-        new_line: &str,
-        tests: &str,
-        file: &str,
-        test_file: &str,
-    ) -> Result<Finding, String> {
-        let line = source
-            .lines()
-            .position(|line| line == new_line)
-            .map(|index| index + 1)
-            .ok_or_else(|| format!("no new line in source: {new_line}"))?;
-        let owners = extract_owners(Path::new(file), source);
-        let extracted = extract_tests(Path::new(test_file), tests);
-        classify_change_with_source(
-            Path::new(file),
-            line,
-            new_line,
-            Some(old_line),
-            &owners,
-            &extracted,
-            Some(source),
-        )
-        .ok_or_else(|| "swap must produce a finding".to_string())
-    }
-
-    const ADDR_OLD: &str = "        if self.port and self.port != 80:";
-    const ADDR_NEW: &str = "        if self.port is not None and self.port != 80:";
-    const ADDR_SOURCE: &str = concat!(
-        "class Addr:\n",
-        "    def __init__(self, host, port=None):\n",
-        "        self.host = host\n",
-        "        self.port = port\n",
-        "\n",
-        "    def authority(self):\n",
-        "        out = self.host\n",
-        "        if self.port is not None and self.port != 80:\n",
-        "            out += \":\" + str(self.port)\n",
-        "        return out\n",
-    );
-    const ADDR_TESTS: &str = concat!(
-        "from src.addr import Addr\n",
-        "\n",
-        "def test_authority():\n",
-        "    assert Addr(\"example.com\").authority() == \"example.com\"\n",
-        "    assert Addr(\"example.com\", 8080).authority() == \"example.com:8080\"\n",
-    );
-
-    fn addr_finding(source: &str, tests: &str) -> Result<Finding, String> {
-        classify_swap(
-            source,
-            ADDR_OLD,
-            ADDR_NEW,
-            tests,
-            "src/addr.py",
-            "tests/test_addr.py",
-        )
-    }
-
-    fn discriminator_names_self_port_zero(finding: &Finding) -> bool {
-        finding
-            .activation
-            .missing_discriminators
-            .iter()
-            .any(|fact| fact.value == "self.port == 0" || fact.value == "self.port = 0")
-            || finding
-                .evidence
-                .iter()
-                .any(|line| line.contains("`self.port == 0`") || line.contains("`self.port = 0`"))
-            || finding
-                .missing
-                .iter()
-                .any(|line| line.contains("`self.port == 0`") || line.contains("`self.port = 0`"))
-    }
-
-    // #11890: ports None/8080 agree under `self.port` and `self.port is not None`.
-    #[test]
-    fn self_attr_compound_truthiness_swap_with_constructor_literals_is_weakly_exposed()
-    -> Result<(), String> {
-        let finding = addr_finding(ADDR_SOURCE, ADDR_TESTS)?;
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        assert!(
-            discriminator_names_self_port_zero(&finding),
-            "expected a falsy-value discriminator naming self.port = 0, got {finding:?}"
-        );
-        Ok(())
-    }
-
-    // #11890: Addr("h", 0) is the first input that separates the two tests.
-    #[test]
-    fn self_attr_compound_truthiness_swap_stays_exposed_on_a_falsy_constructor_argument()
-    -> Result<(), String> {
-        let tests = concat!(
-            "from src.addr import Addr\n",
-            "\n",
-            "def test_authority():\n",
-            "    assert Addr(\"h\", 0).authority() == \"h:0\"\n",
-        );
-        let finding = addr_finding(ADDR_SOURCE, tests)?;
-        assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        Ok(())
-    }
-
-    // #11890: a later write to self.port makes the constructor value unreadable.
-    #[test]
-    fn self_attr_compound_truthiness_swap_stays_exposed_when_the_attr_is_rewritten()
-    -> Result<(), String> {
-        let source = concat!(
-            "class Addr:\n",
-            "    def __init__(self, host, port=None):\n",
-            "        self.host = host\n",
-            "        self.port = port\n",
-            "\n",
-            "    def reset(self):\n",
-            "        self.port = 0\n",
-            "\n",
-            "    def authority(self):\n",
-            "        out = self.host\n",
-            "        if self.port is not None and self.port != 80:\n",
-            "            out += \":\" + str(self.port)\n",
-            "        return out\n",
-        );
-        let finding = addr_finding(source, ADDR_TESTS)?;
-        assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        Ok(())
-    }
-
-    // #11890 step (a): a compound with two swapped operands is not a single-test swap.
-    #[test]
-    fn compound_truthiness_swap_stays_exposed_when_two_operands_differ() -> Result<(), String> {
-        let source = concat!(
-            "def pick(x, y, d):\n",
-            "    if x is not None and y is not None:\n",
-            "        return x\n",
-            "    return d\n",
-        );
-        let tests = concat!(
-            "from src.lib import pick\n",
-            "\n",
-            "def test_pick():\n",
-            "    assert pick(None, 1, 3) == 3\n",
-            "    assert pick(5, 1, 3) == 5\n",
-        );
-        let finding = classify_swap(
-            source,
-            "    if x and y:",
-            "    if x is not None and y is not None:",
-            tests,
-            "src/lib.py",
-            "tests/test_lib.py",
-        )?;
-        assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        Ok(())
-    }
-
-    // #11890 step (a): a bare-parameter compound with one swapped operand demotes.
-    #[test]
-    fn bare_parameter_compound_truthiness_swap_with_unseparated_calls_is_weakly_exposed()
-    -> Result<(), String> {
-        let source = concat!(
-            "def pick(x, d):\n",
-            "    if x is not None and x != 80:\n",
-            "        return x\n",
-            "    return d\n",
-        );
-        let tests = concat!(
-            "from src.lib import pick\n",
-            "\n",
-            "def test_pick():\n",
-            "    assert pick(None, 3) == 3\n",
-            "    assert pick(8080, 3) == 8080\n",
-        );
-        let finding = classify_swap(
-            source,
-            "    if x and x != 80:",
-            "    if x is not None and x != 80:",
-            tests,
-            "src/lib.py",
-            "tests/test_lib.py",
-        )?;
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        Ok(())
-    }
-
-    // Keyword names must match `__init__`; an extra name is an unreadable
-    // construction and must not demote (#11890 fail-open).
-    #[test]
-    fn self_attr_compound_truthiness_swap_stays_exposed_on_an_unknown_constructor_keyword()
-    -> Result<(), String> {
-        let tests = concat!(
-            "from src.addr import Addr\n",
-            "\n",
-            "def test_authority():\n",
-            "    assert Addr(\"h\", extra=1).authority() == \"h\"\n",
-            "    assert Addr(\"h\", 8080).authority() == \"h:8080\"\n",
-        );
-        let finding = addr_finding(ADDR_SOURCE, tests)?;
-        assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        Ok(())
-    }
-
-    // A missing required constructor argument is unreadable even when the
-    // wanted parameter is a keyword literal.
-    #[test]
-    fn self_attr_compound_truthiness_swap_stays_exposed_when_a_required_constructor_arg_is_missing()
-    -> Result<(), String> {
-        let tests = concat!(
-            "from src.addr import Addr\n",
-            "\n",
-            "def test_authority():\n",
-            "    assert Addr(port=8080).authority() == \":8080\"\n",
-        );
-        let finding = addr_finding(ADDR_SOURCE, tests)?;
-        assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        Ok(())
-    }
-
-    // Keyword order is readable when every `__init__` parameter is bound
-    // exactly once, including an omitted default.
-    #[test]
-    fn self_attr_compound_keyword_constructor_literals_are_weakly_exposed() -> Result<(), String> {
-        let tests = concat!(
-            "from src.addr import Addr\n",
-            "\n",
-            "def test_authority():\n",
-            "    assert Addr(port=8080, host=\"h\").authority() == \"h:8080\"\n",
-            "    assert Addr(host=\"example.com\").authority() == \"example.com\"\n",
-        );
-        let finding = addr_finding(ADDR_SOURCE, tests)?;
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        assert!(
-            discriminator_names_self_port_zero(&finding),
-            "expected a falsy-value discriminator naming self.port = 0, got {finding:?}"
-        );
-        Ok(())
-    }
-}
+mod tests;

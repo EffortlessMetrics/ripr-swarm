@@ -2,47 +2,83 @@
 //!
 //! Cargo's executable and ordinary registry-cache integrity are instrument
 //! assumptions. This does not certify arbitrary CLI configuration or a compiler.
+mod provider_pass;
+pub(crate) use provider_pass::ProviderPass;
 mod registry;
-use registry::eligible_json_manifest_bytes;
 #[cfg(test)]
-use registry::json_manifest_digests;
-pub(crate) use registry::{
-    LiteralJsonIdentity, eligible_json_root, eligible_proptest_root, locked_at_audited_version,
-    verified_bolero_identity, verified_json_identity, verified_proptest_identity,
-    verified_proptest_identity_result,
+use registry::eligible_json_root;
+pub(crate) use registry::locked_audited_version;
+#[cfg(test)]
+pub(crate) use registry::verified_bolero_identity;
+#[cfg(all(test, unix))]
+use registry::verified_json_identity;
+#[cfg(test)]
+use registry::{JSON_MEMBER_BUDGET, json_manifest_digests};
+use registry::{
+    JsonRootDeclaration, json_member_declares, json_member_manifests, json_root_declaration,
 };
 
-/// One previously parsed manifest, scoped to a drop-in authority. Every query
-/// still reads the current bounded bytes; only the pure parse is reusable.
+#[cfg(test)]
+pub(crate) use registry::{locked_at_audited_version, verified_proptest_identity};
+
+/// Previously parsed manifests, scoped to a drop-in authority. Every query
+/// still reads the current bounded bytes; only the pure parses are reusable.
 #[derive(Debug, Default)]
 pub(crate) struct JsonRootEligibilityMemo {
-    previous: Mutex<Option<(Vec<u8>, bool)>>,
+    previous: Mutex<Option<(Vec<u8>, JsonRootDeclaration)>>,
+    members: Mutex<Option<(MemberManifests, bool)>>,
 }
 
+type MemberManifests = Option<Vec<Vec<u8>>>;
+
 impl JsonRootEligibilityMemo {
+    /// Same verdict as [`registry::eligible_json_root`], reusing a parse only for
+    /// byte-identical current inputs.
     pub(crate) fn eligible(&self, root: &Path) -> bool {
         // Read before locking or consulting the memo. Absence and read errors
         // cannot reuse a previously eligible manifest.
         let Some(bytes) = read_optional(&root.join("Cargo.toml")).flatten() else {
             return false;
         };
+        match self.declaration(bytes) {
+            JsonRootDeclaration::Declared => true,
+            JsonRootDeclaration::Members(members) if members.is_empty() => false,
+            JsonRootDeclaration::Members(members) => {
+                // The member directories and manifests are read again too.
+                let manifests = json_member_manifests(root, &members);
+                let Ok(mut previous) = self.members.lock() else {
+                    return json_member_declares(&manifests);
+                };
+                if let Some((old, verdict)) = previous.as_ref()
+                    && old == &manifests
+                {
+                    return *verdict;
+                }
+                let verdict = json_member_declares(&manifests);
+                *previous = Some((manifests, verdict));
+                verdict
+            }
+        }
+    }
+
+    fn declaration(&self, bytes: Vec<u8>) -> JsonRootDeclaration {
         let Ok(mut previous) = self.previous.lock() else {
             return Self::counted_parse(&bytes);
         };
-        if let Some((old, verdict)) = previous.as_ref()
+        if let Some((old, declaration)) = previous.as_ref()
             && old == &bytes
         {
-            return *verdict;
+            return declaration.clone();
         }
-        let verdict = Self::counted_parse(&bytes);
-        *previous = Some((bytes, verdict));
-        verdict
+        let declaration = Self::counted_parse(&bytes);
+        *previous = Some((bytes, declaration.clone()));
+        declaration
     }
 
-    fn counted_parse(bytes: &[u8]) -> bool {
+    fn counted_parse(bytes: &[u8]) -> JsonRootDeclaration {
         #[cfg(test)]
         JSON_ROOT_ELIGIBILITY_PARSES.with(|count| count.set(count.get() + 1));
-        eligible_json_manifest_bytes(bytes)
+        json_root_declaration(bytes)
     }
 }
 
@@ -54,6 +90,7 @@ thread_local! {
 #[cfg(test)]
 mod json_eligibility_tests;
 
+use crate::analysis::committed_source::{CargoMetadataRoot, cargo_metadata_root};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -71,6 +108,7 @@ pub(crate) struct AnyhowIdentity {
     pub(crate) semantic_digest: String,
     pub(crate) validation_digest: String,
     pub(crate) library_root: PathBuf,
+    pub(crate) config_digest: String,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -78,6 +116,12 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn read_optional(path: &Path) -> Option<Option<Vec<u8>>> {
+    match crate::analysis::committed_source::committed_bytes_at(path) {
+        Some(Ok(bytes)) => return (bytes.len() as u64 <= BUDGET).then_some(Some(bytes)),
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Some(Err(_)) => return None,
+        None => {}
+    }
     match std::fs::symlink_metadata(path) {
         Ok(_) => {
             let meta = std::fs::metadata(path).ok()?;
@@ -95,6 +139,15 @@ fn read_optional(path: &Path) -> Option<Option<Vec<u8>>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(None),
         _ => None,
     }
+}
+
+/// The real path of an input [`read_optional`] found. A committed file may be
+/// gone from the working tree; it then resolves where `HEAD` holds it.
+fn resolved_input(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok().or_else(|| {
+        crate::analysis::committed_source::committed_bytes_at(path)?.ok()?;
+        Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+    })
 }
 
 fn directory_identity(path: &Path) -> Option<String> {
@@ -179,6 +232,62 @@ fn config_allowed(value: &toml::Value) -> bool {
             env.as_table()
                 .is_some_and(|table| !table.keys().any(|key| key.starts_with("CARGO_")))
         })
+}
+
+/// `[env]` keys a directory-discovered Cargo configuration may set. Cargo
+/// forwards `[env]` to the `rustc` target-information probe that a resolving
+/// `cargo metadata` runs, so a key such as `LD_PRELOAD`, `RUSTC_BOOTSTRAP` or
+/// `RUSTUP_TOOLCHAIN` would let the analyzed tree choose code that runs.
+const DISCOVERED_CONFIG_ENV_ALLOWED: [&str; 7] = [
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "RUST_BACKTRACE",
+    "RUST_LOG",
+    "RUST_MIN_STACK",
+    "RUST_TEST_THREADS",
+];
+
+/// Whether a Cargo configuration found by walking up from the analysis root
+/// (rather than the user's own Cargo home) leaves the metadata probe's
+/// programs alone. The probe runs `rustc` for target information, and Cargo
+/// takes that program, its wrappers, its flags and its environment from
+/// these files: an analyzed tree could otherwise name a program the probe
+/// runs (`build.rustc`, `build.rustc-wrapper`, `build.rustc-workspace-wrapper`),
+/// load code into `rustc` (`[env]` `LD_PRELOAD`, or `RUSTC_BOOTSTRAP` with a
+/// `-Z` flag in `rustflags`), or pull in an unsnapshotted file (`include`).
+/// A refusal only withholds the assertion-dependency identity.
+fn discovered_config_allowed(value: &toml::Value) -> bool {
+    let build_allowed = value.get("build").is_none_or(|build| {
+        [
+            "rustc",
+            "rustc-wrapper",
+            "rustc-workspace-wrapper",
+            "rustflags",
+        ]
+        .iter()
+        .all(|key| build.get(key).is_none())
+    });
+    let target_allowed = value.get("target").is_none_or(|target| {
+        target
+            .as_table()
+            .is_some_and(|table| table.values().all(|entry| entry.get("rustflags").is_none()))
+    });
+    let env_allowed = value.get("env").is_none_or(|env| {
+        env.as_table().is_some_and(|table| {
+            table.keys().all(|key| {
+                DISCOVERED_CONFIG_ENV_ALLOWED
+                    .iter()
+                    .any(|allowed| key.eq_ignore_ascii_case(allowed))
+            })
+        })
+    });
+    build_allowed
+        && target_allowed
+        && env_allowed
+        && ["include", "unstable", "host"]
+            .iter()
+            .all(|key| value.get(key).is_none())
 }
 
 fn environment_allowed(env: &BTreeMap<String, String>) -> bool {
@@ -268,12 +377,18 @@ fn snapshot_with_environment(
     identities.insert("effective-home-resolved".into(), directory_identity(&home)?);
     identities.extend(environment_identity_inputs(env));
     let mut configs = vec![home.join("config"), home.join("config.toml")];
+    let canonical_home = home.canonicalize().ok();
     let mut manifests = Vec::new();
     for dir in root.ancestors() {
         configs.extend([dir.join(".cargo/config"), dir.join(".cargo/config.toml")]);
         manifests.extend([dir.join("Cargo.toml"), dir.join("Cargo.lock")]);
     }
     for path in configs {
+        // The walk reaches the Cargo home itself when the root sits under it
+        // (`~/project` finds `~/.cargo/config.toml`); that file is still the
+        // user's own and keeps the home rules.
+        let discovered = path.parent().and_then(|dir| dir.canonicalize().ok()) != canonical_home
+            || canonical_home.is_none();
         identities.insert(
             format!("config-dir:{}", path.parent()?.to_str()?),
             directory_identity(path.parent()?)?,
@@ -282,9 +397,10 @@ fn snapshot_with_environment(
         if let Some(ref bytes) = bytes {
             identities.insert(
                 format!("resolved:{}", path.to_str()?),
-                path.canonicalize().ok()?.to_str()?.into(),
+                resolved_input(&path)?.to_str()?.into(),
             );
-            if !config_allowed(&parse(bytes)?) {
+            let value = parse(bytes)?;
+            if !config_allowed(&value) || (discovered && !discovered_config_allowed(&value)) {
                 return None;
             }
         }
@@ -300,7 +416,7 @@ fn snapshot_with_environment(
         if bytes.is_some() {
             identities.insert(
                 format!("resolved:{}", path.to_str()?),
-                path.canonicalize().ok()?.to_str()?.into(),
+                resolved_input(&path)?.to_str()?.into(),
             );
         }
         if path.file_name()? == "Cargo.toml"
@@ -500,18 +616,33 @@ fn metadata_probe(root: &Path) -> Option<Vec<u8>> {
     metadata_probe_result(root).ok()
 }
 
-fn metadata_command(root: &Path, output: std::fs::File) -> std::process::Command {
-    let mut command = std::process::Command::new("cargo");
+/// The one full-metadata argv. `platform` narrows the resolved graph to one
+/// target triple and changes nothing else.
+fn metadata_command(
+    root: &Path,
+    platform: Option<&str>,
+    output: std::fs::File,
+) -> std::process::Command {
+    let mut command = cargo_command(root, output);
+    command.args([
+        "metadata",
+        "--offline",
+        "--locked",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        "Cargo.toml",
+    ]);
+    if let Some(platform) = platform {
+        command.args(["--filter-platform", platform]);
+    }
     command
-        .args([
-            "metadata",
-            "--offline",
-            "--locked",
-            "--format-version",
-            "1",
-            "--manifest-path",
-            "Cargo.toml",
-        ])
+}
+
+fn cargo_command(root: &Path, output: std::fs::File) -> std::process::Command {
+    let mut command = std::process::Command::new("cargo");
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
+    command
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(output)
@@ -560,9 +691,116 @@ fn read_metadata_probe_output(path: &Path) -> Result<Vec<u8>, MetadataProbeFailu
 }
 
 fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
-    if crate::config::repository_toolchain_path_pin(root).is_some() {
-        return Err(MetadataProbeFailure::ToolchainPathPin);
-    }
+    metadata_probe_answer(root).map(|answer| answer.bytes)
+}
+
+/// A resolved graph and the platform it was narrowed to, if any. A confirming
+/// probe repeats exactly this question, so equal bytes confirm the answer.
+#[derive(Debug, PartialEq, Eq)]
+struct MetadataAnswer {
+    bytes: Vec<u8>,
+    platform: Option<String>,
+}
+
+fn metadata_probe_answer(root: &Path) -> Result<MetadataAnswer, MetadataProbeFailure> {
+    metadata_with_host_fallback(
+        |platform| platform_metadata_probe(root, platform),
+        || {
+            let version = cargo_probe(root, |root, output| {
+                let mut command = cargo_command(root, output);
+                command.arg("-vV");
+                command
+            })
+            .ok()?;
+            host_platform(&version)
+        },
+    )
+}
+
+/// The resolved graph for one platform, or for every platform, with no
+/// fallback.
+fn platform_metadata_probe(
+    root: &Path,
+    platform: Option<&str>,
+) -> Result<Vec<u8>, MetadataProbeFailure> {
+    cargo_probe(root, |at, out| metadata_command(at, platform, out))
+}
+
+/// The workspace members alone: their manifests, read by Cargo, with no
+/// resolved graph and so no need for any downloaded package.
+fn workspace_metadata_probe(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
+    cargo_probe(root, |root, output| {
+        let mut command = metadata_command(root, None, output);
+        command.arg("--no-deps");
+        command
+    })
+}
+
+/// Ask for every platform first, then for the host alone when Cargo itself
+/// refuses. Unfiltered offline metadata needs each locked package on disk,
+/// including those only another platform uses, and a build never downloads
+/// them. So a project that builds and tests offline can still be refused.
+///
+/// The narrower graph drops only edges and packages no host build uses. The
+/// identity checks that follow are unchanged: the lockfile entry and checksum,
+/// the owner's own declarations (listed for every platform either way, and
+/// refused when conditional) and its resolved edge. When the host answer is
+/// missing too, the first refusal is the one reported.
+fn metadata_with_host_fallback(
+    mut probe: impl FnMut(Option<&str>) -> Result<Vec<u8>, MetadataProbeFailure>,
+    host: impl FnOnce() -> Option<String>,
+) -> Result<MetadataAnswer, MetadataProbeFailure> {
+    let refused = match probe(None) {
+        Err(failure @ MetadataProbeFailure::UnsuccessfulExit(Some(_))) => failure,
+        settled => {
+            return settled.map(|bytes| MetadataAnswer {
+                bytes,
+                platform: None,
+            });
+        }
+    };
+    host()
+        .and_then(|host| {
+            Some(MetadataAnswer {
+                bytes: probe(Some(&host)).ok()?,
+                platform: Some(host),
+            })
+        })
+        .ok_or(refused)
+}
+
+/// The `host:` line of `cargo -vV`, when it reads as one target triple.
+fn host_platform(version: &[u8]) -> Option<String> {
+    let host = std::str::from_utf8(version)
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))?
+        .trim();
+    (host.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    .then(|| host.to_string())
+}
+
+/// Run one bounded Cargo query for `root` and return its captured stdout. The
+/// query runs where the manifests of the analysed snapshot are.
+fn cargo_probe(
+    root: &Path,
+    command: impl FnOnce(&Path, std::fs::File) -> std::process::Command,
+) -> Result<Vec<u8>, MetadataProbeFailure> {
+    use std::io::ErrorKind::Unsupported;
+    let head = match cargo_metadata_root(root) {
+        CargoMetadataRoot::Worktree
+            if crate::config::repository_toolchain_path_pin(root).is_some() =>
+        {
+            return Err(MetadataProbeFailure::ToolchainPathPin);
+        }
+        CargoMetadataRoot::Worktree => None,
+        CargoMetadataRoot::Head(head) => Some(head),
+        CargoMetadataRoot::Unknown => return Err(MetadataProbeFailure::Launch(Unsupported)),
+    };
+    let probed = head.as_ref().map_or(root, |head| head.path());
     let path = std::env::temp_dir().join(format!(
         "ripr-assertion-metadata-{}-{}.json",
         std::process::id(),
@@ -574,8 +812,7 @@ fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
         .open(&path)
         .map_err(|error| MetadataProbeFailure::CaptureCreate(error.kind()))?;
     let result = (|| {
-        let command = metadata_command(root, output);
-        let mut child = crate::process_owner::OwnedProcess::spawn(command)
+        let mut child = crate::process_owner::OwnedProcess::spawn(command(probed, output))
             .map_err(|error| MetadataProbeFailure::Launch(error.kind()))?;
         let start = std::time::Instant::now();
         loop {
@@ -598,11 +835,21 @@ fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
         read_metadata_probe_output(&path)
     })();
     let _ = std::fs::remove_file(path);
-    result
+    let bytes = result?;
+    // Cargo's version text is not JSON and names no path.
+    let Some((head, mut value)) = head.zip(serde_json::from_slice(&bytes).ok()) else {
+        return Ok(bytes);
+    };
+    head.relocate(&mut value);
+    serde_json::to_vec(&value)
+        .map_err(|error| MetadataProbeFailure::CaptureRead(std::io::Error::from(error).kind()))
 }
 
 #[cfg(test)]
 mod metadata_probe_tests;
+
+#[cfg(test)]
+mod discovered_config_tests;
 
 pub(crate) fn verified_anyhow_identity(package_root: &Path) -> Option<AnyhowIdentity> {
     let root = package_root.canonicalize().ok()?;
@@ -629,347 +876,11 @@ pub(crate) fn verified_anyhow_identity(package_root: &Path) -> Option<AnyhowIden
     }
     Some(AnyhowIdentity {
         semantic_digest: digest(format!("SPEC-0197-7a:{package_id}:{CHECKSUM}").as_bytes()),
+        config_digest: digest(&serde_json::to_vec(&after).ok()?),
         validation_digest: digest(&serde_json::to_vec(&(after, digest(&bytes))).ok()?),
         library_root,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn json_member_snapshots_revoke_changed_or_missing_manifests()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-json-member-receipt-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(root.join("member"))?;
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let root = root.canonicalize()?;
-            let member = root.join("member/Cargo.toml");
-            std::fs::write(&member, "[dependencies]\nserde_json='=1.0.151'\n")?;
-            let metadata = serde_json::json!({"packages":[{"manifest_path":member}]});
-            let before = json_manifest_digests(&metadata, &root).ok_or("missing snapshot")?;
-            assert_eq!(
-                before,
-                json_manifest_digests(&metadata, &root).ok_or("unstable snapshot")?
-            );
-            std::fs::write(&member, "[dependencies]\nserde_json={path='../fake'}\n")?;
-            assert_ne!(
-                before,
-                json_manifest_digests(&metadata, &root).ok_or("missing changed snapshot")?
-            );
-            std::fs::remove_file(&member)?;
-            assert!(json_manifest_digests(&metadata, &root).is_none());
-            assert!(json_manifest_digests(&serde_json::json!({"packages":[{}]}), &root).is_none());
-            Ok(())
-        })();
-        std::fs::remove_dir_all(&root)?;
-        result
-    }
-
-    #[test]
-    fn windows_environment_names_preserve_registry_and_home_authority() {
-        for key in [
-            "cargo_source_crates_io_replace_with",
-            "Cargo_Registries_Fake_Index",
-        ] {
-            assert!(relevant_environment_name_with_case(
-                std::ffi::OsStr::new(key),
-                true
-            ));
-            assert!(!environment_allowed(&BTreeMap::from([(
-                environment_key(key.into(), true),
-                "fake".into()
-            )])));
-        }
-        for key in ["cargo_home", "Path", "UserProfile"] {
-            assert!(relevant_environment_name_with_case(
-                std::ffi::OsStr::new(key),
-                true
-            ));
-            assert_eq!(environment_key(key.into(), true), key.to_ascii_uppercase());
-        }
-        assert!(!relevant_environment_name_with_case(
-            std::ffi::OsStr::new("cargo_home"),
-            false
-        ));
-    }
-
-    #[test]
-    fn exact_regular_manifest_and_refusals() -> Result<(), String> {
-        let source =
-            "[package]\nname='subject'\nversion='0.1.0'\n[dependencies]\nanyhow='=1.0.100'\n";
-        let value: toml::Value = toml::from_str(source).map_err(|e| e.to_string())?;
-        assert!(manifest_eligible(&value));
-        for change in [
-            "anyhow={version='=1.0.100',optional=true}",
-            "anyhow={version='=1.0.100',path='local'}",
-            "anyhow={version='=1.0.100',package='other'}",
-            "anyhow={workspace=true}",
-            "anyhow='1'",
-        ] {
-            let changed: toml::Value = toml::from_str(&source.replace("anyhow='=1.0.100'", change))
-                .map_err(|e| e.to_string())?;
-            assert!(!manifest_eligible(&changed), "{change}");
-        }
-        for suffix in [
-            "[lib]\nharness=false",
-            "[lib]\ntest=false",
-            "[patch.crates-io]\nanyhow={path='local'}",
-            "[replace]\n'anyhow:1.0.100'={path='local'}",
-            "[target.'cfg(unix)'.dependencies]\nfoo='1'",
-        ] {
-            let changed: toml::Value =
-                toml::from_str(&format!("{source}{suffix}\n")).map_err(|e| e.to_string())?;
-            assert!(!manifest_eligible(&changed), "{suffix}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn injected_config_and_environment_refusals() -> Result<(), String> {
-        for source in [
-            "[source.crates-io]\nreplace-with='fake'",
-            "paths=['fake']",
-            "[patch.crates-io]\nanyhow={path='fake'}",
-            "[replace]\n'anyhow:1.0.100'={path='fake'}",
-            "[env]\nCARGO_HOME='fake'",
-            "[env]\nCARGO_REGISTRIES_TEST_INDEX={value='fake'}",
-        ] {
-            let value: toml::Value = toml::from_str(source).map_err(|e| e.to_string())?;
-            assert!(!config_allowed(&value), "{source}");
-        }
-        let ordinary: toml::Value =
-            toml::from_str("[build]\njobs=2\n[env]\nTMPDIR='target'").map_err(|e| e.to_string())?;
-        assert!(config_allowed(&ordinary));
-        for key in [
-            "CARGO_SOURCE_CRATES_IO_REPLACE_WITH",
-            "CARGO_REGISTRIES_FAKE_INDEX",
-            "CARGO_REGISTRY_DEFAULT",
-        ] {
-            assert!(!environment_allowed(&BTreeMap::from([(
-                key.into(),
-                "fake".into()
-            )])));
-        }
-        assert!(environment_allowed(&BTreeMap::from([
-            ("CARGO_HOME".into(), "cache".into()),
-            ("CARGO_BUILD_JOBS".into(), "2".into()),
-            ("CARGO_TARGET_DIR".into(), "target".into())
-        ])));
-        Ok(())
-    }
-
-    #[derive(Clone)]
-    struct HomeEnvironment {
-        cargo_home: Option<std::ffi::OsString>,
-        home: Option<PathBuf>,
-    }
-
-    impl home::env::Env for HomeEnvironment {
-        fn home_dir(&self) -> Option<PathBuf> {
-            self.home.clone()
-        }
-
-        fn current_dir(&self) -> std::io::Result<PathBuf> {
-            Err(std::io::Error::other("snapshot must use the metadata cwd"))
-        }
-
-        fn var_os(&self, key: &str) -> Option<std::ffi::OsString> {
-            (key == "CARGO_HOME")
-                .then(|| self.cargo_home.clone())
-                .flatten()
-        }
-    }
-
-    #[test]
-    fn assertion_snapshot_uses_cargo_home_fallback_without_home_environment() -> Result<(), String>
-    {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-assertion-home-fallback-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let fallback = root.join("owned-home");
-        let cargo_home = fallback.join(".cargo");
-        std::fs::create_dir_all(&cargo_home).map_err(|e| e.to_string())?;
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
-        let config = cargo_home.join("config.toml");
-        for cargo_home_value in [None, Some(std::ffi::OsString::new())] {
-            let home_env = HomeEnvironment {
-                cargo_home: cargo_home_value.clone(),
-                home: Some(fallback.clone()),
-            };
-            let env = if cargo_home_value.is_some() {
-                BTreeMap::from([("CARGO_HOME".into(), String::new())])
-            } else {
-                BTreeMap::new()
-            };
-            let read = || snapshot_with_environment(&root, &env, &home_env);
-            let absent = read().ok_or("OS Cargo-home fallback must be discoverable")?;
-            assert_eq!(
-                absent.get("effective-home"),
-                cargo_home.to_str().map(String::from).as_ref()
-            );
-            std::fs::write(&config, "[build]\njobs=1\n").map_err(|e| e.to_string())?;
-            let configured = read().ok_or("ordinary fallback configuration must qualify")?;
-            assert_ne!(configured, absent, "fallback config bytes participate");
-            std::fs::write(&config, "[build]\njobs=2\n").map_err(|e| e.to_string())?;
-            assert_ne!(
-                read(),
-                Some(configured.clone()),
-                "fallback config edits invalidate"
-            );
-            std::fs::write(&config, "[source.crates-io]\nreplace-with='fake'\n")
-                .map_err(|e| e.to_string())?;
-            assert!(read().is_none(), "fallback source replacement must refuse");
-            std::fs::write(&config, "[build\n").map_err(|e| e.to_string())?;
-            assert!(read().is_none(), "malformed fallback config must refuse");
-            std::fs::remove_file(&config).map_err(|e| e.to_string())?;
-            assert_eq!(read(), Some(absent), "removing config restores identity");
-            let source_override =
-                BTreeMap::from([("CARGO_SOURCE_CRATES_IO_REPLACE_WITH".into(), "fake".into())]);
-            assert!(snapshot_with_environment(&root, &source_override, &home_env).is_none());
-        }
-        let undiscoverable = HomeEnvironment {
-            cargo_home: None,
-            home: None,
-        };
-        assert!(snapshot_with_environment(&root, &BTreeMap::new(), &undiscoverable).is_none());
-        std::fs::remove_dir_all(root).map_err(|e| e.to_string())
-    }
-
-    #[test]
-    fn assertion_snapshot_resolves_relative_home_at_metadata_root() -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-assertion-home-relative-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(root.join("explicit-home")).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(root.join("fallback-home/.cargo")).map_err(|e| e.to_string())?;
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
-        for (cargo_home, home, expected) in [
-            (Some("explicit-home"), None, root.join("explicit-home")),
-            (
-                None,
-                Some("fallback-home"),
-                root.join("fallback-home/.cargo"),
-            ),
-        ] {
-            let home_env = HomeEnvironment {
-                cargo_home: cargo_home.map(std::ffi::OsString::from),
-                home: home.map(PathBuf::from),
-            };
-            let env = cargo_home
-                .map(|value| BTreeMap::from([("CARGO_HOME".into(), value.into())]))
-                .unwrap_or_default();
-            let before = snapshot_with_environment(&root, &env, &home_env)
-                .ok_or("relative Cargo-home snapshot")?;
-            assert_eq!(
-                before.get("effective-home"),
-                expected.to_str().map(String::from).as_ref()
-            );
-            std::fs::write(expected.join("config.toml"), "[build]\njobs=1\n")
-                .map_err(|e| e.to_string())?;
-            let configured = snapshot_with_environment(&root, &env, &home_env)
-                .ok_or("relative Cargo-home configuration")?;
-            assert_ne!(before, configured, "relative config binds at metadata root");
-        }
-        std::fs::remove_dir_all(root).map_err(|e| e.to_string())
-    }
-
-    #[test]
-    fn flag_identity_changes_are_bound_without_flag_interpretation() {
-        let empty = BTreeMap::new();
-        for key in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
-            let first = BTreeMap::from([(key.into(), "--cfg harmless_a".into())]);
-            let second = BTreeMap::from([(key.into(), "--cfg harmless_b".into())]);
-            let identity = environment_identity_inputs(&first);
-            assert!(identity.contains_key(&format!("env:{key}")));
-            assert_ne!(identity, environment_identity_inputs(&empty));
-            assert_ne!(identity, environment_identity_inputs(&second));
-            // Hash binding is not an approval or interpretation of the flags.
-            assert!(environment_allowed(&first));
-        }
-    }
-
-    #[test]
-    fn canonical_lock_requires_unique_checksum_identity() {
-        let source = format!(
-            "version=4\n[[package]]\nname='anyhow'\nversion='1.0.100'\nsource='{SOURCE}'\nchecksum='{CHECKSUM}'\n"
-        );
-        assert!(valid_lock(source.as_bytes()));
-        assert!(!valid_lock(source.replace(CHECKSUM, "wrong").as_bytes()));
-        assert!(!valid_lock(
-            source
-                .replace(SOURCE, "registry+https://fake.invalid/index")
-                .as_bytes()
-        ));
-        assert!(!valid_lock(source.replace("1.0.100", "1.0.99").as_bytes()));
-        assert!(!valid_lock(
-            format!("{source}{}", source.replace("version=4\n", "")).as_bytes()
-        ));
-    }
-
-    #[test]
-    fn resolved_regular_edge_and_library_controls() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-anyhow-identity-test-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&root)?;
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            std::fs::write(root.join("Cargo.toml"), "")?;
-            std::fs::write(root.join("lib.rs"), "")?;
-            let root = root.canonicalize()?;
-            let id = "registry+https://github.com/rust-lang/crates.io-index#anyhow@1.0.100";
-            let metadata = serde_json::json!({
-                "packages": [
-                    {"id":"owner", "manifest_path":root.join("Cargo.toml"), "dependencies":[{"name":"anyhow", "source":SOURCE, "optional":false,"kind":null,"rename":null,"target":null}],
-                    "targets":[{"kind":["lib"],"test":true,"src_path":root.join("lib.rs")}]},
-                    {"id":id,"name":"anyhow","version":"1.0.100","source":SOURCE}
-                ],
-                "resolve":{"nodes":[{"id":"owner","deps":[{"name":"anyhow","pkg":id,"dep_kinds":[{"kind":null,"target":null}]}]}]}
-            });
-            assert!(resolved_library(&metadata, &root).is_some());
-            for (pointer, replacement) in [
-                (
-                    "/packages/0/dependencies/0/optional",
-                    serde_json::json!(true),
-                ),
-                (
-                    "/packages/0/dependencies/0/rename",
-                    serde_json::json!("other"),
-                ),
-                ("/packages/0/dependencies/0/kind", serde_json::json!("dev")),
-                (
-                    "/packages/0/dependencies/0/target",
-                    serde_json::json!("cfg(unix)"),
-                ),
-                ("/packages/0/targets/0/test", serde_json::json!(false)),
-                ("/packages/1/source", serde_json::json!("path+file:///fake")),
-                ("/resolve/nodes/0/deps/0/pkg", serde_json::json!("other")),
-                (
-                    "/resolve/nodes/0/deps/0/dep_kinds/0/kind",
-                    serde_json::json!("dev"),
-                ),
-            ] {
-                let mut changed = metadata.clone();
-                let value = changed
-                    .pointer_mut(pointer)
-                    .ok_or("missing injected pointer")?;
-                *value = replacement;
-                assert!(resolved_library(&changed, &root).is_none(), "{pointer}");
-            }
-            Ok(())
-        })();
-        std::fs::remove_dir_all(root)?;
-        result
-    }
-}
+mod tests;

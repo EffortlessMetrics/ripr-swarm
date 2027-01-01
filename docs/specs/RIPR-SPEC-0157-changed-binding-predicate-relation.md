@@ -61,7 +61,8 @@ generic syntax reason.
   initializer and fails closed to the generic per-line probes.
 - The finding keeps its normal predicate-shaped classification and
   gains evidence: `binding_predicate_relation` names the binding, both
-  causal initializers, and the use line; when the initializer contains
+  causal initializers, the use line, and the changed `let` declaration
+  line (#12118); when the initializer contains
   an operation and the actual infection authority has not established its
   boundary input, `binding_predicate_value_unresolved` (a neutral
   disclosure prefix, deliberately outside the structured `limitation_*`
@@ -110,6 +111,11 @@ generic syntax reason.
   flips repair readiness.
 - A predicate line the diff itself changes keeps its own direct probe;
   the retarget never duplicates it.
+- Several changed bindings that are operands of the same comparison
+  (named in one `&&`/`||` term of the predicate line) retarget to it
+  once (#14132): the comparison keeps the probe the first changed
+  binding seeded. Changed bindings in different terms of one line
+  (`a < lo && c < hi`) keep their own probes.
 - Removed-only changed bindings do not retarget (base-side evidence per
   RIPR-SPEC-0151).
 
@@ -129,11 +135,11 @@ generic syntax reason.
 
 ## Test Mapping
 
-`analysis/probes/binding_predicate.rs` `tests`;
-`analysis/probes/diff.rs` `changed_binding_initializer_retargets_to_predicate_use`,
+`crates/ripr/src/analysis/probes/binding_predicate/tests.rs`;
+`crates/ripr/src/analysis/probes/diff/tests.rs` `changed_binding_initializer_retargets_to_predicate_use`,
 `shadowed_binding_initializer_keeps_static_unknown`,
 `retarget_skips_predicate_lines_that_are_changed`;
-`analysis/language/rust/mod.rs`
+`crates/ripr/src/analysis/language/rust/tests.rs`
 `diff_analysis_retargets_changed_binding_to_predicate_use`,
 `diff_analysis_keeps_value_propagation_limitation_for_macro_guarded_use`;
 fixtures `binding_predicate_{equality_boundary,positions,two_uses,scope_controls}`.
@@ -158,9 +164,9 @@ These semantic assertions supplement the corpus's runtime-label citations.
 
 ## Implementation Mapping
 
-- `analysis/probes/binding_predicate.rs` — the typed relation.
-- `analysis/probes/diff.rs` — retarget in `probes_for_file_with_relations`.
-- `analysis/language/rust/probes.rs` — evidence attach; #3271 stays fallback.
+- `crates/ripr/src/analysis/probes/binding_predicate.rs` — the typed relation.
+- `crates/ripr/src/analysis/probes/diff.rs` — retarget in `probes_for_file_with_relations`.
+- `crates/ripr/src/analysis/language/rust/probes.rs` — evidence attach; #3271 stays fallback.
 
 ## Metrics
 

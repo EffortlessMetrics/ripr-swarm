@@ -49,12 +49,19 @@
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
       "evidence_path": ["reach yes: 1 related Python test(s) found for owner `total`", "infection yes: Changed Python return expression can alter the owner return value: `return amount * 3`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return amount * 3 (line 3)", "related test tests/test_cart.py:4 test_total_on_another_receiver uses strong exact value oracle: assert other.total(10) == 30", "missing discriminator return value == <expected value>: changed Python returned-value at line 3 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return amount * 3","line":3}
       ],
       "evidence": ["owner: Cart.total", "owner_kind: method", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_cart.py", "suggested_test_name: test_total_on_another_receiver", "suggested_test_node_id: tests/test_cart.py::test_total_on_another_receiver", "suggested_verify_command: python -m pytest tests/test_cart.py::test_total_on_another_receiver", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_total_on_another_receiver)", "test_verify_command: python -m pytest tests/test_cart.py::test_total_on_another_receiver (test_total_on_another_receiver)", "related_test_relation: syntactic_call (test_total_on_another_receiver)", "test_oracle: exact_value strong (test_total_on_another_receiver)"],
-      "missing": ["A strong Python oracle reaches `total`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `total`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_total_on_another_receiver` (tests/test_cart.py:4); if it still passes, check that a test runs `total`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {

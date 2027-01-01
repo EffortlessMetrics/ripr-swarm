@@ -5,6 +5,10 @@
 //! - a gap that has neither a repair start nor a stub prints one plain step:
 //!   write the test by hand, and no repair route exists for it yet.
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +22,7 @@ struct Repo(PathBuf);
 impl Repo {
     fn create(old_src: &str, new_src: &str, test: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-dead-end-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -112,7 +116,7 @@ impl Repo {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let fixture =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{name}"));
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-dead-end-fixture-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -146,19 +150,22 @@ impl Drop for Repo {
     }
 }
 
+// The test drives the future, so the async body runs and the gap is real;
+// a future dropped unpolled is the separate `rust_future_never_polled`
+// limit (#13702), which reports no gap at all.
 fn async_case() -> Result<Repo, String> {
     Repo::create(
         "pub async fn get(x: u32) -> u32 {\n    x + 1\n}\n",
         "pub async fn get(x: u32) -> u32 {\n    x + 2\n}\n",
-        "use dd::get;\n\n#[test]\nfn t() {\n    let _future = get(1);\n}\n",
+        "use dd::get;\n\n#[test]\nfn t() {\n    let _value = futures::executor::block_on(get(1));\n}\n",
     )
 }
 
 fn generic_case() -> Result<Repo, String> {
     Repo::create(
-        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> T {\n    if a > b { a } else { b }\n}\n",
-        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> T {\n    if a >= b { a } else { b }\n}\n",
-        "use dd::pick;\n\n#[test]\nfn t() {\n    assert_eq!(pick(1, 2), 2);\n    assert_eq!(pick(3, 2), 3);\n}\n",
+        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> (T, bool) {\n    if a > b { (a, true) } else { (b, false) }\n}\n",
+        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> (T, bool) {\n    if a >= b { (a, true) } else { (b, false) }\n}\n",
+        "use dd::pick;\n\n#[test]\nfn t() {\n    assert_eq!(pick(1, 2), (2, false));\n    assert_eq!(pick(3, 2), (3, true));\n}\n",
     )
 }
 
@@ -183,7 +190,7 @@ fn async_gap_with_no_route_says_to_write_the_test_by_hand() -> Result<(), String
     let repo = async_case()?;
     let check = repo.check()?;
     assert!(
-        check.contains("No test stub here:") && !check.contains("Write a test for it:"),
+        check.contains("No test stub here:") && !offers_stub(&check),
         "precondition, the stub refuses and none is printed:\n{check}"
     );
     assert!(
@@ -303,4 +310,95 @@ fn hidden_row_stub_command_runs_and_succeeds() -> Result<(), String> {
         "the hidden row's printed stub command must run and succeed:\n{check}"
     );
     Ok(())
+}
+
+/// #20283: `check` names the inputs its printed stub already holds, and the
+/// line is the one the printed command itself prints. A stub that derived no
+/// input adds no line.
+#[test]
+fn stub_block_names_the_inputs_its_own_stub_prints() -> Result<(), String> {
+    const LABEL: &str = "Inputs from the changed code: ";
+    let check_fixture = |name: &str| -> Result<(Repo, String), String> {
+        let repo = Repo::from_fixture(name)?;
+        let (_, check) = repo.ripr(&[
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "diff.patch",
+            "--mode",
+            "fast",
+        ])?;
+        Ok((repo, check))
+    };
+
+    let (repo, check) = check_fixture("boundary_gap")?;
+    let block = check
+        .split_once("Write a test for it:\n")
+        .map(|(_, block)| block)
+        .ok_or_else(|| format!("precondition, the fixture offers a stub:\n{check}"))?;
+    let named = block
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| line.starts_with(LABEL))
+        .ok_or_else(|| format!("the stub block opens with the stub's inputs:\n{check}"))?;
+    assert_eq!(
+        named, "Inputs from the changed code: amount = 100, discount_threshold = 100",
+        "{check}"
+    );
+    let stubs = repo.printed_stub_outputs(block)?;
+    let [stub] = stubs.as_slice() else {
+        return Err(format!("one stub command is printed:\n{check}"));
+    };
+    assert!(
+        stub.lines().any(|line| line.trim() == named),
+        "the printed command prints the same line `{named}`:\n{stub}"
+    );
+
+    let (repo, check) = check_fixture("wildcard_owner_discard")?;
+    assert!(
+        check.contains("Write a test for it:\n  ripr agent stub "),
+        "{check}"
+    );
+    assert!(!check.contains(LABEL), "{check}");
+    let stubs = repo.printed_stub_outputs(&check)?;
+    assert!(
+        stubs.iter().all(|stub| !stub.contains(LABEL)),
+        "control, this stub derives no input:\n{stubs:?}"
+    );
+    Ok(())
+}
+
+/// #20283: a changed constant routes to its consumer's seam through a
+/// shape-only resolution, and the printed command may place that stub where
+/// the constant cannot be named and derive no input. `check` names no input
+/// there, so it never promises one the stub does not hold.
+#[test]
+fn changed_constant_consumer_stub_names_no_inputs() -> Result<(), String> {
+    const BODY: &str =
+        "\npub fn over(x: u32) -> u32 {\n    if x >= LIMIT { return 1; } else { return 0; }\n}\n";
+    let repo = Repo::create(
+        &format!("const LIMIT: u32 = 10;\n{BODY}"),
+        &format!("const LIMIT: u32 = 20;\n{BODY}"),
+        "use dd::over;\n#[test]\nfn t() {\n    let _ = over(100);\n}\n",
+    )?;
+    let check = repo.check()?;
+    assert!(
+        offers_stub(&check)
+            && check.contains("\n  ripr agent stub ")
+            && check.contains("--kind predicate"),
+        "precondition, the changed constant routes to its consumer's predicate stub:\n{check}"
+    );
+    assert!(
+        !check.contains("Inputs from the changed code"),
+        "the consumer route promises no input:\n{check}"
+    );
+    Ok(())
+}
+
+/// Whether `check` printed either heading that stands above a stub command.
+fn offers_stub(screen: &str) -> bool {
+    screen.contains("Write a test for it:")
+        || screen.contains("If no existing test covers it, start one:")
 }

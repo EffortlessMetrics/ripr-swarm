@@ -1,0 +1,24 @@
+# A test file a built `tests/` target loads through a literal `#[path]` reads as
+# the same source declared with `mod`; unbuilt or doubtful loaders do not (#19210).
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/path_include_test_loader.rs::a_path_loaded_test_file_reads_as_the_same_source_declared_with_mod",
+  "crates/ripr/tests/path_include_test_loader.rs::a_path_loaded_file_two_edges_below_the_root_reads_as_mod",
+  "crates/ripr/tests/path_include_test_loader.rs::a_path_loaded_file_declared_in_a_manifest_discovered_root_reads_as_mod",
+  "crates/ripr/tests/path_include_test_loader.rs::a_plain_root_and_a_direct_assertion_keep_their_credit",
+  "crates/ripr/tests/path_include_test_loader.rs::a_loader_nothing_builds_stays_uncredited",
+  "crates/ripr/tests/path_include_test_loader.rs::a_conditional_loader_or_file_stays_uncredited",
+  "crates/ripr/tests/path_include_test_loader.rs::an_unmodeled_or_doubled_loader_stays_uncredited",
+  "crates/ripr/tests/path_include_test_loader.rs::a_symbolic_link_stays_uncredited",
+  "crates/ripr/tests/path_include_test_loader.rs::an_include_loaded_file_keeps_the_class_main_gives_it",
+  "crates/ripr/src/analysis/syntax/top_level_loads/tests.rs::a_conditional_nested_or_spelled_in_text_load_is_not_reported",
+  "crates/ripr/src/analysis/syntax/top_level_loads/tests.rs::plain_and_path_loads_are_reported_and_an_include_is_not",
+  "crates/ripr/src/analysis/facts/member_crates/tests.rs::plainly_built_test_roots_refuse_every_explicit_table_of_the_name",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/top_level_loads.rs",
+  "crates/ripr/src/analysis/classify/call_identity/loaded_test_file.rs",
+  "crates/ripr/src/analysis/classify/activation.rs",
+  "crates/ripr/src/analysis/facts/member_crates.rs",
+]

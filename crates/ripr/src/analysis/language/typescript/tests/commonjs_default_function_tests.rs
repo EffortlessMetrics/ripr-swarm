@@ -173,13 +173,24 @@ fn assertion_on_an_unrelated_value_is_not_credited() -> Result<(), String> {
     Ok(())
 }
 
+/// #22713: a constant object that is the whole export is what `require()`
+/// returns, so its owner is marked like a function's.
+#[test]
+fn a_constant_that_is_the_whole_export_is_marked() {
+    assert_eq!(
+        marks("const obj = { a: 1 };\nmodule.exports = obj;\n"),
+        [("obj".to_string(), true, true)]
+    );
+}
+
 #[test]
 fn other_export_shapes_are_not_default_function_exports() {
     for source in [
-        "const obj = { a: 1 };\nmodule.exports = obj;\n",
+        "let obj = { a: 1 };\nmodule.exports = obj;\n",
+        "const obj = { a: 1 };\nmodule.exports = { obj };\n",
         "function f(x) { return x; }\nmodule.exports = { f };\n",
         "exports.x = function (x) {\n  return x;\n};\n",
-        "const triple = (x) => x * 3;\nmodule.exports = triple;\n",
+        "let triple = (x) => x * 3;\nmodule.exports = triple;\n",
         "class Triple {}\nmodule.exports = Triple;\n",
         "function f(x) { return x; }\nexport = f;\n",
     ] {
@@ -259,7 +270,7 @@ fn a_reassigned_require_binding_is_not_credited() -> Result<(), String> {
 
 /// Tails that make `module.exports` unknowable; each is valid JavaScript on its
 /// own, so a refusal cannot come from a parse failure.
-const SHAPES: &[(&str, &str)] = &[
+pub(super) const SHAPES: &[(&str, &str)] = &[
     (
         "second",
         "function other(x) { return x; }\nmodule.exports = other;\n",
@@ -601,4 +612,517 @@ fn renamed_and_default_destructured_imports_of_a_function_export_do_not_reach_it
     }
     exposed_with_control("cjs-alias-control-inline", NAMED_FUNCTION)?;
     exposed_with_control("cjs-alias-control-declared", DECLARED)
+}
+
+const INLINE_OWN_ARGUMENTS: &str =
+    "module.exports = function (x) {\n  var count = arguments.length;\n  return x * 3;\n};\n";
+const DECLARED_OWN_ARGUMENTS: &str = "function triple(x) {\n  var count = arguments.length;\n  return x * 3;\n}\n\nmodule.exports = triple;\n";
+
+/// #20506 (jshttp/http-errors): `arguments` inside a non-arrow function is
+/// that function's own object, so it does not make `module.exports`
+/// unknowable, and a call handed `module.exports` cannot replace it.
+#[test]
+fn own_arguments_and_exports_passed_to_a_call_keep_the_whole_export() -> Result<(), String> {
+    for (form, head) in [
+        ("inline", INLINE_OWN_ARGUMENTS),
+        ("declared", DECLARED_OWN_ARGUMENTS),
+    ] {
+        exposed_with_control(&format!("cjs-own-arguments-{form}"), head)?;
+        for (name, tail) in [
+            (
+                "nested-arrow",
+                "function all() { return [1].map(() => arguments.length); }\n",
+            ),
+            (
+                "forwarded",
+                "function later() { return keep.apply(this, arguments); }\nfunction keep() {}\n",
+            ),
+            (
+                "exports-argument",
+                "function decorate(target, n) { target.extra = n; }\ndecorate(module.exports, 1);\n",
+            ),
+            (
+                "exports-argument-and-member",
+                "function decorate(target, n) { target.extra = n; }\ndecorate(module.exports, module.exports.length);\n",
+            ),
+        ] {
+            exposed_with_control(
+                &format!("cjs-own-arguments-{form}-{name}"),
+                &format!("{head}{tail}"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// jonschlinkert/kind-of: a word in a message, a comparison or a returned
+/// value reaches nothing, though it spells `arguments` or `module`.
+#[test]
+fn words_in_text_keep_the_whole_export() -> Result<(), String> {
+    for (form, head) in [
+        ("inline", INLINE_OWN_ARGUMENTS),
+        ("declared", DECLARED_OWN_ARGUMENTS),
+    ] {
+        for (name, tail) in [
+            (
+                "error",
+                "function no(n) { throw new TypeError('wrong number of arguments: ' + n); }\n",
+            ),
+            (
+                "error-template",
+                "function no(n) { throw RangeError(`no module ${n} to require`); }\n",
+            ),
+            (
+                "console",
+                "function no() { console.warn('no such module'); }\n",
+            ),
+            (
+                "compared",
+                "function kind(v) { return typeof v === 'arguments' ? 1 : 2; }\n",
+            ),
+            (
+                "case",
+                "function kind(v) { switch (v) { case 'arguments': return 1; } }\n",
+            ),
+            (
+                "returned",
+                "function kind(v) { return v ? 'arguments' : 'array'; }\n",
+            ),
+        ] {
+            exposed_with_control(
+                &format!("cjs-words-{form}-{name}"),
+                &format!("{head}{tail}"),
+            )?;
+        }
+    }
+    // `callee` in the file refuses a function's own `arguments` (rule 19), so
+    // these heads read none; the word in the text is still no code.
+    for (form, head) in [("inline", ANONYMOUS), ("declared", DECLARED)] {
+        exposed_with_control(
+            &format!("cjs-words-{form}-returned-beside-callee"),
+            &format!(
+                "{head}function is(v) {{ return typeof v.callee === 'function'; }}\nfunction kind(v) {{ return is(v) ? 'arguments' : 'array'; }}\n"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Text that can become code or a key still refuses, and so does code inside
+/// a message.
+#[test]
+fn text_that_can_reach_the_module_still_refuses() -> Result<(), String> {
+    for (name, tail) in [
+        (
+            "key",
+            "function own(f) { return f['arguments'][2]; }\nown(own).exports = 0;\n",
+        ),
+        (
+            "returned-eval",
+            "function name() { return 'eval'; }\nglobalThis[name()]('0');\n",
+        ),
+        (
+            "returned-beside-caller",
+            "function key() { return 'arguments'; }\nfunction walk() { walk['caller'][key()][2].exports = 0; }\nwalk();\n",
+        ),
+        (
+            "other-call",
+            "function run(text) { return new Function(text)(); }\nrun('module.exports = 0');\n",
+        ),
+        (
+            "code-in-message",
+            "function no() { return new Error(`${(module.exports = 0)}`); }\nno();\n",
+        ),
+        (
+            "code-in-comparison",
+            "if ('module' + (module.exports = 0) === 'module0') {}\n",
+        ),
+    ] {
+        for (form, head) in [("inline", ANONYMOUS), ("declared", DECLARED)] {
+            refused(&format!("cjs-text-{form}-{name}"), &format!("{head}{tail}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// The refusals beside #20506 stay: the wrapper's own `arguments` (module
+/// level, or an arrow there), the sloppy `callee`/`caller` walk back to it,
+/// and every use of the module object that is not a call argument.
+#[test]
+fn wrapper_arguments_and_other_module_reads_still_refuse() -> Result<(), String> {
+    for (name, tail) in [
+        ("module-level-arguments", "arguments[2].exports = 0;\n"),
+        (
+            "module-level-arrow",
+            "const wrapper = () => arguments[2];\nwrapper().exports = 0;\n",
+        ),
+        (
+            "callee-caller-walk",
+            "function walk() { arguments.callee.caller.arguments[2].exports = 0; }\nwalk();\n",
+        ),
+        (
+            "caller-walk",
+            "function walk() { walk.caller.arguments[2].exports = 0; }\nwalk();\n",
+        ),
+        (
+            "module-argument",
+            "function swap(m) { m.exports = 0; }\nswap(module);\n",
+        ),
+        ("exports-destructuring-target", "[module.exports] = [0];\n"),
+        (
+            "exports-constructor-argument",
+            "function Box(v) {}\nnew Box(module.exports);\n",
+        ),
+        ("exports-alias", "const out = module.exports;\n"),
+    ] {
+        for (form, head) in [
+            ("inline", INLINE_OWN_ARGUMENTS),
+            ("declared", DECLARED_OWN_ARGUMENTS),
+        ] {
+            let source = format!("{head}{tail}");
+            assert!(!marks(&source).is_empty(), "owner extracted: {form}-{name}");
+            refused(&format!("cjs-own-arguments-{form}-{name}"), &source)?;
+        }
+    }
+    Ok(())
+}
+
+/// A name that a body declares itself is another variable (#22675): fastify's
+/// `function fastify (options) { const fastify = { ... } }` is still the whole
+/// export.
+#[test]
+fn an_inner_variable_with_the_name_keeps_the_whole_export() -> Result<(), String> {
+    for (label, inner) in [
+        (
+            "const",
+            "function other() {\n  const triple = {};\n  return triple;\n}",
+        ),
+        (
+            "let",
+            "function other() {\n  let triple = 1;\n  triple += 2;\n  return triple;\n}",
+        ),
+        (
+            "var",
+            "const other = () => {\n  var triple;\n  triple = 1;\n};",
+        ),
+        (
+            "function",
+            "function other() {\n  function triple() {}\n  return triple;\n}",
+        ),
+        (
+            "parameter",
+            "function other(triple) {\n  triple = triple || 1;\n}",
+        ),
+        ("rest", "const other = (...triple) => { triple = []; };"),
+        ("pattern", "function other({ triple }) {\n  triple = 1;\n}"),
+        ("block", "if (typeof window) {\n  const triple = 1;\n}"),
+        (
+            "method",
+            "const other = { run() {\n  const triple = 1;\n} };",
+        ),
+    ] {
+        let source = format!("{DECLARED}\n{inner}\n");
+        assert_eq!(
+            marks(&source).into_iter().find(|mark| mark.0 == "triple"),
+            Some(("triple".to_string(), true, true)),
+            "{label}"
+        );
+    }
+    let inside = DECLARED.replace("  // triple", "  const triple = 3;");
+    assert_ne!(
+        inside, DECLARED,
+        "premise: the inner constant is in the source"
+    );
+    assert_eq!(
+        class_for("cjs-inner-name", &inside, &test_with("k", "k(2)"))?,
+        class_for("cjs-inner-none", DECLARED, &test_with("k", "k(2)"))?,
+    );
+    Ok(())
+}
+
+/// A write that can reach the export still refuses the file.
+#[test]
+fn a_write_outside_the_inner_variable_keeps_the_refusal() {
+    for (label, write) in [
+        ("plain", "function other() {\n  triple = 1;\n}"),
+        (
+            "beside",
+            "function other() {\n  const triple = 1;\n}\nfunction next() {\n  triple = 1;\n}",
+        ),
+        (
+            "after the block",
+            "function other() {\n  if (next) {\n    const triple = 1;\n  }\n  triple = 2;\n}",
+        ),
+        (
+            "after an arrow",
+            "const other = triple => triple.value\nfunction next() {\n  triple = 1;\n}",
+        ),
+        (
+            "after an arrow body",
+            "const other = () => { const triple = 1 }\nfunction next() {\n  triple = 1;\n}",
+        ),
+        (
+            "parameter default",
+            "function other(a = (triple = 1)) {\n  const triple = 2;\n}",
+        ),
+        (
+            "var in a block",
+            "if (typeof window) {\n  var triple = 1;\n}",
+        ),
+        (
+            "function in a block",
+            "if (typeof window) {\n  function triple() {}\n}",
+        ),
+        (
+            "inside the function",
+            "function other() {\n  const next = () => {\n    triple = 1;\n  };\n}",
+        ),
+    ] {
+        let source = format!("{DECLARED}\n{write}\n");
+        assert_eq!(
+            marks(&source).into_iter().find(|mark| mark.0 == "triple"),
+            Some(("triple".to_string(), false, false)),
+            "{label}"
+        );
+    }
+}
+
+/// #22675: an app object hands out many functions. A check of another
+/// function's error is no check of this one.
+#[test]
+fn an_error_of_another_handed_out_function_earns_no_credit() -> Result<(), String> {
+    let owner = "function build() {\n  function setLimit(value) {\n    throw new ERR_LIMIT('limit', typeof value);\n  }\n  async function close() {}\n  return { setLimit, close };\n}\n\nmodule.exports = build;\n";
+    let class_after = |label: &str, first: &str, call: &str| {
+        class_for_changed(
+            label,
+            owner,
+            3,
+            "    throw new ERR_LIMIT('limit', typeof value);",
+            &format!(
+                "const assert = require('node:assert');\nconst Build = require('../src/k.js');\nconst low = (made) => made.setLimit('x');\n\ntest('t', async () => {{\n  const app = Build();\n  {first}\n  await assert.rejects({call}, {{ message: 'must be a number' }});\n}});\n"
+            ),
+        )
+    };
+    let class = |label: &str, call: &str| class_after(label, "", call);
+    assert_eq!(
+        class("cjs-named-inner", "async () => app.setLimit('x')")?,
+        ExposureClass::Exposed,
+        "premise: a test that calls the function keeps its credit"
+    );
+    assert_eq!(
+        class("cjs-other-inner", "app.close()")?,
+        ExposureClass::WeaklyExposed
+    );
+    // Running or reading the function first does not make the other error its own.
+    for (label, first, checked, expected) in [
+        (
+            "cjs-read-inner",
+            "const setter = app.setLimit;",
+            "app.close()",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "cjs-ran-inner",
+            "app.setLimit(1);",
+            "app.close()",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "cjs-other-local",
+            "const setter = app.setLimit; const closing = app.close();",
+            "closing",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "cjs-local-callback",
+            "const run = async () => app.setLimit('x');",
+            "run",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-local-setter",
+            "const { setLimit } = app;",
+            "async () => setLimit('x')",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-renamed-setter",
+            "const setter = app.setLimit;",
+            "async () => setter('x')",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-renamed-pick",
+            "const { setLimit: pick } = app;",
+            "async () => pick('x')",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-other-pick",
+            "const { close: pick } = app;",
+            "async () => pick('x')",
+            ExposureClass::WeaklyExposed,
+        ),
+        // Code outside the test, or a computed name, can run any function.
+        (
+            "cjs-file-helper",
+            "",
+            "async () => low(app)",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-computed-member",
+            "const key = 'setLimit';",
+            "async () => app[key]('x')",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        assert_eq!(class_after(label, first, checked)?, expected, "{label}");
+    }
+    Ok(())
+}
+
+const CODES: &str = "const codes = {\n  A: 500,\n  B: 1\n};\n";
+
+fn constant_class(label: &str, tail: &str, test: &str) -> Result<ExposureClass, String> {
+    class_for_changed(label, &format!("{CODES}{tail}"), 2, "  A: 500,", test)
+}
+
+/// #22713: a constant that is the module's whole export keeps the tests that
+/// read it, as a named export does. #22719: a test of another key does not see
+/// the change.
+#[test]
+fn a_whole_export_constant_is_read_by_key() -> Result<(), String> {
+    for (label, tail, binding) in [
+        (
+            "constant-es-named",
+            "export { codes };\n",
+            "import { codes } from '../src/k.js';",
+        ),
+        (
+            "constant-es-default",
+            "export default codes;\n",
+            "import codes from '../src/k.js';",
+        ),
+        (
+            "constant-cjs-whole",
+            "module.exports = codes;\n",
+            "const codes = require('../src/k.js');",
+        ),
+    ] {
+        for (read, class) in [
+            ("expect(codes.A).toBe(500)", ExposureClass::Exposed),
+            (
+                "expect(codes).toEqual({ A: 500, B: 1 })",
+                ExposureClass::Exposed,
+            ),
+            ("expect(codes.B).toBe(1)", ExposureClass::WeaklyExposed),
+            ("expect(codes['B']).toBe(1)", ExposureClass::WeaklyExposed),
+        ] {
+            let test = format!("{binding}\n\ntest('t', () => {{\n  {read};\n}});\n");
+            assert_eq!(
+                constant_class(label, tail, &test)?,
+                class,
+                "{label}: {read}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #22713: a constant that may be a function is called by its test, and a call
+/// that takes the changed function may drop it, so the export gives no credit.
+#[test]
+fn a_constant_that_may_be_a_function_is_not_the_whole_export_value() -> Result<(), String> {
+    for (label, value) in [
+        ("call", "wrap((x) => {\n  return x * 3;\n})"),
+        ("call-with-method", "wrap({ run(x) {\n  return x * 3;\n} })"),
+        ("choice", "wrap ? wrap : (x) => {\n  return x * 3;\n}"),
+        ("sequence", "(wrap, (x) => {\n  return x * 3;\n})"),
+    ] {
+        for (form, tail, binding) in [
+            (
+                "cjs",
+                "module.exports = triple;\n",
+                "const triple = require('../src/k.js');",
+            ),
+            (
+                "es",
+                "export default triple;\n",
+                "import triple from '../src/k.js';",
+            ),
+        ] {
+            let owner = format!("const wrap = (f) => () => 9;\nconst triple = {value};\n{tail}");
+            let test =
+                format!("{binding}\n\ntest('t', () => {{\n  expect(triple(3)).toBe(9);\n}});\n");
+            let class = class_for(&format!("may-be-function-{form}-{label}"), &owner, &test)?;
+            assert_eq!(class, ExposureClass::NoStaticPath, "{form} {label}");
+        }
+    }
+    // A call that takes no function builds a value.
+    assert_eq!(
+        marks("const mk = (n) => ({ n });\nconst obj = mk(1);\nmodule.exports = obj;\n")
+            .into_iter()
+            .filter(|(_, _, commonjs)| *commonjs)
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+/// #22713: a sentence in a string that holds the word `arguments` or `module`
+/// is no use of the module object; code in a string still refuses the file.
+#[test]
+fn a_sentence_in_a_string_keeps_the_whole_export() -> Result<(), String> {
+    let test = "const codes = require('../src/k.js');\n\ntest('t', () => {\n  expect(codes.A).toBe(500);\n});\n";
+    for (label, text, class) in [
+        (
+            "constant-sentence",
+            "'Async function has too many arguments. The module can\\'t load.'",
+            ExposureClass::Exposed,
+        ),
+        (
+            "constant-code-text",
+            "'x = arguments[2]'",
+            ExposureClass::NoStaticPath,
+        ),
+    ] {
+        let tail = format!("const note = {text};\nmodule.exports = codes;\n");
+        assert_eq!(constant_class(label, &tail, test)?, class, "{label}");
+    }
+    Ok(())
+}
+
+/// Another binding under the default export, a second write or a local of the
+/// same name is not the constant.
+#[test]
+fn another_value_is_not_the_whole_export_constant() -> Result<(), String> {
+    let read = "test('t', () => {\n  expect(k.A).toBe(500);\n});\n";
+    for (label, tail, binding, body) in [
+        (
+            "constant-other-default",
+            "export default function run() { return 1; }\n",
+            "import k from '../src/k.js';",
+            read,
+        ),
+        (
+            "constant-written-twice",
+            "module.exports = codes;\nmodule.exports = {};\n",
+            "const k = require('../src/k.js');",
+            read,
+        ),
+        (
+            "constant-local-name",
+            "export default codes;\n",
+            "import k from '../src/k.js';",
+            "test('t', () => {\n  const k = { A: 500 };\n  expect(k.A).toBe(500);\n});\n",
+        ),
+    ] {
+        assert_eq!(
+            constant_class(label, tail, &format!("{binding}\n\n{body}"))?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
+    Ok(())
 }

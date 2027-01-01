@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0063"
+spec_path = "docs/specs/RIPR-SPEC-0063-cross-language-evidence-router-ux.md"
+content_digest = "sha256:18ef621b1cc3e4b542b9022a4be216c153e72d69ba1fbeab10ddd588f4f65a9c"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The Bun summary and preview-card tests distinguish a missing discriminator from an unknown bridge and reject public repair claims. The bridge inventory and stable-byte receipt checks passed. The evidence remains advisory and bounded to the configured profiles."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:70707035c35c52f6c112f30d38c2200c53605019b81188096af1bfda6a8366ff"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

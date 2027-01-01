@@ -1,0 +1,21 @@
+# Registers the #19680 replace/replaceAll and slice folds of RIPR-SPEC-0243 rule 18.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "fixtures/typescript_replace_all_one_match",
+  "fixtures/typescript_replace_all_two_matches",
+  "fixtures/typescript_slice_bounds_short_input",
+  "fixtures/typescript_slice_bounds_long_input",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/literal_eval/string_methods.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_replace_all_one_match",
+  "fixtures/typescript_replace_all_two_matches",
+  "fixtures/typescript_slice_bounds_short_input",
+  "fixtures/typescript_slice_bounds_long_input",
+]

@@ -1,0 +1,1 @@
+crates/ripr/tests/configured_base_ref.rs|Command::new|4|ripr-integration-tests|#17771: integration tests spawn `git` to build a throwaway develop-trunk repository (and a local single-branch clone of it) and the built `ripr` binary (check, diff, pilot, doctor, pr-evidence, config validate) against it; temp directories only, no network.

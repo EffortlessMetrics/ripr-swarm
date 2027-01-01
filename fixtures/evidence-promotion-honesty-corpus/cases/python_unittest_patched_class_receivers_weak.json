@@ -1,0 +1,23 @@
+{
+  "id": "python_unittest_patched_class_receivers_weak",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_unittest_patched_class_receivers_weak",
+  "vector": "unittest_class_handed_to_a_helper_may_patch_assert_true",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

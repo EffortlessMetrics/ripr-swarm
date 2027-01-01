@@ -104,12 +104,28 @@ Resolution law:
 - Recovery and status follow-up commands for an explicit store repeat `--store`
   / the portable locator. Status projections do not hardcode the default
   directory for an explicit-store attempt.
+- When a publisher finishes between the edit cage reading a file's link count
+  and listing its directory, the staging name is gone and the listing shows one
+  name for the inode. The cage re-stats the path and accepts it only if the
+  same device and inode now has exactly one link. A second link outside the
+  listed directory keeps the path refused (#12848).
 - An explicit store outside `target/ripr` is included in the edit cage's
   expected operational writes before baseline capture. Stores already under
   `target/ripr` stay covered by that subtree.
 - Equivalent supported spellings of the default locator collapse to one
   default identity. Equivalent supported spellings of one explicit locator
   collapse to that explicit identity.
+- The edit cage accepts a hard-link staged-publication pair (a destination
+  plus its `<stem>.tmp-<pid>-<nonce>` name, left by a publisher stopped between
+  the link and the removal) only under the default store
+  `target/ripr/repair-attempts/`. The same shape under any other writable path,
+  including other `target/ripr` subtrees and source files, is an unaccounted
+  second name and stays refused (#12847). A directory or file whose name only
+  shares the store's name as a prefix (`repair-attempts-old`, a plain file named
+  `repair-attempts`) is not the store. An explicit store outside `target/ripr`
+  accepts the same pair only inside its own `<store>/<attempt>` subtree, which
+  the capture reads from the policy's operational writes; a sibling attempt, a
+  sibling store and an exact-file operational write stay refused (#13553).
 - Store identity does not prove an attempt is current, correct, or useful.
 
 Python trust/verify and edit-cage consumers share this resolver. There is no
@@ -160,39 +176,39 @@ Python-specific or editor-specific attempt store.
 
 - `crates/ripr/tests/task_first_facade.rs::repair_human_paths_preserve_percent_root_identity`
 - `crates/ripr/tests/task_first_facade.rs::repair_human_paths_preserve_literal_backslash_root_identity`
-- `crates/ripr/src/output/path.rs::tests::repair_path_display_preserves_literal_percent_on_both_hosts`
+- `crates/ripr/src/output/path/tests.rs::repair_path_display_preserves_literal_percent_on_both_hosts`
 
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::default_store_is_the_repository_local_directory`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::default_store_is_the_repository_local_directory`
 - `crates/ripr/src/mcp/repair_manifest_root_tests.rs::durable_literal_unix_manifest_reopens_in_selected_root`
 - `crates/ripr/src/mcp/repair_manifest_root_tests.rs::durable_literal_unix_manifest_copy_refuses_slash_decoy`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::equivalent_default_spellings_share_one_identity`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::explicit_store_prepares_and_reopens_without_falling_back`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::missing_explicit_store_does_not_fall_back_to_default`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::two_explicit_stores_stay_isolated`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::two_repositories_cannot_cross_resolve_the_same_locator`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::foreign_cwd_still_resolves_against_the_selected_root`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::traversal_and_absolute_outside_root_reject`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::spaces_and_non_ascii_round_trip`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::windows_backslash_locator_is_one_identity`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::unc_and_drive_relative_locators_fail_closed`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::empty_explicit_locator_is_rejected`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::symlink_escape_rejects`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::default_manifest_identity_is_omitted`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::a_file_is_not_a_store_directory`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::the_repository_root_is_not_a_store`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::case_fold_spelling_does_not_silently_share_identity`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::in_tree_symlink_alias_rejects`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::missing_child_under_escaping_symlink_parent_is_refused_without_external_mutation`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::missing_child_under_in_tree_symlink_parent_is_refused`
-- `crates/ripr/src/app/repair_attempt/store.rs::tests::nested_store_schema_version_mismatch_is_refused`
-- `crates/ripr/src/app/repair_attempt/mod.rs::tests::explicit_store_before_and_after_share_identity_and_stay_isolated`
-- `crates/ripr/src/app/repair_attempt/mod.rs::tests::cage_policy_includes_explicit_store_outside_target_ripr`
-- `crates/ripr/src/app/repair_attempt/mod.rs::tests::diverged_head_recovery_repeats_explicit_store_on_follow_up_commands`
-- `crates/ripr/src/app/repair_attempt/mod.rs::tests::after_phase_not_awaiting_error_names_explicit_store`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_reads_only_the_selected_store`
-- `crates/ripr/src/cli/commands/agent.rs::tests::repair_after_cage_recovery_repeats_explicit_store`
-- `crates/ripr/src/cli/agent.rs::tests::agent_repair_parses_explicit_store_and_rejects_empty`
-- `crates/ripr/src/cli/agent.rs::tests::agent_status_parses_explicit_store_and_rejects_empty`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::equivalent_default_spellings_share_one_identity`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::explicit_store_prepares_and_reopens_without_falling_back`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::missing_explicit_store_does_not_fall_back_to_default`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::two_explicit_stores_stay_isolated`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::two_repositories_cannot_cross_resolve_the_same_locator`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::foreign_cwd_still_resolves_against_the_selected_root`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::traversal_and_absolute_outside_root_reject`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::spaces_and_non_ascii_round_trip`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::windows_backslash_locator_is_one_identity`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::unc_and_drive_relative_locators_fail_closed`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::empty_explicit_locator_is_rejected`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::symlink_escape_rejects`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::default_manifest_identity_is_omitted`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::a_file_is_not_a_store_directory`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::the_repository_root_is_not_a_store`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::case_fold_spelling_does_not_silently_share_identity`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::in_tree_symlink_alias_rejects`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::missing_child_under_escaping_symlink_parent_is_refused_without_external_mutation`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::missing_child_under_in_tree_symlink_parent_is_refused`
+- `crates/ripr/src/app/repair_attempt/store/tests.rs::nested_store_schema_version_mismatch_is_refused`
+- `crates/ripr/src/app/repair_attempt/tests.rs::explicit_store_before_and_after_share_identity_and_stay_isolated`
+- `crates/ripr/src/app/repair_attempt/tests.rs::cage_policy_includes_explicit_store_outside_target_ripr`
+- `crates/ripr/src/app/repair_attempt/tests.rs::diverged_head_recovery_repeats_explicit_store_on_follow_up_commands`
+- `crates/ripr/src/app/repair_attempt/tests.rs::after_phase_not_awaiting_error_names_explicit_store`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_reads_only_the_selected_store`
+- `crates/ripr/src/cli/commands/agent_tests.rs::repair_after_cage_recovery_repeats_explicit_store`
+- `crates/ripr/src/cli/agent/tests.rs::agent_repair_parses_explicit_store_and_rejects_empty`
+- `crates/ripr/src/cli/agent/tests.rs::agent_status_parses_explicit_store_and_rejects_empty`
 
 ## Implementation Mapping
 

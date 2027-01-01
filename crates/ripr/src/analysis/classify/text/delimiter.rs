@@ -1,3 +1,5 @@
+use crate::analysis::extract::mask::{char_literal_close, raw_string_close};
+
 pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) -> Option<String> {
     let bytes = text.as_bytes();
     if bytes.get(open_index) != Some(&b'(') {
@@ -6,7 +8,11 @@ pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) 
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
-    for (idx, ch) in text.char_indices().skip_while(|(idx, _)| *idx < open_index) {
+    let mut resume = open_index;
+    for (idx, ch) in text.char_indices() {
+        if idx < resume {
+            continue;
+        }
         if in_string {
             if escaped {
                 escaped = false;
@@ -18,7 +24,19 @@ pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) 
             continue;
         }
         match ch {
-            '"' => in_string = true,
+            // A raw string (`r#"'"'"#`) is one unit: its inner quotes and
+            // backslashes are content (#7990).
+            '"' => match raw_string_close(bytes, idx) {
+                Some(close) => resume = close + 1,
+                None => in_string = true,
+            },
+            // A paren or quote spelled as a char literal (`')'`, `b'"'`) is
+            // not a delimiter (#7990).
+            '\'' => {
+                if let Some(close) = char_literal_close(bytes, idx) {
+                    resume = close + 1;
+                }
+            }
             '(' => depth += 1,
             ')' => {
                 depth = depth.saturating_sub(1);
@@ -34,21 +52,4 @@ pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn delimited_contents_at_handles_nested_calls_and_strings() {
-        let text = r#"score(Ok("a)b"), other(1, 2))"#;
-
-        let contents = delimited_contents_at(text, "score".len());
-
-        assert_eq!(contents.as_deref(), Some(r#"Ok("a)b"), other(1, 2)"#));
-    }
-
-    #[test]
-    fn delimited_contents_at_returns_none_for_non_delimiter_or_unclosed_text() {
-        assert_eq!(delimited_contents_at("score(value)", 0), None);
-        assert_eq!(delimited_contents_at("score(value", "score".len()), None);
-    }
-}
+mod tests;

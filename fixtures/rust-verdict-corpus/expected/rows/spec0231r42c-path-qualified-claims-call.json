@@ -14,7 +14,9 @@
   "observed_classifications": [
     "reachable_unrevealed"
   ],
+  "stop_reasons": [],
   "outcome": "abstained",
+  "abstention_expected": true,
   "contradictions": [],
   "findings_scored": 1,
   "findings_contradicted": 0,

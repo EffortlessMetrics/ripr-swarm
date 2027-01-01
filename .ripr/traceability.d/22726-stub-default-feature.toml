@@ -1,0 +1,8 @@
+# Registers the stub for a file behind a default feature (#22726).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/agent_stub_at_disclosure.rs::a_file_behind_a_default_feature_gets_its_stub",
+  "crates/ripr/src/analysis/syntax/parent_module_cfg_gate/tests.rs::a_gate_the_default_features_switch_on_is_open",
+]
+code = ["crates/ripr/src/analysis/syntax/parent_module_cfg_gate.rs"]

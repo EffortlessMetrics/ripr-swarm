@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/blueprint_prefix/tests.rs::a_blueprint_url_prefix_joins_the_route_path",
+  "crates/ripr/src/analysis/language/python/blueprint_prefix/tests.rs::an_unreadable_blueprint_keeps_the_decorator_path",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/blueprint_prefix.rs",
+]
+fixtures = [
+  "fixtures/python_flask_blueprint_prefix_route_reach",
+]

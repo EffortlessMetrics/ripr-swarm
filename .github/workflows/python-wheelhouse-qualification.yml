@@ -42,9 +42,9 @@ jobs:
           persist-credentials: false
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # 1.95
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           targets: ${{ env.RUST_TARGET }}
 
       - name: Bind candidate identity
@@ -86,7 +86,7 @@ jobs:
           tar -czf "${stage}/python-basic-fixture.tar.gz" fixtures/python/basic
 
       - name: Upload staged wheelhouse
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-wheelhouse-stage-${{ inputs.candidate_sha }}
           path: ${{ runner.temp }}/stage
@@ -203,7 +203,7 @@ jobs:
             > "${RUNNER_TEMP}/rows/${CLIENT}.json"
 
       - name: Upload client row
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-wheelhouse-row-${{ matrix.client }}-${{ inputs.candidate_sha }}
           path: ${{ runner.temp }}/rows
@@ -225,9 +225,9 @@ jobs:
           persist-credentials: false
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # 1.95
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
 
       - name: Download identity and client rows
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -247,7 +247,7 @@ jobs:
 
       - name: Upload Actions-only receipts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-wheelhouse-qualification-${{ inputs.candidate_sha }}
           path: ${{ runner.temp }}/receipts

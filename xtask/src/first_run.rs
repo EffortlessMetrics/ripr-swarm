@@ -251,6 +251,12 @@ fn published_install_spec(out: &Path) -> PublishedInstallSpec {
     }
 }
 
+fn published_install_executable(install_root: &Path) -> PathBuf {
+    install_root
+        .join("bin")
+        .join(format!("ripr{}", std::env::consts::EXE_SUFFIX))
+}
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let options = parse_options(args)?;
     let out = absolute(&options.out)?;
@@ -289,9 +295,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         if failed {
             return finish(&options, &out, "unavailable", setup_steps, Vec::new(), None);
         }
-        spec.install_root
-            .join("bin")
-            .join("ripr")
+        published_install_executable(&spec.install_root)
             .display()
             .to_string()
     } else {
@@ -1506,7 +1510,7 @@ mod tests {
         assert_eq!(verdict_of(development), Some("infection_unknown"));
         // The bounded default render (#8165) leaves no wire token on the label line,
         // and the summary line before it must not decide the verdict.
-        let plain = "Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings\n\nStart here:\n  Static exposure: weak (severity: warning, confidence 0.40)\n  Why: exposed to the next test\n";
+        let plain = "Summary: 1 changed behavior checked: 1 partly noticed\n\nStart here:\n  Static exposure: weak (severity: warning, confidence 0.40)\n  Why: exposed to the next test\n";
         assert_eq!(verdict_of(plain), Some("weakly_exposed"));
         assert_eq!(
             verdict_of("Static exposure: unrevealed (severity: warning)\n"),
@@ -2014,6 +2018,12 @@ mod tests {
         );
         let spec = published_install_spec(&out);
         assert_eq!(spec.install_root, out.join("install-root"));
+        assert_eq!(
+            published_install_executable(&spec.install_root),
+            out.join("install-root")
+                .join("bin")
+                .join(format!("ripr{}", std::env::consts::EXE_SUFFIX))
+        );
         assert_eq!(
             install.envs,
             spec.env_pairs()

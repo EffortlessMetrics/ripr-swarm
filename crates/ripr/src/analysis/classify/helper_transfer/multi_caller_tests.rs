@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 //! Multi-caller binding (#9329, RIPR-SPEC-0158): a callee with several
 //! direct callers binds through the one caller a test reaches.
 
@@ -75,22 +76,19 @@ fn the_reached_caller_is_chosen_whichever_is_declared_first() -> Result<(), Stri
 }
 
 #[test]
-fn a_test_reaching_a_second_caller_declines_the_chain() -> Result<(), String> {
+fn tests_reaching_two_callers_carry_reach_only() -> Result<(), String> {
     for body in [
         // One test calls both entries.
         "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
         // The second caller is reached by a test of its own.
         "        check(\"215 B\", ByteSize(215), true);\n    }\n    #[test]\n    fn u() {\n        render(&ByteSize(1));",
     ] {
+        // #21668: the first caller stands for reach, without its arguments.
         let chain = chain_of(&crate_with(OTHER_CALLER, body))?;
-        assert!(chain.hops.is_empty(), "{chain:?}");
-        assert!(
-            chain
-                .stop_above
-                .as_deref()
-                .is_some_and(|edge| edge.contains("more than one of them")),
-            "{chain:?}"
-        );
+        assert_eq!(callers(&chain), vec!["to_string_as", "check"], "{chain:?}");
+        let hop = &chain.hops[0];
+        assert!(hop.reach_only() && hop.arguments.is_empty(), "{chain:?}");
+        assert!(!chain_forwards_owner_result("fmt_size", &chain));
     }
     Ok(())
 }
@@ -126,10 +124,11 @@ fn no_reached_caller_declines_with_the_multi_caller_edge() -> Result<(), String>
 
 #[test]
 fn a_reached_caller_whose_call_does_not_bind_carries_its_own_stop() -> Result<(), String> {
-    // `to_string_as` mentions the owner twice: the hop cannot split it.
+    // `to_string_as` names a block as a type argument: no hop shape splits
+    // it, so the reached caller carries its own stop.
     let source = crate_with(OTHER_CALLER, CALLS).replace(
         "fmt_size(self.0, si_unit)\n",
-        "let _ = fmt_size(self.0, si_unit);\n        fmt_size(self.0, si_unit)\n",
+        "fmt_size::<{ 2 }>(self.0, si_unit)\n",
     );
     let chain = chain_of(&source)?;
     assert!(chain.hops.is_empty(), "{chain:?}");
@@ -137,9 +136,61 @@ fn a_reached_caller_whose_call_does_not_bind_carries_its_own_stop() -> Result<()
         chain
             .stop_above
             .as_deref()
-            .is_some_and(|edge| edge.contains("called 2 times")),
+            .is_some_and(|edge| edge.contains("not statically splittable")),
         "{chain:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_reached_caller_with_a_wrapped_call_binds_its_arguments() -> Result<(), String> {
+    // #18009: `to_string_as` splits the owner call over several lines; the
+    // hop reads the wrapped list like the one-line spelling.
+    let source = crate_with(OTHER_CALLER, CALLS).replace(
+        "fmt_size(self.0, si_unit)\n",
+        "fmt_size(\n            self.0,\n            si_unit,\n        )\n",
+    );
+    let chain = chain_of(&source)?;
+    let hop = chain.hops.first().ok_or_else(|| format!("{chain:?}"))?;
+    assert_eq!(hop.caller.name, "to_string_as", "{chain:?}");
+    assert_eq!(hop.arguments, ["self.0", "si_unit"], "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn a_call_that_names_its_types_binds_like_the_plain_call() -> Result<(), String> {
+    for (spelled, bound) in [
+        ("fmt_size::<u8>(self.0, si_unit)", true),
+        ("fmt_size::<Vec<u8>, [u8; 2]>(self.0, si_unit)", true),
+        // A block may hold a `>` of its own.
+        ("fmt_size::<{ 2 > 1 }>(self.0, si_unit)", false),
+        // Another function's name ends like this one.
+        ("my_fmt_size::<u8>(self.0, si_unit)", false),
+    ] {
+        let source = crate_with("", CALLS).replace("fmt_size(self.0, si_unit)", spelled);
+        let chain = chain_of(&source)?;
+        let hop = chain.hops.first();
+        assert_eq!(
+            hop.map(|hop| hop.arguments.join(" ")),
+            bound.then(|| "self.0 si_unit".to_string()),
+            "{spelled}: {chain:?}"
+        );
+        assert!(hop.is_none_or(|hop| !hop.reach_only()), "{chain:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reached_caller_with_two_sites_carries_reach_only() -> Result<(), String> {
+    // #14918: `to_string_as` calls the owner twice. The reached caller
+    // still carries reach, through a reach-only hop that binds no rows.
+    let source = crate_with(OTHER_CALLER, CALLS).replace(
+        "fmt_size(self.0, si_unit)\n",
+        "let _ = fmt_size(self.0, si_unit);\n        fmt_size(self.0, si_unit)\n",
+    );
+    let chain = chain_of(&source)?;
+    assert_eq!(callers(&chain), vec!["to_string_as", "check"], "{chain:?}");
+    assert!(chain.hops[0].multi_site && chain.hops[0].arguments.is_empty());
     Ok(())
 }
 
@@ -152,6 +203,49 @@ fn more_callers_than_the_binding_bound_decline() -> Result<(), String> {
         ));
     }
     let chain = chain_of(&crate_with(&extra, CALLS))?;
+    assert!(chain.hops.is_empty(), "{chain:?}");
+    Ok(())
+}
+
+/// #18589 (heck): `transform` runs inside two `Display::fmt` bodies, each
+/// formatted by its own production function. Tests reach both; the hops
+/// above `fmt` carry reach only, so the first reached chain stands.
+const TWO_DISPLAY_CALLERS: &str = "use std::fmt;\n\
+fn transform(s: &str) -> String {\n    s.to_lowercase()\n}\n\
+pub struct AsKebab<'a>(pub &'a str);\n\
+impl fmt::Display for AsKebab<'_> {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        f.write_str(&transform(self.0))\n    }\n}\n\
+pub struct AsSnake<'a>(pub &'a str);\n\
+impl fmt::Display for AsSnake<'_> {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        f.write_str(&transform(self.0))\n    }\n}\n\
+pub fn to_kebab(s: &str) -> String {\n    AsKebab(s).to_string()\n}\n\
+pub fn to_snake(s: &str) -> String {\n    AsSnake(s).to_string()\n}\n";
+
+fn display_crate(tests_body: &str) -> String {
+    format!(
+        "{TWO_DISPLAY_CALLERS}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n{tests_body}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn reach_only_chains_through_several_display_callers_keep_the_first() -> Result<(), String> {
+    let source = display_crate(
+        "        assert_eq!(to_kebab(\"A\"), \"a\");\n        assert_eq!(to_snake(\"A\"), \"a\");",
+    );
+    let chain = resolve_chain("transform", &index_of(&source)?, true, &[]);
+    assert_eq!(callers(&chain), vec!["fmt", "to_kebab"], "{chain:?}");
+    assert!(chain.hops.iter().any(HelperHop::reach_only), "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn a_reached_test_helper_among_the_callers_keeps_the_decline() -> Result<(), String> {
+    // A test helper that calls the owner relates its tests directly.
+    let source = crate_with("", CALLS)
+        .replace(
+            "    #[test]\n",
+            "    fn shown(n: u64) -> String {\n        fmt_size(n, true)\n    }\n    #[test]\n",
+        )
+        .replace(CALLS, &format!("{CALLS}\n        let _ = shown(1);"));
+    let chain = chain_of(&source)?;
     assert!(chain.hops.is_empty(), "{chain:?}");
     Ok(())
 }

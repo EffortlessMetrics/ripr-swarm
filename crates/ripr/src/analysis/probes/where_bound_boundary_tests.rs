@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! Compile-time bounds must not acquire runtime field authority (#7251).
 
 use super::diff::probes_for_file;
@@ -101,18 +102,17 @@ fn where_bound_shared_body_and_uppercase_fields_keep_runtime_shapes() -> Result<
 
 #[test]
 fn bound_spelling_in_macro_or_string_has_no_declaration_authority() -> Result<(), String> {
-    for (source, line) in [
-        ("tokens! {\n    T: Clone,\n}\n", 2),
-        ("fn f() { let text = r#\"\n    T: Clone,\n\"#; }\n", 2),
-    ] {
-        let result = added(source, line)?;
-        assert!(
-            result
-                .iter()
-                .any(|p| p.family == ProbeFamily::FieldConstruction),
-            "invented declaration authority: {result:?}"
-        );
-    }
+    let result = added("tokens! {\n    T: Clone,\n}\n", 2)?;
+    assert!(
+        result
+            .iter()
+            .any(|p| p.family == ProbeFamily::FieldConstruction),
+        "invented declaration authority: {result:?}"
+    );
+    // String-literal content is data: an added continuation line seeds no
+    // probe at all (#9174, #14094).
+    let result = added("fn f() { let text = r#\"\n    T: Clone,\n\"#; }\n", 2)?;
+    assert!(result.is_empty(), "string data seeded a probe: {result:?}");
     // Block-comment content is prose: it seeds no probe at all (#8385).
     let result = added("fn f() { /*\n    T: Clone,\n*/ }\n", 2)?;
     assert!(
@@ -200,8 +200,11 @@ fn removed_only_bound_uses_old_parser_context() -> Result<(), String> {
     Ok(())
 }
 
+/// #17431: in a function base source does not hold, the bound seeds no
+/// probe at all (nothing changed it) and gains no runtime authority (#7251);
+/// the body keeps its runtime shape.
 #[test]
-fn new_function_diff_keeps_bounds_unknown_and_body_executable() -> Result<(), String> {
+fn new_function_diff_seeds_no_bound_and_keeps_body_executable() -> Result<(), String> {
     let source = "fn f<T>()\nwhere\n    T: Clone,\n{\n    Packet { Upper: construct() }\n}\n";
     let diff = "--- /dev/null\n+++ b/src/lib.rs\n@@ -0,0 +1,6 @@\n+fn f<T>()\n+where\n+    T: Clone,\n+{\n+    Packet { Upper: construct() }\n+}\n";
     let changed = crate::analysis::diff::parse_unified_diff(diff)
@@ -211,16 +214,35 @@ fn new_function_diff_keeps_bounds_unknown_and_body_executable() -> Result<(), St
     assert_eq!(changed.added_lines.len(), 6);
     let result = probes(source, changed)?;
     assert!(
-        result
-            .iter()
-            .any(|p| p.family == ProbeFamily::StaticUnknown && p.expression == "T: Clone,"),
-        "lost new bound: {result:?}"
+        result.iter().all(|p| p.location.line > 4),
+        "new function header probed: {result:?}"
     );
     assert!(
         result
             .iter()
             .any(|p| p.family == ProbeFamily::FieldConstruction && p.expression.contains("Upper:")),
         "new bound erased runtime body: {result:?}"
+    );
+    Ok(())
+}
+
+/// #17431 control: the same bound added to a function that exists at base
+/// stays an unknown declaration probe, never a runtime one (#7251).
+#[test]
+fn bound_added_to_existing_function_stays_unknown() -> Result<(), String> {
+    let source = "fn f<T>()\nwhere\n    T: Clone,\n{\n    Packet { Upper: construct() }\n}\n";
+    let result = added(source, 3)?;
+    assert!(
+        result
+            .iter()
+            .any(|p| p.family == ProbeFamily::StaticUnknown && p.expression == "T: Clone,"),
+        "lost added bound: {result:?}"
+    );
+    assert!(
+        result
+            .iter()
+            .all(|p| p.family == ProbeFamily::StaticUnknown),
+        "runtime bound: {result:?}"
     );
     Ok(())
 }
@@ -514,6 +536,39 @@ fn removed_bound_preserves_composed_test_file_exclusion() -> Result<(), String> 
     })();
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     result
+}
+
+/// #21393: the old file costs as much to read as the new one, and three
+/// readers want it: removed functions, removed type bounds and removed lines.
+#[test]
+fn the_old_file_is_read_once_for_all_its_readers() -> Result<(), String> {
+    let source = "fn subject<T>()\nwhere\n    T: Clone,\n{}\n";
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,8 +1,4 @@\n-fn gone(n: u32) -> bool {\n-    n > 3\n-}\n fn subject<T>()\n where\n-    T: Send,\n     T: Clone,\n {}\n";
+    let changed = crate::analysis::diff::parse_unified_diff(diff)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing changed file".to_string())?;
+    let facts = RaRustSyntaxAdapter.summarize_file(&changed.path, source)?;
+    let index = RustIndex::from_owned(OwnedRustIndex {
+        files: BTreeMap::from([(changed.path.clone(), facts)]),
+        ..Default::default()
+    });
+    let _ = super::classify::take_old_file_reads();
+    let probes = probes_for_file(Path::new("."), &changed, &index);
+    assert_eq!(super::classify::take_old_file_reads(), 1);
+    // Control: the bound and the removed function both reached a reader.
+    for before in ["T: Send,", "n > 3"] {
+        assert!(
+            probes.iter().any(|probe| {
+                probe
+                    .before
+                    .as_deref()
+                    .is_some_and(|text| text.contains(before))
+            }),
+            "{before}: {probes:?}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -831,7 +886,13 @@ fn inline_bound_owner_cannot_admit_shared_runtime_or_type_expressions() -> Resul
             });
             let admitted = if removed {
                 let old = super::classify::old_source(&index, &changed);
-                super::classify::removed_type_bounds(Path::new("."), &[], old.as_deref(), &changed)
+                let old_index = super::classify::reconstructed_old_index(
+                    Path::new("."),
+                    &[],
+                    old.as_deref(),
+                    &changed,
+                );
+                super::classify::removed_type_bounds(old_index.as_ref(), old.as_deref(), &changed)
                     .lines
             } else {
                 super::classify::added_type_bound_lines(&index, &changed)
@@ -909,8 +970,14 @@ fn removed_inline_test_bound_preserves_old_test_exclusion() -> Result<(), String
                 ..Default::default()
             });
             let old = super::classify::old_source(&index, &changed);
+            let old_index = super::classify::reconstructed_old_index(
+                Path::new("."),
+                &[],
+                old.as_deref(),
+                &changed,
+            );
             let admission =
-                super::classify::removed_type_bounds(Path::new("."), &[], old.as_deref(), &changed);
+                super::classify::removed_type_bounds(old_index.as_ref(), old.as_deref(), &changed);
             assert!(
                 admission.lines[subject_index],
                 "old inline item did not reach declaration admission: {item}"

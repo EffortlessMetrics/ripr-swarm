@@ -191,9 +191,9 @@ jobs:
           git -C "${GITHUB_WORKSPACE}" -c credential.helper= -c http.extraheader= fetch --no-tags --depth=1 origin "${CANDIDATE_SHA}"
           git -C "${GITHUB_WORKSPACE}" checkout --detach FETCH_HEAD
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           targets: ${{ matrix.target }}
 
       - name: Verify requested version matches candidate package
@@ -280,6 +280,26 @@ jobs:
             exit 1
           fi
 
+      # Headers show what the binary asks for; this shows that a system at the
+      # floor is enough. Amazon Linux 2023 has glibc 2.34 for both architectures.
+      - name: Start the extracted Linux binary at the glibc floor
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          FLOOR_IMAGE: public.ecr.aws/amazonlinux/amazonlinux:2023
+        run: |
+          set -euo pipefail
+          floor_glibc="$(docker run --rm "${FLOOR_IMAGE}" getconf GNU_LIBC_VERSION)"
+          test "${floor_glibc}" = "glibc 2.34"
+          at_floor=(docker run --rm --network none -v "${PWD}/extracted:/payload:ro" -v "${PWD}/fixtures/boundary_gap:/fixture:ro" "${FLOOR_IMAGE}" "/payload/${EXECUTABLE}")
+          floor_version="$("${at_floor[@]}" --version)"
+          test "${floor_version}" = "$("extracted/${EXECUTABLE}" --version)"
+          "${at_floor[@]}" check --root /fixture/input --diff /fixture/diff.patch --format json > floor-report.json
+          findings="$(jq '.findings | length' floor-report.json)"
+          test "${findings}" -gt 0
+          echo "${floor_version} found ${findings} findings on ${floor_glibc}"
+
       - name: Verify archive checksum and extraction
         if: runner.os == 'Windows'
         shell: pwsh
@@ -313,21 +333,49 @@ jobs:
           $candidateHead = (& git rev-parse HEAD).Trim()
           if ($versionExit -ne 0 -or $versionOutput -ne "ripr $expectedBinaryVersion ($candidateHead)") { throw "archive binary version check failed" }
 
+      # Runner images carry the Visual C++ runtime, so a binary that needs it
+      # starts here and prints nothing on a stock Windows machine (#20837).
+      # Server Core has no such runtime, no Rust toolchain and no git.
+      - name: Start the extracted Windows binary without the Visual C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:ltsc2025
+        run: |
+          docker run --rm $env:CLEAN_IMAGE cmd /c "if exist %SystemRoot%\System32\vcruntime140.dll exit 3"
+          if ($LASTEXITCODE -ne 0) { throw "clean image is unavailable or carries the Visual C++ runtime: exit $LASTEXITCODE" }
+          $payload = (Resolve-Path extracted).Path
+          # Container paths sit on the system drive, which has the same letter there.
+          $payloadMount = "$env:SystemDrive\payload"
+          $fixtureMount = "$env:SystemDrive\fixture"
+          $expectedVersion = & "extracted\$env:EXECUTABLE" --version
+          $cleanVersion = docker run --rm -v "${payload}:${payloadMount}:ro" $env:CLEAN_IMAGE "$payloadMount\$env:EXECUTABLE" --version
+          $cleanExit = $LASTEXITCODE
+          if ($cleanExit -ne 0 -or -not $cleanVersion -or $cleanVersion -ne $expectedVersion) { throw "archive binary does not start without the Visual C++ runtime: exit $cleanExit, output '$cleanVersion'" }
+          $fixture = (Resolve-Path fixtures/boundary_gap).Path
+          $report = docker run --rm -v "${payload}:${payloadMount}:ro" -v "${fixture}:${fixtureMount}:ro" $env:CLEAN_IMAGE "$payloadMount\$env:EXECUTABLE" check --root "$fixtureMount\input" --diff "$fixtureMount\diff.patch" --format json
+          $checkExit = $LASTEXITCODE
+          $findings = @(($report | Out-String | ConvertFrom-Json).findings)
+          if ($checkExit -ne 0 -or $findings.Count -eq 0) { throw "archive binary found nothing in the fixture: exit $checkExit" }
+          "clean Windows start: $cleanVersion, $($findings.Count) findings"
+
       - name: Upload qualified server artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-server-qualification-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
       - name: Upload final native payload identity
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-final-native-payload-${{ matrix.target }}
           path: |
             target/ripr/distribution/v*/${{ matrix.target }}/payload-identity.json
             target/ripr/distribution/v*/${{ matrix.target }}/payload-identity.md
             target/ripr/distribution/v*/${{ matrix.target }}/producer-build.json
+            target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json
           if-no-files-found: error
 
       - name: Record exact build inputs
@@ -370,6 +418,9 @@ jobs:
             version = $version
             archive_file = [IO.Path]::GetFileName($archivePath)
             archive_sha256 = (Get-FileHash -Algorithm SHA256 $archivePath).Hash.ToLowerInvariant()
+            archive_size_bytes = [long](Get-Item $archivePath).Length
+            executable_size_bytes = [long]$payloadExecutable[0].size_bytes
+            payload_total_size_bytes = [long](($payloadIdentity.files | Measure-Object -Property size_bytes -Sum).Sum)
             archive_readback_verified = $true
             cargo_lock_sha256 = (Get-FileHash -Algorithm SHA256 Cargo.lock).Hash.ToLowerInvariant()
             qualification_workflow_sha256 = (Get-FileHash -Algorithm SHA256 .github/workflows/server-archive-qualification.yml).Hash.ToLowerInvariant()
@@ -388,7 +439,7 @@ jobs:
           } | ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 "build-identity/$env:TARGET.json"
 
       - name: Upload exact build identity
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-server-build-identity-${{ matrix.target }}
           path: build-identity/${{ matrix.target }}.json
@@ -398,6 +449,7 @@ jobs:
     name: assemble qualification manifest
     needs: [build, verify-candidate]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Fetch exact candidate without credentials
         shell: bash
@@ -409,9 +461,9 @@ jobs:
           git -C "${GITHUB_WORKSPACE}" -c credential.helper= -c http.extraheader= fetch --no-tags --depth=1 origin "${CANDIDATE_SHA}"
           git -C "${GITHUB_WORKSPACE}" checkout --detach FETCH_HEAD
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -495,19 +547,18 @@ jobs:
           test "$(jq 'length' payload-identities.json)" -eq 5
           test "$(jq 'length' producer-builds.json)" -eq 5
 
-      - name: Verify aggregate checksums and write receipt
+      - name: Verify aggregate checksums and artifact identities
         shell: bash
-        env:
-          RULESET_MODE: ${{ needs.verify-candidate.outputs.ruleset_mode }}
-          RULESET_SOURCE_URL: ${{ needs.verify-candidate.outputs.ruleset_source_url }}
-          RULESET_RESPONSE_SHA256: ${{ needs.verify-candidate.outputs.ruleset_response_sha256 }}
-          RULESET_ID: ${{ needs.verify-candidate.outputs.ruleset_id }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
           version="${QUALIFICATION_VERSION#v}"
           candidate_sha="${CANDIDATE_SHA,,}"
           candidate_tree="$(git rev-parse 'HEAD^{tree}')"
+          jq -c '.[]' build-identities.json | while IFS= read -r build; do
+            archive_file="$(jq -r '.archive_file' <<< "${build}")"
+            test "$(stat -c%s "dist/${archive_file}")" = "$(jq -r '.archive_size_bytes' <<< "${build}")"
+          done
           jq -e \
             --arg sha "${candidate_sha}" \
             --arg tree "${candidate_tree}" \
@@ -518,13 +569,16 @@ jobs:
             --slurpfile manifest "dist/ripr-server-manifest-v${version}.json" \
             --slurpfile payloads payload-identities.json \
             --slurpfile producers producer-builds.json \
-            'length == 5 and
-             ([.[].target] == ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]) and
-             ($payloads[0] | length == 5) and ($producers[0] | length == 5) and
-             all(.[ ];
+            '($manifest[0].assets | keys) as $targets |
+             length == 5 and
+             (map(.target) == $targets) and
+             ($payloads[0] | map(.target) == $targets) and
+             ($producers[0] | map(.target) == $targets) and
+             all(.[];
                . as $build |
                ($payloads[0][] | select(.target == $build.target)) as $payload |
                ($producers[0][] | select(.target == $build.target)) as $producer |
+               ($payload.files | map(select(.role == "executable"))) as $executables |
                .candidate_sha == $sha and .candidate_tree == $tree and .version == $version and
                .cargo_lock_sha256 == $lock and
                .qualification_workflow_sha256 == $qualification and
@@ -532,6 +586,14 @@ jobs:
                (.rustc_verbose_version | length > 0) and
                (.cargo_verbose_version | length > 0) and
                (.archive_sha256 == $manifest[0].assets[.target].sha256) and
+               (.archive_size_bytes > 0) and
+               ($executables | length == 1) and
+               ($executables[0].path | type == "string" and length > 0) and
+               ($executables[0].path == $payload.executable and $payload.executable == $producer.executable) and
+               ($executables[0].sha256 == $producer.executable_sha256 and ($executables[0].sha256 | test("^[0-9a-f]{64}$"))) and
+               (.executable_size_bytes | type == "number" and . > 0) and
+               (.executable_size_bytes == $executables[0].size_bytes) and
+               (.payload_total_size_bytes == ($payload.files | map(.size_bytes) | add)) and
                (.archive_readback_verified == true) and
                (.payload_identity_sha256 == $payload.identity_sha256) and
                (.producer_build_sha256 == $producer.producer_build_sha256) and
@@ -550,6 +612,19 @@ jobs:
                (.archive_file == ("ripr-server-v" + $version + "-" + .target +
                  (if .target == "x86_64-pc-windows-msvc" then ".zip" else ".tar.gz" end))))' \
             build-identities.json >/dev/null
+
+      - name: Write qualification receipt
+        shell: bash
+        env:
+          RULESET_MODE: ${{ needs.verify-candidate.outputs.ruleset_mode }}
+          RULESET_SOURCE_URL: ${{ needs.verify-candidate.outputs.ruleset_source_url }}
+          RULESET_RESPONSE_SHA256: ${{ needs.verify-candidate.outputs.ruleset_response_sha256 }}
+          RULESET_ID: ${{ needs.verify-candidate.outputs.ruleset_id }}
+        run: |
+          set -euo pipefail
+          version="${QUALIFICATION_VERSION#v}"
+          candidate_sha="${CANDIDATE_SHA,,}"
+          candidate_tree="$(git rev-parse 'HEAD^{tree}')"
           manifest_sha256="$(sha256sum "dist/ripr-server-manifest-v${version}.json" | cut -d ' ' -f 1)"
           checksums_sha256="$(sha256sum dist/SHA256SUMS | cut -d ' ' -f 1)"
           jq -n \
@@ -580,6 +655,7 @@ jobs:
             echo "- version: ${version}"
             echo "- targets selected/executed/failed/not run: 5/5/0/0"
             echo "- per-target build inputs, producer receipts, payload identities and archive digests: recorded in JSON receipt"
+            echo "- per-target archive, executable and payload-total bytes: recorded as archive_size_bytes, executable_size_bytes and payload_total_size_bytes in JSON receipt build identities"
             echo "- extracted archives: rehashed through the production payload verifier"
             echo "- manifest SHA256: ${manifest_sha256}"
             echo "- SHA256SUMS SHA256: ${checksums_sha256}"
@@ -595,7 +671,7 @@ jobs:
           } > dist/server-archive-qualification-receipt.md
 
       - name: Upload qualification manifest and receipt
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-server-qualification-manifest
           path: |
@@ -606,6 +682,32 @@ jobs:
             dist/server-archive-qualification-receipt.json
             dist/server-archive-qualification-receipt.md
           if-no-files-found: error
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+
+      - name: Compile the managed-download rehearsal instrument
+        working-directory: editors/vscode
+        run: |
+          npm ci --ignore-scripts
+          npm run compile
+          node --test out/test/managedDownload/contract.test.js
+
+      - name: Exercise packaged VSIX against the same-run qualified Linux archive
+        # A distinct local-mirror manifest is bound before packaging. Original
+        # qualification bytes stay intact; no publish-extension job is called.
+        run: xvfb-run -a node editors/vscode/out/test/managedDownload/rehearse.js
+
+      - name: Retain managed-download composition evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ripr-packaged-managed-download-rehearsal
+          path: |
+            target/ripr/managed-download/run-*/rehearsal.json
+            target/ripr/managed-download/run-*/*/host.json
+          if-no-files-found: warn
 
   terminal-receipt:
     name: retain terminal qualification denominator
@@ -627,9 +729,9 @@ jobs:
           git -C "${GITHUB_WORKSPACE}" -c credential.helper= -c http.extraheader= fetch --no-tags --depth=1 origin "${RECEIPT_INSTRUMENT_SHA}"
           git -C "${GITHUB_WORKSPACE}" checkout --detach FETCH_HEAD
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
 
       - name: Read target outcomes from the public workflow-run API
         shell: bash
@@ -668,7 +770,7 @@ jobs:
 
       - name: Upload terminal receipt
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ripr-server-terminal-qualification-receipt
           path: terminal-receipt/*

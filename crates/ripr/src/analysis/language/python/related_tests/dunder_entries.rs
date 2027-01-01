@@ -26,6 +26,7 @@ use super::{
 };
 use crate::domain::OwnerKind;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Class-level facts the entry binding reads, filled once per workspace.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -39,36 +40,267 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     pub(in crate::analysis::language::python) methods: std::sync::Arc<Vec<String>>,
     /// Whether the class's `__enter__` is a bare `return self`.
     pub(in crate::analysis::language::python) enter_returns_self: bool,
+    /// For a method of a class nested in a class: the enclosing class's
+    /// methods that reach it (`Spec.__init__` for `Spec.Parser.parse`,
+    /// #20581). Reach only; empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) nested_class_entries:
+        Vec<super::super::same_class_callees::nested_class::NestedClassEntry>,
     /// The class has no decorators, metaclass or other class keywords, a body
     /// of only methods and plain attributes (no dunder assigned or defined
     /// conditionally), and is the only definition of its path in the file.
     /// Anything else may run a regenerated or replaced method. Set at
     /// extraction; `false` when unknown.
     pub(in crate::analysis::language::python) plain: bool,
+    /// For a method: another branch of the class body's `if` or `try` blocks
+    /// defines it too, so a test that calls it may run the other version
+    /// (`conditional_methods.rs`, #21803). Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) other_branch_defines: bool,
+    /// For a method: a later statement of the class body always replaces it
+    /// (`dump = alt`, a second `def dump`), so no call by name runs it. Set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) replaced_in_class: bool,
+    /// For a method: the class body may skip its `def`, so a call may raise
+    /// instead of running it. Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) definition_may_be_skipped: bool,
+    /// For a method the class body may skip: a base class, `__getattr__`, a
+    /// class decorator or an assignment may supply the name instead. Set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) another_source_may_supply: bool,
     /// The class lists no base class. A base may define `__ne__`.
     pub(in crate::analysis::language::python) no_bases: bool,
+    /// Every class name the class's bases lead to, as far as its file shows
+    /// (`file_class_ancestry.rs`, #21250). `None` when a base cannot be read, or when
+    /// unknown: the class may then descend from any class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::analysis::language::python) ancestors: Option<Arc<Vec<String>>>,
+    /// For a method owner: the classes of its file that descend from its
+    /// class, each with its own [`Self::ancestors`]. One whose bases cannot be
+    /// read is left out. Read only for reach.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) descendants:
+        Arc<Vec<super::super::file_class_ancestry::Descendant>>,
+    /// Method names the body calls as `super().name(...)` (#21252), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::analysis::language::python) super_callees: Vec<String>,
     /// Trimmed text of the single-line expression statements written directly
     /// in this method's body (not nested under a guard). Set at extraction.
     pub(in crate::analysis::language::python) direct_statements: Vec<String>,
+    /// For a function whose body is only an optional docstring and one return:
+    /// the bare class name constructed by that return expression. `None` for
+    /// every other return shape, which keeps factory discovery fail-closed.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) direct_class_return: Option<String>,
+    /// For a class-body function: it is a plain `@classmethod` whose every
+    /// `return` is `cls(...)`, so calling it on the class hands back an
+    /// instance of that class (#17883). Set at extraction; `false` when
+    /// unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) constructs_own_class: bool,
+    /// [`Self::constructs_own_class`] and the body's last statement is a
+    /// `return`, so no path runs off the end and hands back `None`. Only the
+    /// repair-placement receiver reader asks for it (#18811); the exposure
+    /// credit of #17883 keeps the weaker fact. Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) constructs_own_class_on_every_path: bool,
+    /// For a plain module-level function: the one bare class name every
+    /// `return` of its own scope constructs directly, with a final `return`
+    /// statement (#18216). `None` for every other shape. Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) returns_only_class: Option<String>,
+    /// For a method of a top-level class: the undecorated module-level
+    /// functions of the same file that are the file's only binding of their
+    /// name and return only that class ([`Self::returns_only_class`]),
+    /// shared by every method of the class (#18216). Empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) module_factories: std::sync::Arc<Vec<String>>,
+    /// The [`Self::constructs_own_class`] methods of the owner's class,
+    /// shared by every method of the class. Empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) instance_factories: std::sync::Arc<Vec<String>>,
+    /// The [`Self::instance_factories`] whose every path returns `cls(...)`
+    /// ([`Self::constructs_own_class_on_every_path`]), defined once. Read only
+    /// by the repair-placement receiver reader (#18811). Empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) total_instance_factories: std::sync::Arc<Vec<String>>,
     /// For a module-level function owner: the module-scope names bound once to
     /// a call result and never rebound, objects the function can mutate
     /// through an attribute write. Filled after extraction; empty when unknown.
-    pub(in crate::analysis::language::python) module_objects: Vec<String>,
+    pub(in crate::analysis::language::python) module_objects: Arc<Vec<String>>,
+    /// For a function owner: the module-scope names of its file that may not
+    /// hold their single binding (`*` when the module's bindings cannot be
+    /// enumerated), so an imported name it spells may be rebound at module
+    /// level (`is_adult = lambda ...` after the import, #14150). Filled after
+    /// extraction like [`Self::module_objects`]; empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) module_rebound_names: Arc<Vec<String>>,
+    /// When [`Self::module_rebound_names`] is `*`: the names the module still
+    /// shows bound again (#21238). Read only for reach.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) opaque_module_rebound_names: Arc<Vec<String>>,
+    /// For a top-level function owner: a statement written directly in its
+    /// module body, after the `def`, calls it by bare name, so importing the
+    /// module runs it (#18964). `false` when unknown, which withholds the
+    /// import-time caller relation.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) import_time_called: bool,
+    /// For a function or method of a top-level class: the methods of its own
+    /// module's classes (`Flags.is_`) it calls through an attribute of a
+    /// typed receiver (`out.flags.is_(...)`, #19633). Reach only; empty when
+    /// unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) receiver_method_callees: Vec<String>,
+    /// The unique module function passed to a literal attribute store.
+    /// Only the value-reference limitation reads this, never a credit gate.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) literal_setattr_callback: bool,
+    /// For a module-level function: whether code in its file reads an
+    /// attribute of its name (`Encoder().encode` beside `def encode`), so a
+    /// call of the function may run a method of that name (#22526).
+    #[serde(default)]
+    pub(in crate::analysis::language::python) name_read_as_attribute: bool,
     /// For a function owner: the names its own body binds (parameters, locals,
     /// walrus targets). None when unknown, which keeps every consumer closed.
     pub(in crate::analysis::language::python) bound_names: Option<Vec<String>>,
+    /// For a non-dunder method: the protocol dunder methods of the same class
+    /// (constructor and finalizer dunders excluded; at most
+    /// [`MAX_DUNDER_ENTRIES`]) from which a `self.` / `cls.` call path of at
+    /// most [`MAX_DUNDER_CALL_DEPTH`] hops reaches it (`cache[key] = v` runs
+    /// `__setitem__`, which calls `self.getsizeof(value)`; #13776). Empty when
+    /// unknown, which keeps every consumer closed.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) dunder_entries: Vec<String>,
+    /// A workspace module in this owner's import closure replaces the
+    /// method under a run-time name or through a class alias, so a test
+    /// that constructs the class cannot observe the changed method
+    /// (`bool_oracle::method`, #19982). Filled after extraction; `false`
+    /// when unknown, which keeps the repair card.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) repair_blocked_by_runtime_rewrite: bool,
+    /// For a method owner in a changed file: its method, its class export or
+    /// a dunder is replaced by an attribute write, or may be by a dynamic
+    /// writer, in its own module or a package `__init__.py` above it
+    /// (`bool_oracle::mark_replaced_method_owners`, #19942). Filled per run
+    /// and never stored; `false` when unknown, and read only to withhold a
+    /// repair target.
+    #[serde(skip)]
+    pub(in crate::analysis::language::python) replaced_at_import: bool,
 }
 
-/// One class's method names, shared by its methods, and whether `__enter__`
-/// returns `self`.
-type SharedClassMethods = (std::sync::Arc<Vec<String>>, bool);
+/// Most `self.` hops followed from a dunder method to a helper.
+const MAX_DUNDER_CALL_DEPTH: usize = 5;
+/// Most reaching dunders recorded per helper.
+const MAX_DUNDER_ENTRIES: usize = 8;
+
+/// Dunders that run on construction, class creation or finalization, never as
+/// a protocol a test exercises on an instance. They start no search: a helper
+/// called from `__init__` keeps its pre-#13776 reading, so constructing the
+/// class alone never relates it (RIPR-SPEC-0201).
+const NON_ENTRY_DUNDERS: [&str; 5] = [
+    "__init__",
+    "__new__",
+    "__post_init__",
+    "__init_subclass__",
+    "__del__",
+];
+
+/// Dunder methods of a class that reach each non-dunder method through
+/// same-class calls, keyed by (file, class) then method name. Forward search
+/// from each dunder, so the cost is dunders x class edges, not methods x edges.
+fn dunder_entries_by_method(
+    owners: &[PythonOwner],
+) -> HashMap<(std::path::PathBuf, String), HashMap<String, Vec<String>>> {
+    type ClassKey<'o> = (&'o std::path::Path, &'o str);
+    let mut edges: HashMap<ClassKey<'_>, HashMap<&str, Vec<&str>>> = HashMap::new();
+    let mut dunders: HashMap<ClassKey<'_>, Vec<&str>> = HashMap::new();
+    for owner in owners {
+        if owner.class_path.is_empty()
+            || !matches!(
+                owner.owner_kind,
+                Some(OwnerKind::Method | OwnerKind::ClassMethod)
+            )
+        {
+            continue;
+        }
+        let key = (owner.file.as_path(), owner.class_path.as_str());
+        let callees = edges
+            .entry(key)
+            .or_default()
+            .entry(&owner.name)
+            .or_default();
+        callees.extend(owner.same_class_callees.iter().map(String::as_str));
+        if super::is_dunder_name(&owner.name) && !NON_ENTRY_DUNDERS.contains(&owner.name.as_str()) {
+            let names = dunders.entry(key).or_default();
+            if !names.contains(&owner.name.as_str()) {
+                names.push(&owner.name);
+            }
+        }
+    }
+    let mut reached: HashMap<(std::path::PathBuf, String), HashMap<String, Vec<String>>> =
+        HashMap::new();
+    for (key, names) in dunders {
+        let Some(graph) = edges.get(&key) else {
+            continue;
+        };
+        for dunder in names {
+            let mut seen: std::collections::HashSet<&str> =
+                std::collections::HashSet::from([dunder]);
+            let mut frontier = vec![dunder];
+            for _ in 0..MAX_DUNDER_CALL_DEPTH {
+                let mut next = Vec::new();
+                for caller in frontier {
+                    for callee in graph.get(caller).into_iter().flatten() {
+                        if !seen.insert(callee) {
+                            continue;
+                        }
+                        next.push(*callee);
+                        if super::is_dunder_name(callee) || !graph.contains_key(callee) {
+                            continue;
+                        }
+                        let entries = reached
+                            .entry((key.0.to_path_buf(), key.1.to_string()))
+                            .or_default()
+                            .entry((*callee).to_string())
+                            .or_default();
+                        if entries.len() < MAX_DUNDER_ENTRIES
+                            && !entries.iter().any(|d| d == dunder)
+                        {
+                            entries.push(dunder.to_string());
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+        }
+    }
+    reached
+}
+
+/// One class's method names, shared by its methods, whether `__enter__`
+/// returns `self`, and its alternate constructors.
+type SharedClassMethods = (
+    std::sync::Arc<Vec<String>>,
+    bool,
+    std::sync::Arc<Vec<String>>,
+    std::sync::Arc<Vec<String>>,
+);
+
+/// [`SharedClassMethods`] while a class's methods are still being collected.
+type ClassMethodFacts = (Vec<String>, bool, Vec<String>, Vec<String>);
 
 /// Fills [`PythonClassFacts`] on each method owner from the owners that share
 /// its file and class.
 pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [PythonOwner]) {
     // Keyed by (file, class): a linear search per owner made this pass
     // methods x classes on large workspaces (#10735).
-    let mut grouped: HashMap<(&std::path::Path, &str), (Vec<String>, bool)> = HashMap::new();
+    let mut grouped: HashMap<(&std::path::Path, &str), ClassMethodFacts> = HashMap::new();
     for owner in owners.iter() {
         if owner.class_path.is_empty()
             || !matches!(
@@ -78,11 +310,22 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
         {
             continue;
         }
-        let (methods, enter_returns_self) = grouped
+        let (methods, enter_returns_self, factories, totals) = grouped
             .entry((owner.file.as_path(), owner.class_path.as_str()))
             .or_default();
-        if !methods.contains(&owner.name) {
+        // A name the class body defines twice keeps only its last
+        // definition, which this pass cannot order: no factory then.
+        if methods.contains(&owner.name) {
+            factories.retain(|factory| factory != &owner.name);
+            totals.retain(|factory| factory != &owner.name);
+        } else {
             methods.push(owner.name.clone());
+            if owner.class_facts.constructs_own_class {
+                factories.push(owner.name.clone());
+            }
+            if owner.class_facts.constructs_own_class_on_every_path {
+                totals.push(owner.name.clone());
+            }
         }
         if owner.name == "__enter__"
             && owner.decorators.is_empty()
@@ -96,21 +339,129 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
     }
     let grouped: HashMap<(std::path::PathBuf, String), SharedClassMethods> = grouped
         .into_iter()
-        .map(|((file, class), (methods, enter_returns_self))| {
-            (
-                (file.to_path_buf(), class.to_string()),
-                (std::sync::Arc::new(methods), enter_returns_self),
-            )
-        })
+        .map(
+            |((file, class), (methods, enter_returns_self, factories, totals))| {
+                (
+                    (file.to_path_buf(), class.to_string()),
+                    (
+                        std::sync::Arc::new(methods),
+                        enter_returns_self,
+                        std::sync::Arc::new(factories),
+                        std::sync::Arc::new(totals),
+                    ),
+                )
+            },
+        )
         .collect();
+    let reached = dunder_entries_by_method(owners);
+    let module_factories = module_factories_by_class(owners);
     for owner in owners.iter_mut() {
-        if let Some((methods, enter_returns_self)) =
+        if let Some(factories) =
+            module_factories.get(&(owner.file.clone(), owner.class_path.clone()))
+        {
+            owner.class_facts.module_factories = std::sync::Arc::clone(factories);
+        }
+        if let Some((methods, enter_returns_self, factories, totals)) =
             grouped.get(&(owner.file.clone(), owner.class_path.clone()))
         {
             owner.class_facts.methods = std::sync::Arc::clone(methods);
             owner.class_facts.enter_returns_self = *enter_returns_self;
+            owner.class_facts.instance_factories = std::sync::Arc::clone(factories);
+            owner.class_facts.total_instance_factories = std::sync::Arc::clone(totals);
+        }
+        if !owner.class_path.is_empty()
+            && let Some(entries) = reached
+                .get(&(owner.file.clone(), owner.class_path.clone()))
+                .and_then(|methods| methods.get(&owner.name))
+        {
+            owner.class_facts.dunder_entries = entries.clone();
         }
     }
+}
+
+/// The module-level factory functions of each top-level plain class, keyed by
+/// (file, class) (#18216): an undecorated function of the same file that is
+/// the file's only top-level function of its name and not rebound at module
+/// scope, whose every return constructs exactly that class
+/// ([`PythonClassFacts::returns_only_class`]), where the class is the file's
+/// only definition of its name and is not rebound either, lists
+/// no base, defines no `__new__`, and has no method whose name the file assigns as an attribute.
+/// A function of another file, a decorated one, a nested one or one in a
+/// conditional block binds nothing here: the receiver then stays unidentified.
+fn module_factories_by_class(
+    owners: &[PythonOwner],
+) -> HashMap<(std::path::PathBuf, String), std::sync::Arc<Vec<String>>> {
+    if owners
+        .iter()
+        .all(|owner| owner.class_facts.returns_only_class.is_none())
+    {
+        return HashMap::new();
+    }
+    let mut by_file: HashMap<&std::path::Path, Vec<&PythonOwner>> = HashMap::new();
+    let mut by_class: HashMap<(&std::path::Path, &str), Vec<&PythonOwner>> = HashMap::new();
+    for owner in owners {
+        if !owner.class_path.is_empty() {
+            by_class
+                .entry((owner.file.as_path(), owner.class_path.as_str()))
+                .or_default()
+                .push(owner);
+        }
+        if owner.class_path.is_empty()
+            && owner.owner_kind == Some(OwnerKind::Function)
+            && owner.qualified_name == owner.name
+        {
+            by_file.entry(owner.file.as_path()).or_default().push(owner);
+        }
+    }
+    let mut out: HashMap<(std::path::PathBuf, String), Vec<String>> = HashMap::new();
+    for owner in owners {
+        let Some(class) = owner.class_facts.returns_only_class.as_deref() else {
+            continue;
+        };
+        let rebound = |name: &str| {
+            owner
+                .class_facts
+                .module_rebound_names
+                .iter()
+                .any(|bound| bound == "*" || bound == name)
+        };
+        let siblings = by_file.get(owner.file.as_path());
+        let unique = siblings
+            .is_some_and(|same| same.iter().filter(|other| other.name == owner.name).count() == 1);
+        // A class with its own or an inherited `__new__` can hand back another
+        // object, so a class with a base has no factory here either, and an
+        // attribute write of a method's name (`Version.bump = ...`) can
+        // replace the method the receiver runs.
+        let class_is_plain = by_class
+            .get(&(owner.file.as_path(), class))
+            .is_some_and(|methods| {
+                methods
+                    .iter()
+                    .any(|method| method.class_facts.plain && method.class_facts.no_bases)
+                    && methods
+                        .iter()
+                        .all(|method| method.name != "__new__" && !rebound(&method.name))
+            });
+        if owner.class_path.is_empty()
+            && owner.owner_kind == Some(OwnerKind::Function)
+            && owner.qualified_name == owner.name
+            && owner.decorators.is_empty()
+            && unique
+            && class_is_plain
+            && !rebound(&owner.name)
+            && !rebound(class)
+        {
+            let entry = out
+                .entry((owner.file.clone(), class.to_string()))
+                .or_default();
+            if !entry.contains(&owner.name) {
+                entry.push(owner.name.clone());
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(key, names)| (key, std::sync::Arc::new(names)))
+        .collect()
 }
 
 /// The Python operators that run a binary dunder on their left operand, with
@@ -138,12 +489,29 @@ fn is_comparison(operator: &str) -> bool {
 /// Locals the test binds once, as a whole value, to a construction of the
 /// owner's class: `a = Money(1)`.
 fn bound_instances(test: &PythonTest, owner: &PythonOwner, class: &str) -> Vec<String> {
+    bound_instances_for_callables(test, &owner_class_locals(test, owner, class), false)
+}
+
+/// Instances bound once to a call of one of `callables`. `callables` may be
+/// the owner class itself or a same-package factory whose imports and direct
+/// class return identify that class. Every other binding and scope guard is
+/// shared with ordinary direct constructions, so factory names do not weaken
+/// receiver identity.
+/// `factory_conversion` distinguishes a fixture's input value from an object
+/// produced by a validated factory (`dur1` string to `Duration` via
+/// `parse_duration`). It never relaxes the class, import, construction, or
+/// single-binding checks. Direct construction always passes `false`.
+fn bound_instances_for_callables(
+    test: &PythonTest,
+    callables: &[String],
+    factory_conversion: bool,
+) -> Vec<String> {
     let body = test.body_text.as_str();
     // `with rec:` reads like an annotation (`rec: int`) to the target-list
     // scan; a context-manager header binds nothing.
     let scrubbed = scrub_with_headers(body);
     let mut locals = Vec::new();
-    for local in owner_class_locals(test, owner, class) {
+    for local in callables {
         let construct = format!("{local}(");
         for (idx, _) in body.match_indices(&construct) {
             if !python_callee_start_has_boundary(body, idx)
@@ -156,7 +524,7 @@ fn bound_instances(test: &PythonTest, owner: &PythonOwner, class: &str) -> Vec<S
                 && assignment_count(body, &var) == 1
                 && !keyword_or_operator_binds_text(body, &var, true)
                 && !binds_in_target_list(&scrubbed, &var)
-                && !test.fixtures.contains(&var)
+                && (factory_conversion || !test.fixtures.contains(&var))
                 && !is_callable_parameter(body, &var)
                 && !locals.contains(&var)
             {
@@ -271,6 +639,24 @@ fn operator_runs_owner(operator: &str, owner: &PythonOwner) -> bool {
                             .any(|name| name == "__ne__"))
             })
         })
+}
+
+/// Operator dispatch for the weak module-helper relation. A non-plain class
+/// (such as a class with a dunder alias) does not exclude a factory-bound
+/// receiver here: the row never carries an oracle. The existing strict
+/// `!=`/`__eq__` fallback remains intact, including an explicit `__ne__`.
+fn operator_runs_module_helper(
+    operator: &str,
+    owner: &PythonOwner,
+    factory_receiver: bool,
+) -> bool {
+    if !factory_receiver || operator == "!=" {
+        return operator_runs_owner(operator, owner);
+    }
+    OPERATOR_DUNDERS
+        .iter()
+        .find(|(token, _)| *token == operator)
+        .is_some_and(|(_, dunders)| dunders.contains(&owner.name.as_str()))
 }
 
 /// Unclosed bracket positions before `idx`, outermost first.
@@ -395,7 +781,7 @@ fn right_atom_end(
     let first = rest.chars().next()?;
     if first.is_ascii_digit() {
         let len = rest
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '.' || ch == '_'))
             .unwrap_or(rest.len());
         return Some(start + len);
     }
@@ -524,12 +910,14 @@ fn operator_at(text: &str, idx: usize) -> Option<&'static str> {
 
 /// Whether an assertion's text runs the owner dunder through an operator whose
 /// receiver is a statically bound instance of the owner class and whose result
-/// is an asserted operand (`assert Money(5) + Money(7) == Money(12)`,
-/// `assert (a + b).cents == 12`, `assert a == b`).
-pub(in crate::analysis::language::python) fn operator_entry_in_text(
+/// is an asserted operand. `None` is the strict path. `Some` is the weak
+/// module-helper receiver proof, which also accepts the validated same-package
+/// factories it names and the objects a parametrize table hands the test.
+pub(in crate::analysis::language::python) fn operator_entry_in_text_with_factories(
     text: &str,
     test: &PythonTest,
     owner: &PythonOwner,
+    factories: Option<&[String]>,
 ) -> bool {
     let Some(class) = dunder_method_class(owner) else {
         return false;
@@ -546,7 +934,26 @@ pub(in crate::analysis::language::python) fn operator_entry_in_text(
     if super::super::test_activation::activation_control(test).is_some() {
         return false;
     }
-    let (class_locals, instances) = bound_receivers(test, owner, class);
+    let (mut class_locals, mut instances) = bound_receivers(test, owner, class);
+    if let Some(factories) = factories
+        && !factories.is_empty()
+    {
+        class_locals.extend_from_slice(factories);
+        instances.extend(bound_instances_for_callables(test, factories, true));
+    }
+    // The weak module-helper relation also reads a parametrize table: some row
+    // hands the test an object of the class under this argname.
+    let table_receivers = instances.len();
+    if factories.is_some() {
+        instances.extend(
+            test.parametrized_constructions
+                .iter()
+                .filter(|(_, callee)| class_locals.contains(callee))
+                .map(|(name, _)| name.clone()),
+        );
+    }
+    let weak_receivers =
+        factories.is_some_and(|names| !names.is_empty()) || instances.len() > table_receivers;
     if class_locals.is_empty() {
         return false;
     }
@@ -556,7 +963,7 @@ pub(in crate::analysis::language::python) fn operator_entry_in_text(
         };
         if python_text_hides_code(text, at)
             || bracket_depth_at(text, at) < base
-            || !operator_runs_owner(operator, owner)
+            || !operator_runs_module_helper(operator, owner, weak_receivers)
             || !grouping_chain_is_plain(text, at, base)
         {
             continue;

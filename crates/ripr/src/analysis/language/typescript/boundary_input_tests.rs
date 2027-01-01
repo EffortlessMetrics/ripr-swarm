@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Tests for the TypeScript boundary input derivation (#4215 follow-up).
 
 use super::*;
@@ -441,6 +442,12 @@ fn comparisons_with_arithmetic_or_signed_sides_stay_unresolved() {
         input_for(&source, "discountedTotal", CHANGED_LINE),
         Some(resolved(10000))
     );
+    // Signed literals on the changed line are not derived unless the same
+    // comparison appears in the module source (`signed_integer_operands_*`).
+    assert_eq!(
+        input_for(&source, "discountedTotal", "  if (amount >= -5) {"),
+        Some(None),
+    );
     for changed in [
         "  if (OFFSET + amount >= DISCOUNT_THRESHOLD) {",
         "  if (amount >= DISCOUNT_THRESHOLD + 1) {",
@@ -448,7 +455,6 @@ fn comparisons_with_arithmetic_or_signed_sides_stay_unresolved() {
         "  if (2 * amount >= DISCOUNT_THRESHOLD) {",
         "  if (amount - OFFSET >= DISCOUNT_THRESHOLD) {",
         "  if (DISCOUNT_THRESHOLD <= amount < OFFSET) {",
-        "  if (amount >= -5) {",
         "  if (order.amount >= DISCOUNT_THRESHOLD) {",
         "  if (amount >= DISCOUNT_THRESHOLD",
         "  amount >= DISCOUNT_THRESHOLD ? 1 : 0;",
@@ -979,6 +985,193 @@ fn parameter_pairs_the_module_rules_reject_stay_unresolved() {
             parameters_for(&source, "discount", line),
             Some(None),
             "{label}: {source}"
+        );
+    }
+}
+
+#[test]
+fn whole_sides_merge_unary_minus_with_the_following_digits() {
+    assert!(super::boundary_input::comparison_has_whole_sides(
+        "  if (n < -1) {",
+        "n",
+        "-1",
+    ));
+    assert!(!super::boundary_input::comparison_has_whole_sides(
+        "  if (n < b - 1) {",
+        "n",
+        "-1",
+    ));
+}
+
+#[test]
+fn signed_integer_operands_resolve_and_credit_boundary_calls() {
+    let below_source = |guard: &str| {
+        format!(
+            "export function below(n: number): boolean {{\n{guard}\n    return true;\n  }}\n  return false;\n}}\n"
+        )
+    };
+    let source = below_source("  if (n < -1) {");
+    let owners = extract_owners(Path::new("src/below.ts"), &source);
+    let minus_one = owners
+        .iter()
+        .find(|owner| owner.name == "below")
+        .and_then(|owner| {
+            ts_boundary_input_in_source(source.as_str(), 2, "  if (n < -1) {", owner)
+        });
+    assert_eq!(
+        minus_one,
+        Some(TypeScriptBoundaryInput {
+            parameter: "n".to_string(),
+            index: 0,
+            operand: "-1".to_string(),
+            value: -1,
+        })
+    );
+    let fact = TypeScriptBoundaryFact::Input(TypeScriptBoundaryInput {
+        parameter: "n".to_string(),
+        index: 0,
+        operand: "-1".to_string(),
+        value: -1,
+    });
+    assert_eq!(fact.call_hits_boundary(&["-1".to_string()]), Some(true));
+    assert_eq!(fact.call_hits_boundary(&["-2".to_string()]), Some(false));
+    assert_eq!(fact.call_hits_boundary(&["0".to_string()]), Some(false));
+
+    let zero_source = below_source("  if (n < -0) {");
+    let owners = extract_owners(Path::new("src/below.ts"), &zero_source);
+    let zero_input = owners
+        .iter()
+        .find(|owner| owner.name == "below")
+        .and_then(|owner| {
+            ts_boundary_input_in_source(zero_source.as_str(), 2, "  if (n < -0) {", owner)
+        });
+    assert_eq!(
+        zero_input,
+        Some(TypeScriptBoundaryInput {
+            parameter: "n".to_string(),
+            index: 0,
+            operand: "-0".to_string(),
+            value: 0,
+        })
+    );
+    let zero_fact = TypeScriptBoundaryFact::Input(TypeScriptBoundaryInput {
+        parameter: "n".to_string(),
+        index: 0,
+        operand: "-0".to_string(),
+        value: 0,
+    });
+    assert_eq!(zero_fact.call_hits_boundary(&["0".to_string()]), Some(true));
+}
+
+#[test]
+fn integer_literal_reads_signed_decimal_operands() {
+    for (literal, value) in [("100", 100), ("-1", -1), ("-0", 0), ("10_000", 10_000)] {
+        assert_eq!(integer_literal(literal), Some(value), "{literal}");
+    }
+    for malformed in ["", "-", "- 1", "+1", "1.5", "-01", "5__000"] {
+        assert_eq!(integer_literal(malformed), None, "{malformed}");
+    }
+}
+
+/// #21888: the fact holds in any clause, and only for a parameter whose value
+/// at the comparison is the argument and whose compared literal is the one edit.
+#[test]
+fn a_keyword_boundary_names_the_argument_it_reads() {
+    let fact = |body: &str, old: &str, line: &str, missing: &str| -> Option<Option<String>> {
+        let source = format!(
+            "export function keep(first: string, value: unknown): boolean {{\n{body}\n{line}\n    return true;\n  }}\n  return false;\n}}\n"
+        );
+        let owners = extract_owners(Path::new("src/keep.ts"), &source);
+        let owner = owners.iter().find(|owner| owner.name == "keep")?;
+        Some(ts_boundary_keyword_in_source(
+            &source, 3, line, old, missing, owner,
+        ))
+    };
+    let named = |keyword: &str, replaced: &str| {
+        Some(Some(format!(
+            "typescript_boundary_keyword: parameter=value;index=1;operand={keyword};replaced={replaced}"
+        )))
+    };
+    let old = "  if (first === 'a' || value === undefined) {";
+    let line = "  if (first === 'a' || value === null) {";
+    assert_eq!(
+        fact("", old, line, "value == null"),
+        named("null", "undefined")
+    );
+    assert_eq!(
+        fact(
+            "",
+            "  if (';' !== value) {",
+            "  if (true !== value) {",
+            "true == value"
+        ),
+        named("true", "';'")
+    );
+    // The parameter is written before the comparison reads it.
+    assert_eq!(
+        fact("  value = first;", old, line, "value == null"),
+        Some(None)
+    );
+    // The module on disk is not the diff's post-image.
+    let stale = "export function keep(value: unknown): boolean {\n  return value === 'a';\n}\n";
+    let owners = extract_owners(Path::new("src/keep.ts"), stale);
+    assert_eq!(owners.len(), 1);
+    assert_eq!(
+        ts_boundary_keyword_in_source(
+            stale,
+            2,
+            "  if (value === null) {",
+            "  if (value === undefined) {",
+            "value == null",
+            &owners[0],
+        ),
+        None
+    );
+    for (old, line, missing) in [
+        // A local decides, not an argument.
+        (
+            "  if (user === 'a') {",
+            "  if (user === null) {",
+            "user == null",
+        ),
+        // Another operator, a loose one, another parameter, a member, a name.
+        (
+            "  if (value !== null) {",
+            "  if (value === null) {",
+            "value == null",
+        ),
+        (
+            "  if (value == 'a') {",
+            "  if (value == null) {",
+            "value == null",
+        ),
+        (
+            "  if (first === 'a') {",
+            "  if (value === null) {",
+            "value == null",
+        ),
+        (
+            "  if (first.value === 'a') {",
+            "  if (first.value === null) {",
+            "value == null",
+        ),
+        (
+            "  if (value === first) {",
+            "  if (value === null) {",
+            "value == null",
+        ),
+        ("  if (value === 3) {", "  if (value === 4) {", "value == 4"),
+        // The edit is in a longer name, beside an unchanged keyword clause.
+        (
+            "  if (value === true || value === null_code) {",
+            "  if (value === true || value === true_code) {",
+            "value == true",
+        ),
+    ] {
+        assert_eq!(
+            fact("  const user = find(first);", old, line, missing),
+            Some(None),
+            "{old}"
         );
     }
 }

@@ -52,24 +52,35 @@ key by key:
    setting overrides `ripr.toml`.
 
 **Diagnostics transport.** Push (`textDocument/publishDiagnostics`) unless the
-client advertises pull diagnostics (`textDocument.diagnostic`).
+client advertises pull diagnostics (`textDocument.diagnostic`). A pull client
+is offered document pull only (`workspaceDiagnostics: false`), so it re-pulls
+each open file when ripr sends `workspace/diagnostic/refresh` after a save or
+refresh. ripr sends that request only to a client that advertises
+`workspace.diagnostics.refreshSupport`; a pull client without it sees new
+results when it next pulls on its own, for example after an edit. Workspace pull is offered only to the ripr VS Code extension
+(`experimental.riprEditor`) (#1630), so a generic pull client shows
+diagnostics for open files only, not for changed files it has not opened. The
+server still answers a `workspace/diagnostic` request from any client.
 
 **Commands.** `executeCommandProvider` lists `ripr.refresh`,
 `ripr.collectContext`, `ripr.collectEvidenceContext`,
 `ripr.collectWorkspaceStatus`, `ripr.collectRepairPacket`,
 `ripr.collectTopLimitation`, `ripr.collectReceiptStatus`, and
 `ripr.showRelatedTest`. The server runs all of them. Clipboard actions
-(`ripr.copy*`) and the client-side `ripr.openRelatedTest` command are offered
-only to clients that advertise them in the `experimental.riprEditor`
-capability, which only the VS Code extension does. Other clients navigate
+(`ripr.copy*`) and the client-side `ripr.openRelatedTest` command are enabled
+only for clients that advertise them in the `experimental.riprEditor`
+capability, which only the VS Code extension does. A client that advertises
+code action `disabledSupport` can see them listed, disabled, with the reason. Other clients navigate
 through `ripr.showRelatedTest` instead.
 
-**Jump to a related test.** A finding that names related tests offers the code
-action "Write targeted test: open best related test" to a client that
-advertises `window.showDocument`. It runs `ripr.showRelatedTest`, and the
-server answers with a `window/showDocument` request for the test file and
-line. A client without `showDocument` is not offered the action. The action
-only navigates: it never edits source and never runs the test. If the
+**Jump to a related test.** For a client that advertises `window.showDocument`,
+a finding that names related tests has a code lens that opens one. With
+`diagnosticProfile = "full"` and a `ripr.refresh`, the added diagnostic for the
+gap also offers the code action "Write targeted test: open best related test".
+Both run `ripr.showRelatedTest`, and the server answers with a
+`window/showDocument` request for the test file and line. A client without
+`showDocument` is not offered either. They only navigate: neither edits source nor
+runs the test. If the
 analysis input changed since the action was listed (or the request carries no
 analysis identity), the server refuses with an
 `InvalidParams` error that names `ripr.refresh`.
@@ -96,12 +107,16 @@ from a scripted client):
 | Workspace | What the client shows |
 | --- | --- |
 | Git repository with an edited, saved Rust file | Observed with a scripted LSP client: a `weakly_exposed`-style diagnostic on the changed line within about a second |
-| Git repository with **nothing changed** against the base | Observed with a scripted LSP client: no diagnostics, and hover shows the generic "ripr estimates static RIPR exposure" text. This is the normal clean state, not a broken server. Expected, not observed in an editor: edit a branch condition, save, and the diagnostic appears. Set `baseRef` to compare against another branch |
-| **Not a Git work tree** | Observed with a scripted LSP client: a `window/showMessage` warning, "workspace analysis failed ... not inside a Git work tree", whose text ripr itself bounds to 240 characters (ending in `…` when cut, with absolute paths redacted), and the remedy leads the text while the root path trails, so a long root is the part cut. Diff-scoped analysis needs Git: open a folder inside a repository or pass `--root <path>` to one, run `ripr doctor` for the full remedy, or use `ripr pilot --root .` to explore without history |
+| Git repository with **nothing changed** against the base | Observed with a scripted LSP client: one information diagnostic, `ripr-diagnostic-empty-scope`, saying nothing was analyzed and that this is not an all-clear; the hover says the same. A line with no finding gets no ripr hover once a change is analyzed (#17338). This is the normal clean state, not a broken server. Expected, not observed in an editor: edit a branch condition, save, and the diagnostic appears. Set `baseRef` to compare against another branch |
+| **Not a Git work tree** | Observed with a scripted LSP client: a `window/showMessage` warning, "workspace analysis failed ... not inside a Git work tree", whose text ripr itself bounds to 240 characters (ending in `…` when cut, with absolute paths redacted), and the remedy leads the text while the root path trails, so a long root is the part cut. Diff-scoped analysis needs Git: open a folder inside a Git repository so the client sends it as the single `initialize.workspaceFolders` entry (or as `rootUri` when the client sends no folders), run `ripr doctor` for the full remedy, or use `ripr pilot --root .` to explore without history |
 | `ripr` not on the client's `PATH` | Typical editor behavior; wording varies. Clients generally report a failed server start (places to look: Helix `:log-open`, Neovim `:checkhealth vim.lsp`, Zed language server status). Use an absolute path in `cmd` / `command` |
 
-A first-open diagnostic of `ripr-diagnostic-analysis-pending` means the first
-analysis has not finished; save the file or run `ripr.refresh`.
+A first-open diagnostic of `ripr-diagnostic-analysis-pending` means no
+analysis has finished yet. While one is running it says so, and the run's
+results replace it when the run ends. If it asks you to save or run `ripr.refresh`,
+no run was under way when it was published. A `ripr-diagnostic-analysis-failed`
+diagnostic means the last run failed; its message names the cause to fix
+before refreshing.
 
 Neovim needs `vim.lsp.config` and `vim.lsp.enable` (Neovim 0.11 or newer)
 for the snippet below. Older versions can use `vim.lsp.start` with the same
@@ -166,16 +181,15 @@ vim.lsp.enable("ripr")
 any root, which would stop with `root_unavailable`. Refresh with the
 `exec_cmd` call in the recipe's step 4.
 
-Neovim v0.12.5 does not redraw refreshed pull diagnostics in an open buffer on
-its own; the recipe's
+Earlier ripr builds advertised workspace diagnostics to every pull client.
+Neovim 0.12 answers `workspace/diagnostic/refresh` with a workspace pull alone
+when the server offers one, and ignores that report for buffers it pulls by
+document, so a refreshed finding never reached the open buffer (the recipe's
 [measured compatibility limit](neovim-lsp.md#measured-compatibility-limit)
-records that run and the upstream fix. In one further check on 2026-10-31
-(Linux, Neovim v0.12.6, the snippet above, `ripr.refresh` through `exec_cmd`),
-the refreshed finding also did not appear within 60 seconds; after analysis had
-finished, one manual `textDocument/diagnostic` request made the `weakly_exposed`
-finding available. That check is recorded only on this page, and its transcript
-was not retained. On these releases, re-open the buffer or request document
-diagnostics after a refresh has finished analyzing.
+records the v0.12.5 and v0.12.6 runs). ripr now offers generic clients document pull only, and
+Neovim re-pulls each open buffer on refresh (#1630). This was checked against
+Neovim v0.12.6's `runtime/lua/vim/lsp/diagnostic.lua` and a scripted client
+that follows its refresh logic, not yet in a Neovim binary.
 
 ## Zed
 
@@ -218,7 +232,8 @@ Observed error behavior:
 | Request after `shutdown` | `-32600` invalid request |
 | Unknown method, including one starting with `$/` | `-32601` method not found |
 | Invalid params | `-32602` with the field named |
-| Malformed frame or JSON | `-32700` with a null id, then the server exits with status 0 |
+| Well-framed body that is not JSON | `-32700` with a null id; the session continues |
+| Unreadable or oversized header | `-32700` with a null id, then the server exits with status 0 |
 | `exit` without `shutdown` | Exits with status 2 per LSP §exit (#5249) |
 | Client stops reading output | The server stops after two minutes without write progress |
 

@@ -61,11 +61,14 @@ make-work campaign.
 
 Every normal swarm slice should finish the same way:
 
-- open a same-repo PR as Draft with one clear purpose, and mark it Ready once
-  the head is final, then apply `merge-ready` (only that label starts
-  `Ripr Rust Small Result`; a push after the request needs it re-applied, see
-  `docs/CI.md`);
-- wait for `Ripr Rust Small Result` and any touched-surface checks;
+- open a same-repo PR as Draft with one clear purpose, then finish focused proof
+  and substantive review before marking the composed head Ready; Ready requests
+  no Actions run;
+- request PR qualification through `merge-ready`, inspect the results, then use
+  the [native-queue procedure](MERGE_FLOW.md#native-queue-landing-procedure)
+  for the selected candidate and inspect its required exact-subject results.
+  Auxiliary event retirement does not install cheap H admission or make the
+  existing producer unavailable;
 - merge only when clean and current;
 - remove generated residue, isolated targets, and stale local branches or
   worktrees that are no longer needed.
@@ -108,11 +111,13 @@ details and may be skipped when another target is selected.
 
 The router reads runner state with `EM_RUNNER_READ_TOKEN` when that secret is
 available. It selects a self-hosted runner only when the runner is idle and has
-the matching host label plus the `em-ci-rust-1.95` runner-image/toolchain
-readiness label. If runner state cannot be read, no target runner is idle, or a
-runner is available but not image-ready, the workflow falls back to GitHub-hosted with
+`em-ci`, the matching host label and its capacity label: `cx43` with
+`rust-medium`, `cpx42` with `rust-16gb`, or `cx53` with `rust-large`.
+Exact Rust 1.100.0 installation happens inside the job. If runner state cannot
+be read, no target runner is idle, or a runner lacks the required capacity,
+the workflow falls back to GitHub-hosted with
 `router_reason=runner_api_failed`, `router_reason=no_idle_runner`, or
-`router_reason=runner_image_unavailable`. Fork PRs route to GitHub-hosted with
+`router_reason=runner_capacity_unavailable`. Fork PRs route to GitHub-hosted with
 `router_reason=fork_or_untrusted_pr`.
 
 The route and protected result summaries report count-only diagnostics for
@@ -137,9 +142,10 @@ Before running proof:
 - confirm `ripr-swarm` has access to runner group `em-ci-small`;
 - confirm `EM_RUNNER_READ_TOKEN` is available to this repository or the
   workflow can otherwise read org runner state;
-- confirm one idle, online runner has labels `CX43` and `em-ci-rust-1.95`;
-- confirm one idle, online runner has labels `CPX42` and `em-ci-rust-1.95`;
-- confirm one idle, online runner has labels `CX53` and `em-ci-rust-1.95`;
+- confirm one idle, online runner has `em-ci`, `cx43`, and `rust-medium`;
+- confirm one idle, online runner has `em-ci`, `cpx42`, `rust-medium`, and `rust-16gb`;
+- confirm one idle, online runner has `em-ci`, `cx53`, and `rust-large`;
+- confirm those runners retain the requested `self-hosted`, `linux`, `x64`, and `trusted-pr` labels;
 - keep source/release/publish/signing secrets out of `ripr-swarm`.
 
 Prove CX43 primary:
@@ -180,7 +186,7 @@ cutover tracker with the current run URL and the result summary:
 
 ```text
 target: github
-reason: runner_api_failed | no_idle_runner | runner_image_unavailable
+reason: runner_api_failed | no_idle_runner | runner_capacity_unavailable
 runner query: ok | failed | skipped_untrusted_pr
 visible runners: <count>
 cx53 online: <count>
@@ -413,7 +419,7 @@ Source proof to run:
   cargo xtask check-pr
   cargo xtask release-readiness --version <current-version>
   cargo package -p ripr --list
-  cargo publish -p ripr --dry-run
+  cargo xtask publish-dry-run   # from the publish stage; a plain cargo publish dry-run is not release evidence
   npm --prefix editors/vscode ci
   npm --prefix editors/vscode run compile
   npm --prefix editors/vscode run package

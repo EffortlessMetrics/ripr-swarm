@@ -5,22 +5,26 @@ import * as path from 'path';
 import {
   FixtureProducerError, producerTimeoutMs, runFixtureProducer, stageGenuineActionableQueue
 } from '../actionableQueueFixture';
+import { sigkillIfPresent } from '../ownedProcessCleanup';
 
-function running(pid: number): boolean {
-  try { process.kill(pid, 0); }
+function running(pid: number, read = (file: string) => fs.readFileSync(file, 'utf8'),
+  probe: () => boolean = () => process.kill(pid, 0)): boolean {
+  try { probe(); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') { return false; }
     throw error;
   }
   if (process.platform === 'linux') {
     try {
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const stat = read(`/proc/${pid}/stat`);
       return !['Z', 'X'].includes(stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3));
     } catch (error) {
+      // A process can disappear after the native probe but during the read.
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') { return false; }
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         // Some executors expose a different procfs namespace. Missing procfs
         // evidence cannot override a successful native process-existence probe.
-        try { process.kill(pid, 0); return true; }
+        try { probe(); return true; }
         catch (probeError) {
           if ((probeError as NodeJS.ErrnoException).code === 'ESRCH') { return false; }
           throw probeError;
@@ -31,6 +35,57 @@ function running(pid: number): boolean {
   }
   return true;
 }
+
+// Synchronous fault injection covers the observation boundary independently of scheduling.
+suite('Fixture producer process observation', () => {
+  setup(function () { if (process.platform !== 'linux') { this.skip(); } });
+
+  function observe(read: () => string, probe: () => boolean): boolean {
+    return running(12345, read, probe);
+  }
+
+  function failure(code: string): never {
+    throw Object.assign(new Error(code), { code });
+  }
+
+  test('reports stopped when procfs reads ESRCH after a successful native probe', () => {
+    let probes = 0;
+    assert.strictEqual(observe(() => failure('ESRCH'), () => { probes++; return true; }), false);
+    assert.strictEqual(probes, 1);
+  });
+
+  test('rechecks missing procfs evidence in the native namespace', () => {
+    let probes = 0;
+    assert.strictEqual(observe(() => failure('ENOENT'), () => { probes++; return true; }), true);
+    assert.strictEqual(probes, 2);
+    probes = 0;
+    assert.strictEqual(observe(() => failure('ENOENT'), () => {
+      if (++probes === 2) { failure('ESRCH'); }
+      return true;
+    }), false);
+    assert.strictEqual(probes, 2);
+  });
+
+  test('propagates procfs and native permission and unexpected errors', () => {
+    for (const code of ['EACCES', 'EPERM', 'EIO']) {
+      assert.throws(() => observe(() => failure(code), () => true), { code });
+      assert.throws(() => observe(() => 'unused', () => failure(code)), { code });
+      let probes = 0;
+      assert.throws(() => observe(() => failure('ENOENT'), () => {
+        if (++probes === 2) { failure(code); }
+        return true;
+      }), { code });
+    }
+  });
+
+  test('distinguishes active processes from zombie and dead states', () => {
+    for (const state of ['S', 'R', 'Z', 'X']) {
+      assert.strictEqual(observe(() => `12345 (command with ) parentheses) ${state} 1`, () => true),
+        state !== 'Z' && state !== 'X');
+    }
+    assert.strictEqual(observe(() => failure('EIO'), () => failure('ESRCH')), false);
+  });
+});
 
 async function waitFor(predicate: () => boolean, message: string): Promise<void> {
   const until = Date.now() + 15_000;
@@ -59,15 +114,21 @@ suite('Genuine fixture producer process boundary', function () {
   teardown(async () => {
     for (const name of ['parent.pid', 'descendant.pid']) {
       const file = path.join(root, name);
-      if (fs.existsSync(file)) { ownedPids.add(Number(fs.readFileSync(file, 'utf8'))); }
+      if (fs.existsSync(file)) { ownedPids.add(readPid(file)); }
     }
     for (const pid of ownedPids) {
-      if (running(pid)) { process.kill(pid, 'SIGKILL'); }
+      if (running(pid)) { sigkillIfPresent(pid); }
       await waitFor(() => !running(pid), `owned process ${pid} remained active after cleanup`);
     }
     ownedPids.clear();
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  function readPid(file: string): number {
+    const pid = Number(fs.readFileSync(file, 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 1, 'expected a valid owned PID');
+    return pid;
+  }
 
   function run(source: string, extra: Partial<Parameters<typeof runFixtureProducer>[2]> = {}): Promise<string> {
     fs.writeFileSync(path.join(root, 'fixture.js'), source);
@@ -155,12 +216,48 @@ suite('Genuine fixture producer process boundary', function () {
     });
   });
 
+  // The producer, in a separate process, reaps the descendant while this
+  // synchronous observer holds the open descriptor. A fresh open would see ENOENT.
+  function assertReapedDuringRead(pid: number): void {
+    let failure: NodeJS.ErrnoException | undefined;
+    const active = running(pid, file => {
+      const fd = fs.openSync(file, 'r');
+      try {
+        process.kill(pid, 'SIGTERM');
+        const until = Date.now() + 5000;
+        const sleeper = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync(path.join(root, 'reaped'))) {
+          assert.ok(Date.now() < until, 'producer did not reap the signalled descendant');
+          Atomics.wait(sleeper, 0, 0, 5);
+        }
+        try { return fs.readFileSync(fd, 'utf8'); }
+        catch (error) { failure = error as NodeJS.ErrnoException; throw error; }
+      } finally { fs.closeSync(fd); }
+    });
+    assert.strictEqual(failure?.syscall, 'read');
+    assert.strictEqual(failure?.code, 'ESRCH');
+    assert.strictEqual(active, false);
+  }
+
+  async function assertResistsTerm(pid: number): Promise<void> {
+    const marker = path.join(root, 'resisted');
+    process.kill(pid, 'SIGTERM');
+    await waitFor(() => fs.existsSync(marker), 'the descendant did not handle SIGTERM');
+    fs.unlinkSync(marker);
+    assert.ok(running(pid), 'the descendant did not resist graceful termination');
+  }
+
   for (const mode of ['timeout-after-primary-exit', 'cancel-active-tree'] as const) {
-    test(`${mode} terminates an owned descendant that ignores SIGTERM and inherits pipes`, async function () {
-      this.timeout(60_000);
+    async function exerciseTree(control: 'normal' | 'exit-on-term' | 'primary-only'): Promise<void> {
       fs.writeFileSync(path.join(root, 'descendant.js'), `
-        process.on('SIGTERM', () => {});
-        require('fs').writeFileSync('descendant.pid', String(process.pid));
+        const fs = require('fs');
+        process.on('SIGTERM', () => {
+          fs.writeSync(1, 'term-ack');
+          if (${control === 'exit-on-term'}) { process.exit(0); }
+          fs.writeFileSync('resisted', '');
+        });
+        fs.writeFileSync('descendant.tmp', String(process.pid));
+        fs.renameSync('descendant.tmp', 'descendant.pid');
         setInterval(() => {}, 1000);
       `);
       const cancelled = new AbortController();
@@ -170,10 +267,12 @@ suite('Genuine fixture producer process boundary', function () {
       const outcome = run(`
         const fs = require('fs');
         process.on('SIGTERM', () => {});
-        fs.writeFileSync('parent.pid', String(process.pid));
+        fs.writeFileSync('parent.tmp', String(process.pid));
+        fs.renameSync('parent.tmp', 'parent.pid');
         const child = require('child_process').spawn(process.execPath, ['descendant.js'], {
           stdio: 'inherit', detached: process.platform === 'win32'
         });
+        child.once('exit', () => fs.writeFileSync('reaped', ''));
         const timer = setInterval(() => {
           if (fs.existsSync('descendant.pid')) {
             clearInterval(timer);
@@ -189,25 +288,71 @@ suite('Genuine fixture producer process boundary', function () {
         return result;
       });
       await waitFor(() => fs.existsSync(path.join(root, 'descendant.pid')), 'descendant did not establish the cleanup subject');
-      const parent = Number(fs.readFileSync(path.join(root, 'parent.pid'), 'utf8'));
-      const descendant = Number(fs.readFileSync(path.join(root, 'descendant.pid'), 'utf8'));
+      const parent = readPid(path.join(root, 'parent.pid'));
+      const descendant = readPid(path.join(root, 'descendant.pid'));
       ownedPids.add(parent); ownedPids.add(descendant);
       assert.ok(running(descendant), 'the descendant must actually be alive before the control');
-      if (process.platform !== 'win32') {
-        process.kill(descendant, 'SIGTERM');
-        await new Promise(resolve => setTimeout(resolve, 50));
-        assert.ok(running(descendant), 'the descendant did not resist graceful termination');
+      if (control === 'exit-on-term') {
+        assertReapedDuringRead(descendant);
+      } else if (process.platform !== 'win32') {
+        await assertResistsTerm(descendant);
       }
       if (mode === 'timeout-after-primary-exit') {
         await waitFor(() => !running(parent), 'the primary did not exit before the pipe-holding control');
         assert.strictEqual(settled, false, 'the producer settled before exercising inherited pipes');
         assert.ok(running(descendant), 'the descendant must still hold pipes after primary exit');
       }
-      if (mode === 'cancel-active-tree') { cancelled.abort('explicit-stop'); }
+      if (control === 'primary-only') {
+        // Replace only this synchronous abort's group signal with a primary kill.
+        const kill = process.kill;
+        let intercepted = false;
+        process.kill = (pid, signal) => {
+          if (pid === -parent && signal === 'SIGKILL') {
+            intercepted = true;
+            return kill(parent, signal);
+          }
+          return kill(pid, signal);
+        };
+        try { cancelled.abort('explicit-stop'); }
+        finally { process.kill = kill; }
+        assert.ok(intercepted, 'cancellation did not target the owned group');
+        await waitFor(() => !running(parent), 'primary-only kill did not stop the primary');
+        // Require a second write through the inherited pipe *after* primary exit.
+        assert.ok(running(descendant), 'primary-only kill must leave the resistant descendant active');
+        await assertResistsTerm(descendant);
+        assert.strictEqual(settled, false, 'producer settled while the descendant still held its pipes');
+        sigkillIfPresent(descendant);
+      } else if (mode === 'cancel-active-tree') {
+        cancelled.abort('explicit-stop');
+      }
       const result = await within(observed);
       assert.ok('error' in result && result.error instanceof FixtureProducerError, JSON.stringify(result));
       assert.strictEqual(result.error.kind, mode === 'cancel-active-tree' ? 'cancelled' : 'timeout');
+      if (mode === 'cancel-active-tree' && process.platform === 'linux') {
+        assert.strictEqual(result.error.signal, 'SIGKILL');
+        assert.match(result.error.message, /explicit-stop/);
+        assert.strictEqual(result.error.stdout, control === 'primary-only' ? 'term-ackterm-ack' : 'term-ack');
+      }
       await waitFor(() => !running(parent) && !running(descendant), 'the primary or descendant remained active after producer completion');
+      // Retire only stopped processes so another attempt cannot reuse stale PIDs.
+      for (const file of ['parent.pid', 'descendant.pid', 'reaped']) {
+        fs.rmSync(path.join(root, file), { force: true });
+      }
+      ownedPids.delete(parent); ownedPids.delete(descendant);
+    }
+
+    test(`${mode} terminates an owned descendant that ignores SIGTERM and inherits pipes`, async function () {
+      this.timeout(60_000);
+      await exerciseTree('normal');
+      if (mode === 'cancel-active-tree' && process.platform === 'linux') {
+        // Only force a real procfs read when procfs shares our PID namespace.
+        if (fs.existsSync('/proc/self') && fs.readlinkSync('/proc/self') === String(process.pid)) {
+          await exerciseTree('exit-on-term');
+        } else {
+          console.warn('Real stale-stat read unavailable in a different procfs PID namespace');
+        }
+        await exerciseTree('primary-only');
+      }
     });
   }
 

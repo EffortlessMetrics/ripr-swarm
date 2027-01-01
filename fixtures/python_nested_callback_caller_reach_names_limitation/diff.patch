@@ -1,0 +1,12 @@
+diff --git a/src/render.py b/src/render.py
+--- a/src/render.py
++++ b/src/render.py
+@@ -4,7 +4,7 @@ def _render(value, pattern):
+ def _render(value, pattern):
+     def repl(match):
+         if match.group(0) == "%d":
+-            return "%02d" % value
++            return "%03d" % value
+         return match.group(0)
+ 
+     return re.sub("%d|%%", repl, pattern)

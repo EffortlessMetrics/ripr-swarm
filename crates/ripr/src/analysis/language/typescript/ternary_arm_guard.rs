@@ -46,6 +46,8 @@ pub(crate) struct TernaryArmChange {
     /// The changed arm before and after the edit, when each is a constant.
     old_arm: Option<ArmConstant>,
     new_arm: Option<ArmConstant>,
+    /// The exits a call may take in a loop above the conditional (#21365).
+    pub(crate) loop_exits: LoopExits,
 }
 
 impl TernaryArmChange {
@@ -132,6 +134,7 @@ pub(crate) fn ts_ternary_arm_change(
         arm_runs_when,
         old_arm: parse_arm_constant(old_arm),
         new_arm: parse_arm_constant(new_arm),
+        loop_exits: ts_loop_exits_before(owner, line_text),
     })
 }
 
@@ -146,6 +149,8 @@ pub(crate) struct TernaryThresholdMove {
     new: ArmConstant,
     when_true: ArmConstant,
     when_false: ArmConstant,
+    /// The exits a call may take in a loop above the conditional (#21365).
+    pub(crate) loop_exits: LoopExits,
 }
 
 impl TernaryThresholdMove {
@@ -220,6 +225,7 @@ pub(crate) fn ts_ternary_threshold_move(
         new: new_operand,
         when_true,
         when_false,
+        loop_exits: ts_loop_exits_before(owner, line_text),
     })
 }
 
@@ -244,7 +250,7 @@ fn conditional_parts(line_text: &str) -> Option<ConditionalParts> {
         .trim()
         .trim_end_matches(';')
         .trim();
-    let masked = ts_mask_literals_and_comments(expression);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(expression);
     if masked.len() != expression.len() {
         return None;
     }
@@ -351,7 +357,7 @@ fn parameter_comparison(
 
 /// A number, plain string, `true`/`false`/`null`/`undefined`, or a dotted
 /// member path of identifiers.
-fn parse_arm_constant(text: &str) -> Option<ArmConstant> {
+pub(crate) fn parse_arm_constant(text: &str) -> Option<ArmConstant> {
     let text = text.trim();
     match text {
         "true" => return Some(ArmConstant::Boolean(true)),
@@ -425,6 +431,25 @@ fn evaluate(
     }
 }
 
+/// Whether an exit that gives `exit` provably fails an assertion that pins
+/// `expected`: two constants that differ, or a plain constant against an
+/// array, object or `new` expression. Anything else may be equal.
+pub(crate) fn never_equal(exit: &str, expected: &str) -> bool {
+    let fresh = |text: &str| is_array_literal_text(text) || text.trim().starts_with("new ");
+    let nullish =
+        |constant: &ArmConstant| matches!(constant, ArmConstant::Null | ArmConstant::Undefined);
+    match (parse_arm_constant(exit), parse_arm_constant(expected)) {
+        (Some(ArmConstant::Member(_)), _) | (_, Some(ArmConstant::Member(_))) => false,
+        (Some(exit), Some(expected)) => {
+            nullish(&exit) != nullish(&expected)
+                || evaluate(ArmComparison::Equal, &exit, &expected) == Some(false)
+        }
+        (Some(_), None) => fresh(expected),
+        (None, Some(_)) => fresh(exit),
+        (None, None) => false,
+    }
+}
+
 /// Source text of an array or object literal expectation (`[1, 2]`, `[]`,
 /// `{ a: 1 }`, `{}`). Neither equals a scalar arm (#11255).
 fn is_array_literal_text(expected: &str) -> bool {
@@ -434,43 +459,4 @@ fn is_array_literal_text(expected: &str) -> bool {
 }
 
 #[cfg(test)]
-mod array_expectation_tests {
-    use super::*;
-
-    fn arm_change(old: ArmConstant, new: ArmConstant) -> TernaryArmChange {
-        TernaryArmChange {
-            param_index: 0,
-            comparison: ArmComparison::Greater,
-            operand: ArmConstant::Number(5.0),
-            arm_runs_when: true,
-            old_arm: Some(old),
-            new_arm: Some(new),
-        }
-    }
-
-    /// An array expectation equals no scalar arm, so it fails on both
-    /// versions and is dead; a member-path arm may hold an array, so it is
-    /// never ruled out (discriminating negative).
-    #[test]
-    fn array_expectation_is_dead_against_scalar_arms_only() {
-        let scalar = arm_change(ArmConstant::Number(1.0), ArmConstant::Number(2.0));
-        assert!(scalar.expected_is_dead("[1, 2]"));
-        assert!(scalar.expected_is_dead("[]"));
-        let member = arm_change(ArmConstant::Number(1.0), ArmConstant::Member("A.b".into()));
-        assert!(!member.expected_is_dead("[1, 2]"));
-        // Scalar behavior is unchanged: a live arm value is not dead.
-        assert!(!scalar.expected_is_dead("2"));
-        assert!(scalar.expected_is_dead("3"));
-
-        let moved = TernaryThresholdMove {
-            param_index: 0,
-            comparison: ArmComparison::Greater,
-            old: ArmConstant::Number(5.0),
-            new: ArmConstant::Number(25.0),
-            when_true: ArmConstant::Number(900.0),
-            when_false: ArmConstant::Number(400.0),
-        };
-        assert!(moved.expected_is_dead("[900]"));
-        assert!(!moved.expected_is_dead("900"));
-    }
-}
+mod array_expectation_tests;

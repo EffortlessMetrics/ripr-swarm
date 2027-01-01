@@ -1,0 +1,9 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,4 @@
+ pub fn fill(x: u32, v: &mut Vec<u32>) {
+     v.push(3);
+-    v.push(x);
++    v.push(x * 1);
+ }

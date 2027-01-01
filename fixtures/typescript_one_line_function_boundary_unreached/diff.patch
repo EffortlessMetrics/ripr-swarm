@@ -1,0 +1,6 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1 +1 @@
+-export function f(a: number) { return a > 1; }
++export function f(a: number) { return a >= 1; }

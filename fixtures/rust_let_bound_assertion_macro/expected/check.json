@@ -1,0 +1,157 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_let_bound_assertion_macro/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":1,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:19c2a00491280dab734c0a9ad9e03fe52025e214ba5dc7dab8dafbe0efa16d31","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:3f577608",
+      "canonical_gap_id": "gap:rust:src/lib.rs:choose:predicate_boundary:predicate:k==n",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:choose:predicate_boundary:predicate:k==n",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "choose",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "k==n"
+
+      },
+      "classification": "reachable_unrevealed",
+      "severity": "warning",
+      "confidence": 0.71,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:3f577608",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "k >= n"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach choose: local_wrapper, module_wrapper"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Related tests contain input values, but the equality-boundary check is missing"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: if k >= n { return 0; }"},
+        "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion found on related tests"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach choose: local_wrapper, module_wrapper", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: if k >= n { return 0; }", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches returned value: if k >= n { return 0; } (line 2)", "related test src/lib.rs:28 local_wrapper uses no oracle", "related test src/lib.rs:20 module_wrapper uses no oracle", "source function argument value k = 0 at line 21", "source function argument value n = 1 at line 21", "source function argument value k = 0 at line 37", "source function argument value n = 1 at line 37", "missing discriminator k == n: No related test call uses k equal to n; observed k values: 0; observed n values: 1"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"if k >= n { return 0; }","line":2}
+      ],
+      "evidence": ["Changed behavior appears to influence returned value: if k >= n { return 0; }", "No assertion found on related tests", "Related tests appear to reach choose: local_wrapper, module_wrapper", "Related tests contain input values, but the equality-boundary check is missing", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "assertion-like macro not read: `local_wrapper` checks through `local_choose!`, an assertion-like macro ripr does not read, so whether it observes the changed behavior is not established", "assertion-like macro not read: `module_wrapper` checks through `check_choose!`, an assertion-like macro ripr does not read, so whether it observes the changed behavior is not established"],
+      "missing": ["Missing check value: k == n", "No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
+      "assertion_texts": {
+        "21": "let _ = choose(1, 0);",
+        "37": "let _ = choose(1, 0);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 21,
+            "value": "k = 0",
+            "context": "function_argument"
+          },
+          {
+            "line": 21,
+            "value": "n = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 37,
+            "value": "k = 0",
+            "context": "function_argument"
+          },
+          {
+            "line": 37,
+            "value": "n = 1",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "k == n",
+            "reason": "No related test call uses k equal to n; observed k values: 0; observed n values: 1",
+            "flow_sink": {"kind":"return_value","text":"if k >= n { return 0; }","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 21,
+          "value": "k = 0",
+          "context": "function_argument"
+        },
+        {
+          "line": 21,
+          "value": "n = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 37,
+          "value": "k = 0",
+          "context": "function_argument"
+        },
+        {
+          "line": 37,
+          "value": "n = 1",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "k == n",
+          "reason": "No related test call uses k equal to n; observed k values: 0; observed n values: 1",
+          "flow_sink": {"kind":"return_value","text":"if k >= n { return 0; }","line":2}
+        }
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "local_wrapper",
+          "file": "src/lib.rs",
+          "line": 28,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
+        },
+        {
+          "name": "module_wrapper",
+          "file": "src/lib.rs",
+          "line": 20,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect.",
+      "suggested_next_action": "Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

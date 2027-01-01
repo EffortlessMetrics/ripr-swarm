@@ -8,7 +8,10 @@
 //! owner pin cannot read those, so the finding reads `static_unknown` with
 //! `rust_pinned_shape_unresolved`. Tails whose closure may not run, other
 //! exits, pins that are not exact or not isolated, and RIPR-SPEC-0265's
-//! slice-parameter adaptor keep their gap.
+//! slice-parameter adaptor keep their gap. After #16006 item 1, a predicate
+//! changed inside a `let`-bound closure the owner never calls no longer credits
+//! the constant outer tail (`propagation_unknown`), even when the test pins
+//! that constant.
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -219,10 +222,16 @@ fn a_pin_that_is_not_exact_or_not_isolated_keeps_the_gap() -> Result<(), String>
         let finding = spawned(attrs, body)?;
         // A test that never runs leaves no live oracle, so those rows are a
         // different class; the rest are the weak gap this rule must not hide.
+        // #14968: the literal-only `assert_eq!(2 + 2, 4)` supplies no oracle,
+        // so that row is the unrevealed gap rather than the weak one.
         if attrs.is_empty() {
             assert_eq!(
                 finding.class,
-                ExposureClass::WeaklyExposed,
+                if body.starts_with("assert_eq!(2 + 2, 4);") {
+                    ExposureClass::ReachableUnrevealed
+                } else {
+                    ExposureClass::WeaklyExposed
+                },
                 "{attrs} {body}"
             );
         } else {
@@ -619,6 +628,51 @@ fn a_shadowed_or_reassigned_receiver_keeps_the_gap() -> Result<(), String> {
     Ok(())
 }
 
+/// #20889: ripr does not follow a `write!` into the returned local, so it
+/// neither credits the exact assertion nor reports a gap; a write that may not
+/// run, or whose local is replaced, keeps the gap.
+#[test]
+fn a_write_into_the_returned_local_is_not_a_gap() -> Result<(), String> {
+    let render = |write: &str| {
+        owner_with_test(
+            &format!(
+                "use std::fmt::Write;
+pub fn render(line: &str) -> String {{
+    let mut out = String::new();
+    {write}
+    out
+}}"
+            ),
+            "",
+            "assert_eq!(render(\"b \"), \"b\");",
+        )
+    };
+    let before = "    write!(out, \"{}\", line.trim()).unwrap();";
+    let written = finding(
+        &render("write!(out, \"{}\", line).unwrap();"),
+        4,
+        before,
+        "    write!(out, \"{}\", line).unwrap();",
+        ProbeFamily::CallDeletion,
+    )?;
+    assert_eq!(written.class, ExposureClass::StaticUnknown);
+    assert_eq!(limit(&written), Some("rust_pinned_shape_unresolved"));
+    keeps_gap(
+        &render("if line.len() > 9 {\n    write!(out, \"{}\", line).unwrap();\n    }"),
+        5,
+        before,
+        "    write!(out, \"{}\", line).unwrap();",
+        ProbeFamily::CallDeletion,
+    )?;
+    keeps_gap(
+        &render("write!(out, \"{}\", line).unwrap();\n    out = String::new();"),
+        4,
+        before,
+        "    write!(out, \"{}\", line).unwrap();",
+        ProbeFamily::CallDeletion,
+    )
+}
+
 #[test]
 fn a_closure_the_tail_never_calls_keeps_the_gap() -> Result<(), String> {
     let lib = owner_with_test(
@@ -629,13 +683,20 @@ fn a_closure_the_tail_never_calls_keeps_the_gap() -> Result<(), String> {
         "",
         "assert_eq!(seven(5), 7);",
     );
-    keeps_gap(
+    let finding = finding(
         &lib,
         2,
         "    let _unused = || x > 2;",
         "    let _unused = || x > 1;",
         ProbeFamily::Predicate,
-    )
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::PropagationUnknown,
+        "nested uncalled-closure predicates must not credit the constant tail"
+    );
+    assert_eq!(limit(&finding), None, "{lib}");
+    Ok(())
 }
 
 #[test]
@@ -669,4 +730,382 @@ fn an_equality_that_may_not_run_does_not_withhold() -> Result<(), String> {
     )?;
     assert_eq!(limit(&finding), None);
     Ok(())
+}
+
+/// A set whose `nth` binds the result of a call that takes a closure, and a
+/// test with `body` on `[5, 1, 4, 2, 3]`.
+fn nth_of_a_set(body: &str) -> String {
+    format!(
+        "pub struct Set(pub Vec<i32>);
+impl Set {{
+    pub fn nth(&mut self, index: usize) -> (Vec<i32>, i32) {{
+        let (before, at) = self
+            .split(index, |a, b| a.cmp(b));
+        (before, at)
+    }}
+    pub fn of(items: Vec<i32>) -> Self {{
+        Self(items)
+    }}
+    pub fn other(items: Vec<i32>) -> Other {{
+        Other(items)
+    }}
+    pub fn smallest(&mut self) -> i32 {{
+        self.lead(|a, b| a.cmp(b))
+    }}
+    fn lead(&mut self, order: impl FnMut(&i32, &i32) -> std::cmp::Ordering) -> i32 {{
+        self.0.sort_by(order);
+        self.0[0]
+    }}
+    fn split(
+        &mut self,
+        index: usize,
+        order: impl FnMut(&i32, &i32) -> std::cmp::Ordering,
+    ) -> (Vec<i32>, i32) {{
+        self.0.sort_by(order);
+        (self.0[..index].to_vec(), self.0[index])
+    }}
+}}
+pub struct Other(pub Vec<i32>);
+impl Other {{
+    pub fn nth(&mut self, index: usize) -> (Vec<i32>, i32) {{
+        (vec![1], self.0[index])
+    }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    #[test]
+    fn pinned() {{
+        {body}
+    }}
+}}
+"
+    )
+}
+
+fn nth(body: &str) -> Result<Finding, String> {
+    finding(
+        &nth_of_a_set(body),
+        5,
+        "            .split(index, |a, b| b.cmp(a));",
+        "            .split(index, |a, b| a.cmp(b));",
+        ProbeFamily::CallDeletion,
+    )
+}
+
+fn smallest(body: &str) -> Result<Finding, String> {
+    finding(
+        &nth_of_a_set(body),
+        15,
+        "        self.lead(|a, b| b.cmp(a))",
+        "        self.lead(|a, b| a.cmp(b))",
+        ProbeFamily::ReturnValue,
+    )
+}
+
+const SET: &str = "let mut set = Set(vec![5, 1, 4, 2, 3]);";
+
+#[test]
+fn a_result_taken_apart_with_let_and_checked_part_by_part_is_not_a_gap() -> Result<(), String> {
+    for checks in [
+        "let (before, at) = set.nth(1); assert_eq!(at, 2); assert_eq!(before, [1]);",
+        "let (before, at) = set.nth(1); assert_eq!(2, at); assert_eq!(before.iter().copied().collect::<Vec<_>>(), [1]);",
+        "let (before, at) = Set::nth(&mut set, 1); assert_eq!(at, 2); assert_eq!(before, [1]);",
+        "let found = set.nth(1); assert_eq!(found, (vec![1], 2));",
+        "assert_eq!(set.nth(1), (vec![1], 2));",
+    ] {
+        let finding = nth(&format!("{SET} {checks}"))?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{checks}");
+        assert_eq!(
+            limit(&finding),
+            Some("rust_pinned_shape_unresolved"),
+            "{checks}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_receiver_that_spells_the_owner_type_is_read() -> Result<(), String> {
+    let checks = "let (before, at) = set.nth(1); assert_eq!(at, 2); assert_eq!(before, [1]);";
+    for (receiver, read) in [
+        ("let mut set: Set = Set(vec![5, 1, 4, 2, 3]);", true),
+        ("let mut set = Set::of(vec![5, 1, 4, 2, 3]);", true),
+        // The function's own name does not say what it returns.
+        ("let mut set = Set::other(vec![5, 1, 2]);", false),
+        ("let mut set: Other = Other(vec![5, 2]);", false),
+    ] {
+        let finding = nth(&format!("{receiver} {checks}"))?;
+        assert_eq!(
+            limit(&finding) == Some("rust_pinned_shape_unresolved"),
+            read,
+            "{receiver}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_call_pin_through_a_closure_argument_is_not_a_gap() -> Result<(), String> {
+    for check in [
+        "assert_eq!(set.smallest(), 1);",
+        "let least = set.smallest(); assert_eq!(least, 1);",
+    ] {
+        let finding = smallest(&format!("{SET} {check}"))?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{check}");
+        assert_eq!(
+            limit(&finding),
+            Some("rust_pinned_shape_unresolved"),
+            "{check}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_result_taken_apart_and_checked_in_part_keeps_the_gap() -> Result<(), String> {
+    for body in [
+        // One part is dropped, or bound and never checked: the change may show
+        // only there.
+        "let (_, at) = set.nth(1); assert_eq!(at, 2);",
+        "let (before, at) = set.nth(1); assert_eq!(at, 2); drop(before);",
+        // No part is checked whole.
+        "let (before, at) = set.nth(1); assert_eq!(before.len(), 1); assert_eq!(at.signum(), 1);",
+        // One part is checked only through a projection.
+        "let (before, at) = set.nth(2); assert_eq!(at, 3); assert_eq!(before.len(), 2);",
+        "let (before, at) = set.nth(2); assert_eq!(at, 3); assert_eq!(before.iter().copied().collect::<std::collections::HashSet<_>>().len(), 2);",
+        // A part is changed before its check, or compared with itself.
+        "let (before, mut at) = set.nth(1); at = 2; assert_eq!(at, 2); assert_eq!(before, [1]);",
+        "let (mut before, at) = set.nth(1); before.clear(); assert_eq!(at, 2); assert_eq!(before, []);",
+        "let (before, at) = set.nth(1); assert_eq!(at, 2); assert_eq!(before, before);",
+        // The pinned call is another type's method of the same name.
+        "let _ = set.nth(1); let mut o = Other(vec![5, 2]); let (before, at) = o.nth(1); assert_eq!(at, 2); assert_eq!(before, [1]);",
+        "let _ = set.nth(1); let mut o = Other(vec![5, 2]); assert_eq!(o.nth(1), (vec![1], 2));",
+        "let _ = set.nth(1); let mut o = Other(vec![5, 2]); assert_eq!(Other::nth(&mut o, 1), (vec![1], 2));",
+        // The checked name is no longer the call's result.
+        "let (before, at) = set.nth(1); let at = at - at + 2; assert_eq!(at, 2); assert_eq!(before, [1]);",
+        // The check may not run.
+        "let (before, at) = set.nth(1); if at > 9 { assert_eq!(at, 2); } assert_eq!(before.len(), 1);",
+    ] {
+        let finding = nth(&format!("{SET} {body}"))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert_eq!(limit(&finding), None, "{body}");
+    }
+    // Sorting an empty set never runs the closure.
+    let finding = nth("let mut set = Set(vec![]); assert_eq!(set.nth(1), (vec![], 0));")?;
+    assert_ne!(limit(&finding), Some("rust_pinned_shape_unresolved"));
+    Ok(())
+}
+
+#[test]
+fn a_returned_tuple_checked_part_by_part_is_not_a_gap() -> Result<(), String> {
+    let pair = |checks: &str| {
+        finding(
+            &owner_with_test(
+                "pub fn pair(v: &[i32], n: usize) -> (i32, i32) {\n    (v[0] + 1, v[n])\n}",
+                "",
+                checks,
+            ),
+            2,
+            "    (v[0] + 1, v[0])",
+            "    (v[0] + 1, v[n])",
+            ProbeFamily::ReturnValue,
+        )
+    };
+    let split = pair("let (a, b) = pair(&[3, 5], 1); assert_eq!(a, 4); assert_eq!(b, 5);")?;
+    assert_eq!(split.class, ExposureClass::StaticUnknown);
+    assert_eq!(limit(&split), Some("rust_pinned_shape_unresolved"));
+    // Only the unchanged part is checked.
+    for checks in [
+        "let (a, _) = pair(&[3, 5], 1); assert_eq!(a, 4);",
+        "let (a, b) = pair(&[3, 5], 1); assert_eq!(a, 4); drop(b);",
+        "let (a, b) = pair(&[3, 5], 1); assert_eq!(a, 4); assert_eq!(b.signum(), 1);",
+    ] {
+        let partial = pair(checks)?;
+        assert_eq!(partial.class, ExposureClass::WeaklyExposed, "{checks}");
+        assert_eq!(limit(&partial), None, "{checks}");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_probe_of_a_pinned_closure_line_reads_alike() -> Result<(), String> {
+    let lib = |body: &str| {
+        format!(
+            "{}\n\npub fn by(x: u32, f: impl Fn(u32) -> u32) -> u32 {{\n    f(x)\n}}\n",
+            owner_with_test(
+                "pub fn next(x: u32) -> u32 {\n    by(x, |a| a + 1)\n}",
+                "",
+                body
+            )
+        )
+    };
+    for family in [ProbeFamily::ReturnValue, ProbeFamily::CallDeletion] {
+        let read = |body: &str| {
+            finding(
+                &lib(body),
+                2,
+                "    by(x, |a| a + 2)",
+                "    by(x, |a| a + 1)",
+                family.clone(),
+            )
+        };
+        assert_eq!(
+            limit(&read("assert_eq!(next(4), 5);")?),
+            Some("rust_pinned_shape_unresolved"),
+            "{family:?}"
+        );
+        assert_eq!(limit(&read("assert!(next(4) > 0);")?), None, "{family:?}");
+    }
+    Ok(())
+}
+
+/// The finding for `2 * i` becoming `i` as the index `val` puts in its error.
+fn passed_index(owner_guard: &str, second: &str, body: &str) -> Result<Finding, String> {
+    let line = "    let byte = val(d[2 * i], i)?;";
+    let lib = owner_with_test(
+        &format!(
+            "#[derive(Debug, PartialEq)]
+pub enum E {{ Bad {{ c: char, index: usize }}, Odd }}
+fn val(c: u8, index: usize) -> Result<u8, E> {{
+    if c.is_ascii_digit() {{ Ok(c - b'0') }} else {{ Err(E::Bad {{ c: c as char, index }}) }}
+}}
+fn odd(d: &[u8]) -> Result<u8, E> {{
+    if d.len() % 2 == 0 {{ Ok(0) }} else {{ Err(E::Bad {{ c: '#', index: 9 }}) }}
+}}
+pub fn dec(d: &[u8], i: usize) -> Result<u8, E> {{
+    {owner_guard}
+{line}
+    {second}
+    Ok(byte)
+}}"
+        ),
+        "",
+        body,
+    );
+    finding(
+        &lib,
+        11,
+        "    let byte = val(d[2 * i], 2 * i)?;",
+        line,
+        ProbeFamily::ErrorPath,
+    )
+}
+
+/// #20932: the test already pins the exact error the changed `val(..)?` call
+/// builds, so the gap and its advice are withheld; no form gains credit.
+#[test]
+fn a_pinned_error_from_the_changed_call_is_not_a_gap() -> Result<(), String> {
+    let pin = "assert_eq!(dec(b\"12zz\", 1), Err(E::Bad { c: 'z', index: 2 }));";
+    let withheld = passed_index("", "", pin)?;
+    assert_eq!(withheld.class, ExposureClass::StaticUnknown);
+    assert_eq!(limit(&withheld), Some("rust_pinned_shape_unresolved"));
+    // The same call inside the tail.
+    let tail = owner_with_test(
+        "#[derive(Debug, PartialEq)]
+pub enum E { Bad(usize) }
+fn val(c: u8, index: usize) -> Result<u8, E> {
+    if c == b'z' { Err(E::Bad(index)) } else { Ok(c) }
+}
+pub fn dec(d: &[u8], i: usize) -> Result<u8, E> {
+    Ok(val(d[2 * i], i)?)
+}",
+        "",
+        "assert_eq!(dec(b\"12zz\", 1), Err(E::Bad(2)));",
+    );
+    let tail = finding(
+        &tail,
+        7,
+        "    Ok(val(d[2 * i], 2 * i)?)",
+        "    Ok(val(d[2 * i], i)?)",
+        ProbeFamily::ReturnValue,
+    )?;
+    assert_eq!(tail.class, ExposureClass::StaticUnknown);
+    for (guard, second, body) in [
+        // The changed call succeeds under this pin.
+        ("", "", "assert_eq!(dec(b\"1234\", 1), Ok(3));"),
+        // The owner builds the pinned error itself, before the changed call.
+        (
+            "if d.len() % 2 == 1 { return Err(E::Odd); }",
+            "",
+            "assert_eq!(dec(b\"123\", 1), Err(E::Odd));",
+        ),
+        // Another function's `?` can return the pinned error.
+        ("odd(d)?;", "", pin),
+        // So can an earlier or a later call of the same function.
+        ("val(d[0], 2)?;", "", pin),
+        ("", "val(d[2 * i + 1], 2 * i + 1)?;", pin),
+        // And an earlier call that returns its error without `?`.
+        (
+            "if let Err(error) = val(d[0], 2) { return Err(error); }",
+            "",
+            pin,
+        ),
+        ("if let Err(error) = odd(d) { return Err(error); }", "", pin),
+        // Index 0 is the same before and after the change.
+        (
+            "",
+            "",
+            "assert_eq!(dec(b\"zz\", 0), Err(E::Bad { c: 'z', index: 0 }));",
+        ),
+    ] {
+        let kept = passed_index(guard, second, body)?;
+        assert_eq!(kept.class, ExposureClass::WeaklyExposed, "{guard} {body}");
+        assert_eq!(limit(&kept), None, "{guard} {body}");
+    }
+    Ok(())
+}
+
+/// #20971 review: the first, unchanged `parse(a)?` returns the pinned error, so
+/// the changed second call never runs and the test passes on both versions.
+#[test]
+fn a_pinned_error_the_first_of_two_calls_returns_keeps_the_gap() -> Result<(), String> {
+    let lib = owner_with_test(
+        "#[derive(Debug, PartialEq)]
+pub enum E { Bad }
+fn parse(s: &str) -> Result<i32, E> {
+    s.parse().map_err(|_| E::Bad)
+}
+pub fn sum(a: &str, b: &str) -> Result<i32, E> {
+    let x = parse(a)?;
+    let y = parse(b)?;
+    Ok(x + y)
+}",
+        "",
+        "assert_eq!(sum(\"bad\", \"1\"), Err(E::Bad));",
+    );
+    keeps_gap(
+        &lib,
+        8,
+        "    let y = parse(b.trim())?;",
+        "    let y = parse(b)?;",
+        ProbeFamily::ErrorPath,
+    )
+}
+
+/// The edit is beside the `?` call, not in it: the pinned error leaves before
+/// the changed operator runs, so the test passes on both versions.
+#[test]
+fn a_pinned_error_beside_a_change_after_the_call_keeps_the_gap() -> Result<(), String> {
+    let lib = owner_with_test(
+        "#[derive(Debug, PartialEq)]
+pub enum E { Negative }
+fn check(x: i32) -> Result<i32, E> {
+    if x < 0 { Err(E::Negative) } else { Ok(x) }
+}
+pub fn half(x: i32) -> Result<i32, E> {
+    Ok(check(x)? >> 1)
+}",
+        "",
+        "assert_eq!(half(-4), Err(E::Negative));",
+    );
+    keeps_gap(
+        &lib,
+        7,
+        "    Ok(check(x)? / 2)",
+        "    Ok(check(x)? >> 1)",
+        ProbeFamily::ReturnValue,
+    )
 }

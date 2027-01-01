@@ -88,6 +88,10 @@ fn assert_limits(test: &str, expected_fields: [bool; 2]) -> Result<(), String> {
                 expected,
                 "{entry:?}"
             );
+            assert_eq!(
+                entry.evidence.discriminate.static_limit_kind,
+                expected.then_some(LIMIT)
+            );
             if expected {
                 assert!(matches!(
                     entry.class,
@@ -144,7 +148,9 @@ fn a_literal_redacted_field_remains_a_gap_while_its_sibling_is_unresolved() -> R
 
 #[test]
 fn field_snapshot_limits_follow_each_field_expression_across_layouts() -> Result<(), String> {
+    const SHORTHAND: &str = "let id = format!(\"{}-1\", prefix); let items = items.iter().count(); Record { items, id }";
     for construction in [
+        SHORTHAND,
         "Record {\n id: format!(\"{}-1\", prefix),\n items: items.iter().count(),\n }",
         "Record {\n id: format!(\"{}-1\", prefix), items: items.iter().count(),\n }",
         "Record {\n items: items.iter().count(), id: format!(\"{}-1\", prefix),\n }",
@@ -176,6 +182,14 @@ pub fn make_record(prefix: &str, items: &[u32]) -> Record {{
             ("id: format!(\"{}-1\", prefix)", false),
             ("items: items.iter().count()", true),
         ] {
+            let expression = if construction == SHORTHAND {
+                expression
+                    .split_once(':')
+                    .ok_or("explicit field expected")?
+                    .0
+            } else {
+                expression
+            };
             let seam = fields
                 .iter()
                 .find(|seam| {

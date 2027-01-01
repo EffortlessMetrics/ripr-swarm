@@ -1,0 +1,13 @@
+diff --git a/lib/command.js b/lib/command.js
+index 1111111..2222222 100644
+--- a/lib/command.js
++++ b/lib/command.js
+@@ -1,7 +1,7 @@
+ class Command {
+   constructor() {
+     this._verbose = false;
+-    this._showHint = true;
++    this._showHint = false;
+   }
+ 
+   verbose(enabled) {

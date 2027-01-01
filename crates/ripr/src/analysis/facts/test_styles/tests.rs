@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 use crate::analysis::facts::{FileFacts, OwnedRustIndex};
 use crate::analysis::syntax::{LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter};
@@ -37,6 +38,10 @@ fn exact_classifier_accepts_supported_test_defining_attributes() {
         "#[test]",
         "#[ tokio :: test (flavor = \"multi_thread\") ]",
         "#[async_std::test]",
+        "#[actix_rt::test]",
+        "#[::actix_web::test]",
+        "#[test_log::test]",
+        "#[test_log::test(tokio::test)]",
         "#[rstest]",
         "#[rstest::rstest]",
         "#[quickcheck]",
@@ -65,6 +70,11 @@ fn exact_classifier_rejects_prefix_lookalikes_and_ambiguous_attributes() {
     let unsupported = [
         "#[tokio::test_helper]",
         "#[async_std::test_config]",
+        "#[actix_rt::test_helper]",
+        "#[actix_web::rt::test]",
+        "#[actix::test]",
+        "#[test_log::test_helper]",
+        "#[test_log::rt::test]",
         "#[rstest_helper]",
         "#[quickcheck_config]",
         "#[wasm_bindgen_test_helper]",
@@ -528,15 +538,15 @@ fn cfg_function_fact(name: &str, start_line: usize) -> FunctionFact {
         start_line,
         end_line: start_line,
         body: String::new().into(),
-        calls: Vec::new(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
         returns: Vec::new(),
-        literals: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
         // Models the parser producer's evidence-only cfg-test-module output.
         source_role: FunctionSourceRole::CfgTestModule,
-        attrs: Vec::new(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
         impl_attrs: Vec::new(),
-        nested_fn_names: Vec::new(),
-        let_bindings: Vec::new(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
         item: Default::default(),
         impl_context: Default::default(),
     }
@@ -1272,7 +1282,7 @@ fn normalize_file_test_styles(facts: &mut FileFacts) -> Result<(), String> {
         &mut index.function_facts,
         &mut index.test_facts,
         FileAliasCredit::default(),
-        false,
+        None,
     )?;
     *facts = index.owned_file(&path).ok_or("normalized fixture file")?;
     Ok(())
@@ -1957,4 +1967,246 @@ fn proof_harness_attribute_paths_are_exact_and_never_tests() {
             .all(|path| !PROOF_HARNESS_ATTRIBUTE_PATHS.contains(path)),
         "proof-harness paths must stay out of the executable-test list"
     );
+}
+
+#[test]
+fn mutants_skip_attribute_path_is_exact_and_admits_cfg_attr() {
+    for attribute in [
+        "#[mutants::skip]",
+        "#[::mutants::skip]",
+        "#[mutants :: skip]",
+        "#[cfg_attr(test, mutants::skip)]",
+        "#[cfg_attr(test, ::mutants::skip)]",
+        "#[cfg_attr(test, inline, :: mutants :: skip)]",
+        "#[cfg_attr(not(test), mutants::skip)]",
+        "#[cfg_attr(feature = \"slow\", mutants::skip)]",
+        "#[cfg_attr(all(test, feature = \"a,b\"), inline, mutants::skip)]",
+    ] {
+        assert!(
+            attributes_define_mutants_skip([attribute]),
+            "should be a mutants skip: {attribute}"
+        );
+        assert!(
+            !attributes_define_test([attribute]),
+            "a mutants skip is never a test: {attribute}"
+        );
+    }
+    for attribute in [
+        "#[inline]",
+        "#[my::mutants::skip]",
+        "#[cfg_attr(test, my::mutants::skip)]",
+        "#[cfg_attr(test, ::my::mutants::skip)]",
+        "#[cfg_attr(test, ::::mutants::skip)]",
+        "#[skip]",
+        "#[mutants::skipped]",
+        "#[mutants::exclude]",
+        "#[cfg_attr(test, inline)]",
+        "#[cfg_attr(mutants::skip, inline)]",
+        "#[cfg_attr(feature = \"x, mutants::skip\", inline)]",
+        "#[doc = \"mutants::skip\"]",
+        "#[cfg(test)]",
+        "#[test]",
+    ] {
+        assert!(
+            !attributes_define_mutants_skip([attribute]),
+            "should not be a mutants skip: {attribute}"
+        );
+    }
+}
+
+/// Devin on #13874: string contents are opaque however the literal is
+/// spelled. A raw, byte or escaped-quote literal that merely mentions
+/// `mutants::skip` must not withhold the owner's findings, and an attribute
+/// that does not parse cleanly is never a skip (fail closed).
+#[test]
+fn mutants_skip_ignores_paths_spelled_inside_any_string_literal() {
+    for attribute in [
+        r##"#[cfg_attr(test, doc = r#"note ", mutants::skip, " text"#)]"##,
+        r###"#[cfg_attr(test, doc = r##"a "#, mutants::skip, "# b"##)]"###,
+        r##"#[cfg_attr(test, doc = r"x \", mutants::skip, \" y")]"##,
+        r##"#[cfg_attr(test, doc = br#"x ", mutants::skip, " y"#)]"##,
+        r#"#[cfg_attr(test, doc = b"x \", mutants::skip, \" y")]"#,
+        r#"#[cfg_attr(test, doc = "x \", mutants::skip, \" y")]"#,
+        // Unterminated raw literal: unparseable, so never a skip.
+        r##"#[cfg_attr(test, doc = r#"x", mutants::skip)]"##,
+        // More than one attribute in the text.
+        "#[cfg_attr(test, inline)] #[cfg_attr(test, mutants::skip)]",
+        // Introduced as a key, not as an attribute path.
+        "#[cfg_attr(test, mutants::skip = \"yes\")]",
+    ] {
+        assert!(
+            !attributes_define_mutants_skip([attribute]),
+            "should not be a mutants skip: {attribute}"
+        );
+    }
+    for attribute in [
+        r##"#[cfg_attr(test, doc = r#"note "quoted""#, mutants::skip)]"##,
+        r#"#[cfg_attr(test, doc = br"bytes", mutants::skip)]"#,
+        r#"#[cfg_attr(test, doc = "esc \" quote", mutants::skip)]"#,
+    ] {
+        assert!(
+            attributes_define_mutants_skip([attribute]),
+            "should be a mutants skip: {attribute}"
+        );
+    }
+}
+
+/// The identity maps are hash maps whose hash skips the body. Two functions
+/// that differ only in body must still be two entries, and a path spelled
+/// with a redundant separator must still find its entry, as the ordered map
+/// keyed on `Path` did.
+#[test]
+fn function_keys_that_differ_only_in_body_stay_distinct_in_a_hash_map() {
+    let key = |file: &'static str, body: &'static str| FunctionKey {
+        file: Path::new(file),
+        start_line: 3,
+        end_line: 5,
+        name: "pins_value",
+        body,
+    };
+    let mut roles = std::collections::HashMap::new();
+    roles.insert(key("src/lib.rs", "{ 1 }"), 1);
+    roles.insert(key("src/lib.rs", "{ 2 }"), 2);
+    assert_eq!(roles.len(), 2);
+    assert_eq!(roles.get(&key("src/lib.rs", "{ 1 }")), Some(&1));
+    assert_eq!(roles.get(&key("src//lib.rs", "{ 2 }")), Some(&2));
+    assert_eq!(roles.get(&key("src/lib.rs", "{ 3 }")), None);
+    assert_eq!(roles.get(&key("src/main.rs", "{ 1 }")), None);
+}
+
+/// #21723: the diff pipeline extends its admission core with the admitted
+/// dependents and once reran every pass over the already processed index. A test
+/// whose body an earlier run rewrote (a renamed import's call, a credited
+/// assertion macro) must still be listed, as in a fresh build of the same
+/// files.
+#[test]
+fn a_rerun_over_a_processed_index_keeps_tests_whose_bodies_were_rewritten() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-rerun-test-order-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    let outcome = rerun_over_a_processed_index(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    outcome
+}
+
+fn rerun_over_a_processed_index(root: &std::path::Path) -> Result<(), String> {
+    let write = |path: &str, text: &str| -> Result<(), String> {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"scope_a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(
+        "src/lib.rs",
+        "pub fn gauge(x: u32) -> bool {\n    x > 10\n}\n",
+    )?;
+    write(
+        "tests/renamed.rs",
+        "use scope_a::gauge as g;\n\n#[test]\nfn renamed() {\n    assert_eq!(g(10), false);\n}\n",
+    )?;
+    write(
+        "tests/wrapped.rs",
+        "macro_rules! check {\n    ($a:expr, $b:expr) => {\n        assert_eq!($a, $b)\n    };\n}\n\n#[test]\nfn wrapped() {\n    check!(scope_a::gauge(10), false);\n}\n",
+    )?;
+    write(
+        "tests/plain.rs",
+        "#[test]\nfn plain() {\n    assert!(!scope_a::gauge(1));\n}\n",
+    )?;
+    write("src/leaf.rs", "pub fn leaf() -> u32 {\n    1\n}\n")?;
+    let load = |paths: &[&str]| -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, String> {
+        paths
+            .iter()
+            .map(|path| {
+                std::fs::read(root.join(path))
+                    .map(|bytes| (std::path::PathBuf::from(path), bytes))
+                    .map_err(|error| error.to_string())
+            })
+            .collect()
+    };
+    let core = [
+        "src/lib.rs",
+        "tests/plain.rs",
+        "tests/renamed.rs",
+        "tests/wrapped.rs",
+    ];
+    let all = [
+        "src/leaf.rs",
+        "src/lib.rs",
+        "tests/plain.rs",
+        "tests/renamed.rs",
+        "tests/wrapped.rs",
+    ];
+    let cached = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        root,
+        &load(&core)?,
+        &[],
+    )?;
+    let target = load(&all)?;
+    let (reused, fallbacks) =
+        crate::analysis::facts::index_build_probe::observe_rebase_fallbacks(|| {
+            crate::analysis::facts::reuse_cached_index_in_run(cached, root, &target, &[])
+        });
+    let reused = reused?;
+    assert_eq!(fallbacks, 0, "the core was extended, not rebuilt");
+    let fresh =
+        crate::analysis::facts::build_analysis_index_from_loaded_files(root, &load(&all)?, &[])?;
+    let listed = |index: &RustIndex| {
+        index
+            .tests()
+            .iter()
+            .map(|test| {
+                (
+                    test.name.clone(),
+                    test.body.to_string(),
+                    test.assertions.len(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let fresh_tests = listed(&fresh.index);
+    // Premises: both rewrites happened, so each test's body differs from its
+    // function's.
+    assert!(
+        fresh_tests
+            .iter()
+            .any(|(name, body, _)| name == "renamed" && body.contains("gauge(10)")),
+        "premise: the renamed import's call was rewritten: {fresh_tests:?}"
+    );
+    assert!(
+        fresh_tests
+            .iter()
+            .any(|(name, body, assertions)| name == "wrapped"
+                && *assertions == 1
+                && body.contains("assert_eq!(scope_a::gauge(10), false)")),
+        "premise: the local macro's call was expanded and credited once: {fresh_tests:?}"
+    );
+    assert_eq!(
+        fresh_tests
+            .iter()
+            .map(|test| test.0.as_str())
+            .collect::<Vec<_>>(),
+        ["plain", "renamed", "wrapped"]
+    );
+    assert_eq!(listed(&reused.index), fresh_tests);
+    // A core without its parsed copy is not extended: fresh build.
+    let mut bare = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        root,
+        &load(&core)?,
+        &[],
+    )?;
+    bare.unprocessed = None;
+    let (rebuilt, fallbacks) =
+        crate::analysis::facts::index_build_probe::observe_rebase_fallbacks(|| {
+            crate::analysis::facts::reuse_cached_index_in_run(bare, root, &target, &[])
+        });
+    let rebuilt = rebuilt?;
+    assert_eq!(fallbacks, 1);
+    assert_eq!(listed(&rebuilt.index), fresh_tests);
+    Ok(())
 }

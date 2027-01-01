@@ -18,7 +18,7 @@ owner = "repo-maintainers"
 reason = "Documentation and review-template changes should pay for docs and static-language proof, not release proof."
 
 [risk_pack.rust_product]
-paths = ["crates/ripr/src/**", "crates/ripr/Cargo.toml"]
+paths = ["crates/ripr/src/**", "crates/ripr/Cargo.toml", "crates/ripr-contract/src/**", "crates/ripr-contract/Cargo.toml"]
 required = ["rust", "msrv", "static-language", "policy", "output-contracts", "traceability"]
 advisory = ["coverage", "ripr-self-dogfood", "agent-loop-artifacts", "windows-advisory", "printed-command-paste"]
 on_demand = []
@@ -98,7 +98,7 @@ owner = "repo-maintainers"
 reason = "VS Code extension implementation, package, or tests need editor-loop proof."
 
 [risk_pack.release_surface]
-paths = ["docs/RELEASE.md", "docs/RELEASE_BINARIES.md", "docs/RELEASE_MARKETPLACE.md", "docs/PUBLISHING.md", "docs/PYTHON_WHEELHOUSE_QUALIFICATION.md", ".github/workflows/publish-extension.yml", ".github/workflows/release-server-binaries.yml", ".github/workflows/npm-launcher.yml", ".github/workflows/python-wheelhouse-qualification.yml", "policy/python-wheelhouse-qualification.toml", "packaging/npm/launcher/**", "Cargo.toml", "Cargo.lock"]
+paths = ["docs/RELEASE.md", "docs/RELEASE_BINARIES.md", "docs/RELEASE_MARKETPLACE.md", "docs/PUBLISHING.md", "docs/PYTHON_WHEELHOUSE_QUALIFICATION.md", ".github/workflows/publish-extension.yml", ".github/workflows/release-vsix.yml", ".github/workflows/release-server-binaries.yml", ".github/workflows/package-family-qualification.yml", ".github/workflows/npm-launcher.yml", ".github/workflows/python-wheelhouse-qualification.yml", "policy/python-wheelhouse-qualification.toml", "packaging/npm/launcher/**", "Cargo.toml", "Cargo.lock"]
 required = ["rust", "policy", "security-posture"]
 advisory = ["coverage"]
 on_demand = ["release-package", "publish-dry-run", "vsix-package", "extension-marketplace-publish", "server-archive", "python-wheelhouse", "release-readiness-proof"]

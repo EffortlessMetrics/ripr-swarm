@@ -360,3 +360,86 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_dep_edge_cross_crate_positive (28)
+
+Reason:
+RIPR-SPEC-0423: additive evidence_stages rows and agent stages= line; human rendering unchanged
+
+Command:
+`cargo xtask goldens bless rust_dep_edge_cross_crate_positive --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_dep_edge_cross_crate_positive (29)
+
+Reason:
+RIPR-SPEC-0423: additive evidence_stages rows and agent stages= line; no test attribution; human rendering unchanged
+
+Command:
+`cargo xtask goldens bless rust_dep_edge_cross_crate_positive --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_dep_edge_cross_crate_positive (30)
+
+Reason:
+RIPR-SPEC-0122: the all-clear Start here says no test gap was found and that nothing is needed (#14080); human text only, check.json unchanged
+
+Command:
+`cargo xtask goldens bless rust_dep_edge_cross_crate_positive --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_dep_edge_cross_crate_positive (31)
+
+Reason:
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
+
+Command:
+`cargo xtask goldens bless rust_dep_edge_cross_crate_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_dep_edge_cross_crate_positive (32)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless rust_dep_edge_cross_crate_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_dep_edge_cross_crate_positive (33)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_dep_edge_cross_crate_positive --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — rust_dep_edge_cross_crate_positive (34)
+
+Reason:
+RIPR-SPEC-0172: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless rust_dep_edge_cross_crate_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`

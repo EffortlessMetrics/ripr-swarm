@@ -35,8 +35,10 @@
 //!   annotation, or a nested `class`, drops the whole method;
 //! - a generator method (`*items()`, `async *items()`) only creates an
 //!   iterator, so it is neither a caller nor a callee;
-//! - a name an instance field of the class defines (`helper = () => 2`)
-//!   replaces the prototype method on every instance and is not a callee;
+//! - a name an instance field of the class defines (`helper = wrap(f)`)
+//!   replaces the prototype method on every instance and is not a callee. An
+//!   arrow function that is the one value of its field (`arrow_fields`) is
+//!   read as the method it stands for, both as callee and as caller;
 //! - a name that appears twice in the file's class (overloads, getter and
 //!   setter pairs) is not a node, and a name some method assigns on `this`
 //!   (`this.name = ...`) or defines on `this` is shadowed on the instance and
@@ -64,6 +66,7 @@ pub(crate) fn assign_class_entries(
     owners: &mut [TypeScriptOwner],
     instance_fields: &BTreeMap<String, BTreeSet<String>>,
     repeated_names: &BTreeSet<String>,
+    arrow_fields: &BTreeSet<(String, String)>,
 ) {
     let mut by_class: BTreeMap<(PathBuf, String), Vec<usize>> = BTreeMap::new();
     for (index, owner) in owners.iter().enumerate() {
@@ -80,13 +83,19 @@ pub(crate) fn assign_class_entries(
         }
     }
     let mut assignments: Vec<(usize, Vec<TypeScriptModuleEntry>)> = Vec::new();
-    for indices in by_class.values() {
+    for ((_, class_name), indices) in &by_class {
         let members: Vec<&TypeScriptOwner> = indices.iter().map(|&index| &owners[index]).collect();
-        let fields = members
-            .first()
-            .and_then(|member| member.class_name.as_ref())
-            .and_then(|class_name| instance_fields.get(class_name));
-        assignments.extend(class_entries_for(indices, &members, fields));
+        let arrows: BTreeSet<&str> = arrow_fields
+            .iter()
+            .filter(|(class, _)| class == class_name)
+            .map(|(_, field)| field.as_str())
+            .collect();
+        assignments.extend(class_entries_for(
+            indices,
+            &members,
+            instance_fields.get(class_name),
+            &arrows,
+        ));
     }
     for (index, entries) in assignments {
         owners[index].module_entries = entries;
@@ -97,6 +106,7 @@ fn class_entries_for(
     indices: &[usize],
     members: &[&TypeScriptOwner],
     instance_fields: Option<&BTreeSet<String>>,
+    arrows: &BTreeSet<&str>,
 ) -> Vec<(usize, Vec<TypeScriptModuleEntry>)> {
     // A name that occurs twice in the class is ambiguous, so it is no node.
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -108,7 +118,11 @@ fn class_entries_for(
         .copied()
         .zip(members.iter().copied())
         .filter(|(_, member)| {
+            // A decorator can replace the caller or the helper outright.
             member.source_text.is_some()
+                && !member.decorated
+                && (arrows.contains(member.name.as_str())
+                    || instance_fields.is_none_or(|fields| !fields.contains(&member.name)))
                 && matches!(
                     member.method_kind,
                     TypeScriptMethodKind::Ordinary
@@ -116,7 +130,8 @@ fn class_entries_for(
                         | TypeScriptMethodKind::Constructor
                 )
                 && counts.get(member.name.as_str()) == Some(&1)
-                && member.source_text.as_deref().is_some_and(is_plain_method)
+                && (arrows.contains(member.name.as_str())
+                    || member.source_text.as_deref().is_some_and(is_plain_method))
         })
         .collect();
     // Source of every method of the class (including the ones that are not
@@ -125,22 +140,24 @@ fn class_entries_for(
         .iter()
         .filter_map(|member| member.source_text.as_deref())
         .collect();
+    let rebound: BTreeSet<String> = class_sources
+        .iter()
+        .flat_map(|source| super::class_heritage::this_rebound_names(source))
+        .collect();
+    // One question about the class, not one for each method.
+    let defines_members = class_sources
+        .iter()
+        .any(|source| defines_members_on_this(source));
     let callable: BTreeSet<&str> = nodes
         .iter()
         .map(|(_, node)| *node)
         .filter(|node| node.method_kind == TypeScriptMethodKind::Ordinary)
         .map(|node| node.name.as_str())
         .filter(|name| is_safe_javascript_identifier(name))
-        // An instance field of the same name (or a computed field, `*`) replaces
-        // the prototype method on every instance.
-        .filter(|name| {
-            instance_fields.is_none_or(|fields| !fields.contains(*name) && !fields.contains("*"))
-        })
-        .filter(|name| {
-            !class_sources
-                .iter()
-                .any(|source| rebinds_this_member(source, name))
-        })
+        // An unknown field key could replace any callee.
+        .filter(|_| instance_fields.is_none_or(|fields| !fields.contains("*")))
+        .filter(|_| !defines_members)
+        .filter(|name| !rebound.contains(*name))
         .collect();
 
     // Reverse edges: callee name -> names of the nodes that call it.
@@ -149,10 +166,23 @@ fn class_entries_for(
         let Some(source) = node.source_text.as_deref() else {
             continue;
         };
-        let Some(executed) = executed_this_source(source) else {
+        let executed = if arrows.contains(node.name.as_str()) {
+            arrow_as_method(source).and_then(|method| executed_this_source(&method))
+        } else {
+            executed_this_source(source)
+        };
+        let Some(executed) = executed else {
             continue;
         };
+        // Each form of call below writes the callee after `this`, so only the
+        // names written there are asked, not every method of the class.
+        let written = names_written_on_this(&executed);
         for &callee in &callable {
+            if !written.contains::<str>(callee) {
+                continue;
+            }
+            #[cfg(test)]
+            CALLEE_QUESTIONS.with(|asked| asked.set(asked.get() + 1));
             if callee != node.name
                 && (contains_member_call_name(&executed, "this", callee)
                     || runs_this_method_reference(&executed, callee))
@@ -196,6 +226,14 @@ fn class_entries_for(
                 class_member: Some(entry.method_kind),
                 decorated: None,
                 instance_factory: false,
+                instance_kind: TypeScriptInstanceKind::default(),
+                hops: 0,
+                cross_module: None,
+                closure: false,
+                callback_factory: None,
+                commonjs_whole: false,
+                object_property: None,
+                exported_class: None,
             })
             .collect();
         entries.sort();
@@ -207,13 +245,36 @@ fn class_entries_for(
     out
 }
 
+/// The names written straight after `this.`, `this?.` or `this!.`.
+fn names_written_on_this(text: &str) -> BTreeSet<&str> {
+    text.match_indices("this")
+        .filter_map(|(idx, this)| {
+            let rest = &text[idx + this.len()..];
+            let rest = [".", "?.", "!."]
+                .iter()
+                .find_map(|access| rest.strip_prefix(access))?;
+            let len = rest
+                .find(|ch| !is_javascript_identifier_char(ch))
+                .unwrap_or(rest.len());
+            (len > 0).then(|| &rest[..len])
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Caller and callee pairs whose text was searched on this thread.
+    pub(super) static CALLEE_QUESTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// The method source with comments, strings and templates masked, the body of
 /// every nested function blanked and every arrow body that is not a
 /// synchronous array callback blanked, or `None` when the body declares a scope
 /// that may rebind `this` in a way the blanking cannot isolate (a nested
 /// `class`, an object/class method shorthand such as `{ run() { ... } }`, or a
 /// function whose return type annotation hides its body).
-fn executed_this_source(source: &str) -> Option<String> {
+pub(super) fn executed_this_source(source: &str) -> Option<String> {
     let mut code = super::tests_extract::byte_preserving_code_mask(source)?;
     // The method's own `name(params) {` header is not a nested method.
     let body_start = first_top_level_brace(&code)?;
@@ -223,8 +284,28 @@ fn executed_this_source(source: &str) -> Option<String> {
     if contains_word(&code, "class") || has_method_shorthand(&code, body_start) {
         return None;
     }
-    blank_unexecuted_arrows(&mut code);
+    if !blank_unexecuted_arrows(&mut code) {
+        return None;
+    }
     Some(code)
+}
+
+/// The arrow function of a field (`(n) => this.add(n)`) as a method with that
+/// body. The arrow has the instance's own `this`.
+fn arrow_as_method(arrow: &str) -> Option<String> {
+    let code = super::tests_extract::byte_preserving_code_mask(arrow)?;
+    let mut depth = 0usize;
+    for (index, ch) in code.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && code[index..].starts_with("=>") => {
+                return Some(format!("run() {{ {}; }}", arrow.get(index + 2..)?));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `false` for a generator: its `*` sits before the parameter list, outside
@@ -347,7 +428,7 @@ fn has_method_shorthand(code: &str, body_start: usize) -> bool {
     })
 }
 
-fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
+pub(super) fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (index, ch) in code[..=close].char_indices().rev() {
         match ch {
@@ -364,11 +445,13 @@ fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
     None
 }
 
-/// Blank the body of every arrow function that is not an argument of a call.
-/// Creating such an arrow (`const later = () => this.helper()`) does not run
-/// it; an arrow in argument position (`items.forEach((x) => ...)`) is read as
-/// invoked.
-fn blank_unexecuted_arrows(code: &mut String) {
+/// Blank every arrow function, parameters and body, that is not an
+/// unannotated, non-async synchronous array callback. Creating such an arrow
+/// (`const later = (x = this.helper()) => 0`) runs neither its parameter
+/// defaults nor its body; an unannotated arrow passed to a synchronous array
+/// method (`items.forEach((x) => ...)`) is read as invoked. Returns `false`
+/// when an arrow's return type annotation cannot be bounded.
+fn blank_unexecuted_arrows(code: &mut String) -> bool {
     let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
     for (arrow, _) in code.match_indices("=>") {
         let before = code[..arrow].trim_end();
@@ -385,15 +468,26 @@ fn blank_unexecuted_arrows(code: &mut String) {
                 .last()
                 .map_or(before.len(), |(index, _)| index)
         };
-        let mut head = code[..params_start].trim_end();
-        if let Some(rest) = head.strip_suffix("async")
-            && !rest.ends_with(is_javascript_identifier_char)
+        let head = code[..params_start].trim_end();
+        // An async callback runs only up to its first `await` before the
+        // array method returns; what follows runs later, so it is never read
+        // as a synchronous callback.
+        let is_async = head
+            .strip_suffix("async")
+            .is_some_and(|rest| !rest.ends_with(is_javascript_identifier_char));
+        let Some(annotated_params) = return_annotation_params(before) else {
+            return false;
+        };
+        // An annotated arrow is never credited as a synchronous callback, so
+        // the annotation cannot widen what runs.
+        if !is_async
+            && annotated_params.is_none()
+            && head.ends_with('(')
+            && callback_runs_synchronously(head)
         {
-            head = rest.trim_end();
-        }
-        if head.ends_with('(') && callback_runs_synchronously(head) {
             continue;
         }
+        let start = annotated_params.unwrap_or(params_start);
         let after = arrow + 2;
         let body = code[after..].trim_start();
         let body_start = code.len() - body.len();
@@ -402,9 +496,51 @@ fn blank_unexecuted_arrows(code: &mut String) {
         } else {
             expression_end(code, body_start)
         };
-        ranges.push(after..end);
+        ranges.push(start..end);
     }
     blank_ranges(code, ranges);
+    true
+}
+
+/// For the text `before` an arrow's `=>`, `Some(Some(open))` with the `(` of
+/// the parameter list when a return type annotation (`(x = d): T =>`) sits
+/// between them, `Some(None)` when there is none, and `None` when the scan
+/// cannot place the annotation: a nested `=>` (a function type), a `?` after
+/// a `:` (a conditional type or a ternary), or an unmatched `)`. Reading a
+/// ternary branch or an object key that follows `)` as an annotation only
+/// blanks more code.
+fn return_annotation_params(before: &str) -> Option<Option<usize>> {
+    let bytes = before.as_bytes();
+    let mut depth = 0usize;
+    let mut seen_colon = false;
+    let mut index = bytes.len();
+    while index > 0 {
+        index -= 1;
+        match bytes[index] {
+            b'>' if index > 0 && bytes[index - 1] == b'=' => {
+                if depth == 0 {
+                    return None;
+                }
+                index -= 1;
+            }
+            b')' | b']' | b'}' | b'>' => depth += 1,
+            b'(' | b'[' | b'{' | b'<' => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => return Some(None),
+            },
+            b':' if depth == 0 => {
+                let head = before[..index].trim_end();
+                if head.ends_with(')') {
+                    return matching_open_paren(head, head.len() - 1).map(Some);
+                }
+                seen_colon = true;
+            }
+            b'?' if depth == 0 && seen_colon => return None,
+            b';' | b',' | b'=' | b'?' if depth == 0 => return Some(None),
+            _ => {}
+        }
+    }
+    Some(None)
 }
 
 /// Methods that call a callback argument before they return.
@@ -428,7 +564,7 @@ const SYNC_CALLBACK_METHODS: [&str; 14] = [
 /// `true` when masked method source passes a `this.callee` reference that runs
 /// synchronously: as the first argument of a synchronous array callback, or
 /// through `.call(`, `.apply(`, or an immediately invoked `.bind(this)(`.
-fn runs_this_method_reference(executed: &str, callee: &str) -> bool {
+pub(super) fn runs_this_method_reference(executed: &str, callee: &str) -> bool {
     if !is_safe_javascript_identifier(callee) {
         return false;
     }
@@ -505,7 +641,7 @@ fn sync_callback_first_method_reference(executed: &str, ref_start: usize, needle
 /// first in the argument list of a call to one of [`SYNC_CALLBACK_METHODS`] on a
 /// receiver; a later argument (`map`'s `thisArg`) is a stored value. An array element, a parenthesized operand, a stored callback and a
 /// deferred callee (`setTimeout`, `on`, `subscribe`, `then`) do not qualify.
-fn callback_runs_synchronously(head: &str) -> bool {
+pub(super) fn callback_runs_synchronously(head: &str) -> bool {
     let mut depth = 0usize;
     let mut open = None;
     for (index, ch) in head.char_indices().rev() {
@@ -523,7 +659,7 @@ fn callback_runs_synchronously(head: &str) -> bool {
     let Some(open) = open else {
         return false;
     };
-    let callee = head[..open].trim_end();
+    let callee = before_type_arguments(head[..open].trim_end());
     let name_len: usize = callee
         .chars()
         .rev()
@@ -532,6 +668,29 @@ fn callback_runs_synchronously(head: &str) -> bool {
         .sum();
     let name = &callee[callee.len() - name_len..];
     callee[..callee.len() - name_len].ends_with('.') && SYNC_CALLBACK_METHODS.contains(&name)
+}
+
+/// `callee` without a trailing explicit type argument list (`map<string>`),
+/// which is erased at runtime. An arrow (`=>`) or a comparison is left as is.
+pub(super) fn before_type_arguments(callee: &str) -> &str {
+    if !callee.ends_with('>') {
+        return callee;
+    }
+    let mut depth = 0usize;
+    for (index, ch) in callee.char_indices().rev() {
+        match ch {
+            '>' => depth += 1,
+            '<' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return callee[..index].trim_end();
+                }
+            }
+            '(' | ')' | ';' | '{' | '}' | '=' => return callee,
+            _ => {}
+        }
+    }
+    callee
 }
 
 fn balanced_end(code: &str, start: usize, open: char, close: char) -> usize {
@@ -569,6 +728,12 @@ fn expression_end(code: &str, start: usize) -> usize {
     code.len()
 }
 
+/// The class name the members of a default-exported class carry: its own id,
+/// or `default` when it is anonymous (#16349, `name_anonymous_default_class`).
+fn default_class_name<'c>(class: &'c Class<'_>) -> &'c str {
+    class.id.as_ref().map_or("default", |id| id.name.as_str())
+}
+
 /// Names of classes the program declares more than once, in any scope.
 pub(crate) fn repeated_class_names(program: &oxc_ast::ast::Program<'_>) -> BTreeSet<String> {
     use oxc_ast_visit::{Visit, walk};
@@ -587,6 +752,39 @@ pub(crate) fn repeated_class_names(program: &oxc_ast::ast::Program<'_>) -> BTree
         seen: BTreeMap::new(),
     };
     counter.visit_program(program);
+    // `exports.Cart = class Basket { ... }` is reachable as `Cart`, never as
+    // `Basket` (that id binds only inside its body), so it is counted under
+    // the property instead of its id: a declared `class Cart` beside it reads
+    // as repeated, and `exports.A = class X {}; exports.B = class X {}` does
+    // not repeat `X`.
+    for statement in &program.body {
+        // An anonymous default-exported class is named `default` (#16349), so
+        // two of them in one file (an ES and a CommonJS one, or two
+        // `module.exports = class {}`) repeat that name.
+        let anonymous_default = match statement {
+            Statement::ExportDefaultDeclaration(export) => matches!(
+                &export.declaration,
+                oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(class)
+                    if class.id.is_none()
+            ),
+            _ => super::owners::commonjs_whole_class_export(statement)
+                .is_some_and(|class| class.id.is_none()),
+        };
+        if anonymous_default {
+            *counter.seen.entry("default".to_string()).or_default() += 1;
+        }
+        if let Some((property, class)) = super::owners::commonjs_named_class_export(statement) {
+            if let Some(id) = class.id.as_ref() {
+                if id.name.as_str() == property {
+                    continue;
+                }
+                if let Some(count) = counter.seen.get_mut(id.name.as_str()) {
+                    *count = count.saturating_sub(1);
+                }
+            }
+            *counter.seen.entry(property.to_string()).or_default() += 1;
+        }
+    }
     counter
         .seen
         .into_iter()
@@ -594,20 +792,108 @@ pub(crate) fn repeated_class_names(program: &oxc_ast::ast::Program<'_>) -> BTree
         .collect()
 }
 
-/// Names the instance fields of each class in `program` define, keyed by class
-/// name; `*` marks a computed field key, which may define any name.
+/// Literal instance writes whose keys the dotted `this.name` scan cannot
+/// read. An arrow shares the method's receiver, but a nested function or
+/// class has its own. Only the target of Object.assign receives the keys.
+struct InstanceWrites<'s, 'a> {
+    fields: &'s mut BTreeSet<String>,
+    body: &'s oxc_ast::ast::FunctionBody<'a>,
+    references: Option<std::collections::HashSet<&'a str>>,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for InstanceWrites<'_, 'a> {
+    fn visit_variable_declarator(&mut self, decl: &oxc_ast::ast::VariableDeclarator<'a>) {
+        // Merely storing an arrow in an unread local does not run its body.
+        // Collect references at most once and only for methods with such a local.
+        if let BindingPattern::BindingIdentifier(id) = &decl.id
+            && let Some(init) = &decl.init
+            && matches!(
+                init.get_inner_expression(),
+                Expression::ArrowFunctionExpression(_)
+            )
+            && !self
+                .references
+                .get_or_insert_with(|| super::module_entries::referenced_names(self.body))
+                .contains(id.name.as_str())
+        {
+            return;
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, decl);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
+        if let oxc_ast::ast::AssignmentTarget::ComputedMemberExpression(member) = &assignment.left
+            && matches!(
+                member.object.get_inner_expression(),
+                Expression::ThisExpression(_)
+            )
+            && let Some(key) = member.static_property_name()
+        {
+            self.fields.insert(key.to_string());
+        }
+        oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        use oxc_ast::ast::ObjectPropertyKind;
+        if call
+            .callee
+            .get_inner_expression()
+            .is_specific_member_access("Object", "assign")
+            && let Some(target) = call.arguments.first().and_then(|arg| arg.as_expression())
+            && matches!(target.get_inner_expression(), Expression::ThisExpression(_))
+        {
+            for arg in call.arguments.iter().skip(1) {
+                let Some(Expression::ObjectExpression(object)) =
+                    arg.as_expression().map(Expression::get_inner_expression)
+                else {
+                    continue;
+                };
+                for property in &object.properties {
+                    if let ObjectPropertyKind::ObjectProperty(property) = property
+                        && let Some(key) = property.key.static_name()
+                    {
+                        self.fields.insert(key.into_owned());
+                    }
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+    }
+    fn visit_class(&mut self, _: &Class<'a>) {}
+}
+
+/// Names the instance fields and literal instance writes of each class in
+/// `program` define, keyed by class name. `*` marks a computed field key
+/// which may define any name.
 pub(crate) fn class_instance_field_names(
     program: &oxc_ast::ast::Program<'_>,
 ) -> BTreeMap<String, BTreeSet<String>> {
     use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind};
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut visit = |class: &Class<'_>| {
-        let Some(name) = class.id.as_ref().map(|id| id.name.as_str().to_string()) else {
+    let mut visit_named = |name: Option<&str>, class: &Class<'_>| {
+        let Some(name) = name else {
             return;
         };
-        let fields = out.entry(name).or_default();
+        let fields = out.entry(name.to_string()).or_default();
         for element in &class.body.body {
             let (is_static, computed, key) = match element {
+                ClassElement::MethodDefinition(method) if !method.r#static => {
+                    use oxc_ast_visit::Visit;
+                    if let Some(body) = &method.value.body {
+                        let mut writes = InstanceWrites {
+                            fields,
+                            body,
+                            references: None,
+                        };
+                        writes.visit_formal_parameters(&method.value.params);
+                        writes.visit_function_body(body);
+                    }
+                    continue;
+                }
                 ClassElement::PropertyDefinition(field) => {
                     (field.r#static, field.computed, Some(&field.key))
                 }
@@ -630,16 +916,40 @@ pub(crate) fn class_instance_field_names(
         }
     };
     for statement in &program.body {
+        // `exports.Cart = class { ... }`: its members are owners named by the
+        // property, so its fields shadow them under that name.
+        if let Some((property, class)) = super::owners::commonjs_named_class_export(statement) {
+            visit_named(Some(property), class);
+            continue;
+        }
         match statement {
-            Statement::ClassDeclaration(class) => visit(class),
+            Statement::ClassDeclaration(class) => {
+                visit_named(class.id.as_ref().map(|id| id.name.as_str()), class)
+            }
             Statement::ExportNamedDeclaration(export) => {
                 if let Some(Declaration::ClassDeclaration(class)) = export.declaration.as_ref() {
-                    visit(class);
+                    visit_named(class.id.as_ref().map(|id| id.name.as_str()), class);
                 }
             }
+            // An anonymous `export default class {}` has members named
+            // `default` (#16349), so its fields are keyed by that name too.
             Statement::ExportDefaultDeclaration(export) => {
                 if let ExportDefaultDeclarationKind::ClassDeclaration(class) = &export.declaration {
-                    visit(class);
+                    visit_named(Some(default_class_name(class)), class);
+                }
+            }
+            // `module.exports = class Cart { ... }` (#16252): its methods are
+            // owners, so its fields must shadow them here too. Anonymous, its
+            // members are named `default` (#16349).
+            Statement::ExpressionStatement(expression) => {
+                if let Some(class) = super::owners::commonjs_whole_class_export(statement) {
+                    visit_named(Some(default_class_name(class)), class);
+                } else if let oxc_ast::ast::Expression::AssignmentExpression(assign) =
+                    &expression.expression
+                    && let oxc_ast::ast::Expression::ClassExpression(class) =
+                        assign.right.get_inner_expression()
+                {
+                    visit_named(class.id.as_ref().map(|id| id.name.as_str()), class);
                 }
             }
             _ => {}
@@ -660,32 +970,54 @@ fn contains_word(text: &str, word: &str) -> bool {
 /// `true` when `source` assigns, deletes or defines `this.name`, so the
 /// instance may carry its own `name` in place of the prototype method.
 pub(crate) fn rebinds_this_member(source: &str, name: &str) -> bool {
+    let needle = format!("this.{name}");
+    source
+        .match_indices(&needle)
+        .any(|(idx, _)| rebinds_this_member_at(source, idx, idx + needle.len()))
+        || defines_members_on_this(source)
+}
+
+/// `true` when `source` hands `this` to a call that may define any member.
+pub(super) fn defines_members_on_this(source: &str) -> bool {
+    source.contains("defineProperty(this")
+        || source.contains("defineProperties(this")
+        || source.contains("setPrototypeOf(this")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Uses of `this.name` judged on this thread, for the work guard of
+    /// `class_heritage::this_rebound_names`.
+    pub(super) static THIS_MEMBER_USES_JUDGED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// `true` when the `this.name` written in `source[start..end]` is assigned or
+/// deleted there. False when the span is part of a longer name or path.
+pub(super) fn rebinds_this_member_at(source: &str, start: usize, end: usize) -> bool {
     const COMPOUND: [&str; 14] = [
         "+=", "-=", "*=", "/=", "%=", "**=", "||=", "&&=", "??=", "<<=", ">>=", "&=", "|=", "^=",
     ];
-    let needle = format!("this.{name}");
-    source.match_indices(&needle).any(|(idx, _)| {
-        let before_ok = source[..idx]
+    #[cfg(test)]
+    THIS_MEMBER_USES_JUDGED.with(|judged| judged.set(judged.get() + 1));
+    let before_ok = source[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
+    let after = &source[end..];
+    if !before_ok
+        || after
             .chars()
-            .next_back()
-            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
-        let after = &source[idx + needle.len()..];
-        if !before_ok
-            || after
-                .chars()
-                .next()
-                .is_some_and(is_javascript_identifier_char)
-        {
-            return false;
-        }
-        let rest = after.trim_start();
-        let assigned = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
-        let compound = COMPOUND.iter().any(|op| rest.starts_with(op));
-        let deleted = source[..idx].trim_end().ends_with("delete");
-        assigned || compound || deleted
-    }) || source.contains("defineProperty(this")
-        || source.contains("defineProperties(this")
-        || source.contains("setPrototypeOf(this")
+            .next()
+            .is_some_and(is_javascript_identifier_char)
+    {
+        return false;
+    }
+    let rest = after.trim_start();
+    let assigned = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
+    let compound = COMPOUND.iter().any(|op| rest.starts_with(op));
+    let deleted = source[..start].trim_end().ends_with("delete");
+    assigned || compound || deleted
 }
 
 /// `true` when `text` assigns, deletes from a prototype, or defines a member
@@ -738,3 +1070,6 @@ fn deletes_prototype_member_at(text: &str, dot: usize) -> bool {
     text[..dot - chain].trim_end().ends_with("delete")
         && text[dot - chain..dot].ends_with(".prototype")
 }
+
+#[cfg(test)]
+mod callee_question_tests;

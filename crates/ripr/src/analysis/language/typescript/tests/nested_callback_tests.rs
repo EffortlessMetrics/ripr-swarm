@@ -354,12 +354,14 @@ fn spread_override_needs_an_input_that_lacks_the_field() -> Result<(), String> {
             "const cfg = load();\n  expect(ready(cfg)).toEqual(cfg);",
             ExposureClass::WeaklyExposed,
         ),
-        // With no observed whole-result call the ladder stands (decision 6),
-        // and so it does when the only whole-result assertion is weak.
+        // With no observed whole-result call this rule stands aside
+        // (decision 6), and so it does when the only whole-result assertion is
+        // weak. Running both versions gives `true` twice; an object under a
+        // matcher that does not compare content ends that reading.
         (
             "spread-member-only",
             "expect(ready({ ok: true }).ok).toBe(true);",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
         (
             "spread-weak-matcher",
@@ -650,7 +652,8 @@ fn copy_for_identity_change_credits_strict_custom_matcher() -> Result<(), String
         "a refused custom matcher must not carry identity, got {assertion:?}"
     );
     let finding = settings_finding("identity-copy-loose-custom", loose, "  return cfg;")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    // ripr does not read `==`, so it cannot tell what this check notices.
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
 
     // A literal expected value still pins a branch, not the returned object.
     let literal = "import { ready } from \"../src/settings\";\nexpect.extend({ toBeSame(r, e) { return { pass: r === e }; } });\ntest(\"ready\", () => {\n  const cfg = { ok: true };\n  expect(ready(cfg)).toBeSame(null);\n  expect(ready(cfg)).toEqual(cfg);\n});\n";
@@ -817,7 +820,7 @@ fn refused_nested_callback_assertion_reads_static_unknown() -> Result<(), String
             finding
                 .recommended_next_step
                 .as_deref()
-                .is_some_and(|step| step.contains("no new assertion is needed")),
+                .is_some_and(|step| step.contains("cannot show whether a new assertion is needed")),
             "{label}: {:?}",
             finding.recommended_next_step
         );

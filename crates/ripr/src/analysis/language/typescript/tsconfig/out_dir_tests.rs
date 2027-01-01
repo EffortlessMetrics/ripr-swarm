@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Build-output (`outDir`) mapping controls (#4551): a relative import of
 //! `tsc` output maps back to the TypeScript source only through the root
 //! tsconfig.json's own `outDir`/`rootDir`, and only onto an existing file.
@@ -31,6 +32,10 @@ fn tree(label: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
     }
     fs::create_dir_all(&root).map_err(|err| format!("create {}: {err}", root.display()))?;
     Ok(root)
+}
+
+fn parse_out_dir_map(text: &str) -> Option<TsOutDirMap> {
+    TsOutDirMap::from_config(&serde_json::from_str(&strip_jsonc(text).ok()?).ok()?)
 }
 
 /// Resolve `specifier` from `test_file` through the production relative

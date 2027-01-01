@@ -15,7 +15,9 @@ mod eval_sweep_check;
 mod eval_sweep_refresh;
 mod eval_sweep_report;
 mod first_pr;
+mod fixture_workspace;
 mod fixtures;
+mod fv_scoreboard;
 mod index;
 mod issue_intake;
 mod issue_lifecycle;
@@ -51,6 +53,7 @@ pub(crate) mod release_ledger;
 mod release_negative;
 #[cfg(all(test, unix))]
 pub(crate) use release_negative::capture_with_owned_root_for_test;
+mod agent_eval;
 mod path_inventory;
 mod release_scope;
 pub(crate) mod release_server;
@@ -65,6 +68,7 @@ mod rust_repair_trust;
 mod sarif;
 mod scale_cliff;
 mod seam_inventory_scaling;
+mod semantic_inventory;
 mod slow_tests;
 mod source_promotion;
 mod spec_maintenance;
@@ -78,6 +82,7 @@ mod verdict_corpus_perl_edit_replay;
 mod verdict_corpus_relabel;
 mod verification_plan_corpus;
 
+pub(crate) use agent_eval::agent_eval;
 pub(crate) use agentic_bench::agentic_bench;
 pub(crate) use annotations::ripr_annotations;
 pub(crate) use back_sync::back_sync;
@@ -123,14 +128,18 @@ pub(crate) use dogfood::dogfood;
 pub(crate) use dx_scoreboard::dx_scoreboard;
 pub(crate) use eval_sweep::eval_sweep;
 pub(crate) use first_pr::first_pr;
+pub(crate) use fixtures::{
+    ANNOTATION_GOLDEN_SURFACES, BLESS_LOG_DIR, HUMAN_GOLDEN_SURFACES, bless_record_fixture,
+    is_bless_record_path,
+};
 #[cfg(test)]
 pub(crate) use fixtures::{
     FIXTURE_BINARY_ISOLATE_ENV, GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics,
     first_line_difference, fixture_cache_dir, fixture_contract_violations,
     golden_assistant_loop_health_contract_violations_at, golden_drift_semantics, golden_drift_type,
-    goldens_check_failure_message, json_string_values_for_key, next_pending_heading,
-    normalize_golden_text, parse_reason, ripr_perl_fixture_binary, run_fixture,
-    run_fixture_outputs, validate_bless_reason, variant_test,
+    goldens_check_failure_message, json_string_values_for_key, normalize_golden_text, parse_reason,
+    ripr_perl_fixture_binary, run_fixture, run_fixture_outputs, validate_bless_reason,
+    variant_test,
 };
 pub(crate) use fixtures::{
     FixtureCheckFormat, PrecommitGoldens, fixture_dirs, fixtures, fixtures_with_args, golden_drift,
@@ -138,6 +147,7 @@ pub(crate) use fixtures::{
     is_manifest_only_fixture_dir, normalize_fixture_human_output, normalize_fixture_json_output,
     ripr_fixture_binary, run_fixture_check, yes_no,
 };
+pub(crate) use fv_scoreboard::fv_scoreboard;
 pub(crate) use index::{reports, reports_index};
 pub(crate) use issue_intake::issue_intake;
 pub(crate) use issue_lifecycle::{
@@ -146,7 +156,9 @@ pub(crate) use issue_lifecycle::{
     issue_lifecycle_scorecard_markdown, issue_lifecycle_scorecard_report,
 };
 pub(crate) use lsp::lsp_cockpit_report;
-pub(crate) use lsp_performance::lsp_performance_report;
+pub(crate) use lsp_performance::{
+    SCHEMA_VERSION as LSP_PERFORMANCE_SCHEMA, lsp_performance_report,
+};
 pub(crate) use merge_queue::merge_queue;
 pub(crate) use metrics::metrics_report;
 pub(crate) use module_health::module_health;

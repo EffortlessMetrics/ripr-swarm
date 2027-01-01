@@ -53,6 +53,117 @@ pub(crate) struct RootStatus {
     pub(crate) git_work_tree: Option<GitWorkTree>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error_code: Option<RootErrorCode>,
+    /// What Git already holds around an explicit root refused for having no
+    /// repository marker, so no next step says `git init` there. Carries
+    /// absolute paths, so it is never serialized.
+    #[serde(skip)]
+    pub(crate) unmarked: Option<UnmarkedRoot>,
+}
+
+/// A marker-less explicit root where `git init` would nest a second
+/// repository or do nothing (#20434).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum UnmarkedRoot {
+    /// A directory below the repository root held here.
+    InsideRepository(PathBuf),
+    /// The bare repository at the path held here.
+    BareRepository(PathBuf),
+}
+
+impl RootStatus {
+    /// The path-free next step for a refused root: [`RootErrorCode::next_step`]
+    /// unless Git already holds a repository there.
+    pub(crate) fn next_step(&self, code: RootErrorCode) -> &'static str {
+        match self.unmarked {
+            Some(UnmarkedRoot::InsideRepository(_)) => {
+                "pass `--root` the enclosing repository's top-level directory; this root is already inside that repository"
+            }
+            Some(UnmarkedRoot::BareRepository(_)) => {
+                "this is a bare repository with no checked-out source; pass `--root` a work tree of it"
+            }
+            None => code.next_step(self.source),
+        }
+    }
+}
+
+/// How long each repository question may take; doctor gives its tools the
+/// same.
+const UNMARKED_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Git's own answer decides what holds a marker-less root: an empty `.git`
+/// directory or a dangling gitfile is not a repository, and
+/// `GIT_CEILING_DIRECTORIES` bounds the walk. The marker walk answers only
+/// when Git gives no verdict: it cannot run, it refuses a repository it found
+/// (ownership), or the root is inside a `.git` directory.
+/// How Git words a dangling gitfile changes between versions, so the walk
+/// checks that itself ([`holds_repository`]).
+fn unmarked_root(root: &Path) -> Option<UnmarkedRoot> {
+    let ask = |args: &[&str]| {
+        crate::git::run_git_discovery_probe(root, args, UNMARKED_PROBE_TIMEOUT).ok()
+    };
+    // A root inside a bare repository (`refs/`, `hooks/`) is that repository,
+    // so it is named by its Git directory, not by the configured root.
+    if let Some(output) = ask(&["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
+        && output.status.success()
+        && let Some(git_dir) = output.stdout.strip_prefix(b"true\n").and_then(printed_path)
+    {
+        return Some(UnmarkedRoot::BareRepository(git_dir));
+    }
+    if let Some(output) = ask(&["rev-parse", "--show-toplevel"]) {
+        if output.status.success() {
+            let top = printed_path(&output.stdout)?.canonicalize().ok()?;
+            return (top != root && root.starts_with(&top))
+                .then_some(UnmarkedRoot::InsideRepository(top));
+        }
+        if String::from_utf8_lossy(&output.stderr).contains("not a git repository") {
+            return None;
+        }
+    }
+    root.ancestors()
+        .skip(1)
+        .find(|ancestor| {
+            holds_repository(ancestor) && git_work_tree_for(ancestor) == GitWorkTree::Detected
+        })
+        .map(|ancestor| UnmarkedRoot::InsideRepository(ancestor.to_path_buf()))
+}
+
+/// Whether `dir/.git` leads to a repository: a directory with a `HEAD`, or a
+/// gitfile whose target has one. An entry that is there but can't be read
+/// counts, because Git may only refuse it to this user.
+fn holds_repository(dir: &Path) -> bool {
+    let marker = dir.join(".git");
+    let has_head = |git_dir: &Path| match std::fs::symlink_metadata(git_dir.join("HEAD")) {
+        Ok(_) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+    };
+    if marker.is_dir() {
+        return has_head(&marker);
+    }
+    match std::fs::read_to_string(&marker) {
+        Ok(text) => text
+            .strip_prefix("gitdir:")
+            .is_some_and(|target| has_head(&dir.join(target.trim()))),
+        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+    }
+}
+
+/// One path as Git prints it, kept as bytes on Unix so a name that is not
+/// UTF-8 still names its directory.
+fn printed_path(stdout: &[u8]) -> Option<PathBuf> {
+    let line = stdout.strip_suffix(b"\n").unwrap_or(stdout);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(line).ok().map(PathBuf::from)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -301,6 +412,16 @@ impl WorkspaceStatus {
     }
 }
 
+impl WorkspaceStatus {
+    /// This status with the configuration a later analysis of the same root
+    /// loaded, limitations included.
+    pub(crate) fn with_configuration(mut self, configuration: ConfigurationStatus) -> Self {
+        self.limitations = limitations(configuration.project_config_state, self.root.git_work_tree);
+        self.configuration = configuration;
+        self
+    }
+}
+
 /// The `ripr.toml` line is a fact about this root, not a constant: a cold
 /// agent on a Python or TypeScript repository without `ripr.toml` read
 /// "ripr.toml is detected" and went looking for a file that was not there.
@@ -404,7 +525,12 @@ fn validate_root(root: PathBuf, source: RootSource) -> ResolvedRoot {
     };
     let markers = repository_markers(&canonical);
     if markers.is_empty() {
-        return unavailable_root_with_source(source, RootErrorCode::RepositoryMarkerMissing);
+        let mut refused =
+            unavailable_root_with_source(source, RootErrorCode::RepositoryMarkerMissing);
+        if source == RootSource::Explicit {
+            refused.root.unmarked = unmarked_root(&canonical);
+        }
+        return refused;
     }
     // The analysis path consumes the workspace's own configuration, so the
     // status projects the honest posture (#6825): `loaded` with the text
@@ -433,6 +559,7 @@ fn validate_root(root: PathBuf, source: RootSource) -> ResolvedRoot {
             repository_markers: markers,
             git_work_tree: Some(git_work_tree_for(&canonical)),
             error_code: None,
+            unmarked: None,
         },
         project_config_state,
         project_config_identity,
@@ -453,6 +580,7 @@ fn unavailable_root_with_source(source: RootSource, error_code: RootErrorCode) -
             repository_markers: Vec::new(),
             git_work_tree: None,
             error_code: Some(error_code),
+            unmarked: None,
         },
         project_config_state: ProjectConfigState::Unavailable,
         project_config_identity: None,
@@ -502,397 +630,4 @@ fn root_identity(root: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    #[test]
-    fn root_error_code_text_matches_its_wire_code_and_root_source() -> Result<(), String> {
-        for code in [
-            RootErrorCode::CurrentDirectoryUnavailable,
-            RootErrorCode::RootMissing,
-            RootErrorCode::RootNotDirectory,
-            RootErrorCode::RootCanonicalizeFailed,
-            RootErrorCode::RepositoryMarkerMissing,
-        ] {
-            let wire = serde_json::to_value(code).map_err(|error| error.to_string())?;
-            assert_eq!(wire, code.as_str(), "{code:?}");
-        }
-        let explicit = RootErrorCode::RepositoryMarkerMissing.cause(RootSource::Explicit);
-        assert!(
-            explicit.ends_with("found at the configured root"),
-            "{explicit}"
-        );
-        assert!(explicit.contains("Cargo.toml") && explicit.contains("Makefile.PL"));
-        let discovered = RootErrorCode::RepositoryMarkerMissing.cause(RootSource::Unavailable);
-        assert!(discovered.ends_with("its ancestors"), "{discovered}");
-        Ok(())
-    }
-
-    fn temporary_root(label: &str) -> PathBuf {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "ripr-mcp-workspace-status-{label}-{}-{counter}",
-            std::process::id()
-        ))
-    }
-
-    fn git_marker_probe(label: &str, setup: impl Fn(&Path)) -> Result<GitWorkTree, String> {
-        let root = temporary_root(label);
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        setup(&root);
-        let probed = git_work_tree_for(&root);
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(probed)
-    }
-
-    #[test]
-    fn git_marker_probe_accepts_directory_and_valid_gitfile_only() -> Result<(), String> {
-        let directory = git_marker_probe("git-dir", |root| {
-            let _ = std::fs::create_dir_all(root.join(".git"));
-        })?;
-        assert_eq!(directory, GitWorkTree::Detected);
-        let gitfile = git_marker_probe("gitfile-ok", |root| {
-            let _ = std::fs::write(root.join(".git"), "gitdir: ../main/.git/worktrees/w\n");
-        })?;
-        assert_eq!(gitfile, GitWorkTree::Detected);
-        for (label, text) in [
-            ("gitfile-empty", ""),
-            ("gitfile-garbage", "not a gitfile\n"),
-            ("gitfile-nopath", "gitdir:   \n"),
-            ("gitfile-no-space", "gitdir:../main/.git/worktrees/w\n"),
-            ("gitfile-second-line", "\ngitdir: x\n"),
-        ] {
-            let probed = git_marker_probe(label, |root| {
-                let _ = std::fs::write(root.join(".git"), text);
-            })?;
-            assert_eq!(probed, GitWorkTree::MarkerInvalid, "{label}");
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn git_marker_probe_rejects_a_non_regular_marker_without_opening_it() -> Result<(), String> {
-        // A FIFO `.git` would block File::open forever if it were opened.
-        use std::os::unix::fs::FileTypeExt;
-        // The setup must prove the marker really is a FIFO, or MarkerInvalid
-        // could be produced by a missing marker for the wrong reason.
-        let setup_outcome = std::cell::RefCell::new(Err("setup did not run".to_string()));
-        let probed = git_marker_probe("gitfile-fifo", |root| {
-            let marker = root.join(".git");
-            let outcome = match std::process::Command::new("mkfifo").arg(&marker).status() {
-                Err(error) => Err(format!("mkfifo: {error}")),
-                Ok(status) if !status.success() => Err(format!("mkfifo failed: {status}")),
-                Ok(_) => match std::fs::symlink_metadata(&marker) {
-                    Err(error) => Err(format!("marker metadata: {error}")),
-                    Ok(metadata) if !metadata.file_type().is_fifo() => {
-                        Err("created .git marker is not a FIFO".to_string())
-                    }
-                    Ok(_) => Ok(()),
-                },
-            };
-            *setup_outcome.borrow_mut() = outcome;
-        })?;
-        setup_outcome.into_inner()?;
-        assert_eq!(probed, GitWorkTree::MarkerInvalid);
-        Ok(())
-    }
-
-    #[test]
-    fn git_marker_probe_requires_the_space_after_gitdir() -> Result<(), String> {
-        let no_space = git_marker_probe("gitfile-nospace-only", |root| {
-            let _ = std::fs::write(root.join(".git"), "gitdir:/elsewhere\n");
-        })?;
-        assert_eq!(no_space, GitWorkTree::MarkerInvalid);
-        let spaced = git_marker_probe("gitfile-spaced", |root| {
-            let _ = std::fs::write(root.join(".git"), "gitdir: /elsewhere\n");
-        })?;
-        assert_eq!(spaced, GitWorkTree::Detected);
-        Ok(())
-    }
-
-    #[test]
-    fn malformed_git_marker_is_serialized_and_limited_but_a_clean_one_is_absent()
-    -> Result<(), String> {
-        let invalid = serde_json::to_value(Some(GitWorkTree::MarkerInvalid))
-            .map_err(|error| error.to_string())?;
-        assert_eq!(invalid, "marker_invalid");
-        assert!(git_work_tree_is_clean(&Some(GitWorkTree::Detected)));
-        assert!(!git_work_tree_is_clean(&Some(GitWorkTree::NotDetected)));
-        assert!(!git_work_tree_is_clean(&Some(GitWorkTree::MarkerInvalid)));
-        let limited = limitations(
-            ProjectConfigState::BuiltInDefaultsOnly,
-            Some(GitWorkTree::MarkerInvalid),
-        );
-        assert!(limited.iter().any(|text| text.contains("gitdir: <path>")));
-        Ok(())
-    }
-
-    #[test]
-    fn ready_state_disavows_analysis_in_its_own_limitations() -> Result<(), String> {
-        // #10540: the "ready means root discovery only" disavowal must ride
-        // the served document, not only the tool description — a consumer of
-        // structuredContent or the status resource never sees description text.
-        let limited = limitations(ProjectConfigState::BuiltInDefaultsOnly, None);
-        if !limited
-            .iter()
-            .any(|text| text.contains("workspace_state ready"))
-        {
-            return Err(format!(
-                "ready-state disavowal must be a document limitation: {limited:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn explicit_repository_root_is_hashed_and_never_serialized() -> Result<(), String> {
-        let root = temporary_root("ready");
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n")
-            .map_err(|error| error.to_string())?;
-        std::fs::write(root.join("ripr.toml"), "[analysis]\nmode = \"draft\"\n")
-            .map_err(|error| error.to_string())?;
-
-        let status = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-        let encoded = serde_json::to_string(&status).map_err(|error| error.to_string())?;
-        let canonical = root
-            .canonicalize()
-            .map_err(|error| error.to_string())?
-            .to_string_lossy()
-            .into_owned();
-
-        if status.workspace_state != WorkspaceState::Ready {
-            return Err("expected a ready workspace status".to_string());
-        }
-        if status.configuration.project_config_state != ProjectConfigState::Loaded {
-            return Err("a loadable ripr.toml must project the loaded posture".to_string());
-        }
-        let identity = status
-            .configuration
-            .project_config_identity
-            .clone()
-            .ok_or_else(|| "a loaded config must publish its text fingerprint".to_string())?;
-        if !identity.starts_with("fnv1a64:") {
-            return Err(format!(
-                "project_config_identity must be the text fingerprint: {identity}"
-            ));
-        }
-        if status.trust.project_config_trust != ProjectConfigTrust::NotEstablished
-            || status.trust.effective_access != EffectiveAccess::ReadOnlyStatus
-        {
-            return Err("workspace launch must not imply project-configuration trust".to_string());
-        }
-        if encoded.contains(&canonical) {
-            return Err("serialized status leaked the canonical root path".to_string());
-        }
-        if status
-            .root
-            .identity
-            .as_deref()
-            .is_none_or(|value| !value.starts_with("root:sha256:"))
-        {
-            return Err("root identity must be a bounded hash".to_string());
-        }
-
-        std::fs::remove_dir_all(root).map_err(|error| error.to_string())
-    }
-
-    /// The `ripr.toml` limitation must follow the load posture (#6825):
-    /// absent for a loadable config (`loaded`), present only when a config
-    /// entry exists but cannot be read or parsed (`detected_not_loaded`),
-    /// and absent for a root without one and for an unavailable root.
-    #[test]
-    fn ripr_toml_limitation_is_reported_only_when_detected() -> Result<(), String> {
-        const DETECTED: &str =
-            "project-local ripr.toml is detected but not loaded by workspace discovery";
-        let root = temporary_root("limitation");
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"p\"\n")
-            .map_err(|error| error.to_string())?;
-
-        let without = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-        if without.configuration.project_config_state != ProjectConfigState::BuiltInDefaultsOnly {
-            return Err("a root without ripr.toml must use built-in defaults".to_string());
-        }
-        if without.limitations.contains(&DETECTED) {
-            return Err(format!(
-                "a root without ripr.toml must not claim one is detected: {:?}",
-                without.limitations
-            ));
-        }
-
-        // A loadable ripr.toml is loaded: no detected-not-loaded limitation.
-        std::fs::write(root.join("ripr.toml"), "[analysis]\nmode = \"draft\"\n")
-            .map_err(|error| error.to_string())?;
-        let with = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-        if with.configuration.project_config_state != ProjectConfigState::Loaded
-            || with.limitations.contains(&DETECTED)
-        {
-            return Err(format!(
-                "a loadable ripr.toml must project loaded without the limitation: {:?}",
-                with.limitations
-            ));
-        }
-
-        // A present but unparseable ripr.toml stays detected-not-loaded:
-        // the refresh attempt fails closed with `config_invalid`.
-        std::fs::write(root.join("ripr.toml"), "not valid toml =\n")
-            .map_err(|error| error.to_string())?;
-        let unreadable = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-        if unreadable.configuration.project_config_state != ProjectConfigState::DetectedNotLoaded
-            || !unreadable.limitations.contains(&DETECTED)
-        {
-            return Err(format!(
-                "an unparseable ripr.toml must stay detected and not loaded: {:?}",
-                unreadable.limitations
-            ));
-        }
-        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-
-        let missing = WorkspaceStatus::resolve_with_root(Some(root)).0;
-        if missing.workspace_state != WorkspaceState::Unavailable
-            || missing.limitations.contains(&DETECTED)
-        {
-            return Err(format!(
-                "an unavailable root must not claim ripr.toml is detected: {:?}",
-                missing.limitations
-            ));
-        }
-        Ok(())
-    }
-
-    /// A dangling `ripr.toml` is present but unreadable: workspace status must
-    /// not claim built-in defaults, matching `load_for_root`.
-    #[cfg(unix)]
-    #[test]
-    fn dangling_ripr_toml_symlink_is_present_not_built_in_defaults() -> Result<(), String> {
-        const DETECTED: &str =
-            "project-local ripr.toml is detected but not loaded by workspace discovery";
-        let root = temporary_root("dangling-config");
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n")
-            .map_err(|error| error.to_string())?;
-        std::os::unix::fs::symlink("no-such-target.toml", root.join("ripr.toml"))
-            .map_err(|error| error.to_string())?;
-
-        let load_error = match crate::config::load_for_root(&root) {
-            Ok(_) => {
-                return Err("load_for_root must refuse a dangling ripr.toml".to_string());
-            }
-            Err(error) => error,
-        };
-        if !load_error.contains("ripr.toml") {
-            return Err(format!(
-                "load_for_root must name ripr.toml for a dangling link: {load_error}"
-            ));
-        }
-
-        let status = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-        if status.configuration.project_config_state != ProjectConfigState::DetectedNotLoaded {
-            return Err(format!(
-                "a dangling ripr.toml must be present, not {:?}: {:?}",
-                status.configuration.project_config_state, status.limitations
-            ));
-        }
-        if !status.limitations.contains(&DETECTED) {
-            return Err(format!(
-                "a dangling ripr.toml must not be described as built-in defaults: {:?}",
-                status.limitations
-            ));
-        }
-
-        std::fs::remove_dir_all(root).map_err(|error| error.to_string())
-    }
-
-    #[test]
-    fn invalid_explicit_root_fails_closed_without_path_disclosure() -> Result<(), String> {
-        let root = temporary_root("missing");
-        let status = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-        let encoded = serde_json::to_string(&status).map_err(|error| error.to_string())?;
-
-        if status.workspace_state != WorkspaceState::Unavailable {
-            return Err("missing root must be unavailable".to_string());
-        }
-        if status.root.error_code != Some(RootErrorCode::RootMissing) {
-            return Err("missing root must carry root_missing".to_string());
-        }
-        let rejected_root = root.to_string_lossy();
-        if encoded.contains(rejected_root.as_ref()) {
-            return Err("unavailable status leaked the rejected path".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn git_only_repository_root_is_a_valid_marker() -> Result<(), String> {
-        let root = temporary_root("git-only");
-        std::fs::create_dir_all(root.join(".git")).map_err(|error| error.to_string())?;
-
-        let status = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-
-        if status.workspace_state != WorkspaceState::Ready {
-            return Err("a .git-only repository must not be rejected as unmarked".to_string());
-        }
-        if status.root.repository_markers != [".git".to_string()] {
-            return Err(format!(
-                ".git must be reported as the repository marker: {:?}",
-                status.root.repository_markers
-            ));
-        }
-        if status.root.error_code.is_some() {
-            return Err("a validated .git-only root must not carry an error code".to_string());
-        }
-
-        std::fs::remove_dir_all(root).map_err(|error| error.to_string())
-    }
-
-    #[test]
-    fn gitfile_repository_root_is_a_valid_marker() -> Result<(), String> {
-        // Worktrees and submodules keep `.git` as a file pointing at the
-        // real metadata directory.
-        let root = temporary_root("gitfile");
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        std::fs::write(root.join(".git"), "gitdir: /elsewhere\n")
-            .map_err(|error| error.to_string())?;
-
-        let status = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-
-        if status.workspace_state != WorkspaceState::Ready {
-            return Err("a gitfile-only repository must not be rejected as unmarked".to_string());
-        }
-        if status.root.repository_markers != [".git".to_string()] {
-            return Err(format!(
-                ".git must be reported as the repository marker: {:?}",
-                status.root.repository_markers
-            ));
-        }
-
-        std::fs::remove_dir_all(root).map_err(|error| error.to_string())
-    }
-
-    #[test]
-    fn project_root_still_reports_file_markers_alongside_git() -> Result<(), String> {
-        let root = temporary_root("git-and-project");
-        std::fs::create_dir_all(root.join(".git")).map_err(|error| error.to_string())?;
-        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n")
-            .map_err(|error| error.to_string())?;
-
-        let status = WorkspaceStatus::resolve_with_root(Some(root.clone())).0;
-
-        if status.workspace_state != WorkspaceState::Ready {
-            return Err("a .git plus project-file root must stay ready".to_string());
-        }
-        if status.root.repository_markers != [".git".to_string(), "Cargo.toml".to_string()] {
-            return Err(format!(
-                ".git and the project file must both be reported: {:?}",
-                status.root.repository_markers
-            ));
-        }
-
-        std::fs::remove_dir_all(root).map_err(|error| error.to_string())
-    }
-}
+mod tests;

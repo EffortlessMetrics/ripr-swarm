@@ -155,8 +155,11 @@ fn validate_fast_report(files: &[String], report: &str) -> Result<(), String> {
     if categories.support_tiers {
         required.push("check-support-tiers");
     }
+    if crate::check_fast_cli::selects_docs_history(files) {
+        required.push(crate::check_fast_cli::DOCS_GATE);
+    }
     if categories.cli_help {
-        required.push(crate::check_fast_cli::GATE);
+        required.push(crate::check_fast_cli::CLI_GATE);
     }
     if categories.rust_src {
         required.extend([
@@ -655,6 +658,37 @@ mod tests {
             selected_receipt(&[path], &complete).0?;
         }
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docs_history_case_must_be_in_ran_for_its_own_inputs() {
+        for path in [
+            ".github/workflows/routed-rust.yml",
+            "xtask/tests/docs_history_fetch.rs",
+        ] {
+            let (result, _) = selected_receipt(&[path], EMPTY_FAST_REPORT);
+            assert!(result.is_err_and(|error| error.contains("docs-history-workflow")));
+            let skipped =
+                EMPTY_FAST_REPORT.replace("Skipped:\n", "Skipped:\n- docs-history-workflow\n");
+            assert!(
+                selected_receipt(&[path], &skipped)
+                    .0
+                    .is_err_and(|error| error.contains("docs-history-workflow"))
+            );
+        }
+        assert!(!crate::check_fast_cli::selects_docs_history(&[
+            "fixtures/.github/workflows/routed-rust.yml".into(),
+            "xtask/tests/docs_history_fetch.rs.bak".into()
+        ]));
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn unix_docs_history_target_is_unavailable() {
+        assert!(!crate::check_fast_cli::selects_docs_history(&[
+            ".github/workflows/routed-rust.yml".into()
+        ]));
     }
 
     #[test]

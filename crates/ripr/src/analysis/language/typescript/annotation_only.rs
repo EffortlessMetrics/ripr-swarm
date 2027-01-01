@@ -13,8 +13,8 @@
 //! TypeScript erases. Equal skeletons mean an annotation-only change. The
 //! check fails closed: a line that does not parse as a supported shape on
 //! either side, or whose runtime text differs anywhere (a default value, a
-//! parameter name, a body, an `as` cast inside an expression), keeps its
-//! probe.
+//! parameter name, a body, an `as` cast inside an expression) is left to
+//! [`super::erased_type_lines`], which reads the whole file.
 
 use super::*;
 use oxc_ast::ast::MethodDefinitionKind;
@@ -360,13 +360,12 @@ fn is_empty_block(body: &str) -> bool {
 /// metadata) fail closed, as does any line [`is_signature_opening_line`]
 /// rejects.
 /// Whether `text` holds `name` as a whole JS identifier.
-fn mentions_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+pub(super) fn mentions_identifier(text: &str, name: &str) -> bool {
+    let is_ident = |at: usize| super::is_js_name_byte_at(text.as_bytes(), at);
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let end = start + name.len();
-            (start == 0 || !is_ident(text.as_bytes()[start - 1]))
-                && !text.as_bytes().get(end).is_some_and(|byte| is_ident(*byte))
+            (start == 0 || !is_ident(start - 1)) && !is_ident(end)
         })
 }
 
@@ -398,4 +397,129 @@ pub(crate) fn is_new_owner_opening_line(
                 .any(|removed| mentions_identifier(removed, &owner.name))
     });
     opens_owner_with_added_body && is_signature_opening_line(file, line_text)
+}
+
+/// Most signature lines one header is read across. A longer header keeps its
+/// probes.
+const MAX_WRAPPED_HEADER_LINES: usize = 64;
+
+/// New-side lines that belong to the WRAPPED signature of a new function,
+/// method, or arrow owner (#14097): the multi-line counterpart of
+/// [`is_new_owner_opening_line`].
+///
+/// ```text
+/// export function discounted(
+///   price: number,
+///   amount: number,
+/// ): number {
+/// ```
+///
+/// None of those four lines holds behavior of its own; the body lines carry
+/// the probes. A formatter wraps a signature by width alone, so the one-line
+/// and the wrapped spelling must read the same. The header is the run from
+/// the owner's first line to the first line that ends in `{` outside the
+/// parameter list, and it counts only when the joined text passes
+/// [`is_signature_opening_line`], so a destructuring default, a parameter
+/// property, a computed key or a decorator anywhere in it keeps every line
+/// probed. A line that holds a whole parameter with its default value
+/// (`limit = 10,`) keeps its probe and the other lines lose theirs; a default
+/// that spans lines keeps every line. Fails closed as well when a header
+/// line is not an added line (`is_added_line`), when the body holds no added
+/// probe line, when a removed line names the owner (a changed signature), for
+/// a constructor or module initializer, and past
+/// [`MAX_WRAPPED_HEADER_LINES`]. A one-line header is left to
+/// [`is_new_owner_opening_line`].
+pub(crate) fn new_owner_wrapped_header_lines(
+    file: &Path,
+    changed_file_normalized: &str,
+    source_lines: &[&str],
+    owners: &[TypeScriptOwner],
+    removed_texts: &[&str],
+    is_added_line: impl Fn(usize) -> bool,
+    has_added_probe_line: impl Fn(usize) -> bool,
+) -> std::collections::BTreeSet<usize> {
+    let mut header_lines = std::collections::BTreeSet::new();
+    for owner in owners {
+        // Cheapest tests first: this runs over every workspace owner once
+        // per changed file.
+        if owner.end_line <= owner.start_line
+            || owner.start_line == 0
+            || !is_added_line(owner.start_line)
+            || matches!(owner.owner_kind, OwnerKind::ModuleFunction)
+            || owner.method_kind == TypeScriptMethodKind::Constructor
+            || !normalized_path_eq(&owner.file, changed_file_normalized)
+            || removed_texts
+                .iter()
+                .any(|removed| mentions_identifier(removed, &owner.name))
+        {
+            continue;
+        }
+        let last_candidate = owner
+            .end_line
+            .min(owner.start_line + MAX_WRAPPED_HEADER_LINES - 1)
+            .min(source_lines.len());
+        let mut joined = String::new();
+        // The header without the lines that hold a parameter default, and
+        // those lines (#21212). The default runs; the rest of the header does
+        // not.
+        let mut without_defaults = String::new();
+        let mut default_lines = Vec::new();
+        // Round-bracket depth of the header read so far. It only chooses
+        // where to try the parse; the parse decides. A miscount (a bracket
+        // inside a string or a comment) therefore costs a missed header,
+        // never a wrong one.
+        let mut depth = 0usize;
+        for line in owner.start_line..=last_candidate {
+            if !is_added_line(line) {
+                break;
+            }
+            let Some(text) = source_lines.get(line - 1) else {
+                break;
+            };
+            // A comment line is no part of the signature. It can hold an `@`
+            // (`// eslint-disable-next-line @scope/rule`) or a bracket.
+            if line > owner.start_line && text.trim_start().starts_with("//") {
+                continue;
+            }
+            if text.contains('@') {
+                break;
+            }
+            joined.push_str(text);
+            joined.push('\n');
+            if line > owner.start_line && text.replace("=>", "").contains('=') {
+                default_lines.push(line);
+            } else {
+                without_defaults.push_str(text);
+                without_defaults.push('\n');
+            }
+            for ch in text.chars() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            // A `{` inside the parameter list opens a destructuring pattern
+            // or an object type, not the body.
+            if depth > 0 || !text.trim_end().ends_with('{') {
+                continue;
+            }
+            // The first `{` outside the parameter list closes the header. On
+            // the owner's first line that is a one-line header, which
+            // `is_new_owner_opening_line` reads.
+            if line > owner.start_line && (line + 1..=owner.end_line).any(&has_added_probe_line) {
+                if is_signature_opening_line(file, &joined) {
+                    header_lines.extend(owner.start_line..=line);
+                } else if !default_lines.is_empty()
+                    && is_signature_opening_line(file, &without_defaults)
+                {
+                    header_lines.extend(
+                        (owner.start_line..=line).filter(|line| !default_lines.contains(line)),
+                    );
+                }
+            }
+            break;
+        }
+    }
+    header_lines
 }

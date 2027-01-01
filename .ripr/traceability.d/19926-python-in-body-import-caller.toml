@@ -1,0 +1,16 @@
+# A Python cross-module caller that imports the helper in its own body is a reach-only edge (#19926), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/cross_module_caller_tests.rs::given_an_import_in_the_callers_body_then_the_call_is_the_edge",
+  "crates/ripr/src/analysis/language/python/cross_module_caller_tests.rs::given_an_import_in_the_callers_body_behind_a_same_module_hop_then_the_chain_is_followed",
+  "crates/ripr/src/analysis/language/python/cross_module_caller_tests.rs::given_an_in_body_import_that_may_not_be_the_owner_then_no_edge_is_made",
+  "crates/ripr/src/analysis/language/python/cross_module_caller_tests.rs::own_scope_import_callees_record_only_exact_called_imports",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/module_callees.rs",
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]
+fixtures = [
+  "fixtures/python_helper_imported_in_caller_body",
+]

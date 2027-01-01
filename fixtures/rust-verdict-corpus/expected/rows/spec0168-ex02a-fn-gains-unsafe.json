@@ -14,7 +14,11 @@
   "observed_classifications": [
     "static_unknown"
   ],
+  "stop_reasons": [
+    "unsafe_obligation"
+  ],
   "outcome": "abstained",
+  "abstention_expected": true,
   "contradictions": [],
   "findings_scored": 1,
   "findings_contradicted": 0,

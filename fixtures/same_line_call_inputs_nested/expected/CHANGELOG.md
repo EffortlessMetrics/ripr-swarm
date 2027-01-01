@@ -1,0 +1,82 @@
+# Golden Output Changes
+
+## Pending — same_line_call_inputs_nested (1)
+
+Reason:
+RIPR-SPEC-0001: nested input is not an observed outer return for issue 13373
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_nested --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — same_line_call_inputs_nested (2)
+
+Reason:
+RIPR-SPEC-0001: regenerate pairing explanation after accepted main prerequisite #13400; classifications and evidence unchanged
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_nested --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — same_line_call_inputs_nested (3)
+
+Reason:
+RIPR-SPEC-0422: additive evidence_stages rows (#13443); fixture landed after the 905-fixture bless, main-health recovery
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_nested --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — same_line_call_inputs_nested (4)
+
+Reason:
+RIPR-SPEC-0122: the check digest states each fact once (no Why hint the Analyzer limit line repeats; no stage detail that repeats the missing-evidence line)
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_nested --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — same_line_call_inputs_nested (5)
+
+Reason:
+RIPR-SPEC-0122: the top-gap Safe next action points at the Next step the digest prints (#14173)
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_nested --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — same_line_call_inputs_nested (6)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_nested --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — same_line_call_inputs_nested (7)
+
+Reason:
+RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_nested --reason "..."`
+
+Updated:
+- `expected/human.txt`

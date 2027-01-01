@@ -48,7 +48,7 @@ use super::rust_index::{FileFactsView, RustIndex, TestSummary};
 use super::seams::{RepoSeam, RequiredDiscriminator};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Per-test value facts that do not depend on a specific seam. Built
@@ -348,49 +348,6 @@ impl ValueEnvFacts {
             bare_std_path_buf_imported: path_constructor_imports.path_buf,
         }
     }
-}
-
-/// Per-test, per-seam resolution environment. The expensive
-/// seam-independent scans live in [`ValueEnvFacts`]; each call-arg
-/// lookup is a `BTreeMap` lookup plus a small list scan.
-pub(crate) struct ValueEnv<'a> {
-    seam: &'a RepoSeam,
-    facts: &'a ValueEnvFacts,
-}
-
-impl<'a> ValueEnv<'a> {
-    pub(crate) fn new(seam: &'a RepoSeam, facts: &'a ValueEnvFacts) -> Self {
-        Self { seam, facts }
-    }
-
-    /// Resolve a single owner-call argument to one or more
-    /// `(value, ValueContext)` records. Empty vec means "could not
-    /// resolve" - caller leaves the arg as opaque (preserves the
-    /// existing `activation_unknown` classification semantics).
-    #[cfg(test)]
-    pub(crate) fn resolve(&self, arg: &str) -> Vec<(String, ValueContext)> {
-        let trimmed = arg.trim().trim_end_matches([',', ';']);
-        self.resolve_expr_at_position(
-            trimmed,
-            SourcePosition {
-                line: usize::MAX,
-                column: usize::MAX,
-            },
-            true,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn resolve_at(&self, arg: &str, call_line: usize) -> Vec<(String, ValueContext)> {
-        self.resolve_at_position(
-            arg,
-            SourcePosition {
-                line: call_line,
-                column: usize::MAX,
-            },
-        )
-    }
-
     pub(crate) fn resolve_at_call(
         &self,
         arg: &str,
@@ -422,6 +379,30 @@ impl<'a> ValueEnv<'a> {
             || self.field_assignment_is_invalidated(object, assignment.position, call_position)
     }
 
+    #[cfg(test)]
+    pub(crate) fn resolve_at(&self, arg: &str, call_line: usize) -> Vec<(String, ValueContext)> {
+        self.resolve_at_position(
+            arg,
+            SourcePosition {
+                line: call_line,
+                column: usize::MAX,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resolve(&self, arg: &str) -> Vec<(String, ValueContext)> {
+        let trimmed = arg.trim().trim_end_matches([',', ';']);
+        self.resolve_expr_at_position(
+            trimmed,
+            SourcePosition {
+                line: usize::MAX,
+                column: usize::MAX,
+            },
+            true,
+        )
+    }
+
     fn resolve_at_position(
         &self,
         arg: &str,
@@ -446,7 +427,7 @@ impl<'a> ValueEnv<'a> {
         if let Some(inner) = unwrap_option_or_result(trimmed) {
             return self.resolve_identifier_or_literal_at(inner.as_str(), call_position);
         }
-        if let Some(inner) = unwrap_path_literal_constructor(trimmed, self.facts) {
+        if let Some(inner) = unwrap_path_literal_constructor(trimmed, self) {
             return self.resolve_identifier_or_literal_at(inner.as_str(), call_position);
         }
         self.resolve_identifier_or_literal_at(trimmed, call_position)
@@ -457,9 +438,6 @@ impl<'a> ValueEnv<'a> {
         expr: &str,
         call_position: SourcePosition,
     ) -> Vec<(String, ValueContext)> {
-        // If it parses as a literal, just emit it. Re-uses the upstream
-        // scalar_values shape implicitly: integers, floats, strings,
-        // chars, simple paths.
         if looks_like_literal(expr) {
             return vec![(expr.to_string(), ValueContext::FunctionArgument)];
         }
@@ -477,10 +455,9 @@ impl<'a> ValueEnv<'a> {
                 .collect();
         }
         if let Some((object, field)) = field_projection(expr)
-            && let Some(binding) = self.facts.struct_field_bindings.get(object)
+            && let Some(binding) = self.struct_field_bindings.get(object)
             && binding.position.at_or_before(call_position)
             && !self
-                .facts
                 .struct_field_invalidations
                 .get(object)
                 .is_some_and(|positions| {
@@ -496,19 +473,16 @@ impl<'a> ValueEnv<'a> {
             return Vec::new();
         }
 
-        // 2. Let binding.
-        if let Some(value) = self.facts.let_bindings.get(expr) {
+        if let Some(value) = self.let_bindings.get(expr) {
             return vec![(value.as_ref().to_owned(), ValueContext::FunctionArgument)];
         }
-        // 3. Rstest case (positional).
         if let Some(idx) = self
-            .facts
             .case_param_names
             .iter()
             .position(|n| n.as_ref() == expr)
         {
             let mut out = Vec::new();
-            for case in &self.facts.rstest_cases {
+            for case in &self.rstest_cases {
                 if let Some(value) = case.get(idx) {
                     out.push((value.as_ref().to_owned(), ValueContext::TableRow));
                 }
@@ -517,15 +491,13 @@ impl<'a> ValueEnv<'a> {
                 return out;
             }
         }
-        // 4. Table-row binding.
-        if let Some(values) = self.facts.table_bindings.get(expr) {
+        if let Some(values) = self.table_bindings.get(expr) {
             return values
                 .iter()
                 .map(|v| (v.as_ref().to_owned(), ValueContext::TableRow))
                 .collect();
         }
-        // 5. Same-file const/static.
-        if let Some(value) = self.facts.module_constants.get(expr) {
+        if let Some(value) = self.module_constants.get(expr) {
             return vec![(value.as_ref().to_owned(), ValueContext::FunctionArgument)];
         }
         Vec::new()
@@ -538,7 +510,6 @@ impl<'a> ValueEnv<'a> {
         call_position: SourcePosition,
     ) -> Option<&FieldAssignmentBinding> {
         let local_binding = self
-            .facts
             .local_binding_positions
             .get(object)?
             .iter()
@@ -546,7 +517,6 @@ impl<'a> ValueEnv<'a> {
             .filter(|position| position.at_or_before(call_position))
             .max_by_key(|position| (position.line, position.column))?;
         let assignment = self
-            .facts
             .field_assignments
             .get(object)?
             .get(field)?
@@ -565,8 +535,7 @@ impl<'a> ValueEnv<'a> {
         assignment_position: SourcePosition,
         call_position: SourcePosition,
     ) -> bool {
-        self.facts
-            .field_assignment_invalidations
+        self.field_assignment_invalidations
             .get(object)
             .is_some_and(|positions| {
                 positions.iter().any(|position| {
@@ -574,6 +543,56 @@ impl<'a> ValueEnv<'a> {
                         && position.at_or_before(call_position)
                 })
             })
+    }
+}
+
+/// Per-test, per-seam resolution environment. The expensive
+/// seam-independent scans live in [`ValueEnvFacts`]; each call-arg
+/// lookup is a `BTreeMap` lookup plus a small list scan.
+pub(crate) struct ValueEnv<'a> {
+    seam: &'a RepoSeam,
+    facts: &'a ValueEnvFacts,
+}
+
+impl<'a> ValueEnv<'a> {
+    pub(crate) fn new(seam: &'a RepoSeam, facts: &'a ValueEnvFacts) -> Self {
+        Self { seam, facts }
+    }
+
+    /// Resolve a single owner-call argument to one or more
+    /// `(value, ValueContext)` records. Empty vec means "could not
+    /// resolve" - caller leaves the arg as opaque (preserves the
+    /// existing `activation_unknown` classification semantics).
+    #[cfg(test)]
+    pub(crate) fn resolve(&self, arg: &str) -> Vec<(String, ValueContext)> {
+        self.facts.resolve(arg)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resolve_at(&self, arg: &str, call_line: usize) -> Vec<(String, ValueContext)> {
+        self.facts.resolve_at(arg, call_line)
+    }
+
+    pub(crate) fn resolve_at_call(
+        &self,
+        arg: &str,
+        call_line: usize,
+        call_name: &str,
+        call_text: &str,
+    ) -> Vec<(String, ValueContext)> {
+        self.facts
+            .resolve_at_call(arg, call_line, call_name, call_text)
+    }
+
+    pub(crate) fn field_assignment_value_unresolved_at_call(
+        &self,
+        arg: &str,
+        call_line: usize,
+        call_name: &str,
+        call_text: &str,
+    ) -> bool {
+        self.facts
+            .field_assignment_value_unresolved_at_call(arg, call_line, call_name, call_text)
     }
 
     /// Builder-method facts for the test body. The method name must
@@ -732,7 +751,7 @@ fn item_defines_name(line: &str, name: &str) -> bool {
     for prefix in ["struct ", "enum ", "type ", "trait ", "mod ", "union "] {
         if let Some(rest) = line.strip_prefix(prefix) {
             let ident = rest
-                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                 .next()
                 .unwrap_or_default();
             if ident == name {
@@ -829,41 +848,153 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
 /// has no literal `let` binding, is declared `mut`, or is declared by more
 /// than one `let` in the body (a shadow may rebind it to a computed value).
 pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> {
-    let cleaned = strip_comments_and_strings(body);
-    let mut declarations = find_all(&cleaned, "let ").into_iter().filter_map(|start| {
-        let after_let = &cleaned[start + 4..];
+    if !test_has_one_immutable_let_before(body, ident, body.len()) {
+        return None;
+    }
+    extract_let_bindings(body).remove(ident)
+}
+
+/// The initializer of the one immutable `let IDENT = ..;` a test body binds
+/// `ident` with, under the same single-binding rule as
+/// [`test_let_bound_literal`]. `None` when the statement carries an attribute
+/// (a `cfg` may drop it) or no initializer.
+pub(crate) fn test_let_initializer(body: &str, ident: &str) -> Option<String> {
+    use ra_ap_syntax::ast::{HasAttrs, HasName};
+    use ra_ap_syntax::{AstNode, ast};
+    if !test_has_one_immutable_let_before(body, ident, body.len()) {
+        return None;
+    }
+    let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
+    let mut bound = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|statement| {
+            matches!(statement.pat(), Some(ast::Pat::IdentPat(pattern))
+                if pattern.name().is_some_and(|name| name.text() == ident))
+        });
+    let statement = bound.next()?;
+    if bound.next().is_some()
+        || statement.attrs().next().is_some()
+        || statement.let_else().is_some()
+    {
+        return None;
+    }
+    Some(statement.initializer()?.syntax().text().to_string())
+}
+
+/// Start offsets of a `let` keyword followed by whitespace in masked source.
+pub(crate) fn let_keyword_offsets(source: &str) -> impl Iterator<Item = usize> + '_ {
+    source.match_indices("let").filter_map(|(at, keyword)| {
+        let before = source[..at].chars().next_back();
+        let rest = &source[at + keyword.len()..];
+        (!before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            && rest.starts_with(char::is_whitespace))
+        .then_some(at)
+    })
+}
+
+/// Whether the only possible binding at `at` is a plain immutable `let`.
+pub(crate) fn test_has_one_immutable_let_before(body: &str, ident: &str, at: usize) -> bool {
+    let Some(prefix) = body.get(..at) else {
+        return false;
+    };
+    let cleaned = strip_comments_and_strings(prefix);
+    let mut declarations = let_keyword_offsets(&cleaned).filter_map(|start| {
+        let after_let = &cleaned[start + "let".len()..];
         let stmt = &after_let[..top_level_semicolon(after_let).unwrap_or(after_let.len())];
         let lhs = &stmt[..first_single_eq(stmt).unwrap_or(stmt.len())];
         let_binding_ident(lhs).filter(|(name, _)| *name == ident)
     });
-    let (_, is_mut) = declarations.next()?;
-    if is_mut || declarations.next().is_some() {
-        return None;
+    if !matches!(declarations.next(), Some((_, false))) || declarations.next().is_some() {
+        return false;
     }
     // A tuple or struct `let` pattern, a `for`, `if let`, closure or match
     // binding of the same name is a second binding the simple-`let` scan above
     // cannot see: `let n = 10; let (n, _) = (9, 1); owner(n)` calls with 9.
     // The parser counts every pattern; the lexical scan covers macro bodies.
-    let source = if body.trim_start().starts_with("fn ") || body.trim_start().starts_with("#[") {
-        body.to_string()
-    } else {
-        format!("fn __test() {{\n{body}\n}}")
-    };
-    // `has_match_arm_binding` is not used: it reads a one-line `match n { .. }`
+    let (source, at) =
+        if body.trim_start().starts_with("fn ") || body.trim_start().starts_with("#[") {
+            (body.to_string(), at)
+        } else {
+            let wrapper = "fn __test() {\n";
+            (format!("{wrapper}{body}\n}}"), wrapper.len() + at)
+        };
+    // `match_arm_pattern` is not used: it reads a one-line `match n { .. }`
     // scrutinee as an arm pattern, and the parser already counts real arms.
     let lexical_rebind = cleaned.lines().any(|line| {
-        has_for_binding(line, ident)
-            || has_let_pattern_binding(line, "if let ", ident)
-            || has_let_pattern_binding(line, "while let ", ident)
-            || has_closure_param_binding(line, ident)
+        for_patterns(line)
+            .chain(let_patterns(line, "if let "))
+            .chain(let_patterns(line, "while let "))
+            .chain(closure_param_patterns(line))
+            .any(|pattern| contains_identifier_token(pattern, ident))
     });
-    if crate::analysis::syntax::fn_name_binding_count(&source, ident) != Some(1)
-        || !non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
-        || lexical_rebind
-    {
-        return None;
+    crate::analysis::syntax::fn_name_binding_count_before(&source, ident, at) == Some(1)
+        && !non_simple_let_positions(&cleaned, 0).contains_key(ident)
+        && !lexical_rebind
+        && !inner_block_imports(&source, ident)
+}
+
+/// Whether a `use` in a block inside the function may bring in another item
+/// called `ident`, which hides an outer `let` there:
+/// `let n = 2; { use limits::n; owner(n) }` (#20375). Only a block that also
+/// mentions the name matters. A `use` in the function's own block cannot hide
+/// it: a `let` hides the items of its own block.
+fn inner_block_imports(source: &str, ident: &str) -> bool {
+    use ra_ap_syntax::ast::HasName;
+    use ra_ap_syntax::{AstNode, ast};
+    if !source.contains("use") {
+        return false;
     }
-    extract_let_bindings(body).remove(ident)
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .filter(|item| {
+            let mut blocks = item.syntax().ancestors().filter_map(ast::BlockExpr::cast);
+            let Some(block) = blocks.next() else {
+                return false;
+            };
+            blocks.next().is_some()
+                && block
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| {
+                        !token
+                            .parent_ancestors()
+                            .any(|node| ast::Use::can_cast(node.kind()))
+                    })
+                    .any(|token| {
+                        token.text().trim_start_matches("r#") == ident.trim_start_matches("r#")
+                    })
+        })
+        .flat_map(|item| item.syntax().descendants().filter_map(ast::UseTree::cast))
+        .filter(|tree| tree.use_tree_list().is_none())
+        .any(|tree| {
+            let last_segment = |tree: ast::UseTree| tree.path()?.segment();
+            let name = match tree.rename() {
+                Some(rename) => rename.name().map(|name| name.text().to_string()),
+                // `limits::{self}` brings in `limits`, `limits::{Other}` does not.
+                None => tree
+                    .syntax()
+                    .ancestors()
+                    .filter_map(ast::UseTree::cast)
+                    .filter_map(last_segment)
+                    .find(|segment| segment.self_token().is_none())
+                    .and_then(|segment| segment.name_ref())
+                    .map(|name| name.text().to_string()),
+            };
+            tree.star_token().is_some()
+                || name.is_some_and(|name| {
+                    name.trim_start_matches("r#") == ident.trim_start_matches("r#")
+                })
+        })
 }
 
 /// What one source file says about a named constant, for consumers that
@@ -884,6 +1015,9 @@ pub(crate) enum NamedConstant {
     Ambiguous,
     /// Not declared in the file.
     Undeclared,
+    /// Declared exactly once in the file, but not where the owner sees it
+    /// (#20577): in another module, another function's body or an `impl`.
+    OtherModule,
 }
 
 /// Look up `name` among the file's `const`/`static` declarations.
@@ -944,6 +1078,9 @@ impl NamedConstant {
             NamedConstant::Opaque => "its initializer is not a plain integer literal",
             NamedConstant::Ambiguous => "the owner's file declares it more than once",
             NamedConstant::Undeclared => "it is not declared in the owner's file",
+            NamedConstant::OtherModule => {
+                "the owner's file declares it outside the owner's own module, so it may not be the one the owner reads"
+            }
         }
     }
 }
@@ -1131,8 +1268,9 @@ fn extract_struct_field_bindings(
         })
         .collect();
     let cleaned = strip_comments_and_strings(body);
+    let mut locations = OffsetPositions::new(&cleaned, start_line);
     for start in find_all(&cleaned, "let ") {
-        let position = position_at_offset(&cleaned, start, start_line);
+        let position = locations.at(start);
         let after_let = &cleaned[start + 4..];
         let stmt_end = top_level_semicolon(after_let).unwrap_or(after_let.len());
         let stmt = &after_let[..stmt_end];
@@ -1168,13 +1306,19 @@ fn extract_struct_field_bindings(
             push_invalidation(&mut invalidations, ident, position);
         }
     }
+    if out.is_empty() {
+        return (out, invalidations);
+    }
+    let shadowing = ShadowingPositions::scan(&cleaned, start_line);
+    let field_writes = field_write_positions(&cleaned, start_line);
     for ident in out.keys() {
-        let mut lines = Vec::new();
-        lines.extend(non_simple_let_shadowing_lines(&cleaned, ident, start_line));
-        lines.extend(field_assignment_lines(&cleaned, ident, start_line));
-        lines.extend(non_let_shadowing_lines(&cleaned, ident, start_line));
-        for position in lines {
-            push_invalidation(&mut invalidations, ident, position);
+        let positions = shadowing
+            .non_simple_lets(ident)
+            .iter()
+            .chain(positions_for(&field_writes, ident))
+            .chain(shadowing.non_lets(ident));
+        for position in positions {
+            push_invalidation(&mut invalidations, ident, *position);
         }
     }
     (out, invalidations)
@@ -1185,6 +1329,7 @@ fn extract_local_binding_positions(
     start_line: usize,
 ) -> BTreeMap<String, Vec<SourcePosition>> {
     let mut bindings: BTreeMap<String, Vec<SourcePosition>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
     for start in find_all(body, "let ") {
         let after_let = &body[start + 4..];
         let stmt_end = top_level_semicolon(after_let).unwrap_or(after_let.len());
@@ -1199,7 +1344,7 @@ fn extract_local_binding_positions(
         bindings
             .entry(ident.to_string())
             .or_default()
-            .push(position_at_offset(body, start, start_line));
+            .push(locations.at(start));
     }
     bindings
 }
@@ -1210,6 +1355,7 @@ fn extract_field_assignments(
     module_constants: &BTreeMap<Arc<str>, Arc<str>>,
 ) -> BTreeMap<(String, String), Vec<FieldAssignmentBinding>> {
     let mut assignments: BTreeMap<(String, String), Vec<FieldAssignmentBinding>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
     let mut line_offset = 0;
     for line in body.lines() {
         let mut segment_offset = 0;
@@ -1236,7 +1382,7 @@ fn extract_field_assignments(
                 .entry((object.to_string(), field.to_string()))
                 .or_default()
                 .push(FieldAssignmentBinding {
-                    position: position_at_offset(body, assignment_offset, start_line),
+                    position: locations.at(assignment_offset),
                     values: values.into_iter().map(Arc::<str>::from).collect(),
                 });
             segment_offset += segment.len() + 1;
@@ -1333,18 +1479,18 @@ fn field_assignment_invalidations(
             )
         })
         .collect();
+    if local_bindings.is_empty() {
+        return invalidations;
+    }
+    let shadowing = ShadowingPositions::scan(body, start_line);
     for ident in local_bindings.keys() {
-        for position in non_simple_let_shadowing_lines(body, ident, start_line)
-            .into_iter()
-            .chain(non_let_shadowing_lines(body, ident, start_line))
-            .chain(
-                mutable_borrows
-                    .get(ident)
-                    .into_iter()
-                    .flat_map(|positions| positions.iter().copied()),
-            )
-        {
-            push_invalidation(&mut invalidations, ident, position);
+        let positions = shadowing
+            .non_simple_lets(ident)
+            .iter()
+            .chain(shadowing.non_lets(ident))
+            .chain(mutable_borrows.get(ident).into_iter().flatten());
+        for position in positions {
+            push_invalidation(&mut invalidations, ident, *position);
         }
     }
     invalidations
@@ -1356,6 +1502,7 @@ fn mutable_borrow_positions(
 ) -> BTreeMap<String, Vec<SourcePosition>> {
     let bytes = body.as_bytes();
     let mut positions: BTreeMap<String, Vec<SourcePosition>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
     for (offset, ch) in body.char_indices() {
         if ch != '&' {
             continue;
@@ -1380,7 +1527,7 @@ fn mutable_borrow_positions(
         }
         let ident_len = body[cursor..]
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .map(char::len_utf8)
             .sum::<usize>();
         let Some(ident) = body.get(cursor..cursor + ident_len) else {
@@ -1392,7 +1539,7 @@ fn mutable_borrow_positions(
         positions
             .entry(ident.to_string())
             .or_default()
-            .push(position_at_offset(body, offset, start_line));
+            .push(locations.at(offset));
     }
     positions
 }
@@ -1408,11 +1555,45 @@ fn push_invalidation(
         .push(position);
 }
 
-fn position_at_offset(text: &str, offset: usize, start_line: usize) -> SourcePosition {
-    let offset = offset.min(text.len());
-    let prefix = &text[..offset];
-    let line = start_line + prefix.bytes().filter(|b| *b == b'\n').count();
-    let line_start = prefix.rfind('\n').map(|idx| idx + 1).unwrap_or(0);
+/// Source positions for a run of offsets in one text. Ascending offsets read
+/// each line break once.
+struct OffsetPositions<'a> {
+    text: &'a str,
+    start_line: usize,
+    counted_to: usize,
+    line_breaks: usize,
+}
+
+impl<'a> OffsetPositions<'a> {
+    fn new(text: &'a str, start_line: usize) -> Self {
+        Self {
+            text,
+            start_line,
+            counted_to: 0,
+            line_breaks: 0,
+        }
+    }
+
+    fn at(&mut self, offset: usize) -> SourcePosition {
+        let offset = offset.min(self.text.len());
+        if offset < self.counted_to {
+            (self.counted_to, self.line_breaks) = (0, 0);
+        }
+        self.line_breaks += self.text.as_bytes()[self.counted_to..offset]
+            .iter()
+            .filter(|byte| **byte == b'\n')
+            .count();
+        self.counted_to = offset;
+        SourcePosition {
+            line: self.start_line + self.line_breaks,
+            column: column_at_offset(self.text, offset),
+        }
+    }
+}
+
+/// Column of `offset` in its line, counted after the line's indentation.
+fn column_at_offset(text: &str, offset: usize) -> usize {
+    let line_start = text[..offset].rfind('\n').map(|idx| idx + 1).unwrap_or(0);
     let line_end = text[offset..]
         .find('\n')
         .map(|idx| offset + idx)
@@ -1422,10 +1603,7 @@ fn position_at_offset(text: &str, offset: usize, start_line: usize) -> SourcePos
         .bytes()
         .take_while(|b| b.is_ascii_whitespace())
         .count();
-    SourcePosition {
-        line,
-        column: raw_column.saturating_sub(leading),
-    }
+    raw_column.saturating_sub(leading)
 }
 
 fn call_position(call_line: usize, call_name: &str, call_text: &str) -> SourcePosition {
@@ -1450,12 +1628,47 @@ fn let_binding_ident(lhs: &str) -> Option<(&str, bool)> {
     is_simple_identifier(ident).then_some((ident, is_mut))
 }
 
-fn non_simple_let_shadowing_lines(
-    body: &str,
+/// Where a body binds a name again, by name. A test can hold thousands of
+/// `let` lines, so the body is read once for all of its names rather than once
+/// per name.
+struct ShadowingPositions<'a> {
+    non_simple_lets: BTreeMap<&'a str, Vec<SourcePosition>>,
+    non_lets: BTreeMap<&'a str, Vec<SourcePosition>>,
+}
+
+impl<'a> ShadowingPositions<'a> {
+    fn scan(body: &'a str, start_line: usize) -> Self {
+        Self {
+            non_simple_lets: non_simple_let_positions(body, start_line),
+            non_lets: non_let_positions(body, start_line),
+        }
+    }
+
+    /// `let` patterns other than a plain name, such as `let (a, b) = ..`.
+    fn non_simple_lets(&self, ident: &str) -> &[SourcePosition] {
+        positions_for(&self.non_simple_lets, ident)
+    }
+
+    /// `for`, `if let`, `while let`, closure and match-arm patterns.
+    fn non_lets(&self, ident: &str) -> &[SourcePosition] {
+        positions_for(&self.non_lets, ident)
+    }
+
+    fn rebinds(&self, ident: &str) -> bool {
+        !self.non_simple_lets(ident).is_empty() || !self.non_lets(ident).is_empty()
+    }
+}
+
+fn positions_for<'m>(
+    positions: &'m BTreeMap<&str, Vec<SourcePosition>>,
     ident: &str,
-    start_line: usize,
-) -> Vec<SourcePosition> {
-    let mut positions = Vec::new();
+) -> &'m [SourcePosition] {
+    positions.get(ident).map_or(&[], Vec::as_slice)
+}
+
+fn non_simple_let_positions(body: &str, start_line: usize) -> BTreeMap<&str, Vec<SourcePosition>> {
+    let mut positions: BTreeMap<&str, Vec<SourcePosition>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
     for start in find_all(body, "let ") {
         let after_let = &body[start + 4..];
         let stmt_end = top_level_semicolon(after_let).unwrap_or(after_let.len());
@@ -1463,9 +1676,13 @@ fn non_simple_let_shadowing_lines(
         let Some(eq_idx) = first_single_eq(stmt) else {
             continue;
         };
-        let (lhs, _) = stmt.split_at(eq_idx);
-        if let_binding_ident(lhs).is_none() && contains_identifier_token(lhs, ident) {
-            positions.push(position_at_offset(body, start, start_line));
+        let lhs = &stmt[..eq_idx];
+        if let_binding_ident(lhs).is_some() {
+            continue;
+        }
+        let position = locations.at(start);
+        for ident in word_tokens(lhs).collect::<BTreeSet<_>>() {
+            positions.entry(ident).or_default().push(position);
         }
     }
     positions
@@ -1482,9 +1699,9 @@ fn extract_struct_literal_fields(rhs: &str) -> BTreeMap<String, String> {
     }
     let type_part = rhs[..open].trim();
     if type_part.is_empty()
-        || !type_part
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':' || ch.is_whitespace())
+        || !type_part.chars().all(|ch| {
+            crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':' || ch.is_whitespace()
+        })
     {
         return out;
     }
@@ -1513,100 +1730,89 @@ fn split_field_literal(field: &str) -> Option<(&str, &str)> {
     Some((name, value))
 }
 
-fn field_assignment_lines(body: &str, ident: &str, start_line: usize) -> Vec<SourcePosition> {
-    let mut positions = Vec::new();
-    let needle = format!("{ident}.");
-    let mut search_from = 0;
-    while let Some(rel) = body[search_from..].find(&needle) {
-        let abs = search_from + rel;
-        let boundary_ok = abs == 0
-            || body
-                .as_bytes()
-                .get(abs - 1)
-                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
-        let after_start = abs + needle.len();
-        if !boundary_ok {
-            search_from = after_start;
-            continue;
-        }
-        let after = &body[after_start..];
-        let field_len = after
-            .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-            .map(char::len_utf8)
-            .sum::<usize>();
-        if field_len > 0 && is_assignment_operator(after[field_len..].trim_start()) {
-            positions.push(position_at_offset(body, abs, start_line));
-        }
-        search_from = after_start;
-    }
-    positions
-}
-
-fn non_let_shadowing_lines(body: &str, ident: &str, start_line: usize) -> Vec<SourcePosition> {
-    let mut positions = Vec::new();
-    for (idx, line) in body.lines().enumerate() {
-        if has_for_binding(line, ident)
-            || has_let_pattern_binding(line, "if let ", ident)
-            || has_let_pattern_binding(line, "while let ", ident)
-            || has_closure_param_binding(line, ident)
-            || has_match_arm_binding(line, ident)
+/// Positions of `name.field = ..` and compound assignments, by `name`.
+fn field_write_positions(body: &str, start_line: usize) -> BTreeMap<&str, Vec<SourcePosition>> {
+    let mut positions: BTreeMap<&str, Vec<SourcePosition>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
+    for (dot, _) in body.match_indices('.') {
+        let object_len = body[..dot].bytes().rev().take_while(is_word_byte).count();
+        let after = &body[dot + 1..];
+        let field_len = after.bytes().take_while(is_word_byte).count();
+        if object_len > 0
+            && field_len > 0
+            && is_assignment_operator(after[field_len..].trim_start())
         {
-            positions.push(SourcePosition {
-                line: start_line + idx,
-                column: 0,
-            });
+            let start = dot - object_len;
+            positions
+                .entry(&body[start..dot])
+                .or_default()
+                .push(locations.at(start));
         }
     }
     positions
 }
 
-fn has_for_binding(line: &str, ident: &str) -> bool {
-    let mut rest = line;
-    while let Some(idx) = rest.find("for ") {
-        let after = &rest[idx + 4..];
-        let pattern_end = after.find(" in ").unwrap_or(after.len());
-        if contains_identifier_token(&after[..pattern_end], ident) {
-            return true;
-        }
-        rest = &after[pattern_end..];
-    }
-    false
-}
-
-fn has_let_pattern_binding(line: &str, prefix: &str, ident: &str) -> bool {
-    let mut rest = line;
-    while let Some(idx) = rest.find(prefix) {
-        let after = &rest[idx + prefix.len()..];
-        let pattern_end = first_single_eq(after).unwrap_or(after.len());
-        if contains_identifier_token(&after[..pattern_end], ident) {
-            return true;
-        }
-        rest = &after[pattern_end..];
-    }
-    false
-}
-
-fn has_closure_param_binding(line: &str, ident: &str) -> bool {
-    let mut rest = line;
-    while let Some(start) = rest.find('|') {
-        let after_start = &rest[start + 1..];
-        let Some(end) = after_start.find('|') else {
-            return false;
+fn non_let_positions(body: &str, start_line: usize) -> BTreeMap<&str, Vec<SourcePosition>> {
+    let mut positions: BTreeMap<&str, Vec<SourcePosition>> = BTreeMap::new();
+    for (idx, line) in body.lines().enumerate() {
+        let position = SourcePosition {
+            line: start_line + idx,
+            column: 0,
         };
-        if contains_identifier_token(&after_start[..end], ident) {
-            return true;
+        let patterns = for_patterns(line)
+            .chain(let_patterns(line, "if let "))
+            .chain(let_patterns(line, "while let "))
+            .chain(closure_param_patterns(line))
+            .chain(match_arm_pattern(line));
+        for ident in patterns.flat_map(word_tokens).collect::<BTreeSet<_>>() {
+            positions.entry(ident).or_default().push(position);
         }
-        rest = &after_start[end + 1..];
     }
-    false
+    positions
 }
 
-fn has_match_arm_binding(line: &str, ident: &str) -> bool {
-    let Some(arm) = line.find("=>") else {
-        return false;
-    };
-    contains_identifier_token(&line[..arm], ident)
+fn for_patterns(line: &str) -> impl Iterator<Item = &str> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let after = &rest[rest.find("for ")? + 4..];
+        let (pattern, tail) = after.split_at(after.find(" in ").unwrap_or(after.len()));
+        rest = tail;
+        Some(pattern)
+    })
+}
+
+fn let_patterns<'a>(line: &'a str, prefix: &'static str) -> impl Iterator<Item = &'a str> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let after = &rest[rest.find(prefix)? + prefix.len()..];
+        let (pattern, tail) = after.split_at(first_single_eq(after).unwrap_or(after.len()));
+        rest = tail;
+        Some(pattern)
+    })
+}
+
+fn closure_param_patterns(line: &str) -> impl Iterator<Item = &str> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let (_, after) = rest.split_once('|')?;
+        let (params, tail) = after.split_once('|')?;
+        rest = tail;
+        Some(params)
+    })
+}
+
+fn match_arm_pattern(line: &str) -> Option<&str> {
+    line.split_once("=>").map(|(pattern, _)| pattern)
+}
+
+fn is_word_byte(byte: &u8) -> bool {
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+}
+
+/// Every whole word in `text`: the names [`contains_identifier_token`] finds.
+fn word_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+        .filter(|word| !word.is_empty())
 }
 
 fn contains_identifier_token(text: &str, ident: &str) -> bool {
@@ -1621,12 +1827,12 @@ fn contains_identifier_token(text: &str, ident: &str) -> bool {
         let before_ok = abs == 0
             || bytes
                 .get(abs - 1)
-                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+                .is_some_and(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'));
         let after_idx = abs + ident_bytes.len();
         let after_ok = after_idx >= bytes.len()
             || bytes
                 .get(after_idx)
-                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+                .is_some_and(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'));
         if before_ok && after_ok {
             return true;
         }
@@ -1663,12 +1869,21 @@ fn extract_rstest_cases(test: &TestSummary) -> (Vec<Vec<String>>, Vec<String>) {
 fn extract_rstest_case_params(test: &TestSummary) -> (Vec<Vec<String>>, Vec<FnParam>) {
     let mut cases: Vec<Vec<String>> = Vec::new();
     let mut is_rstest = false;
+    let mut test_case_rows: Vec<Vec<String>> = Vec::new();
+    let mut is_test_case = false;
     for attr in &test.attrs {
         if attr_matches_name_or_call(attr, "rstest") {
             is_rstest = true;
             continue;
         }
-        if let Some(args) = attr_call_args(attr, "case") {
+        if let Some(args) = test_case_attr_args(attr) {
+            is_test_case = true;
+            if let Some(row) = test_case_row_inputs(args) {
+                test_case_rows.push(row);
+            }
+            continue;
+        }
+        if let Some(args) = rstest_case_attr_args(attr) {
             // `#[case]` without args - no scalar values to capture.
             if args.is_empty() {
                 continue;
@@ -1677,14 +1892,42 @@ fn extract_rstest_case_params(test: &TestSummary) -> (Vec<Vec<String>>, Vec<FnPa
             cases.push(split_top_level(args));
         }
     }
+    if is_test_case {
+        // A function that mixes `test_case` rows with rstest rows has no
+        // single binding rule, so it binds nothing.
+        if is_rstest || !cases.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        // A `#[should_panic]` function passes when its checks fail, and an
+        // `#[ignore]` one does not run: no row input reaches a check.
+        if test.attrs.iter().any(|attr| {
+            let attr = attr.trim_start();
+            attr.starts_with("#[should_panic") || attr.starts_with("#[ignore")
+        }) {
+            return (Vec::new(), Vec::new());
+        }
+        // `test_case` fills every parameter from the row, positionally; a
+        // row whose cell count differs from the parameter count cannot be
+        // aligned and binds nothing (the readable rows still do, since each
+        // row is its own generated test).
+        let params = extract_fn_params(&test.body);
+        let rows = test_case_rows
+            .into_iter()
+            .filter(|row| row.len() == params.len())
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        return (rows, params);
+    }
     if !is_rstest && cases.is_empty() {
         return (Vec::new(), Vec::new());
     }
     // rstest binds case values positionally to the `#[case]` parameters
     // only; the others are fixtures. Without any `#[case]` marker every
     // parameter counts, as before #4601. (Rows written inside the legacy
-    // `#[rstest(a, case(..))]` attribute and named `#[case::name(..)]`
-    // rows are not parsed, so they bind nothing.)
+    // `#[rstest(a, case(..))]` attribute are not parsed, so they bind
+    // nothing; named `#[case::name(..)]` rows bind like plain ones.)
     let params = extract_fn_params(&test.body);
     let params = if params.iter().any(|param| param.is_case) {
         params.into_iter().filter(|param| param.is_case).collect()
@@ -1698,6 +1941,10 @@ fn test_case_bound_context(test: &TestSummary, ident: &str) -> Option<(Vec<Vec<S
     if !test.nested_fn_names.is_empty() {
         return None;
     }
+    // The rows come first: reading them costs a look at the attributes, while
+    // the binding counts below parse the whole body, once per argument asked.
+    let (cases, params) = extract_rstest_case_params(test);
+    let position = params.iter().position(|param| param.name == ident)?;
     if crate::analysis::syntax::fn_name_binding_count(&test.body, ident) != Some(1) {
         return None;
     }
@@ -1707,21 +1954,17 @@ fn test_case_bound_context(test: &TestSummary, ident: &str) -> Option<(Vec<Vec<S
         let stmt = &after_let[..top_level_semicolon(after_let).unwrap_or(after_let.len())];
         let lhs = &stmt[..first_single_eq(stmt).unwrap_or(stmt.len())];
         let_binding_ident(lhs).is_some_and(|(name, _)| name == ident)
-    }) || !non_simple_let_shadowing_lines(&cleaned, ident, test.start_line)
-        .is_empty()
-        || !non_let_shadowing_lines(&cleaned, ident, test.start_line).is_empty();
+    }) || ShadowingPositions::scan(&cleaned, test.start_line).rebinds(ident);
     if rebound {
         return None;
     }
-    let (cases, params) = extract_rstest_case_params(test);
-    let position = params.iter().position(|param| param.name == ident)?;
     if params[position].is_mut {
         return None;
     }
     Some((cases, position))
 }
 
-/// Number of rstest `#[case(..)]` rows on `test`.
+/// Number of rstest `#[case(..)]` / `#[case::name(..)]` rows on `test`.
 pub(crate) fn rstest_case_row_count(test: &TestSummary) -> usize {
     let (cases, _) = extract_rstest_case_params(test);
     cases.len()
@@ -1759,6 +2002,113 @@ pub(crate) fn test_case_bound_literals(test: &TestSummary, ident: &str) -> Vec<S
         .collect()
 }
 
+/// The argument text of a `#[test_case(..)]` row from the `test_case` crate,
+/// spelled `test_case`, `test_case::test_case` or `::test_case::test_case`.
+fn test_case_attr_args(attr: &str) -> Option<&str> {
+    let inner = attr_inner(attr)?;
+    let open = inner.find('(')?;
+    let path = inner[..open]
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
+    let path = path.strip_prefix("::").unwrap_or(&path);
+    if path != "test_case" && path != "test_case::test_case" {
+        return None;
+    }
+    inner[open + 1..].strip_suffix(')').map(str::trim)
+}
+
+/// The input cells of one `test_case` row: the comma-separated arguments
+/// before its top-level `=> expectation` or `; "name"` suffix. `None` when the
+/// row is unbalanced, has no arguments, its expectation or name marks the
+/// generated test ignored (`=> ignore ..`, `inconclusive`), since an ignored
+/// row's inputs never run, or its expectation is anything but one plain
+/// literal (`=> panics`, `matches`, `with`, `using`, `it`). Commas, `=>` and `;` inside strings, chars or
+/// brackets do not split.
+fn test_case_row_inputs(args: &str) -> Option<Vec<String>> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut previous = '\0';
+    let mut cells = Vec::new();
+    let mut start = 0usize;
+    // The inputs end at the one top-level `=>` or, without one, at the
+    // `;` that starts the name; the name starts at the first top-level `;`
+    // after either. Both are found outside strings and brackets.
+    let mut arrow: Option<usize> = None;
+    let mut semicolon: Option<usize> = None;
+    for (at, character) in args.char_indices() {
+        if let Some(open) = quote {
+            if character == open && previous != '\\' {
+                quote = None;
+            }
+            previous = if previous == '\\' { '\0' } else { character };
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 && arrow.is_none() => {
+                cells.push(args[start..at].trim().to_string());
+                start = at + 1;
+            }
+            '>' if depth == 0 && previous == '=' => {
+                if arrow.is_some() {
+                    return None;
+                }
+                arrow = Some(at - 1);
+            }
+            ';' if depth == 0 => {
+                semicolon = Some(at);
+                break;
+            }
+            _ => {}
+        }
+        previous = character;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    let end = arrow.or(semicolon).unwrap_or(args.len());
+    let suffix = &args[end..];
+    if suffix
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
+        .any(|word| word == "ignore" || word == "inconclusive")
+    {
+        return None;
+    }
+    // Only a plain `=> literal` expectation keeps the body's own checks
+    // meaning what they say. `=> panics` passes exactly when the body fails,
+    // and `matches`/`with`/`using`/`it` hand the result to other code, so
+    // such a row binds nothing.
+    if let Some(arrow) = arrow {
+        let expectation = args[arrow + 2..semicolon.unwrap_or(args.len())].trim();
+        if !is_plain_row_expectation(expectation) {
+            return None;
+        }
+    }
+    cells.push(args[start..end].trim().to_string());
+    if cells.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(cells)
+}
+
+/// A `test_case` expectation that is one plain literal: a boolean, a number
+/// (optionally negated, with a suffix) or a string with no quote or escape.
+fn is_plain_row_expectation(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let number = digits.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && digits
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '.');
+    let quoted = text.len() >= 2
+        && text.starts_with('"')
+        && text.ends_with('"')
+        && !text[1..text.len() - 1].contains(['"', '\\']);
+    number || quoted || text == "true" || text == "false"
+}
+
 fn attr_matches_name_or_call(attr: &str, name: &str) -> bool {
     let Some(inner) = attr_inner(attr) else {
         return false;
@@ -1773,6 +2123,31 @@ fn attr_call_args<'a>(attr: &'a str, name: &str) -> Option<&'a str> {
     let inner = attr_inner(attr)?;
     let rest = inner.strip_prefix(name)?.trim_start();
     let args = rest.strip_prefix('(')?.strip_suffix(')')?.trim();
+    Some(args)
+}
+
+/// Arguments of an rstest case row: `#[case(..)]` or its named form
+/// `#[case::description(..)]`, which rstest documents for readable test
+/// names and which carries the same positional row.
+fn rstest_case_attr_args(attr: &str) -> Option<&str> {
+    if let Some(args) = attr_call_args(attr, "case") {
+        return Some(args);
+    }
+    let inner = attr_inner(attr)?;
+    let open = inner.find('(')?;
+    // A path may be spaced (`case :: equal`), as the syntax reader accepts.
+    let path = inner[..open]
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>();
+    let description = path.strip_prefix("case::")?;
+    let identifier = description.strip_prefix("r#").unwrap_or(description);
+    let mut chars = identifier.chars();
+    let starts = chars.next().is_some_and(|c| c == '_' || c.is_alphabetic());
+    if !starts || !chars.all(|c| c == '_' || crate::analysis::is_name_letter(c)) {
+        return None;
+    }
+    let args = inner[open..].strip_prefix('(')?.strip_suffix(')')?.trim();
     Some(args)
 }
 
@@ -1799,6 +2174,9 @@ struct FnParam {
     name: String,
     is_case: bool,
     is_mut: bool,
+    /// rstest injects this parameter from a `#[fixture]`: it carries no
+    /// attribute, or only `#[from(..)]` / `#[with(..)]`.
+    is_fixture: bool,
 }
 
 /// Parameters of the `fn` header in `body`. Parameter attributes
@@ -1831,12 +2209,18 @@ fn extract_fn_params(body: &str) -> Vec<FnParam> {
     for part in split_top_level(raw) {
         let mut part = part.trim();
         let mut is_case = false;
+        let mut is_fixture = true;
         while let Some(rest) = part.strip_prefix("#[") {
             let Some(end) = balanced_attribute_end(rest) else {
                 break;
             };
             let attribute = rest[..end].trim();
             is_case |= attribute == "case" || attribute == "rstest::case";
+            is_fixture &= ["from", "with"].iter().any(|fixture| {
+                attribute
+                    .strip_prefix(fixture)
+                    .is_some_and(|rest| rest.trim_start().starts_with('('))
+            });
             part = rest[end + 1..].trim_start();
         }
         if part.is_empty() || part == "self" || part.starts_with("&self") {
@@ -1855,9 +2239,38 @@ fn extract_fn_params(body: &str) -> Vec<FnParam> {
             },
             is_case,
             is_mut,
+            is_fixture,
         });
     }
     out
+}
+
+/// Names of the fixture-injected parameters of an `#[rstest]` test: rstest
+/// fills each from the `#[fixture]` of that name (or the one `#[from(..)]`
+/// names), whose value ripr does not read at the call site (#15343).
+pub(crate) fn rstest_fixture_parameters(test: &TestSummary) -> Vec<String> {
+    // Only a bare `#[rstest]`: the legacy `#[rstest(a, case(..))]` form
+    // binds its named parameters from its own rows.
+    if !test.attrs.iter().any(|attr| {
+        attr_inner(attr) == Some("rstest") || attr_inner(attr) == Some("rstest::rstest")
+    }) {
+        return Vec::new();
+    }
+    let params = extract_fn_params(&test.body);
+    // Without a `#[case]` marker, case rows bind every parameter
+    // positionally (see `extract_rstest_case_params`), so none is a fixture.
+    let has_rows = test.attrs.iter().any(|attr| {
+        attr_call_args(attr, "case").is_some()
+            || attr_inner(attr).is_some_and(|inner| inner.starts_with("case::"))
+    });
+    if has_rows && !params.iter().any(|param| param.is_case) {
+        return Vec::new();
+    }
+    params
+        .into_iter()
+        .filter(|param| param.is_fixture && !param.name.is_empty())
+        .map(|param| param.name)
+        .collect()
 }
 
 /// Offset of the `]` closing an attribute whose `#[` was already
@@ -1999,7 +2412,8 @@ fn scan_builder_calls(body: &str) -> Vec<BuilderCallCapture> {
         let name_start = i + 1;
         let mut name_end = name_start;
         while name_end < bytes.len()
-            && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'_')
+            && ((bytes[name_end].is_ascii_alphanumeric() || !bytes[name_end].is_ascii())
+                || bytes[name_end] == b'_')
         {
             name_end += 1;
         }
@@ -2123,7 +2537,7 @@ fn looks_like_literal(expr: &str) -> bool {
     if trimmed.contains("::")
         && trimmed
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
     {
         return true;
     }
@@ -2149,8 +2563,10 @@ fn is_simple_identifier(text: &str) -> bool {
         && text
             .chars()
             .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && text
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 /// Split text on top-level commas (depth 0 of `()`/`[]`/`{}`).
@@ -2237,7 +2653,7 @@ fn find_all(haystack: &str, needle: &str) -> Vec<usize> {
             || haystack
                 .as_bytes()
                 .get(abs - 1)
-                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+                .is_some_and(|b| !((b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_'));
         if ok {
             out.push(abs);
         }
@@ -2250,7 +2666,7 @@ fn identifier_tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for ch in text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
         } else {
             if !current.is_empty() && current.len() > 2 {
@@ -2324,6 +2740,9 @@ fn strip_comments_and_strings(source: &str) -> String {
     }
     out
 }
+
+mod owner_scope;
+pub(crate) use owner_scope::{ConstantSpelling, owner_scoped_constant};
 
 #[cfg(test)]
 mod tests;

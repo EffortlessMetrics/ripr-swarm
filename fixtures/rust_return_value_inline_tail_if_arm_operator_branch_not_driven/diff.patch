@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,3 +8,3 @@ impl Add for Money {
+     fn add(self, other: Money) -> Money {
+-        if self.0 > 100 { Money(self.0 + other.0) } else { Money(0) }
++        if self.0 > 100 { Money(other.0 + self.0) } else { Money(0) }
+     }

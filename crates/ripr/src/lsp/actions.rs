@@ -1,8 +1,9 @@
 use super::action_contract::{
-    ActionDataInputs, ActionDisabledReason, ParsedActionData, action_data,
-    disabled_reason_emittable, parse_validated_action_data,
+    ActionDataInputs, ActionDisabledReason, CROSS_LANGUAGE_LIMITATION_REASON, ParsedActionData,
+    action_data, disabled_reason_emittable, parse_validated_action_data,
 };
 use super::client_features::ClientFeatureProfile;
+use super::component_outcome::{AnalysisComponent, ComponentState};
 use super::fix_instruction_authority;
 use super::gap_artifacts::{
     ValidatedGapArtifact, bind_portable_command, editor_command_is_safe, workspace_path_is_safe,
@@ -14,16 +15,16 @@ use super::{
     COLLECT_REPAIR_PACKET_COMMAND, COLLECT_TOP_LIMITATION_COMMAND,
     COLLECT_WORKSPACE_STATUS_COMMAND, COPY_AFTER_SNAPSHOT_COMMAND, COPY_AGENT_BRIEF_COMMAND,
     COPY_AGENT_PACKET_COMMAND, COPY_AGENT_RECEIPT_COMMAND, COPY_AGENT_REPAIR_COMMAND,
-    COPY_AGENT_VERIFY_COMMAND, COPY_CONTEXT_COMMAND, COPY_SUGGESTED_ASSERTION_COMMAND,
-    COPY_TARGETED_TEST_BRIEF_COMMAND, OPEN_RELATED_TEST_COMMAND, REFRESH_COMMAND,
-    SHOW_RELATED_TEST_COMMAND,
+    COPY_AGENT_VERIFY_COMMAND, COPY_BEFORE_SNAPSHOT_COMMAND, COPY_CONTEXT_COMMAND,
+    COPY_SUGGESTED_ASSERTION_COMMAND, COPY_TARGETED_TEST_BRIEF_COMMAND, OPEN_RELATED_TEST_COMMAND,
+    REFRESH_COMMAND, SHOW_RELATED_TEST_COMMAND,
 };
 use crate::agent::loop_commands;
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::repair_route::{
     cross_language_test_target_unresolved, repair_packet_eligibility,
 };
-use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
+use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence, RelationReason};
 use crate::app::repair_attempt::REPAIR_ATTEMPT_DIRECTORY;
 use crate::domain::{EvidenceState, OracleStrength};
 use crate::lsp::gap_artifacts::command_specs_for_projection;
@@ -71,20 +72,93 @@ pub(super) fn code_action_response(
         // absent; other clients keep the legacy omission.
         actions.push(action);
     }
-    if let Some(diagnostic) = params.context.diagnostics.iter().find(|d| {
-        is_ripr_diagnostic(d)
-            && !is_seam_diagnostic(d)
-            && !is_gap_diagnostic(d)
-            && !is_delivery_limitation(d)
-    }) {
+    // #18817: one Inspect action per finding in the request. A changed
+    // comparison in a `return` is a `predicate` and a `return_value` finding
+    // on one line, and the editor sends both diagnostics; answering only the
+    // first left the other finding's context unreachable from Quick Fix.
+    let finding_diagnostics = inspectable_finding_diagnostics(&params.context.diagnostics);
+    let several_findings = finding_diagnostics.len() > 1;
+    for diagnostic in &finding_diagnostics {
+        let title = if several_findings {
+            format!(
+                "{INSPECT_FINDING_CONTEXT_TITLE} ({})",
+                finding_action_label(diagnostic)
+            )
+        } else {
+            INSPECT_FINDING_CONTEXT_TITLE.to_string()
+        };
         actions.push(copy_context_action(
-            INSPECT_FINDING_CONTEXT_TITLE,
+            &title,
             INSPECT_FINDING_CONTEXT_COMMAND_TITLE,
             "copy_finding_context",
             copy_context_target(params, diagnostic),
             diagnostic,
             snapshot,
         ));
+        // RIPR-SPEC-0088: read the packet from the published diagnostic of
+        // the current snapshot, never from the diagnostic the client echoed.
+        if let Some(current) = snapshot
+            && let Some(published) = current_finding_diagnostic(params, current, diagnostic)
+            && let Some(data) = published.data.as_ref()
+            && let Some(target) =
+                typescript_repair_packet_target(params, current.root.as_path(), published, data)
+        {
+            let title = if several_findings {
+                format!(
+                    "{COPY_TYPESCRIPT_REPAIR_PACKET_TITLE} ({})",
+                    finding_action_label(diagnostic)
+                )
+            } else {
+                COPY_TYPESCRIPT_REPAIR_PACKET_TITLE.to_string()
+            };
+            actions.push(copy_context_action(
+                &title,
+                COPY_TYPESCRIPT_REPAIR_PACKET_TITLE,
+                "copy_typescript_repair_packet",
+                target,
+                diagnostic,
+                snapshot,
+            ));
+        }
+        // #21064: the same instructions for a Python finding `ripr check`
+        // offers a repair start for, also read from the published diagnostic.
+        if let Some(current) = snapshot
+            && let Some(published) = current_finding_diagnostic(params, current, diagnostic)
+            && let Some(data) = published.data.as_ref()
+            && let Some(target) =
+                python_repair_instructions_target(params, current.root.as_path(), published, data)
+        {
+            let title = if several_findings {
+                format!(
+                    "{COPY_PYTHON_REPAIR_INSTRUCTIONS_TITLE} ({})",
+                    finding_action_label(diagnostic)
+                )
+            } else {
+                COPY_PYTHON_REPAIR_INSTRUCTIONS_TITLE.to_string()
+            };
+            actions.push(copy_context_action(
+                &title,
+                COPY_PYTHON_REPAIR_INSTRUCTIONS_TITLE,
+                "copy_python_repair_instructions",
+                target,
+                diagnostic,
+                snapshot,
+            ));
+        }
+    }
+    if let Some(diagnostic) = finding_diagnostics.first() {
+        // #13636: with no spot inventory (deferred by a quick save, or not
+        // built in this configuration) the finding has no seam-bound start.
+        // A disabled-capable client sees the start inert with the blocker
+        // and next step named; other clients keep the legacy omission. A
+        // gap record in the same request carries its own repair-packet
+        // actions, so no inert finding start is added beside them.
+        if client_features.code_action_disabled
+            && !params.context.diagnostics.iter().any(is_gap_diagnostic)
+            && let Some(action) = finding_start_blocked_action(diagnostic, snapshot)
+        {
+            actions.push(action);
+        }
     }
     actions.push(CodeActionOrCommand::CodeAction(CodeAction {
         title: REFRESH_ANALYSIS_TITLE.to_string(),
@@ -312,6 +386,8 @@ pub(super) fn disable_retained_analysis_actions(
                         | "verification_route_unavailable"
                         | "receipt_route_unavailable"
                         | "preview_or_static_limitation"
+                        | "repair_route_not_ready"
+                        | "uncommitted_production_change"
                 )
             )
         {
@@ -405,6 +481,9 @@ pub(super) fn resolve_action(
             return Ok(action);
         }
         // Revalidation passed: the action resolves in its enabled form.
+        // An enabled repair start is not re-checked against the dirty
+        // premise here (#13636): resolve is not advertised, the action only
+        // copies the command, and the before phase it names still refuses.
         action.disabled = None;
     }
     // An action that arrives without a command (already inert when emitted)
@@ -499,6 +578,306 @@ fn disabled_action(
     }))
 }
 
+/// The cross-language form of [`disabled_action`]: same machine reason
+/// (`preview_or_static_limitation`), but the human text names the language
+/// boundary. Only the sites that matched the producer-owned cross-language
+/// target limitation call this (#13797).
+fn cross_language_disabled_action(
+    title: &str,
+    action_kind: &'static str,
+    action_name: &'static str,
+    command_id: &str,
+    diagnostic: &Diagnostic,
+    snapshot: Option<&AnalysisSnapshot>,
+) -> Option<CodeActionOrCommand> {
+    let mut action = disabled_action(
+        title,
+        action_kind,
+        action_name,
+        command_id,
+        diagnostic,
+        snapshot,
+        ActionDisabledReason::PreviewOrStaticLimitation,
+    )?;
+    if let CodeActionOrCommand::CodeAction(code_action) = &mut action
+        && let Some(disabled) = code_action.disabled.as_mut()
+    {
+        disabled.reason = CROSS_LANGUAGE_LIMITATION_REASON.to_string();
+    }
+    Some(action)
+}
+
+/// What the editor may show for a seam repair start (#13636, #16381).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SeamStartStep {
+    /// The start's prerequisite checks succeeded.
+    Runnable,
+    /// The editor could not validate the prerequisites for this start.
+    Unreadable,
+    /// The start refuses until this commit runs.
+    Commit(String),
+    /// The start refuses until a dirty file whose name breaks a line is
+    /// committed, and no printed commit can name it: offer no start.
+    Withheld,
+    /// The start refuses until its dirty files are committed, but no path
+    /// commit ripr can print records them as the user has them (#16518):
+    /// offer neither the commit nor the start, and name the reasons and the
+    /// read-only inspect command `ripr check` prints for the same files.
+    UnsafeCommit(crate::app::PathCommitUnsafe),
+}
+
+/// The [`SeamStartStep`] for a start of `entry` at `snapshot_root`: the
+/// shared before-phase checks (`app::repair_attempt::seam_start_refused_files`)
+/// name the dirty production premise plus the files the start's exact surface
+/// check refuses over (the selected external test file, test files outside the
+/// packet's surface, oversized or unreadable files; #16645), and the commit is
+/// spelled with the `root_display` the start command binds. An unreadable premise offers
+/// no start. The line-break refusal is matched by
+/// containment, so context a caller adds to the error keeps it `Withheld`.
+pub(super) fn seam_start_step(
+    snapshot_root: &Path,
+    root_display: &str,
+    entry: &ClassifiedSeam,
+) -> SeamStartStep {
+    match seam_start_dirty_files(snapshot_root, entry) {
+        Ok((_, hazards)) if !hazards.is_empty() => {
+            SeamStartStep::UnsafeCommit(crate::app::path_commit_unsafe(root_display, &hazards))
+        }
+        Ok((files, _)) => crate::app::commit_prerequisite_command(root_display, &files)
+            .map_or(SeamStartStep::Runnable, SeamStartStep::Commit),
+        Err(error) if error.contains(crate::app::repair_attempt::LINE_BREAK_PREMISE) => {
+            SeamStartStep::Withheld
+        }
+        Err(_) => SeamStartStep::Unreadable,
+    }
+}
+
+/// The dirty premise files and, for those, why a path commit would not
+/// record them (#16518, `edit_cage::path_commit_hazards`).
+type PremiseObservation = (
+    Vec<String>,
+    Vec<(String, crate::edit_cage::PathCommitHazard)>,
+);
+
+fn seam_start_dirty_files(
+    snapshot_root: &Path,
+    entry: &ClassifiedSeam,
+) -> Result<PremiseObservation, String> {
+    #[cfg(test)]
+    if let Some(files) = test_premise::overridden() {
+        return Ok((files, Vec::new()));
+    }
+    recent_premise::get_or_probe(snapshot_root, entry)
+}
+
+/// A one-second memo of the seam start's refusal checks (#13636), keyed by
+/// root and seam (#16645). Editors send a code-action and a hover request
+/// together on each cursor move. Only an observation that offers neither a
+/// start nor a commit is reused (see [`reusable`]), so a reused answer can
+/// only keep a start withheld for up to one second; it never offers one. An
+/// error is never memoized.
+mod recent_premise {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const TTL: Duration = Duration::from_secs(1);
+
+    type Entry = (PathBuf, String, Instant, super::PremiseObservation);
+
+    static RECENT: Mutex<Option<Entry>> = Mutex::new(None);
+
+    pub(super) fn get_or_probe(
+        root: &Path,
+        entry: &crate::analysis::ClassifiedSeam,
+    ) -> Result<super::PremiseObservation, String> {
+        let seam_id = entry.seam.id().as_str();
+        if let Ok(guard) = RECENT.lock()
+            && let Some((cached_root, cached_seam, at, observed)) = guard.as_ref()
+            && cached_root == root
+            && cached_seam == seam_id
+            && at.elapsed() < TTL
+            && reusable(observed)
+        {
+            return Ok(observed.clone());
+        }
+        // No held target is excluded: the editor reports none separately,
+        // and a dirty inline target refuses the start too (#16408). The
+        // start's own surface check is asked too (#16645), so a dirty
+        // selected test file names its commit instead of a start that
+        // refuses.
+        let mut files = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)?;
+        // #16499: the premise reads the worktree against HEAD, so an
+        // index-only edit to the seam's selected inline target (staged, its
+        // worktree copy back at HEAD) names no file there, yet the start
+        // refuses it (`require_inline_target_at_head` reads the index too).
+        // Ask the same held-target predicate `ripr check` and `ripr pilot`
+        // use. Its hazard (`StagedDiffers`) then withholds both the commit
+        // and the start: a path commit would record the worktree copy and
+        // drop the staged edit.
+        if let Some(held) = crate::app::task_first::held_inline_start_file(
+            root,
+            seam_id,
+            std::slice::from_ref(entry),
+        ) && !files.contains(&held)
+        {
+            files.push(held);
+        }
+        // A held target whose name breaks a line gets the same withheld
+        // start as a dirty premise file of that kind (#16381).
+        let files = crate::app::repair_attempt::refuse_line_break_paths(files)?;
+        // #16518: the hazards are read only when a commit would be printed.
+        let hazards = if files.is_empty() {
+            Vec::new()
+        } else {
+            crate::edit_cage::path_commit_hazards(root, &files)
+        };
+        let observed = (files, hazards);
+        if let Ok(mut guard) = RECENT.lock() {
+            *guard = Some((
+                root.to_path_buf(),
+                seam_id.to_string(),
+                Instant::now(),
+                observed.clone(),
+            ));
+        }
+        Ok(observed)
+    }
+
+    /// Whether a memoized observation may be shown again without a fresh
+    /// probe. Only an observation that offers neither a commit nor a start
+    /// (dirty files that no path commit records as they are) is reused:
+    ///
+    /// - one that prints a path commit is never reused (#16518 review),
+    ///   because the same file can be staged apart inside the window and the
+    ///   cached commit would then replace that staged work;
+    /// - a clean one is never reused (#16645 review), because a tracked
+    ///   test file can change inside the window and the cached start would
+    ///   then be refused by the start's own surface check.
+    pub(super) fn reusable(observed: &super::PremiseObservation) -> bool {
+        let (files, hazards) = observed;
+        !files.is_empty() && !hazards.is_empty()
+    }
+
+    /// Drops the memo so the next request probes git again (tests that
+    /// change the repository between requests).
+    #[cfg(test)]
+    pub(crate) fn forget() {
+        if let Ok(mut guard) = RECENT.lock() {
+            *guard = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) use recent_premise::forget as forget_recent_premise;
+
+/// Test-only premise pin (#13636). The checked-in LSP goldens render from
+/// fixture roots inside this repository's own checkout, where the live
+/// preflight would report the developer's uncommitted edits (as `../..`
+/// paths) and drift the golden. Those harnesses pin a clean premise for the
+/// current thread; every other test, and production, reads the live
+/// preflight.
+#[cfg(test)]
+#[path = "actions/test_premise_tests.rs"]
+pub(super) mod test_premise;
+
+/// The inert "Start repair" action for a gap-class finding that has no
+/// seam-bound start because the snapshot carries no spot inventory (#13636).
+/// The cited finding must be a candidate-current actionable Rust gap with no
+/// static limit: an exposed or base-side finding has no start to explain, and
+/// a preview, non-Rust or static-limited finding gets no spot start in any
+/// configuration. The reason names the real blocker:
+/// - `seam_inventory_not_enabled` when even a full refresh builds no spots
+///   under the snapshot's configuration (the default actionable profile, or
+///   spot diagnostics off), naming the setting;
+/// - `seam_evidence_deferred` when an interactive refresh deferred the
+///   inventory a full refresh would build, naming that refresh.
+///
+/// `None` for a full snapshot whose configuration builds spots: the seam
+/// diagnostics carry their own start.
+fn finding_start_blocked_action(
+    diagnostic: &Diagnostic,
+    snapshot: Option<&AnalysisSnapshot>,
+) -> Option<CodeActionOrCommand> {
+    let snapshot = snapshot?;
+    let reason = if !snapshot.seam_inventory_on_full_refresh {
+        ActionDisabledReason::SeamInventoryNotEnabled
+    } else if snapshot.seams_deferred {
+        ActionDisabledReason::SeamEvidenceDeferred
+    } else {
+        return None;
+    };
+    let finding_id = diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| data.get("finding_id"))
+        .and_then(Value::as_str)?;
+    snapshot.findings.iter().find(|finding| {
+        finding.id == finding_id
+            && super::diagnostics::finding_is_withheld_gap(finding)
+            && finding.language_status != Some(crate::domain::LanguageStatus::Preview)
+            && finding
+                .language
+                .is_none_or(|language| language == crate::domain::LanguageId::Rust)
+            && finding.static_limit_kind.is_none()
+    })?;
+    disabled_action(
+        AGENT_REPAIR_COMMAND_TITLE,
+        "quickfix.ripr.inspect",
+        "copy_agent_repair_command",
+        COPY_AGENT_REPAIR_COMMAND,
+        diagnostic,
+        Some(snapshot),
+        reason,
+    )
+}
+
+/// The inert "Start repair" action for a seam whose start the dirty-premise
+/// preflight refuses (#13636): same title, kind and command identity as the
+/// enabled start, no command, and a human reason naming the commit step.
+fn uncommitted_start_disabled_action(
+    reason: &str,
+    diagnostic: &Diagnostic,
+    snapshot: &AnalysisSnapshot,
+) -> Option<CodeActionOrCommand> {
+    let mut action = disabled_action(
+        AGENT_REPAIR_COMMAND_TITLE,
+        "quickfix.ripr.inspect",
+        "copy_agent_repair_command",
+        COPY_AGENT_REPAIR_COMMAND,
+        diagnostic,
+        Some(snapshot),
+        ActionDisabledReason::UncommittedProductionChange,
+    )?;
+    if let CodeActionOrCommand::CodeAction(code_action) = &mut action
+        && let Some(disabled) = code_action.disabled.as_mut()
+    {
+        disabled.reason = reason.to_string();
+    }
+    Some(action)
+}
+
+/// Human text for the inert start when no path commit can be printed
+/// (#16518): the start still refuses its uncommitted files, and the shared
+/// reasons and read-only inspect command replace the commit.
+pub(super) fn unsafe_commit_start_reason(unsafe_commit: &crate::app::PathCommitUnsafe) -> String {
+    format!(
+        "{} ripr prints no commit: {}. Inspect them with: {}",
+        ActionDisabledReason::UncommittedProductionChange.human_reason(),
+        unsafe_commit.reasons,
+        unsafe_commit.inspect
+    )
+}
+
+/// Human text for the inert start (#13636), in the `ripr check` route's words.
+pub(super) fn uncommitted_start_reason(commit: &str) -> String {
+    format!(
+        "{} Commit command: {commit}",
+        ActionDisabledReason::UncommittedProductionChange.human_reason()
+    )
+}
+
 /// A gap diagnostic the current snapshot no longer carries (#1892): any
 /// action built from it would address superseded evidence, so a
 /// disabled-capable client receives an inert action naming `stale_snapshot`
@@ -515,7 +894,7 @@ fn stale_gap_diagnostic<'a>(
         .iter()
         .find(|d| is_ripr_diagnostic(d) && is_gap_diagnostic(d))?;
     let data = diagnostic.data.as_ref()?;
-    if snapshot_has_current_gap_diagnostic(params, snapshot, data) {
+    if current_gap_diagnostic_data(params, snapshot, data).is_some() {
         return None;
     }
     Some((diagnostic, snapshot))
@@ -532,6 +911,7 @@ struct GapActionContext<'a> {
     data: &'a Value,
     snapshot: &'a AnalysisSnapshot,
     artifact: &'a ValidatedGapArtifact,
+    project_verify: Option<&'a Value>,
 }
 
 fn seam_action_context<'a>(
@@ -578,6 +958,27 @@ fn snapshot_has_current_seam_diagnostic(
         })
 }
 
+/// The published diagnostic of the current snapshot that the client's finding
+/// diagnostic cites, or `None` when the finding or its evidence has moved on.
+fn current_finding_diagnostic<'a>(
+    params: &CodeActionParams,
+    snapshot: &'a AnalysisSnapshot,
+    cited: &Diagnostic,
+) -> Option<&'a Diagnostic> {
+    let cited_data = cited.data.as_ref()?;
+    let finding_id = string_at(cited_data, &["finding_id"])?;
+    snapshot
+        .diagnostics_for_uri(&params.text_document.uri)?
+        .iter()
+        .find(|current| {
+            is_ripr_diagnostic(current)
+                && current.data.as_ref().is_some_and(|data| {
+                    string_at(data, &["finding_id"]) == Some(finding_id)
+                        && evidence_identities_match(data, cited_data)
+                })
+        })
+}
+
 fn evidence_identities_match(left: &Value, right: &Value) -> bool {
     AnalysisSnapshot::evidence_identities_match(
         left.get("evidence_identity"),
@@ -596,9 +997,7 @@ fn gap_action_context<'a>(
         .iter()
         .find(|d| is_ripr_diagnostic(d) && is_gap_diagnostic(d))?;
     let data = diagnostic.data.as_ref()?;
-    if !snapshot_has_current_gap_diagnostic(params, snapshot, data) {
-        return None;
-    }
+    let published = current_gap_diagnostic_data(params, snapshot, data)?;
     let artifact = snapshot.gap_artifacts.iter().find(|artifact| {
         artifact.is_safe_projection_input()
             && artifact.is_actionable_gap()
@@ -609,30 +1008,28 @@ fn gap_action_context<'a>(
         data,
         snapshot,
         artifact,
+        project_verify: published.get("project_verify"),
     })
 }
 
-fn snapshot_has_current_gap_diagnostic(
+fn current_gap_diagnostic_data<'a>(
     params: &CodeActionParams,
-    snapshot: &AnalysisSnapshot,
+    snapshot: &'a AnalysisSnapshot,
     data: &Value,
-) -> bool {
+) -> Option<&'a Value> {
     snapshot
-        .diagnostics_for_uri(&params.text_document.uri)
-        .is_some_and(|diagnostics| {
-            diagnostics.iter().any(|diagnostic| {
-                diagnostic.data.as_ref().is_some_and(|current| {
-                    is_gap_diagnostic(diagnostic) && gap_identities_overlap(current, data)
-                })
-            })
-        })
+        .diagnostics_for_uri(&params.text_document.uri)?
+        .iter()
+        .filter(|diagnostic| is_gap_diagnostic(diagnostic))
+        .filter_map(|diagnostic| diagnostic.data.as_ref())
+        .find(|current| gap_identities_overlap(current, data))
 }
 
 fn artifact_matches_gap_diagnostic(artifact: &ValidatedGapArtifact, data: &Value) -> bool {
     let canonical_gap_id = string_at(data, &["canonical_gap_id"]);
     let seam_id = string_at(data, &["seam_id"]);
     let finding_id = string_at(data, &["finding_id"]);
-    artifact.identities.iter().any(|identity| {
+    artifact.identities().iter().any(|identity| {
         canonical_gap_id.is_some_and(|value| identity.canonical_gap_id.as_deref() == Some(value))
             || seam_id.is_some_and(|value| identity.seam_id.as_deref() == Some(value))
             || finding_id.is_some_and(|value| identity.finding_id.as_deref() == Some(value))
@@ -648,6 +1045,36 @@ fn gap_identities_overlap(left: &Value, right: &Value) -> bool {
         }
     }
     false
+}
+
+/// A saved-workspace finding may withhold a start the classified seam could
+/// otherwise format. This ceiling leaves the packet and card readable and
+/// lets code actions, hover, and the standard context packet agree.
+pub(super) fn seam_repair_start_command(
+    entry: &ClassifiedSeam,
+    snapshot: &AnalysisSnapshot,
+    root: &str,
+) -> Option<String> {
+    // Retained diagnostics still support inspection after truncation, but
+    // a partial inventory cannot promise a Start. An absent card witness
+    // without a recorded inventory limit keeps the ordinary seam route.
+    if snapshot.component_outcomes.iter().any(|outcome| {
+        outcome.component == AnalysisComponent::SeamInventory
+            && outcome.state == ComponentState::Limited
+    }) {
+        return None;
+    }
+    if let Some(candidate_seams) = snapshot.repair_card_candidate_seams.as_deref()
+        && crate::app::repair_card_handoff::bound_no_path_start_refusal(
+            &snapshot.findings,
+            entry,
+            candidate_seams,
+        )
+        .is_some()
+    {
+        return None;
+    }
+    repair_start_command_for(entry, root)
 }
 
 fn push_seam_actions(
@@ -671,37 +1098,34 @@ fn push_seam_actions(
         // surface; a disabled-capable client still sees the brief action
         // inert with the preview/static limitation named.
         if client_features.code_action_disabled
-            && let Some(action) = disabled_action(
+            && let Some(action) = cross_language_disabled_action(
                 TARGETED_TEST_BRIEF_TITLE,
                 "quickfix.ripr.inspect",
                 "copy_targeted_test_brief",
                 COPY_TARGETED_TEST_BRIEF_COMMAND,
                 context.diagnostic,
                 Some(context.snapshot),
-                ActionDisabledReason::PreviewOrStaticLimitation,
             )
         {
             actions.push(action);
         }
         return;
     }
-    let instruction_summary = fix_instruction_authority::summary_for_seam_action(
-        context.snapshot,
-        context.diagnostic,
-        context.seam,
-    );
+    let instruction_summary =
+        fix_instruction_authority::summary_for_seam_action(context.diagnostic, context.seam);
     let instruction_blocks_repair =
         fix_instruction_authority::blocks_repair_ready_actions(&instruction_summary);
     // The targeted-test brief is the editor's repair-packet surface, so the
     // flip routes through the single producer-owned authority
     // (`repair_packet_eligibility`, RIPR-SPEC-0087 §8) instead of hand-conjoining
     // readiness and cross-language predicates. The remaining guard is content
-    // availability (a concrete assertion template or related test), not a
-    // readiness predicate.
+    // availability (a concrete assertion template or any related test), not a
+    // readiness predicate. It reads every related test, proximity-only ones
+    // included: #5354 narrows only which test the editor opens.
     if instruction_blocks_repair {
         if client_features.code_action_disabled
             && let Some(reason) = fix_instruction_authority::disabled_reason_for_instruction_state(
-                instruction_summary.state,
+                &instruction_summary,
             )
             && let Some(action) = disabled_action(
                 TARGETED_TEST_BRIEF_TITLE,
@@ -716,7 +1140,7 @@ fn push_seam_actions(
             actions.push(action);
         }
     } else if repair_packet_eligibility(context.seam).eligible()
-        && (suggested_assertion.is_some() || related_test.is_some())
+        && (suggested_assertion.is_some() || !context.seam.evidence.related_tests.is_empty())
     {
         actions.push(copy_targeted_test_brief_action(
             context.seam,
@@ -735,24 +1159,61 @@ fn push_seam_actions(
     // payload's `root` field stays the portable role (`COMMAND_ROOT`).
     let root = loop_commands::bound_root(&context.snapshot.root.to_string_lossy());
     if !instruction_blocks_repair
-        && let Some(command) = repair_start_command_for(context.seam, &root)
+        && let Some(command) = seam_repair_start_command(context.seam, context.snapshot, &root)
     {
-        actions.push(copy_agent_loop_command_action(
-            AGENT_REPAIR_COMMAND_TITLE,
-            COPY_AGENT_REPAIR_COMMAND,
-            "copy_agent_repair_command",
-            agent_loop_command_target(
-                context.snapshot,
+        // #13636: `ripr agent repair` refuses a dirty production premise
+        // ("commit first ... Nothing was started"). Ask its own preflight so
+        // the editor names the commit step on an inert start instead of
+        // offering one that refuses. Checked live on each request, not from
+        // the snapshot, so committing re-enables the start without a
+        // refresh. A client without disabled support keeps the legacy
+        // omission.
+        let step = seam_start_step(&context.snapshot.root, &root, context.seam);
+        if let SeamStartStep::Commit(commit) = &step {
+            if client_features.code_action_disabled
+                && let Some(action) = uncommitted_start_disabled_action(
+                    &uncommitted_start_reason(commit),
+                    context.diagnostic,
+                    context.snapshot,
+                )
+            {
+                actions.push(action);
+            }
+        } else if let SeamStartStep::UnsafeCommit(unsafe_commit) = &step {
+            // #16518: no commit records these files as they are, so the
+            // inert start names the reasons and the inspect command instead.
+            if client_features.code_action_disabled
+                && let Some(action) = uncommitted_start_disabled_action(
+                    &unsafe_commit_start_reason(unsafe_commit),
+                    context.diagnostic,
+                    context.snapshot,
+                )
+            {
+                actions.push(action);
+            }
+        } else if step == SeamStartStep::Runnable {
+            actions.push(copy_agent_loop_command_action(
+                AGENT_REPAIR_COMMAND_TITLE,
+                COPY_AGENT_REPAIR_COMMAND,
+                "copy_agent_repair_command",
+                agent_loop_command_target(
+                    context.snapshot,
+                    context.diagnostic,
+                    context.seam,
+                    "agent_repair",
+                    REPAIR_ATTEMPT_DIRECTORY,
+                    command,
+                ),
                 context.diagnostic,
-                context.seam,
-                "agent_repair",
-                REPAIR_ATTEMPT_DIRECTORY,
-                command,
-            ),
-            context.diagnostic,
-            Some(context.snapshot),
-        ));
+                Some(context.snapshot),
+            ));
+        }
     }
+    let commands = loop_commands::editor_agent_commands(
+        &root,
+        context.seam.seam.id().as_str(),
+        context.snapshot.mode.as_str(),
+    );
     actions.push(copy_agent_loop_command_action(
         AGENT_PACKET_COMMAND_TITLE,
         COPY_AGENT_PACKET_COMMAND,
@@ -763,11 +1224,7 @@ fn push_seam_actions(
             context.seam,
             "agent_packet",
             loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-            loop_commands::agent_packet_command(
-                &root,
-                context.seam.seam.id().as_str(),
-                loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-            ),
+            commands.packet,
         ),
         context.diagnostic,
         Some(context.snapshot),
@@ -789,16 +1246,27 @@ fn push_seam_actions(
                 context.seam,
                 "agent_brief",
                 loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-                loop_commands::agent_brief_command(
-                    &root,
-                    context.seam.seam.id().as_str(),
-                    loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-                ),
+                commands.brief,
             ),
             context.diagnostic,
             Some(context.snapshot),
         ));
     }
+    actions.push(copy_agent_loop_command_action(
+        BEFORE_SNAPSHOT_COMMAND_TITLE,
+        COPY_BEFORE_SNAPSHOT_COMMAND,
+        "copy_before_snapshot_command",
+        agent_loop_command_target(
+            context.snapshot,
+            context.diagnostic,
+            context.seam,
+            "before_snapshot",
+            loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
+            commands.before_snapshot,
+        ),
+        context.diagnostic,
+        Some(context.snapshot),
+    ));
     actions.push(copy_agent_loop_command_action(
         AFTER_SNAPSHOT_COMMAND_TITLE,
         COPY_AFTER_SNAPSHOT_COMMAND,
@@ -809,12 +1277,7 @@ fn push_seam_actions(
             context.seam,
             "after_snapshot",
             loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-            loop_commands::check_repo_exposure_command_with_base(
-                &root,
-                context.snapshot.base.as_deref(),
-                context.snapshot.mode.as_str(),
-                loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-            ),
+            commands.after_snapshot,
         ),
         context.diagnostic,
         Some(context.snapshot),
@@ -829,12 +1292,7 @@ fn push_seam_actions(
             context.seam,
             "agent_verify",
             loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
-            loop_commands::agent_verify_command(
-                &root,
-                loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
-                loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-                Some(loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT),
-            ),
+            commands.verify,
         ),
         context.diagnostic,
         Some(context.snapshot),
@@ -849,12 +1307,7 @@ fn push_seam_actions(
             context.seam,
             "agent_receipt",
             loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT,
-            loop_commands::agent_receipt_command(
-                &root,
-                loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
-                context.seam.seam.id().as_str(),
-                Some(loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT),
-            ),
+            commands.receipt,
         ),
         context.diagnostic,
         Some(context.snapshot),
@@ -951,20 +1404,6 @@ fn push_gap_repair_ready_actions(
             Some(context.snapshot),
         ));
     }
-    // §PR8 (RIPR-SPEC-0088): Copy TypeScript repair packet action when
-    // the TS finding is actionable (repair_packet_ready: true in the
-    // diagnostic's preview_actionability data).
-    if let Some(target) = typescript_repair_packet_target(params, context.diagnostic, context.data)
-    {
-        actions.push(copy_context_action(
-            COPY_TYPESCRIPT_REPAIR_PACKET_TITLE,
-            COPY_TYPESCRIPT_REPAIR_PACKET_TITLE,
-            "copy_typescript_repair_packet",
-            target,
-            context.diagnostic,
-            Some(context.snapshot),
-        ));
-    }
     if let Some(target) = gap_related_test_target(context.snapshot, context.data) {
         actions.extend(open_related_test_action(
             target,
@@ -978,7 +1417,11 @@ fn push_gap_repair_ready_actions(
         .filter(|command| !command.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            if string_at(context.data, &["typescript_package_root"]).is_some() {
+            if string_at(context.data, &["typescript_package_root"]).is_some()
+                // A present `verify_cwd`, even blank, means the command is
+                // spelled relative to a nested project: never copy it bare.
+                || context.data.get("verify_cwd").is_some()
+            {
                 None
             } else {
                 first_safe_command_at(
@@ -1048,6 +1491,46 @@ fn push_gap_repair_ready_actions(
     }
 }
 
+/// #17657: the project-scoped pytest forms are advisory copy commands, not
+/// repair actions. Python gap records always carry the preview static limit,
+/// which withholds repair-ready actions, so these are offered beside that gate.
+/// The editor reconstructs each form from `project_verify` before copying.
+fn push_project_pytest_actions(
+    actions: &mut CodeActionResponse,
+    params: &CodeActionParams,
+    context: &GapActionContext<'_>,
+) {
+    if let Some(project) = context.project_verify {
+        for (shell, title, action_name) in [
+            (
+                "powershell",
+                "Verify from Python project: copy PowerShell command",
+                "copy_project_pytest_powershell",
+            ),
+            (
+                "bash",
+                "Verify from Python project: copy Git Bash command",
+                "copy_project_pytest_bash",
+            ),
+        ] {
+            if let Some(command) = string_at(project, &["shells", shell]) {
+                let mut target =
+                    gap_command_target(params, context.diagnostic, "gap_project_verify", command);
+                target["project_verify"] = project.clone();
+                target["shell"] = Value::String(shell.to_owned());
+                actions.push(copy_agent_loop_command_action(
+                    title,
+                    COPY_AGENT_VERIFY_COMMAND,
+                    action_name,
+                    target,
+                    context.diagnostic,
+                    Some(context.snapshot),
+                ));
+            }
+        }
+    }
+}
+
 fn push_gap_actions(
     actions: &mut CodeActionResponse,
     params: &CodeActionParams,
@@ -1058,11 +1541,12 @@ fn push_gap_actions(
     let instruction_blocks_repair =
         fix_instruction_authority::blocks_repair_ready_actions(&instruction_summary);
     if !gap_cross_language_target_unresolved(context.data) {
+        push_project_pytest_actions(actions, params, &context);
         if instruction_blocks_repair {
             if client_features.code_action_disabled
                 && let Some(reason) =
                     fix_instruction_authority::disabled_reason_for_instruction_state(
-                        instruction_summary.state,
+                        &instruction_summary,
                     )
                 && let Some(action) = disabled_action(
                     INSPECT_GAP_PACKET_TITLE,
@@ -1080,14 +1564,13 @@ fn push_gap_actions(
             push_gap_repair_ready_actions(actions, params, &context, client_features);
         }
     } else if client_features.code_action_disabled
-        && let Some(action) = disabled_action(
+        && let Some(action) = cross_language_disabled_action(
             INSPECT_GAP_PACKET_TITLE,
             "quickfix.ripr.inspect",
             "copy_gap_repair_packet",
             COPY_CONTEXT_COMMAND,
             context.diagnostic,
             Some(context.snapshot),
-            ActionDisabledReason::PreviewOrStaticLimitation,
         )
     {
         // #1892: the producer-owned cross-language limitation suppresses the
@@ -1104,6 +1587,57 @@ fn push_gap_actions(
             context.diagnostic,
             Some(context.snapshot),
         ));
+    }
+}
+
+/// The finding diagnostics of a code-action request that each get an
+/// Inspect action (#18817): ripr diagnostics that are not a seam, gap or
+/// delivery limitation, one per `finding_id` in request order. A diagnostic
+/// without a finding id is kept as sent; only repeated ids collapse.
+fn inspectable_finding_diagnostics(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    let mut seen = std::collections::BTreeSet::new();
+    diagnostics
+        .iter()
+        .filter(|d| {
+            is_ripr_diagnostic(d)
+                && !is_seam_diagnostic(d)
+                && !is_gap_diagnostic(d)
+                && !is_delivery_limitation(d)
+        })
+        .filter(|d| match diagnostic_finding_id(d) {
+            Some(id) => seen.insert(id.to_string()),
+            None => true,
+        })
+        .collect()
+}
+
+fn diagnostic_finding_id(diagnostic: &Diagnostic) -> Option<&str> {
+    diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| data.get("finding_id"))
+        .and_then(serde_json::Value::as_str)
+}
+
+/// What tells several Inspect actions on one line apart (#18817): the
+/// finding's probe family when the diagnostic names one, else its finding
+/// id, else its code.
+fn finding_action_label(diagnostic: &Diagnostic) -> String {
+    let data = diagnostic.data.as_ref();
+    if let Some(family) = data
+        .and_then(|data| data.get("probe_family"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|family| !family.is_empty())
+    {
+        return family.to_string();
+    }
+    if let Some(id) = diagnostic_finding_id(diagnostic) {
+        return id.to_string();
+    }
+    match &diagnostic.code {
+        Some(tower_lsp_server::ls_types::NumberOrString::String(code)) => code.clone(),
+        Some(tower_lsp_server::ls_types::NumberOrString::Number(code)) => code.to_string(),
+        None => "finding".to_string(),
     }
 }
 
@@ -1171,7 +1705,7 @@ const COMMAND_ROOT: &str = ".";
 
 const INSPECT_GAP_PACKET_TITLE: &str = "Inspect gap: copy repair packet";
 const INSPECT_GAP_PACKET_COMMAND_TITLE: &str = "Inspect gap: copy context";
-const INSPECT_FINDING_CONTEXT_TITLE: &str = "Inspect finding: copy context packet";
+const INSPECT_FINDING_CONTEXT_TITLE: &str = "Inspect finding: copy details as JSON";
 const INSPECT_FINDING_CONTEXT_COMMAND_TITLE: &str = "Inspect finding: copy context";
 const INSPECT_SEAM_PACKET_TITLE: &str = "Inspect Test Gap - Copy Context";
 const TARGETED_TEST_BRIEF_TITLE: &str = "Write targeted test: copy brief";
@@ -1180,6 +1714,7 @@ const OPEN_RELATED_TEST_TITLE: &str = "Write targeted test: open best related te
 const AGENT_REPAIR_COMMAND_TITLE: &str = "Start repair: copy repair command";
 const AGENT_PACKET_COMMAND_TITLE: &str = "Agent handoff: copy packet command";
 const AGENT_BRIEF_COMMAND_TITLE: &str = "Agent handoff: copy brief command";
+const BEFORE_SNAPSHOT_COMMAND_TITLE: &str = "Before adding the test: copy before-snapshot command";
 const AFTER_SNAPSHOT_COMMAND_TITLE: &str = "Verify after test: copy after-snapshot command";
 const AGENT_VERIFY_COMMAND_TITLE: &str = "Verify after test: copy verify command";
 const AGENT_RECEIPT_COMMAND_TITLE: &str = "Review result: copy receipt command";
@@ -1191,6 +1726,8 @@ const COPY_PYTHON_REPAIR_CARD_TITLE: &str = "Copy Python repair instructions for
 const COPY_PYTHON_PYTEST_SKELETON_TITLE: &str = "Write Python test: copy pytest skeleton";
 const COPY_TYPESCRIPT_REPAIR_PACKET_TITLE: &str =
     "Copy TypeScript repair instructions for an AI agent (advisory)";
+const COPY_PYTHON_REPAIR_INSTRUCTIONS_TITLE: &str =
+    "Copy Python repair instructions for an AI agent (advisory)";
 const REFRESH_ANALYSIS_TITLE: &str = "Refresh Analysis - Saved Workspace Check";
 
 fn copy_agent_loop_command_action(
@@ -1322,7 +1859,7 @@ fn gap_repair_packet_target(
     if let Some(command) = first_safe_receipt_command(snapshot.root.as_path(), data) {
         object.insert("receipt_command".to_string(), Value::String(command));
     }
-    if let Some(command_specs) = command_specs_for_projection(artifact) {
+    if let Some(command_specs) = command_specs_for_projection(snapshot.root.as_path(), artifact) {
         object.insert("command_specs".to_string(), command_specs);
     }
     copy_optional_value(object, data, "receipt");
@@ -1362,7 +1899,7 @@ fn python_agent_packet_target(
     if !workspace_path_is_safe(snapshot.root.as_path(), gap_ledger) {
         return None;
     }
-    first_safe_command_at(snapshot.root.as_path(), data, &["verification_commands"])?;
+    gap_verify_command(snapshot.root.as_path(), data)?;
     first_safe_receipt_command(snapshot.root.as_path(), data)?;
     let mut target = gap_repair_packet_target(params, snapshot, diagnostic, artifact)?;
     let object = target.as_object_mut()?;
@@ -1401,8 +1938,7 @@ fn first_repair_packet_target(
             return None;
         }
     }
-    let verify_command =
-        first_safe_command_at(snapshot.root.as_path(), data, &["verification_commands"])?;
+    let verify_command = gap_verify_command(snapshot.root.as_path(), data)?;
     let receipt_command = first_safe_receipt_command(snapshot.root.as_path(), data)?;
     let packet = first_repair_packet_text(data, repair_route, &verify_command, &receipt_command)?;
     let mut target = serde_json::Map::new();
@@ -1428,7 +1964,7 @@ fn first_repair_packet_target(
         "receipt_command".to_string(),
         Value::String(receipt_command),
     );
-    if let Some(command_specs) = command_specs_for_projection(artifact) {
+    if let Some(command_specs) = command_specs_for_projection(snapshot.root.as_path(), artifact) {
         target.insert("command_specs".to_string(), command_specs);
     }
     Some(Value::Object(target))
@@ -1554,8 +2090,7 @@ fn python_repair_card_target(snapshot: &AnalysisSnapshot, data: &Value) -> Optio
     {
         return None;
     }
-    let verify_command =
-        first_safe_command_at(snapshot.root.as_path(), data, &["verification_commands"])?;
+    let verify_command = gap_verify_command(snapshot.root.as_path(), data)?;
     let receipt_command = first_safe_receipt_command(snapshot.root.as_path(), data);
     let card = python_repair_card_text(data, route, &verify_command, receipt_command.as_deref())?;
     let mut target = serde_json::Map::new();
@@ -1694,6 +2229,7 @@ fn python_pytest_skeleton_target(snapshot: &AnalysisSnapshot, data: &Value) -> O
         return None;
     }
     let test_name = python_test_name_for_skeleton(data, route, &verify_command);
+    let verify_display = gap_verify_command(snapshot.root.as_path(), data)?;
     let assertion = route
         .get("assertion_shape")
         .and_then(non_empty_string)
@@ -1709,7 +2245,7 @@ fn python_pytest_skeleton_target(snapshot: &AnalysisSnapshot, data: &Value) -> O
     if let Some(changed_behavior) = route.get("changed_behavior").and_then(non_empty_string) {
         lines.push(format!("# Changed behavior: {changed_behavior}"));
     }
-    lines.push(format!("# Verify: {verify_command}"));
+    lines.push(format!("# Verify: {verify_display}"));
     lines.push(
         "# Boundary: preview static evidence; do not edit production code from this skeleton."
             .to_string(),
@@ -1756,126 +2292,289 @@ fn python_pytest_skeleton_target(snapshot: &AnalysisSnapshot, data: &Value) -> O
 }
 
 /// Build the LSP action target for "Copy TypeScript repair instructions for an AI agent (advisory)"
-/// (RIPR-SPEC-0088 §PR8). Returns `None` unless:
-/// - `data.preview_actionability.repair_packet_ready == true`
-/// - `data.language == "typescript"` (or javascript)
-/// - `data.language_status == "preview"`
-///
-/// The target carries verify_command, receipt_command, canonical_gap_id, and
-/// edit_surface from the `preview_actionability` data so the VS Code extension
-/// can copy them to the clipboard without a separate server round-trip.
+/// (RIPR-SPEC-0088 §PR8). Returns `None` unless the producer published both
+/// `preview_actionability.repair_packet_ready: true` and the validated
+/// `typescript_repair_packet` on this diagnostic. This function renders that
+/// packet; it makes no readiness decision of its own.
 fn typescript_repair_packet_target(
     params: &CodeActionParams,
+    root: &Path,
     diagnostic: &Diagnostic,
     data: &Value,
 ) -> Option<LSPAny> {
-    // Only for TypeScript/JavaScript preview findings.
     let language = string_at(data, &["language"])?;
     if language != "typescript" && language != "javascript" {
         return None;
     }
-    let language_status = string_at(data, &["language_status"]).unwrap_or("stable");
-    if language_status != "preview" {
+    if string_at(data, &["language_status"]) != Some("preview")
+        || value_at(data, &["preview_actionability", "repair_packet_ready"])
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
         return None;
     }
+    let packet = data.get("typescript_repair_packet")?;
+    let verify_command = string_at(packet, &["verify_command"])?;
 
-    // repair_packet_ready must be true (from preview_actionability in diagnostic data).
-    let actionability = data.get("preview_actionability")?;
-    let repair_ready = actionability
-        .get("repair_packet_ready")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if !repair_ready {
-        return None;
-    }
-
-    // Extract verify/receipt from typescript_repair_packet if present in data,
-    // else fall back to verification_commands from the gap data.
-    let ts_packet = data.get("typescript_repair_packet");
-    let verify_command = ts_packet
-        .and_then(|p| p.get("verify_command"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            data.get("verification_commands")
-                .and_then(|cmds| cmds.as_array())
-                .and_then(|arr| arr.first())
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-        })?;
-
-    let receipt_command = ts_packet
-        .and_then(|p| p.get("receipt_command"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty());
-
-    let canonical_gap_id = ts_packet
-        .and_then(|p| p.get("canonical_gap_id"))
-        .and_then(|v| v.as_str())
-        .or_else(|| string_at(data, &["canonical_gap_id"]));
-
-    let edit_surface: Vec<&str> = ts_packet
-        .and_then(|p| p.get("allowed_edit_surface"))
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
-        .unwrap_or_default();
-
-    let mut target = serde_json::Map::new();
-    target.insert(
+    let mut target = copy_context_target(params, diagnostic);
+    let object = target.as_object_mut()?;
+    object.insert(
         "label".to_string(),
         Value::String("typescript_repair_packet".to_string()),
     );
-    target.insert(
-        "line".to_string(),
-        serde_json::Value::Number(serde_json::Number::from(
-            params.range.start.line.saturating_add(1),
-        )),
-    );
-    if let Some(id) = canonical_gap_id {
-        target.insert(
-            "canonical_gap_id".to_string(),
-            Value::String(id.to_string()),
-        );
-    }
-    target.insert("language".to_string(), Value::String(language.to_string()));
-    target.insert(
-        "language_status".to_string(),
-        Value::String(language_status.to_string()),
-    );
-    target.insert(
+    object.insert(
         "authority_boundary".to_string(),
         Value::String("preview_advisory_only".to_string()),
     );
-    target.insert(
+    object.insert(
         "verify_command".to_string(),
         Value::String(verify_command.to_string()),
     );
-    if let Some(receipt) = receipt_command {
-        target.insert(
-            "receipt_command".to_string(),
-            Value::String(receipt.to_string()),
-        );
+    for key in [
+        "canonical_gap_id",
+        "receipt_command",
+        "allowed_edit_surface",
+    ] {
+        copy_optional_value(object, packet, key);
     }
-    if !edit_surface.is_empty() {
-        target.insert(
-            "allowed_edit_surface".to_string(),
-            Value::Array(
-                edit_surface
+    object.insert(
+        "packet".to_string(),
+        Value::String(typescript_repair_instructions(root, packet, verify_command)),
+    );
+    Some(target)
+}
+
+/// One-line rendering for repository strings copied into repair instructions.
+fn typescript_repair_single_line(text: &str) -> String {
+    crate::terminal_text::single_line(text)
+}
+
+/// The clipboard text of the TypeScript repair-instructions action, worded
+/// from the packet's own fields.
+fn typescript_repair_instructions(root: &Path, packet: &Value, verify_command: &str) -> String {
+    let language = if string_at(packet, &["language"]) == Some("javascript") {
+        "JavaScript"
+    } else {
+        "TypeScript"
+    };
+    let list = |key: &str| -> Vec<String> {
+        value_at(packet, &[key])
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
                     .iter()
-                    .map(|s| Value::String(s.to_string()))
-                    .collect(),
-            ),
+                    .filter_map(non_empty_string)
+                    .map(typescript_repair_single_line)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut lines = vec![
+        format!("# ripr {language} repair instructions (preview, advisory)"),
+        format!(
+            "Workspace: {}",
+            typescript_repair_single_line(&root.display().to_string())
+        ),
+    ];
+    if let Some(file) = string_at(packet, &["file"]) {
+        let file = typescript_repair_single_line(file);
+        let line = value_at(packet, &["line"])
+            .and_then(Value::as_u64)
+            .map(|line| format!(":{line}"))
+            .unwrap_or_default();
+        let owner = string_at(packet, &["owner"])
+            .map(|owner| format!(" (`{}`)", typescript_repair_single_line(owner)))
+            .unwrap_or_default();
+        lines.push(format!("Changed code: {file}{line}{owner}"));
+    }
+    if let Some(missing) = string_at(packet, &["missing_discriminator"]) {
+        lines.push(format!(
+            "Missing check: {}",
+            typescript_repair_single_line(missing)
+        ));
+    }
+    if let Some(test) = string_at(packet, &["target_test"]) {
+        lines.push(format!(
+            "Related test: {}",
+            typescript_repair_single_line(test)
+        ));
+    }
+    let edit_surface = list("allowed_edit_surface");
+    if !edit_surface.is_empty() {
+        lines.push(format!("Edit only: {}", edit_surface.join(", ")));
+    }
+    if let Some(shape) = string_at(packet, &["assertion_shape"]) {
+        lines.push(format!(
+            "Assertion shape: {}",
+            typescript_repair_single_line(shape)
+        ));
+        lines.push(
+            "Use the value the code is meant to produce for that input, not the value it \
+             returns now."
+                .to_string(),
         );
     }
-    if let Some(finding_id) = diagnostic
-        .data
-        .as_ref()
-        .and_then(|d| d.as_object())
-        .and_then(|obj| obj.get("finding_id"))
-    {
-        target.insert("finding_id".to_string(), finding_id.clone());
+    let must_not_change = list("must_not_change");
+    if !must_not_change.is_empty() {
+        lines.push(String::new());
+        lines.push("Do not:".to_string());
+        lines.extend(must_not_change.iter().map(|item| {
+            let plain = item
+                .strip_prefix("Do not ")
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(item.as_str());
+            format!("- {}", typescript_repair_single_line(plain))
+        }));
     }
-    Some(Value::Object(target))
+    lines.push(String::new());
+    let verify_cwd = string_at(packet, &["verify_cwd"]).map(typescript_repair_single_line);
+    let verify =
+        typescript_repair_single_line(&crate::output::python_repair_card::rooted_verify_display(
+            verify_cwd.as_deref(),
+            &typescript_repair_single_line(verify_command),
+        ));
+    lines.push("Run from the workspace directory.".to_string());
+    lines.push(format!("Verify: {verify}"));
+    if let Some(receipt) = string_at(packet, &["receipt_command"]) {
+        lines.push(format!(
+            "Receipt: {}",
+            typescript_repair_single_line(receipt)
+        ));
+    }
+    lines.push(
+        "For a tracked repair attempt, commit the change, run `ripr check` in the workspace \
+         and use the `ripr agent repair` command it prints."
+            .to_string(),
+    );
+    lines.push(
+        "This is static preview evidence, not a test result or proof of correctness.".to_string(),
+    );
+    lines.join("\n")
+}
+
+/// Build the LSP action target for "Copy Python repair instructions for an AI
+/// agent (advisory)" (#21064). Returns `None` unless the producer published a
+/// `python_repair_card` on this diagnostic, which it does only when the shared
+/// validator accepts the finding's record. This function renders that card; it
+/// makes no readiness decision of its own.
+fn python_repair_instructions_target(
+    params: &CodeActionParams,
+    root: &Path,
+    diagnostic: &Diagnostic,
+    data: &Value,
+) -> Option<LSPAny> {
+    if string_at(data, &["language"]) != Some("python") {
+        return None;
+    }
+    let card = data.get("python_repair_card")?;
+    let verify_command = string_at(card, &["verify", "command"])?;
+    let test_file = string_at(card, &["suggested_location", "test_file"])?;
+    // A command that spans lines cannot be copied as the one line it is
+    // shown on, and escaping it would change what it runs.
+    if !workspace_path_is_safe(root, test_file) || verify_command.chars().any(char::is_control) {
+        return None;
+    }
+
+    let mut target = copy_context_target(params, diagnostic);
+    let object = target.as_object_mut()?;
+    for (key, value) in [
+        ("label", "python_repair_instructions"),
+        ("authority_boundary", "preview_advisory_only"),
+        ("verify_command", verify_command),
+    ] {
+        object.insert(key.to_string(), Value::String(value.to_string()));
+    }
+    copy_optional_value(object, card, "canonical_gap_id");
+    object.insert(
+        "packet".to_string(),
+        Value::String(python_repair_instructions(
+            root,
+            card,
+            test_file,
+            verify_command,
+        )),
+    );
+    Some(target)
+}
+
+/// The clipboard text of the Python repair-instructions action, worded from
+/// the card's own fields. Each entry is one line: source text that spans lines
+/// is joined, so no file or test name can add an instruction of its own.
+pub(super) fn python_repair_instructions(
+    root: &Path,
+    card: &Value,
+    test_file: &str,
+    verify_command: &str,
+) -> String {
+    let mut lines = vec![
+        "# ripr Python repair instructions (preview, advisory)".to_string(),
+        format!("Workspace: {}", root.display()),
+    ];
+    if let Some(behavior) = string_at(card, &["changed_behavior"]) {
+        let owner = string_at(card, &["changed_owner"])
+            .map(|owner| format!(" (in `{owner}`)"))
+            .unwrap_or_default();
+        lines.push(format!("Changed code: {behavior}{owner}"));
+    }
+    for (label, key) in [
+        ("Missing check", "missing_discriminator"),
+        ("Current test", "current_test_evidence"),
+    ] {
+        if let Some(value) = string_at(card, &[key]) {
+            lines.push(format!("{label}: {value}"));
+        }
+    }
+    lines.push(format!("Edit only: {test_file}"));
+    if let Some(test) = string_at(card, &["suggested_location", "pytest_node_id"])
+        .or_else(|| string_at(card, &["suggested_location", "test_name"]))
+    {
+        lines.push(format!("Suggested test: {test}"));
+    }
+    if let Some(shape) = string_at(card, &["recommended_test_shape"]) {
+        lines.push(format!("Test shape: {shape}"));
+    }
+    if let Some(assertion) = string_at(card, &["suggested_assertion"]) {
+        lines.push(format!("Suggested assertion: {assertion}"));
+        lines.push(
+            "Use the value the code is meant to produce for that input, not the value it \
+             returns now."
+                .to_string(),
+        );
+    }
+    let stop_conditions: Vec<&str> = card
+        .get("stop_conditions")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(non_empty_string).collect())
+        .unwrap_or_default();
+    if !stop_conditions.is_empty() {
+        lines.push(String::new());
+        lines.extend(stop_conditions.iter().map(|item| format!("- {item}")));
+    }
+    let verify = crate::output::python_repair_card::rooted_verify_display(
+        string_at(card, &["verify", "cwd"]),
+        verify_command,
+    );
+    lines.push(String::new());
+    lines.push("Run from the workspace directory.".to_string());
+    lines.push(format!("Verify: {verify}"));
+    lines.push(
+        "For a tracked repair attempt, commit the change, run `ripr check` in the workspace \
+         and use the `ripr agent repair` command it prints."
+            .to_string(),
+    );
+    lines.push(
+        "This is static preview evidence, not a test result or proof of correctness.".to_string(),
+    );
+    lines
+        .iter()
+        .map(|line| {
+            crate::terminal_text::single_line(
+                &crate::output::related_test_miss::single_line_evidence_text(line),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn python_test_name_for_skeleton(data: &Value, route: &Value, verify_command: &str) -> String {
@@ -2011,6 +2710,18 @@ fn gap_command_target(
         }
     }
     target
+}
+
+/// The verify command a copied gap packet, card or skeleton shows. A nested
+/// Python record (`verify_cwd`, #15500) spells its command relative to that
+/// directory, so only the rooted clipboard form the diagnostic carries is
+/// shown; without one (the directory is not confined under the root) the
+/// command is withheld rather than copied bare.
+fn gap_verify_command(root: &Path, data: &Value) -> Option<String> {
+    if data.get("verify_cwd").is_some() {
+        return string_at(data, &["verify_command_clipboard"]).map(str::to_string);
+    }
+    first_safe_command_at(root, data, &["verification_commands"])
 }
 
 fn first_safe_command_at(root: &Path, data: &Value, path: &[&str]) -> Option<String> {
@@ -2378,15 +3089,44 @@ fn open_related_test_action(
 ) -> Option<CodeActionOrCommand> {
     // A code action keeps offering the client-side command to a client that
     // advertised neither route (the integration may register it without
-    // advertising it); a showDocument client whose snapshot cannot bind the
-    // server command gets no action.
+    // advertising it). A showDocument client whose snapshot cannot bind the
+    // server command keeps a visible inert action instead of silently
+    // losing the navigation route: the disabled form names the stale
+    // snapshot as the reason and executes nothing.
     let (command_id, action_name, arguments) =
         match related_test_navigation_route(target.clone(), snapshot, client_features) {
             Some(route) => route,
             None if !client_features.show_document => {
                 (OPEN_RELATED_TEST_COMMAND, "open_related_test", target)
             }
-            None => return None,
+            None => {
+                // The inert form is only for clients that advertised
+                // disabled-code-action support; other clients keep the
+                // fail-closed omission, matching the #1892 pattern.
+                if !client_features.code_action_disabled {
+                    return None;
+                }
+                let mut action = CodeAction {
+                    title: OPEN_RELATED_TEST_TITLE.to_string(),
+                    kind: Some(CodeActionKind::new("quickfix.ripr.navigate")),
+                    diagnostics: Some(vec![diagnostic.clone()]),
+                    command: Some(Command {
+                        title: OPEN_RELATED_TEST_TITLE.to_string(),
+                        command: SHOW_RELATED_TEST_COMMAND.to_string(),
+                        arguments: Some(vec![target]),
+                    }),
+                    data: Some(action_data_payload(
+                        "quickfix.ripr.navigate",
+                        "show_related_test",
+                        SHOW_RELATED_TEST_COMMAND,
+                        Some(diagnostic),
+                        snapshot,
+                    )),
+                    ..CodeAction::default()
+                };
+                disable_action_in_place(&mut action, ActionDisabledReason::StaleSnapshot);
+                return Some(CodeActionOrCommand::CodeAction(action));
+            }
         };
     Some(CodeActionOrCommand::CodeAction(CodeAction {
         title: OPEN_RELATED_TEST_TITLE.to_string(),
@@ -2492,8 +3232,11 @@ fn is_delivery_limitation(diagnostic: &Diagnostic) -> bool {
         diagnostic.code.as_ref(),
         Some(tower_lsp_server::ls_types::NumberOrString::String(code))
             if code == super::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE
+                || code == super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE
+                || code == super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_FAILED_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
+                || code == super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE
     )
 }
@@ -2603,18 +3346,40 @@ fn copy_seam_packet_target(
     target
 }
 
+/// The related test the editor opens for a seam. A test linked only by
+/// proximity (same file, same module, a token substring) never runs the
+/// seam, so its oracle belongs to other code, and it is never offered: with
+/// no other related test there is no navigation, matching the witness fix
+/// site (#5354). An assertion-target affinity is token coincidence unless the
+/// evidence pass confirmed the owner is not a function: a doctest asserting
+/// `LevelFilter::Warn` shares the `LevelFilter` token with a changed
+/// `LevelFilter::max` body but never calls it, so it is not offered either
+/// (#18052). Tests whose relation runs the owner
+/// (`RelationReason::establishes_reach`, read with the same owner rule as the
+/// review cards, #15805) are tried before name, import or fixture
+/// affinities, so a strong name-matched test never wins over a test that
+/// calls the change; within each group a strong oracle comes first, then the
+/// lowest relation-confidence rank.
 fn best_related_test_for_editor(seam: &ClassifiedSeam) -> Option<&RelatedTestGrip> {
-    seam.evidence
-        .related_tests
-        .iter()
-        .find(|test| test.oracle_strength == OracleStrength::Strong)
-        .or_else(|| {
-            seam.evidence
-                .related_tests
-                .iter()
-                .min_by_key(|test| relation_confidence_rank(test.relation_confidence))
-        })
-        .map(Arc::as_ref)
+    let tests = &seam.evidence.related_tests;
+    let pick = |reaches: bool| {
+        let group = || {
+            tests.iter().filter(move |test| {
+                let owner_is_function = test.assertion_targets_non_function != Some(true);
+                let token_coincidence = owner_is_function
+                    && test.relation_reason == RelationReason::AssertionTargetAffinity;
+                !test.relation_reason.is_proximity_only()
+                    && !token_coincidence
+                    && test.relation_reason.establishes_reach(owner_is_function) == reaches
+            })
+        };
+        group()
+            .find(|test| test.oracle_strength == OracleStrength::Strong)
+            .or_else(|| {
+                group().min_by_key(|test| relation_confidence_rank(test.relation_confidence))
+            })
+    };
+    pick(true).or_else(|| pick(false)).map(Arc::as_ref)
 }
 
 fn relation_confidence_rank(confidence: RelationConfidence) -> u8 {
@@ -2648,752 +3413,4 @@ fn absolute_related_test_path(snapshot: &AnalysisSnapshot, related: &RelatedTest
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::command_specs::{agent_receipt_command_spec, agent_verify_command_spec};
-    use crate::app::Mode;
-    use crate::domain::{LanguageId, LanguageStatus};
-    use crate::lsp::gap_artifacts::{GapArtifactIdentity, GapArtifactKind};
-    use crate::lsp::state::RefreshMetadata;
-    use std::collections::BTreeMap;
-    use tower_lsp_server::ls_types::{
-        CodeActionContext, DiagnosticSeverity, Position, Range, TextDocumentIdentifier, Uri,
-    };
-
-    #[test]
-    fn receipt_command_falls_back_past_a_route_it_cannot_bind() {
-        // #4001: a safe receipt route the binder withholds does not hide a
-        // later bindable candidate. The `--root=.` spelling is withheld on
-        // every host, so the fallback is demonstrated on every host (#8499).
-        let root = std::env::temp_dir().join("ripr-receipt-fallback");
-        let bound = crate::agent::loop_commands::shell_arg(
-            &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
-        );
-        let fallback = Some(format!("ripr agent receipt --root {bound} --json"));
-        let data = serde_json::json!({
-            "receipt_command": "ripr receipt write --root=. --json",
-            "commands": { "receipt": "ripr agent receipt --root . --json" },
-        });
-        assert_eq!(first_safe_receipt_command(&root, &data), fallback);
-        // The original #4001 scenario: a `\` escape next to `--root .` is
-        // withheld only where the shell reads `\` as an escape. The Windows
-        // console form reads it literally, so the route binds instead of
-        // falling back (#8153).
-        let data = serde_json::json!({
-            "receipt_command": "ripr receipt write --note it\\s --root . --json",
-            "commands": { "receipt": "ripr agent receipt --root . --json" },
-        });
-        if cfg!(windows) {
-            assert_eq!(
-                first_safe_receipt_command(&root, &data),
-                Some(format!(
-                    "ripr receipt write --note it\\s --root {bound} --json"
-                ))
-            );
-        } else {
-            assert_eq!(first_safe_receipt_command(&root, &data), fallback);
-        }
-    }
-
-    #[test]
-    fn path_matches_diagnostic_language_covers_modern_ts_js_extensions() {
-        // #4116: diagnostic↔path language matching consumes the shared
-        // extension authority, so .mts/.cts match typescript diagnostics and
-        // .mjs/.cjs match javascript diagnostics; near-misses and
-        // cross-family paths stay unmatched.
-        let cases = [
-            ("typescript", "src/a.ts", true),
-            ("typescript", "src/a.tsx", true),
-            ("typescript", "src/a.mts", true),
-            ("typescript", "src/a.cts", true),
-            ("typescript", "src/a.d.ts", true),
-            ("javascript", "src/a.js", true),
-            ("javascript", "src/a.jsx", true),
-            ("javascript", "src/a.mjs", true),
-            ("javascript", "src/a.cjs", true),
-            ("typescript", "src/a.mjs", false),
-            ("javascript", "src/a.mts", false),
-            ("typescript", "src/a.mt", false),
-            ("typescript", "src/a.mjsx", false),
-            ("javascript", "src/a.ctsx", false),
-            ("rust", "src/a.mts", false),
-            ("python", "src/a.py", true),
-        ];
-
-        for (language, path, expected) in cases {
-            let data = serde_json::json!({ "language": language });
-            assert_eq!(
-                path_matches_diagnostic_language(&data, path),
-                expected,
-                "{language} {path}"
-            );
-        }
-    }
-
-    #[test]
-    fn language_not_analyzed_marker_has_no_finding_context_action() -> Result<(), String> {
-        let marker = Diagnostic {
-            source: Some("ripr".to_string()),
-            code: Some(tower_lsp_server::ls_types::NumberOrString::String(
-                super::super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
-            )),
-            data: Some(serde_json::json!({"kind": "language_not_analyzed"})),
-            ..Default::default()
-        };
-        let mut features = ClientFeatureProfile::unsupported();
-        features.ripr_editor = Some(
-            super::super::client_features::RiprEditorClientCapabilities {
-                version: "test".to_string(),
-                commands: vec![COPY_CONTEXT_COMMAND.to_string()],
-                guarded_test_edit: false,
-            },
-        );
-        let actions = code_action_response(&code_action_params(vec![marker])?, None, &features);
-        assert_eq!(action_titles(&actions), vec![REFRESH_ANALYSIS_TITLE]);
-        Ok(())
-    }
-
-    #[test]
-    fn preview_withheld_marker_has_no_finding_context_action() -> Result<(), String> {
-        let marker = Diagnostic {
-            source: Some("ripr".to_string()),
-            code: Some(tower_lsp_server::ls_types::NumberOrString::String(
-                super::super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE.to_string(),
-            )),
-            data: Some(serde_json::json!({"kind": "preview_findings_withheld"})),
-            ..Default::default()
-        };
-        let mut features = ClientFeatureProfile::unsupported();
-        features.ripr_editor = Some(
-            super::super::client_features::RiprEditorClientCapabilities {
-                version: "test".to_string(),
-                commands: vec![COPY_CONTEXT_COMMAND.to_string()],
-                guarded_test_edit: false,
-            },
-        );
-        let actions = code_action_response(&code_action_params(vec![marker])?, None, &features);
-        assert_eq!(action_titles(&actions), vec![REFRESH_ANALYSIS_TITLE]);
-        Ok(())
-    }
-
-    #[test]
-    fn delivery_omission_has_no_finding_context_action() -> Result<(), String> {
-        let limitation = Diagnostic {
-            source: Some("ripr".to_string()),
-            code: Some(tower_lsp_server::ls_types::NumberOrString::String(
-                super::super::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE.to_string(),
-            )),
-            data: Some(serde_json::json!({"kind": "delivery_limitation"})),
-            ..Default::default()
-        };
-        let params = code_action_params(vec![limitation])?;
-        let mut features = ClientFeatureProfile::unsupported();
-        features.ripr_editor = Some(
-            super::super::client_features::RiprEditorClientCapabilities {
-                version: "test".to_string(),
-                commands: vec![COPY_CONTEXT_COMMAND.to_string()],
-                guarded_test_edit: false,
-            },
-        );
-        let actions = code_action_response(&params, None, &features);
-        assert_eq!(action_titles(&actions), vec![REFRESH_ANALYSIS_TITLE]);
-
-        let ordinary = Diagnostic {
-            source: Some("ripr".to_string()),
-            data: Some(serde_json::json!({"finding_id": "finding:control"})),
-            ..Default::default()
-        };
-        let ordinary_actions =
-            code_action_response(&code_action_params(vec![ordinary])?, None, &features);
-        assert_eq!(
-            action_titles(&ordinary_actions),
-            vec![INSPECT_FINDING_CONTEXT_TITLE, REFRESH_ANALYSIS_TITLE],
-            "the client can execute the copy command for an ordinary finding"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn gap_diagnostic_without_snapshot_gets_refresh_only() -> Result<(), String> {
-        let diagnostic = gap_diagnostic();
-        let params = code_action_params(vec![diagnostic])?;
-
-        let actions = code_action_response(&params, None, &ClientFeatureProfile::unsupported());
-        let titles = action_titles(&actions);
-
-        assert_eq!(titles, vec![REFRESH_ANALYSIS_TITLE]);
-        Ok(())
-    }
-
-    #[test]
-    fn disabled_action_fails_closed_for_reserved_reasons() -> Result<(), String> {
-        // #1892: the emit guard keeps the closed vocabulary honest — a
-        // reserved reason (no real producer yet) yields no action at all,
-        // while every emitted reason yields an inert action with no command
-        // or edit attached.
-        let diagnostic = gap_diagnostic();
-        for reason in crate::lsp::action_contract::RESERVED_DISABLED_REASONS {
-            if disabled_action(
-                TARGETED_TEST_BRIEF_TITLE,
-                "quickfix.ripr.inspect",
-                "copy_targeted_test_brief",
-                COPY_TARGETED_TEST_BRIEF_COMMAND,
-                &diagnostic,
-                None,
-                *reason,
-            )
-            .is_some()
-            {
-                return Err(format!(
-                    "reserved reason {} must not be emittable",
-                    reason.as_str()
-                ));
-            }
-        }
-        for reason in crate::lsp::action_contract::EMITTED_DISABLED_REASONS {
-            let action = disabled_action(
-                TARGETED_TEST_BRIEF_TITLE,
-                "quickfix.ripr.inspect",
-                "copy_targeted_test_brief",
-                COPY_TARGETED_TEST_BRIEF_COMMAND,
-                &diagnostic,
-                None,
-                *reason,
-            )
-            .ok_or_else(|| format!("emitted reason {} was rejected", reason.as_str()))?;
-            let CodeActionOrCommand::CodeAction(action) = action else {
-                return Err("expected code action literal".to_string());
-            };
-            if action.command.is_some() || action.edit.is_some() {
-                return Err(format!(
-                    "disabled action for {} must not carry a command or edit",
-                    reason.as_str()
-                ));
-            }
-            if action.kind.is_none() || action.is_preferred == Some(true) {
-                return Err(format!(
-                    "disabled action for {} must keep its kind and stay un-preferred",
-                    reason.as_str()
-                ));
-            }
-            let machine_reason = action
-                .data
-                .as_ref()
-                .and_then(|data| data.get("disabled_reason"))
-                .and_then(Value::as_str);
-            if machine_reason != Some(reason.as_str()) {
-                return Err(format!(
-                    "disabled action must name {} in its data payload",
-                    reason.as_str()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn copy_context_target_forwards_gap_identity_and_ledger() -> Result<(), String> {
-        let diagnostic = gap_diagnostic();
-        let params = code_action_params(vec![diagnostic.clone()])?;
-
-        let target = copy_context_target(&params, &diagnostic);
-
-        assert_eq!(
-            target["uri"], "file:///workspace/src/pricing.rs",
-            "target URI should match request URI"
-        );
-        assert_eq!(target["line"], 12);
-        assert_eq!(target["gap_id"], "gap:pr:pricing:threshold-boundary");
-        assert_eq!(
-            target["canonical_gap_id"],
-            "gap:rust:pricing:threshold-boundary"
-        );
-        assert_eq!(target["gap_kind"], "MissingBoundaryAssertion");
-        assert_eq!(
-            target["gap_ledger"],
-            "target/ripr/reports/gap-decision-ledger.json"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn gap_command_target_keeps_context_when_diagnostic_has_no_data() -> Result<(), String> {
-        let params = code_action_params(Vec::new())?;
-        let target = gap_command_target(
-            &params,
-            &Diagnostic::default(),
-            "gap_verify",
-            "cargo xtask verify",
-        );
-
-        if target["label"] != "gap_verify"
-            || target["command"] != "cargo xtask verify"
-            || target["root"] != COMMAND_ROOT
-            || target["uri"] != "file:///workspace/src/pricing.rs"
-            || target["line"] != 12
-        {
-            return Err(format!("gap command context was not preserved: {target}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn python_pytest_skeleton_rejects_non_python_or_unsafe_targets() {
-        let snapshot = python_snapshot();
-        let mut data = serde_json::json!({
-            "language": "rust",
-            "canonical_gap_id": "gap:rust:pricing:threshold-boundary",
-            "repair_route": {
-                "target_file": "tests/test_pricing.py",
-                "assertion_shape": "assert result == expected"
-            },
-            "verification_commands": ["pytest tests/test_pricing.py::test_boundary"]
-        });
-
-        assert!(python_pytest_skeleton_target(&snapshot, &data).is_none());
-
-        data["language"] = serde_json::json!("python");
-        data["repair_route"]["target_file"] = serde_json::json!("../outside/test_pricing.py");
-
-        assert!(python_pytest_skeleton_target(&snapshot, &data).is_none());
-    }
-
-    #[test]
-    fn python_pytest_skeleton_accepts_the_module_form_verify_command() -> Result<(), String> {
-        let snapshot = python_snapshot();
-        let mut data = serde_json::json!({
-            "language": "python",
-            "canonical_gap_id": "gap:python:pricing",
-            "missing_discriminator": "amount == DISCOUNT_THRESHOLD",
-            "repair_route": {
-                "route_kind": "existing_test_strengthening",
-                "target_file": "tests/test_pricing.py",
-                "assertion_shape": "assert result == expected"
-            },
-            "verification_commands": ["python -m pytest tests/test_pricing.py::test_boundary"]
-        });
-        let target = python_pytest_skeleton_target(&snapshot, &data).ok_or_else(|| {
-            "the generated `python -m pytest` verify command must enable the skeleton".to_string()
-        })?;
-        let brief = target["brief"]
-            .as_str()
-            .ok_or_else(|| "skeleton target must contain a text brief".to_string())?;
-        if !brief.contains("def test_boundary") {
-            return Err(format!("skeleton must name the node-id test: {brief}"));
-        }
-        data["verification_commands"] =
-            serde_json::json!(["python -m unittest tests.test_pricing.TestPricing.test_boundary"]);
-        if python_pytest_skeleton_target(&snapshot, &data).is_some() {
-            return Err("a unittest verify command must not get a pytest skeleton".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn python_skeleton_and_packet_render_the_stop_condition_in_plain_words() -> Result<(), String> {
-        let snapshot = python_snapshot();
-        let data = serde_json::json!({
-            "language": "python",
-            "canonical_gap_id": "gap:python:pricing",
-            "missing_discriminator": "amount == DISCOUNT_THRESHOLD",
-            "repair_route": {
-                "route_kind": "existing_test_strengthening",
-                "target_file": "tests/test_pricing.py",
-                "assertion_shape": "assert result == expected",
-                "stop_conditions": [
-                    "Stop if the expected value for the missing discriminator is ambiguous."
-                ]
-            },
-            "verification_commands": ["python -m pytest tests/test_pricing.py::test_boundary"]
-        });
-        let target = python_pytest_skeleton_target(&snapshot, &data)
-            .ok_or_else(|| "skeleton target was omitted".to_string())?;
-        let brief = target["brief"]
-            .as_str()
-            .ok_or_else(|| "skeleton target must contain a text brief".to_string())?;
-        let packet = first_repair_packet_text(
-            &data,
-            &data["repair_route"],
-            "python -m pytest tests/test_pricing.py::test_boundary",
-            "ripr agent receipt",
-        )
-        .ok_or_else(|| "packet text was omitted".to_string())?;
-        for (name, text) in [("skeleton", brief), ("packet", packet.as_str())] {
-            if !text.contains("Stop if the expected value for the missing check is ambiguous.") {
-                return Err(format!("{name} lacks the plain stop condition:\n{text}"));
-            }
-            if text.contains("missing discriminator is ambiguous") {
-                return Err(format!("{name} kept the jargon stop condition:\n{text}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn python_repair_card_renders_the_stop_condition_in_plain_words() -> Result<(), String> {
-        // The fourth render site wired in #12250: the repair-card action.
-        let data = serde_json::json!({
-            "language": "python",
-            "canonical_gap_id": "gap:python:pricing",
-            "missing_discriminator": "amount == DISCOUNT_THRESHOLD",
-            "repair_route": {
-                "route_kind": "existing_test_strengthening",
-                "target_file": "tests/test_pricing.py",
-                "assertion_shape": "assert result == expected",
-                "stop_conditions": [
-                    "Stop if the expected value for the missing discriminator is ambiguous."
-                ]
-            },
-            "verification_commands": ["python -m pytest tests/test_pricing.py::test_boundary"]
-        });
-        let card = python_repair_card_text(
-            &data,
-            &data["repair_route"],
-            "python -m pytest tests/test_pricing.py::test_boundary",
-            Some("ripr agent receipt"),
-        )
-        .ok_or_else(|| "repair card text was omitted".to_string())?;
-        if !card.contains("Stop if the expected value for the missing check is ambiguous.") {
-            return Err(format!(
-                "repair card lacks the plain stop condition:\n{card}"
-            ));
-        }
-        if card.contains("missing discriminator is ambiguous") {
-            return Err(format!(
-                "repair card kept the jargon stop condition:\n{card}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lsp_actions_do_not_relabel_prose_as_a_missing_discriminator() -> Result<(), String> {
-        let snapshot = python_snapshot();
-        let data = serde_json::json!({
-            "language": "python",
-            "canonical_gap_id": "gap:python:pricing",
-            "repair_route": {
-                "route_kind": "existing_test_strengthening",
-                "target_file": "tests/test_pricing.py",
-                "assertion_shape": "assert result == expected",
-                "changed_behavior": "the threshold boundary changed"
-            },
-            "verification_commands": ["pytest tests/test_pricing.py::test_boundary"]
-        });
-        let route = &data["repair_route"];
-
-        if missing_discriminator_for_packet(&data, route).is_some() {
-            return Err("prose fields must not become a discriminator".to_string());
-        }
-        if python_pytest_skeleton_target(&snapshot, &data).is_some() {
-            return Err("skeleton must require producer-owned discriminator evidence".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lsp_actions_preserve_producer_owned_missing_discriminator() -> Result<(), String> {
-        let snapshot = python_snapshot();
-        let data = serde_json::json!({
-            "language": "python",
-            "canonical_gap_id": "gap:python:pricing",
-            "missing_discriminator": "the threshold boundary outcome",
-            "repair_route": {
-                "route_kind": "existing_test_strengthening",
-                "target_file": "tests/test_pricing.py",
-                "assertion_shape": "assert result == expected",
-                "changed_behavior": "the threshold boundary changed"
-            },
-            "verification_commands": ["pytest tests/test_pricing.py::test_boundary"]
-        });
-
-        let target = python_pytest_skeleton_target(&snapshot, &data)
-            .ok_or_else(|| "producer-owned discriminator should enable the skeleton".to_string())?;
-        let brief = target["brief"]
-            .as_str()
-            .ok_or_else(|| "skeleton target must contain a text brief".to_string())?;
-        if !brief.contains("the threshold boundary outcome") {
-            return Err(format!(
-                "skeleton lost producer-owned discriminator: {brief}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn gap_repair_packet_projects_only_validated_command_specs() -> Result<(), String> {
-        let (params, diagnostic) = gap_action_request()?;
-        let snapshot = python_snapshot();
-        let artifact = action_artifact();
-        let valid_target = gap_repair_packet_target(&params, &snapshot, &diagnostic, &artifact)
-            .ok_or_else(|| "valid gap repair target was omitted".to_string())?;
-        if !valid_target
-            .get("command_specs")
-            .is_some_and(|value| value["verify"]["command_id"] == "ripr:agent:verify")
-        {
-            return Err(format!(
-                "valid command specs were not projected: {valid_target}"
-            ));
-        }
-
-        let mut multiple = artifact.clone();
-        let verify_spec = multiple
-            .verify_command_specs
-            .first()
-            .cloned()
-            .ok_or_else(|| "artifact omitted verify command spec".to_string())?;
-        let receipt_spec = multiple
-            .receipt_command_specs
-            .first()
-            .cloned()
-            .ok_or_else(|| "artifact omitted receipt command spec".to_string())?;
-        multiple.verify_command_specs.push(verify_spec);
-        multiple.receipt_command_specs.push(receipt_spec);
-        let multiple_target = gap_repair_packet_target(&params, &snapshot, &diagnostic, &multiple)
-            .ok_or_else(|| "multi-route gap repair target was omitted".to_string())?;
-        if !multiple_target
-            .get("command_specs")
-            .is_some_and(|value| value["verify"].is_array() && value["receipt"].is_array())
-        {
-            return Err(format!(
-                "multi-route specs were not arrays: {multiple_target}"
-            ));
-        }
-
-        let mut empty = artifact.clone();
-        empty.verify_command_specs.clear();
-        empty.receipt_command_specs.clear();
-        assert_command_specs_omitted(&params, &snapshot, &diagnostic, &empty)?;
-
-        let mut invalid = artifact.clone();
-        invalid
-            .verify_command_specs
-            .first_mut()
-            .ok_or_else(|| "artifact omitted verify command spec".to_string())?
-            .program
-            .clear();
-        assert_command_specs_omitted(&params, &snapshot, &diagnostic, &invalid)?;
-
-        let mut mismatched = artifact;
-        mismatched
-            .receipt_command_specs
-            .first_mut()
-            .ok_or_else(|| "artifact omitted receipt command spec".to_string())?
-            .role = crate::domain::CommandRole::Verify;
-        assert_command_specs_omitted(&params, &snapshot, &diagnostic, &mismatched)?;
-        Ok(())
-    }
-
-    #[test]
-    fn python_pytest_name_helpers_cover_node_ids_and_fallbacks() {
-        assert_eq!(
-            pytest_node_id_test_name("pytest tests/test_pricing.py::TestPricing::test_boundary"),
-            Some("test_boundary")
-        );
-        assert_eq!(
-            pytest_node_id_test_name("pytest tests/test_pricing.py::"),
-            None
-        );
-        assert_eq!(sanitize_python_test_name(""), "test_ripr_gap");
-        assert_eq!(
-            sanitize_python_test_name("Discount Boundary!"),
-            "test_discount_boundary"
-        );
-
-        let data = serde_json::json!({
-            "canonical_gap_id": "python:app/pricing.py:calculate_discount:predicate_boundary:amount>=threshold"
-        });
-        let route = serde_json::json!({});
-
-        assert_eq!(
-            python_test_name_for_skeleton(&data, &route, "pytest tests/test_pricing.py"),
-            "test_python_app_pricing_py_calculate_discount_predicate_boundary_amount_threshold"
-        );
-    }
-
-    fn code_action_params(diagnostics: Vec<Diagnostic>) -> Result<CodeActionParams, String> {
-        Ok(CodeActionParams {
-            text_document: TextDocumentIdentifier::new(test_uri(
-                "file:///workspace/src/pricing.rs",
-            )?),
-            range: Range {
-                start: Position {
-                    line: 11,
-                    character: 0,
-                },
-                end: Position {
-                    line: 11,
-                    character: 120,
-                },
-            },
-            context: CodeActionContext {
-                diagnostics,
-                only: None,
-                trigger_kind: None,
-            },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        })
-    }
-
-    fn gap_action_request() -> Result<(CodeActionParams, Diagnostic), String> {
-        let diagnostic = Diagnostic {
-            range: Range {
-                start: Position {
-                    line: 11,
-                    character: 0,
-                },
-                end: Position {
-                    line: 11,
-                    character: 120,
-                },
-            },
-            severity: Some(DiagnosticSeverity::WARNING),
-            code: None,
-            code_description: None,
-            source: Some("ripr".to_string()),
-            message: "ripr gap: MissingBoundaryAssertion".to_string(),
-            related_information: None,
-            tags: None,
-            data: Some(serde_json::json!({
-                "source": "gap_decision_ledger",
-                "gap_id": "gap:py:pricing",
-                "canonical_gap_id": "gap:py:pricing",
-                "language": "python",
-                "gap_state": "actionable",
-                "repairability": "repairable",
-                "repair_route": {
-                    "route_kind": "existing_test_strengthening",
-                    "target_file": "tests/test_pricing.py",
-                    "related_test": "tests/test_pricing.py::test_discount_boundary"
-                },
-                "verification_commands": ["ripr agent verify --root . --json"],
-                "receipt_command": "ripr agent receipt --root . --verify-json verify.json --seam-id seam-a --json"
-            })),
-        };
-        Ok((code_action_params(vec![diagnostic.clone()])?, diagnostic))
-    }
-
-    fn action_artifact() -> ValidatedGapArtifact {
-        ValidatedGapArtifact {
-            kind: GapArtifactKind::GapDecisionLedger,
-            corpus_currentness: None,
-            root: Some(".".to_string()),
-            identities: vec![GapArtifactIdentity {
-                canonical_gap_id: Some("gap:py:pricing".to_string()),
-                seam_id: Some("seam-a".to_string()),
-                finding_id: None,
-            }],
-            language: Some(LanguageId::Python),
-            language_status: Some(LanguageStatus::Preview),
-            gap_state: Some("actionable".to_string()),
-            related_paths: vec!["tests/test_pricing.py".to_string()],
-            verify_commands: vec!["ripr agent verify --root . --json".to_string()],
-            receipt_commands: vec![
-                "ripr agent receipt --root . --verify-json verify.json --seam-id seam-a --json"
-                    .to_string(),
-            ],
-            verify_command_specs: vec![agent_verify_command_spec(
-                ".",
-                "before.json",
-                "after.json",
-                None,
-            )],
-            receipt_command_specs: vec![agent_receipt_command_spec(
-                ".",
-                "verify.json",
-                "seam-a",
-                Some("receipt.json"),
-            )],
-            static_limit_kinds: Vec::new(),
-            has_text_static_limit: false,
-        }
-    }
-
-    fn assert_command_specs_omitted(
-        params: &CodeActionParams,
-        snapshot: &AnalysisSnapshot,
-        diagnostic: &Diagnostic,
-        artifact: &ValidatedGapArtifact,
-    ) -> Result<(), String> {
-        let target = gap_repair_packet_target(params, snapshot, diagnostic, artifact)
-            .ok_or_else(|| "gap repair target was omitted before projection".to_string())?;
-        if target.get("command_specs").is_some() {
-            return Err(format!("invalid command specs were projected: {target}"));
-        }
-        Ok(())
-    }
-
-    fn gap_diagnostic() -> Diagnostic {
-        Diagnostic {
-            range: Range {
-                start: Position {
-                    line: 11,
-                    character: 0,
-                },
-                end: Position {
-                    line: 11,
-                    character: 120,
-                },
-            },
-            severity: Some(DiagnosticSeverity::WARNING),
-            code: None,
-            code_description: None,
-            source: Some("ripr".to_string()),
-            message: "ripr gap: MissingBoundaryAssertion".to_string(),
-            related_information: None,
-            tags: None,
-            data: Some(serde_json::json!({
-                "source": "gap_decision_ledger",
-                "gap_id": "gap:pr:pricing:threshold-boundary",
-                "canonical_gap_id": "gap:rust:pricing:threshold-boundary",
-                "gap_kind": "MissingBoundaryAssertion",
-                "gap_ledger": "target/ripr/reports/gap-decision-ledger.json"
-            })),
-        }
-    }
-
-    fn python_snapshot() -> AnalysisSnapshot {
-        AnalysisSnapshot {
-            root: PathBuf::from("/workspace"),
-            rust_consumed_sources: Default::default(),
-            input_identity: None,
-            base: None,
-            mode: Mode::Draft,
-            refresh: RefreshMetadata::default(),
-            findings: Vec::new(),
-            analysis_outcome: None,
-            diagnostic_profile: crate::config::LspDiagnosticProfile::Full,
-            classified_seams: Vec::new(),
-            repair_card_candidate_seams: None,
-            gap_artifacts: Vec::new(),
-            gap_artifact_rejections: Vec::new(),
-            harness_facts: super::super::state::HarnessFactsOnSnapshot::NotRegistered,
-            diagnostics_by_uri: BTreeMap::new().into(),
-            diagnostic_uri_index: None,
-            delivery_selection: None,
-            seams_deferred: false,
-            partial_scope: None,
-            component_outcomes: Vec::new(),
-            out_of_scope_test_file_findings: 0,
-            unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
-            language_view: None,
-            rust_diagnostic_origins: Default::default(),
-        }
-    }
-
-    fn action_titles(actions: &[CodeActionOrCommand]) -> Vec<&str> {
-        actions
-            .iter()
-            .map(|action| match action {
-                CodeActionOrCommand::CodeAction(action) => action.title.as_str(),
-                CodeActionOrCommand::Command(command) => command.title.as_str(),
-            })
-            .collect()
-    }
-
-    fn test_uri(uri: &str) -> Result<Uri, String> {
-        uri.parse::<Uri>()
-            .map_err(|err| format!("failed to parse test URI: {err}"))
-    }
-}
+mod tests;

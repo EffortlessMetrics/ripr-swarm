@@ -56,17 +56,14 @@ JavaScript, Python, or Perl files, an empty result is ambiguous. The output says
 diff contained preview-language files. A reader cannot distinguish between:
 
 1. The diff contained no preview-language content, so nothing was in scope.
-2. The diff contained preview-language content, but the preview adapter is
-   NOT enabled (the default — no `ripr.toml`), so those files were never
-   analyzed at all.
-3. The diff contained preview-language content and the adapter ran, but
-   produced no findings (advisory; may be incomplete parser support, etc.).
+2. The effective configuration left the preview adapter disabled, so the
+   files were never analyzed.
+3. The adapter ran and produced no findings.
 
-Cases (2) and (3) are a silent honesty gap. The most common is case (2): a user
-running `ripr check --diff ts.diff` on a TypeScript change with the default
-Rust-only configuration gets a falsely-reassuring empty result. Without
-disclosure, operators incorrectly conclude the diff is fully analyzed and clean.
-This is the exact #1111 repro.
+In #1111 the effective configuration selected only Rust for a TypeScript
+diff. An empty result concealed the skipped files. With automatic language
+selection, project markers can enable a compiled adapter even when the
+repository has no `ripr.toml`. The disclosure follows the actual run.
 
 ## Behavior
 
@@ -108,8 +105,15 @@ to completion.
 
 An enabled preview adapter skips changed files under its excluded directories
 (for TypeScript/JavaScript: `vendor/`, `node_modules/`, `dist/`, `build/`,
-`coverage/`, `out/`, `.next/`, `.cache/`, `.direnv/`, `__generated__/`, plus `docs/` for diff and repo analysis (the workspace walk still indexes it); for
-Python: the `PYTHON_EXCLUDED_DIRS` set plus `vendor/`) and generated names
+`coverage/`, `out/`, `.next/`, `.cache/`, `.direnv/`, `__generated__/`, plus `docs/` and tool configuration scripts such as
+`jest.config.ts`, `vitest.config.*` and `.eslintrc.cjs`, and files under the
+repository-root `scripts/` directory, for diff and repo analysis (the
+workspace walk still reads them; #15947, #17404; a nested `scripts/` may hold
+shipped code and stays a finding subject); for
+Python: the `PYTHON_EXCLUDED_DIRS` set plus `vendor/`, and for diff analysis only
+a Sphinx `conf.py` under `docs/` or `doc/`, files under `typing_tests/` and the
+repository-root `setup.py`/`noxfile.py` build scripts, #17404; a nested
+`setup.py` may be a package module and stays a finding subject) and generated names
 (`*.generated.*`, generated Python such as `*_pb2.py`). Those files are not
 counted in `file_count` and are never presented as analyzed. They are still
 changed files in scope, so the diff pipeline records one typed limitation per
@@ -120,12 +124,43 @@ language on the shared analysis outcome (#4372):
 - `recovery`: `retry`, naming up to three skipped paths ("Not analyzed by the
   <Language> preview adapter: <paths>. ...")
 
+Long paths shorten the listing, ending in `…`, so that the whole recovery stays
+within the 512-character limit. They never remove the instruction or fail the
+run (#20741).
+
 This is the same shape the Rust adapter uses for skipped generated Rust files.
 The outcome therefore becomes `partial_with_limitations` (analysis incomplete),
 so an excluded-only diff is never a silently complete result. When the
 adapter is not enabled, no skip limitation is emitted: the not-enabled
 advisory already discloses every routed file with its raw count. No new JSON
 field is introduced.
+
+### Nested Python packages at a monorepo root
+
+A root with no Python marker of its own, and no Rust or TypeScript/JavaScript
+marker (`Cargo.toml`, `package.json`, `tsconfig.json`, `jsconfig.json` or their
+sources), whose subdirectories (at most three levels, skipping environment,
+cache, build and hidden directories) hold a `pyproject.toml`, `setup.py`,
+`setup.cfg` or `pytest.ini` is a Python monorepo root (#13618). `doctor` then
+detects Python, so a Rust-only manifest check is out of scope. Unless an
+`enabled` list says otherwise, such a root also turns the Python adapter on, so
+`ripr check` at the top reads every package and its tests together, and
+`ripr first-pr` accepts the same root (#20828). When the list leaves Python
+out, the not-enabled Python advisory carries the package list as the typed `nested_packages` field,
+and the human note suggests `ripr check --root <package>` for the package that
+contains a changed file, as an absolute, shell-quoted path. That run reads
+only the chosen package's tests, so the note says the other packages' tests are
+then not read; when the changed files lie in several packages, the note names
+each of them and points at enabling Python at the root instead of one
+`--root` (#17537). A Rust or
+TypeScript/JavaScript root with a nested Python package is not a Python
+monorepo, so it gets no package list. Unless an `enabled` list says otherwise it
+still turns the Python adapter on (`python/pyproject.toml` beside `Cargo.toml`,
+#22769), when the package sits outside test, fixture, example, benchmark,
+template, documentation and `third_party` directories. JSON `preview_languages[]`, `ripr check --format agent`, `ripr pilot`
+language routes and the LSP not-enabled notice carry the same `nested_packages`
+list, changed-package selection and optional `suggested_check_root` as the
+human note (#13761).
 
 ### Limitations of a language the diff does not touch
 
@@ -183,6 +218,20 @@ transcript remains observational evidence, not proof that all controls ran.
 Outside GitHub Actions, absent GitHub identifiers use a unique fixture filename,
 including in other CI environments; this does not create a GitHub artifact receipt.
 
+### Unparsed unchanged test files
+
+A test file outside the diff that the Python or TypeScript/JavaScript parser
+refuses contributes no tests (#21360). When its text calls the owner of a
+classified finding (`fee(` or `.fee(`, not a `def` or `function`
+declaration), the adapter emits one `language_scope_unsupported` limitation,
+detail prefix `unchanged_test_file_unparsed`, naming the file and the
+parser's reason; the outcome becomes `partial_with_limitations`. A broken test
+file that calls no finding's owner, and a broken production file outside the
+diff, change nothing. Classes and exit codes do not change. This mirrors the
+Rust `rust_lexical_test_index_partial` rule. The call check is textual: it can
+name a file whose call belongs to a different function of the same name, which
+only costs completeness, never a credit.
+
 ### Three honesty cases
 
 When a diff returns `limited_partial_scope`, enabled Python and
@@ -196,8 +245,8 @@ outcome, advisory exit status and gate ineligibility are unchanged.
 
 1. **Adapter ENABLED + completed + preview files in scope** (`enabled == true`,
    no matching non-success `language_runs` entry) — the adapter ran to
-   completion; an empty result is advisory and may be incomplete, not a
-   Rust-grade clean result.
+   completion; an empty result is advisory and may be incomplete, not an
+   all-clear.
 2. **Adapter ENABLED + non-success + preview files in scope** (`enabled ==
    true`, matching non-success `language_runs` entry) — the adapter was
    configured and available but did not complete; the files are explicitly
@@ -223,14 +272,21 @@ When any advisory is present, a `Note:` line is appended after the findings
 Enabled case:
 
 ```
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.
 ```
 
 Not-enabled (default) case:
 
 ```
-Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
+Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 ```
+
+When no `languages.enabled` list is set, project detection made the choice, and
+one paragraph after the note says so (#17738): it names the project files and
+source directories detection looks for at the root, read from the lists
+detection itself uses, and that it found none. Beside a root `Cargo.toml` the
+`package.json` clause names only `src/`, as detection does. An explicit list
+prints no such paragraph: the edit below the note already names the list.
 
 The note names the language by its display name (`TypeScript`,
 `JavaScript`, `Python`, `Perl`, owned by `LanguageId::display_name`) and
@@ -287,6 +343,19 @@ enabled adapter with a matching non-success `language_runs` entry carries
   support tier.
 - This spec does NOT change the exit code or the pass/fail gate authority.
 
+When the selected configuration explicitly sets `languages.enabled`, the human
+hint names only the missing adapters to append to that array. An inherited or
+candidate configuration keeps all of its existing choices, including adapters
+unavailable in this binary. Without an explicit array, the hint supplies the
+field for an existing languages table (including inline tables) or a new table
+when TOML permits adding its header. A child header such as `[languages.rust]`
+leaves the parent implicit and accepts the new table at the end of the file.
+When top-level dotted keys already define the parent, the hint places a dotted
+assignment at the start of the file. The report identifies the selected configuration. Tests: `the_hint_for_an_existing_list_applies_as_printed` (sets the
+line as printed, runs `ripr config validate`, and reruns the check),
+`the_hint_for_a_table_without_a_list_is_a_line_to_set` and
+`the_hint_without_a_list_is_a_block_to_add` in the same file.
+
 ## Non-Goals
 
 - Per-file disclosure granularity beyond `sample_paths`.
@@ -312,7 +381,7 @@ enabled adapter with a matching non-success `language_runs` entry carries
 | --- | --- | --- |
 | Diff changed-file list / workspace walk | yes | Provides paths routed to preview adapters to count files and collect sample paths |
 | Language router (`analysis::language::route`) | yes | Real adapter routing — same predicate used for dispatch; does NOT require the adapter to be enabled |
-| `ripr.toml` `[languages] enabled` | no | Determines the `enabled` configuration/availability fact; absence (default) yields the not-enabled disclosure |
+| `ripr.toml` `[languages] enabled` | no | Determines the `enabled` configuration/availability fact; an omitted selection allows automatic detection from project markers |
 | `language_runs` | no | Matching non-success producer outcome makes `analyzed` false and selects failure-aware wording |
 
 ## Outputs
@@ -324,10 +393,10 @@ enabled adapter with a matching non-success `language_runs` entry carries
 
 ## Acceptance Examples
 
-1. **Default case (#1111 repro)**: diff contains `.ts` file, NO `ripr.toml`
-   (only Rust enabled) → human output includes
-   `Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed`,
-   and JSON `preview_languages[0].enabled == false`, `analyzed == false`.
+1. Disabled case (#1111): a diff contains one `.ts` file and the effective
+   configuration enables only Rust. The human note names the TypeScript file
+   and explains why the adapter did not analyze it. JSON reports
+   `preview_languages[0].enabled == false` and `analyzed == false`.
 2. Enabled-success case: diff contains `.ts` file, `ripr.toml` has
    `enabled = ["typescript"]` → human output includes
    `Note: 1 TypeScript file analyzed under preview support`, JSON
@@ -353,15 +422,24 @@ enabled adapter with a matching non-success `language_runs` entry carries
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human.rs::tests::render_emits_preview_disclosure_when_typescript_files_in_scope`
-- `crates/ripr/src/output/human.rs::tests::render_emits_preview_disclosure_when_python_files_in_scope`
-- `crates/ripr/src/output/human.rs::tests::render_emits_not_enabled_disclosure_for_typescript_files_when_adapter_disabled`
-- `crates/ripr/src/output/human.rs::tests::render_omits_preview_disclosure_for_pure_rust_scope`
-- `crates/ripr/src/output/human.rs::tests::render_preview_disclosure_count_matches_advisory_file_count`
-- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_preview_advisory_when_ts_files_present`
-- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_not_enabled_advisory_for_ts_diff_with_rust_only_config`
-- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_not_enabled_advisory_for_perl_without_adapter`
-- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_no_preview_advisory_for_rust_only_diff`
+- `crates/ripr/tests/python_nested_packages_default_on.rs::packages_below_a_bare_root_are_read_together`
+- `crates/ripr/tests/python_nested_packages_default_on.rs::packages_below_a_rust_or_web_root_are_read_too`
+- `crates/ripr/tests/python_nested_packages_default_on.rs::sample_packages_or_an_explicit_list_keep_python_off`
+- `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
+- `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
+- `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::json_agent_and_pilot_agree_on_single_nested_package_root`
+- `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::multi_package_changes_omit_suggested_root_in_json_and_agent`
+- `crates/ripr/src/output/nested_python_preview/tests.rs`
+- `crates/ripr/src/lsp/state/tests.rs::unavailable_adapter_nested_python_disclosure_uses_session_root`
+- `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_typescript_files_in_scope`
+- `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_python_files_in_scope`
+- `crates/ripr/src/output/human/tests.rs::typescript_advisory_names_javascript_and_mixed_files`
+- `crates/ripr/src/output/human/tests.rs::render_omits_preview_disclosure_for_pure_rust_scope`
+- `crates/ripr/src/output/human/tests.rs::render_preview_disclosure_count_matches_advisory_file_count`
+- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_preview_advisory_when_ts_files_present`
+- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_not_enabled_advisory_for_ts_diff_with_rust_only_config`
+- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_not_enabled_advisory_for_perl_without_adapter`
+- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_no_preview_advisory_for_rust_only_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs::unrelated_python_refusal_does_not_degrade_a_rust_only_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs::javascript_diff_keeps_the_typescript_adapter_refusal`
 - `crates/ripr/src/analysis/language/perl/tests.rs::supplied_partial_packet_is_disclosed_on_a_rust_only_diff`
@@ -369,10 +447,10 @@ enabled adapter with a matching non-success `language_runs` entry carries
 - `crates/ripr/src/analysis/language/perl/tests.rs::supplied_partial_packet_with_findings_does_not_hide_a_malformed_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs` — production malformed
   Perl failure plus enabled-success and disabled renderer agreement controls.
-- `crates/ripr/src/output/diff_report.rs::tests::diff_report_includes_preview_languages_when_ts_files_in_scope`
-- `crates/ripr/src/output/diff_report.rs::tests::diff_report_omits_preview_languages_for_pure_rust_scope`
-- `crates/ripr/src/analysis/pipeline.rs::tests::non_source_disclosure_message_names_count_and_extensions`
-- `crates/ripr/src/analysis/pipeline.rs::tests::non_source_disclosure_message_silent_for_source_or_empty_diffs`
+- `crates/ripr/src/output/diff_report/tests.rs::diff_report_includes_preview_languages_when_ts_files_in_scope`
+- `crates/ripr/src/output/diff_report/tests.rs::diff_report_omits_preview_languages_for_pure_rust_scope`
+- `crates/ripr/src/analysis/pipeline/tests.rs::non_source_disclosure_message_names_count_and_extensions`
+- `crates/ripr/src/analysis/pipeline/tests.rs::non_source_disclosure_message_silent_for_source_or_empty_diffs`
 
 ## Implementation Mapping
 
@@ -403,7 +481,9 @@ enabled adapter with a matching non-success `language_runs` entry carries
 ## CI Proof
 
 - `RUSTFLAGS="-D warnings" cargo build -p ripr -p xtask` — exit 0 each.
-- `cargo test -p ripr` — all pass including the disclosure tests.
+- `cargo test -p ripr` covers the default adapters.
+- `cargo test -p ripr --features lang-perl --lib supplied_partial_packet`
+  exercises partial-packet disclosure on Rust-only and malformed diffs.
 - `cargo clippy -p ripr -p xtask --all-targets -- -D warnings` clean.
 - `cargo fmt --check` clean.
 - `cargo xtask check-static-language` pass.
@@ -414,15 +494,15 @@ enabled adapter with a matching non-success `language_runs` entry carries
 - `cargo xtask check-spec-format` pass.
 - `cargo xtask check-traceability` pass.
 - `cargo xtask check-output-contracts` pass.
-- Behavioral repro (the #1111 default case): `ripr check --diff <ts.diff>`
-  with NO `ripr.toml` present prints the not-enabled disclosure in both human
-  and `--json`; `ripr check --diff crates/ripr/examples/sample/example.diff`
-  shows NO preview note.
+- For the disabled case, run `ripr check --diff <ts.diff>` with
+  `[languages]` set to `enabled = ["rust"]`. Inspect human output and
+  `--format json`. Repeat with automatic selection and eligible TypeScript
+  project markers to exercise the enabled path.
 
 ## Metrics
 
-- Gate: all disclosure acceptance tests pass, including the default
-  (not-enabled) #1111 case.
+- Gate: all disclosure acceptance tests pass, including the disabled
+  adapter case from #1111.
 - Promote to accepted when an external TypeScript repo exercises the default
   (no-config) disclosure path end-to-end and the silent empty-result gap is
   confirmed closed.

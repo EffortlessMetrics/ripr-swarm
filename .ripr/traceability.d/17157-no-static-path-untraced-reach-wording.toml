@@ -1,0 +1,11 @@
+# A no_static_path finding with an untraced reach witness does not claim no
+# test reaches the change in human output (2026-12-05 Rust replay).
+[[extend]]
+id = "RIPR-SPEC-0114"
+code = [
+  "crates/ripr/src/output/human/sections.rs",
+  "crates/ripr/src/output/human.rs",
+]
+tests = [
+  "crates/ripr/src/output/human/tests.rs::untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it",
+]

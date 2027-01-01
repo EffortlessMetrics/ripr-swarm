@@ -16,12 +16,15 @@
 //!   constant itself (`from settings import LIMIT`) or calls a module function
 //!   with literal arguments (`over_limit(11)`) whose body is one `return
 //!   <expression>` over its parameters, literals and the constant;
-//! - the assertion holds under the old value and fails under the new one.
+//! - ordinarily the assertion holds under the old value and fails under the
+//!   new one. A direct string reader comparison also establishes the reverse
+//!   distinction; only an exact current-side string pin may be newly edited.
 //!
-//! Anything the evaluator cannot decide (a name, a call, an operator or a
-//! value kind it does not model) is not a credit, and the finding keeps the
-//! `missing_import_graph` abstention. A value no assertion distinguishes is not
-//! a gap either: other code or tests may observe it.
+//! One pre-existing string membership assertion that accepts both distinct
+//! reader returns supplies weak observation and a concrete return-value gap.
+//! This evidence is separate from a discriminating credit. Anything the
+//! evaluator cannot decide (a name, call, operator or value kind it does not
+//! model) supplies neither; an unresolved string consumer stays unknown.
 
 use super::bool_oracle::count_bindings;
 use super::module_constants::{
@@ -29,23 +32,28 @@ use super::module_constants::{
     module_literal_constants, module_table_binding_at,
 };
 use super::related_tests::{
-    import_source_module_matches_owner, owner_module_callees, submodule_receivers,
+    import_source_module_matches_owner, owner_module_callees, owner_module_paths,
+    submodule_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file};
 use super::table_reads::{
-    LexedSource, dict_literal_names, dict_literal_names_lexed, unsafe_table_uses,
-    unsafe_table_uses_lexed,
+    LexedSource, dict_literal_names, dict_literal_names_lexed, unsafe_foreign_table_uses,
+    unsafe_table_uses,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
-use crate::domain::OwnerKind;
+use crate::analysis::committed_source::{file_presence_at, is_dir_at, read_bytes_at, read_dir_at};
+use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
+use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use std::path::Path;
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Words that mark a file able to rewrite another module's attribute at
 /// runtime without an assignment statement.
-const DYNAMIC_WRITERS: [&str; 21] = [
+pub(super) const DYNAMIC_WRITERS: [&str; 21] = [
     "setattr",
     "__globals__",
     "f_globals",
@@ -91,6 +99,9 @@ pub(super) struct ForeignWrites {
     /// Some other file reflects ([`mentions_reflection`]): it may reach a
     /// module's namespace under a name built at runtime (#9226).
     reflection_elsewhere: bool,
+    /// Some other file spells a name-writing reflective construct, which a
+    /// bare `sys.path` edit does not ([`mentions_name_reflection_with`]).
+    name_reflection_elsewhere: bool,
     /// Some other file has the module's module name (its file stem, or its
     /// package directory for `__init__.py`): under pytest's `prepend` import
     /// mode, an extra import root, or a package beating a same-named module,
@@ -116,6 +127,11 @@ pub(super) struct ForeignWrites {
     /// call to one of its readers (#9619). Filled per run, never cached.
     #[serde(skip)]
     forwarders: Vec<ForwarderModule>,
+    /// The same view with the dynamic words of files that only set or delete
+    /// environment keys through `monkeypatch` hidden (#13723). Only the
+    /// environment-default reading consumes it. Filled per run, never cached.
+    #[serde(skip)]
+    environment_view: Option<std::sync::Arc<ForeignWrites>>,
 }
 
 /// One write set of a [`ForeignWrites`]: the words some source other than
@@ -321,6 +337,34 @@ pub(super) fn mentions_reflection(source: &str) -> bool {
 /// holding the source's sorted words looks each spelling up instead of
 /// scanning the source once per spelling (#10914).
 fn mentions_reflection_with(mentions: &dyn Fn(&str) -> bool) -> bool {
+    mentions_name_reflection_with(mentions)
+        || (mentions("sys") && (mentions("modules") || mentions("path")))
+}
+
+/// Whether the name-reflective spellings occur as code, not only in comments
+/// or strings: a Sphinx `conf.py` comment about a "dir" is not reflection. An
+/// unlexable source keeps the word answer.
+fn reflects_names_in_code(source: &str) -> bool {
+    let lexed = LexedSource::new(source);
+    if !lexed.complete() {
+        return true;
+    }
+    let code: std::collections::BTreeSet<&str> = lexed
+        .tokens()
+        .iter()
+        .filter_map(|(tok, _, _)| match tok {
+            rustpython_parser::Tok::Name { name } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    mentions_name_reflection_with(&|identifier| code.contains(identifier))
+}
+
+/// [`mentions_reflection_with`] without the bare `sys.path` / `sys.modules`
+/// clause: spellings that can write a module namespace under a runtime name.
+/// A Sphinx `conf.py` that edits `sys.path` is reflective in the first sense
+/// only (#16975).
+fn mentions_name_reflection_with(mentions: &dyn Fn(&str) -> bool) -> bool {
     REFLECTIVE_SPELLINGS
         .iter()
         .chain(&FRAME_WALKERS)
@@ -334,7 +378,6 @@ fn mentions_reflection_with(mentions: &dyn Fn(&str) -> bool) -> bool {
             "vars",
         ])
         .any(|spelling| mentions(spelling))
-        || (mentions("sys") && (mentions("modules") || mentions("path")))
 }
 
 /// Words that replace what an `import` binds (#9226).
@@ -354,7 +397,7 @@ const IMPORT_SYSTEM: [&str; 12] = [
 ];
 
 /// Spellings that reach a module's objects without writing their names.
-const REFLECTIVE_SPELLINGS: [&str; 16] = [
+pub(super) const REFLECTIVE_SPELLINGS: [&str; 16] = [
     "exec",
     "getattr",
     "dir",
@@ -582,7 +625,7 @@ pub(super) struct ForeignLexes {
     pub(super) dict_literal_names: Vec<String>,
     /// [`import_words`], in source order.
     pub(super) import_words: Vec<String>,
-    /// [`unsafe_table_uses`] of every name, sorted: the uses of the
+    /// [`unsafe_foreign_table_uses`] of every name, sorted: the uses of the
     /// workspace's tables are this list filtered to them.
     pub(super) unsafe_names: Vec<String>,
     /// [`names_may_differ`], which lexes a source holding non-ASCII text.
@@ -590,6 +633,15 @@ pub(super) struct ForeignLexes {
 }
 
 impl ForeignLexes {
+    /// Lex the source for the foreign index, or withhold lexes when the
+    /// substrate budget refuses the file (#20754).
+    pub(super) fn for_workspace(source: &str) -> Option<Self> {
+        if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+            return None;
+        }
+        Some(Self::of(source))
+    }
+
     pub(super) fn of(source: &str) -> Self {
         let lexed = LexedSource::new(source);
         Self {
@@ -598,7 +650,7 @@ impl ForeignLexes {
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
-            unsafe_names: unsafe_table_uses_lexed(source, &lexed, &|_| true, None)
+            unsafe_names: unsafe_foreign_table_uses(source, &lexed, &|_| true)
                 .into_iter()
                 .collect(),
             loose_names: names_may_differ(source),
@@ -631,6 +683,8 @@ struct IndexedSource<'a> {
     reflective_opaque: bool,
     /// The file reflects, whatever tables the workspace holds.
     reflects: bool,
+    /// The file spells a name-writing reflective construct.
+    reflects_names: bool,
     /// The file may bind names it does not spell byte for byte ([`names_may_differ`]).
     loose_names: bool,
     /// For a package `__init__.py`, submodule stems its bindings may shadow.
@@ -747,6 +801,17 @@ impl<'a> ForeignIndex<'a> {
     /// The writes in every source but `own`, with `unknown` when some
     /// workspace file went unread.
     pub(super) fn excluding(&self, own: &Path) -> ForeignWrites {
+        self.excluding_with_inert_writers(own, |_| false)
+    }
+
+    /// [`Self::excluding`], also hiding the dynamic words of each parsed file
+    /// `inert` accepts. Their attribute assignments and every flag still
+    /// count: only the dynamic-writer reading of their words is withdrawn.
+    pub(super) fn excluding_with_inert_writers(
+        &self,
+        own: &Path,
+        inert: impl Fn(&Path) -> bool,
+    ) -> ForeignWrites {
         if self.unknown && self.files.is_empty() {
             return ForeignWrites {
                 unknown: true,
@@ -756,6 +821,7 @@ impl<'a> ForeignIndex<'a> {
         let mut excluded = SourceCounts::default();
         let mut reflective_opaque = false;
         let mut reflection_elsewhere = false;
+        let mut name_reflection_elsewhere = false;
         let mut shares_module_name = false;
         let mut names_may_differ_elsewhere = false;
         let mut unparsed = Vec::new();
@@ -764,8 +830,15 @@ impl<'a> ForeignIndex<'a> {
                 excluded = excluded.merge(SourceCounts::of(indexed));
                 continue;
             }
+            if indexed.assigned.is_some() && inert(indexed.file) {
+                count_distinct(
+                    &mut excluded.dynamic_words,
+                    indexed.dynamic_words.iter().flatten().copied(),
+                );
+            }
             reflective_opaque |= indexed.reflective_opaque;
             reflection_elsewhere |= indexed.reflects;
+            name_reflection_elsewhere |= indexed.reflects_names;
             shares_module_name |= same_module_name(indexed.file, own);
             names_may_differ_elsewhere |= indexed.loose_names;
             if indexed.assigned.is_none() {
@@ -863,12 +936,14 @@ impl<'a> ForeignIndex<'a> {
             ),
             reflective_opaque,
             reflection_elsewhere,
+            name_reflection_elsewhere,
             shares_module_name,
             names_may_differ_elsewhere,
             unknown,
             init_submodule_shadows,
             init_submodule_receiver_opaque,
             forwarders: Vec::new(),
+            environment_view: None,
         }
     }
 
@@ -928,7 +1003,10 @@ pub(super) fn names_may_differ(source: &str) -> bool {
 }
 
 fn spells_non_ascii_name(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
+    if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+        return true;
+    }
     !source.is_ascii()
         && lex(source, Mode::Module).any(|token| match token {
             Err(_) => true,
@@ -959,7 +1037,7 @@ fn declares_foreign_encoding(source: &str) -> bool {
         let name: String = declared
             .trim_start_matches([' ', '\t'])
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '-' | '_' | '.'))
             .map(|ch| {
                 if ch == '_' {
                     '-'
@@ -984,7 +1062,7 @@ pub(super) fn extension_beside(root: &Path, file: &Path) -> bool {
         return true;
     };
     let directory = root.join(file).parent().map(Path::to_path_buf);
-    let Some(Ok(entries)) = directory.map(std::fs::read_dir) else {
+    let Some(Ok(entries)) = directory.as_deref().map(read_dir_at) else {
         return true;
     };
     let prefix = format!("{stem}.");
@@ -1020,7 +1098,7 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
         stems.entry(directory).or_default().insert(stem);
     }
     stems.iter().any(|(directory, stems)| {
-        let entries = match std::fs::read_dir(root.join(directory).join("__pycache__")) {
+        let entries = match read_dir_at(&root.join(directory).join("__pycache__")) {
             Ok(entries) => entries,
             Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
         };
@@ -1046,10 +1124,10 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
 fn pyc_unchecked(pyc: &Path) -> bool {
     use std::io::Read;
     let mut header = [0_u8; 8];
-    let Ok(mut opened) = std::fs::File::open(pyc) else {
+    let Ok(opened) = read_bytes_at(pyc) else {
         return true;
     };
-    if opened.read_exact(&mut header).is_err() {
+    if opened.as_slice().read_exact(&mut header).is_err() {
         return true;
     }
     let flags = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
@@ -1087,9 +1165,16 @@ pub(super) fn import_path_configured<'a>(
             "tox.ini",
         ]
         .iter()
-        .any(|name| match std::fs::read_to_string(base.join(name)) {
-            Ok(text) => sets_unread_import_path(name.ends_with(".toml"), &text),
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        .any(|name| {
+            let path = base.join(name);
+            let text = match crate::analysis::committed_source::committed_bytes_at(&path) {
+                Some(_) => crate::bounded_input::read_metadata_toml(&path),
+                None => crate::bounded_input::read_repository_artifact(&path),
+            };
+            match text {
+                Ok(text) => sets_unread_import_path(name.ends_with(".toml"), &text),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
         })
     })
 }
@@ -1210,7 +1295,7 @@ pub(super) fn extension_names<'a>(
         files.flat_map(|file| file.ancestors().skip(1)).collect();
     let mut names = std::collections::BTreeSet::new();
     for directory in directories {
-        for entry in std::fs::read_dir(root.join(directory)).ok()? {
+        for entry in read_dir_at(&root.join(directory)).ok()? {
             let name = entry.ok()?.file_name();
             let name = name.to_str()?;
             if name.ends_with(".so") || name.ends_with(".pyd") || name.ends_with(".pyc") {
@@ -1246,6 +1331,238 @@ pub(super) fn shadowed_by_extension(
             })
 }
 
+/// Per-run memoization for [`compiled_package_shadow`] filesystem probes
+/// (#20760). One instance is reused for every module checked in a workspace
+/// pass so each directory is listed at most once.
+#[derive(Debug, Default)]
+pub(super) struct CompiledPackageShadowProbe {
+    file_exactly: HashMap<PathBuf, bool>,
+    dir_exactly: HashMap<PathBuf, bool>,
+    plain_dir: HashMap<PathBuf, bool>,
+    directory_listings: HashMap<PathBuf, DirectoryListing>,
+    #[cfg(test)]
+    io_probe_count: usize,
+    #[cfg(test)]
+    metadata_probe_count: usize,
+}
+
+#[derive(Debug)]
+enum DirectoryListing {
+    Unreadable,
+    Readable(Vec<String>),
+}
+
+impl CompiledPackageShadowProbe {
+    fn record_io_probe(&mut self) {
+        #[cfg(test)]
+        {
+            self.io_probe_count += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn io_probe_count(&self) -> usize {
+        self.io_probe_count
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_positive_path_cache_len(&self) -> usize {
+        self.file_exactly.len() + self.dir_exactly.len() + self.plain_dir.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn directory_listing_cache_len(&self) -> usize {
+        self.directory_listings.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn metadata_probe_count(&self) -> usize {
+        self.metadata_probe_count
+    }
+
+    #[cfg(test)]
+    fn record_metadata_probe(&mut self) {
+        self.metadata_probe_count += 1;
+    }
+
+    fn path_is_dir(&mut self, path: &Path) -> bool {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        is_dir_at(path)
+    }
+
+    /// Followed metadata read after a readable parent listing already proved
+    /// exact spelling. Errors are not converted into a cacheable `false`
+    /// (#20760).
+    fn followed_is_file(&mut self, path: &Path) -> Result<bool, ()> {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        // The commit answers for a path the working tree has changed.
+        if let Some(committed) = file_presence_at(path) {
+            return Ok(committed);
+        }
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.file_type().is_file()),
+            Err(_) => Err(()),
+        }
+    }
+
+    fn followed_is_dir(&mut self, path: &Path) -> Result<bool, ()> {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        if is_dir_at(path) {
+            return Ok(true);
+        }
+        match std::fs::metadata(path) {
+            // A directory on disk that the commit does not hold is none.
+            Ok(_) => Ok(false),
+            Err(_) => Err(()),
+        }
+    }
+
+    /// Whether the last path component is listed in its parent with exact
+    /// spelling, when the parent's listing is already cached and readable.
+    fn leaf_listed_exactly_cached(&mut self, path: &Path) -> Option<bool> {
+        let parent = path.parent()?;
+        let name = path.file_name()?.to_str()?;
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        self.ensure_directory_listing(parent);
+        match self.directory_listings.get(parent) {
+            Some(DirectoryListing::Readable(names)) => {
+                Some(names.iter().any(|listed| listed == name))
+            }
+            Some(DirectoryListing::Unreadable) => None,
+            None => None,
+        }
+    }
+
+    fn cached_file_exactly(&mut self, path: &Path) -> bool {
+        if let Some(&cached) = self.file_exactly.get(path) {
+            return cached;
+        }
+        let listed = self.leaf_listed_exactly_cached(path);
+        let present = match listed {
+            Some(false) => false,
+            Some(true) => match self.followed_is_file(path) {
+                Ok(is_file) => {
+                    self.file_exactly.insert(path.to_path_buf(), is_file);
+                    is_file
+                }
+                Err(()) => false,
+            },
+            None => {
+                self.record_io_probe();
+                is_file_exactly(path)
+            }
+        };
+        if listed.is_none() && present {
+            self.file_exactly.insert(path.to_path_buf(), true);
+        }
+        present
+    }
+
+    fn cached_dir_exactly(&mut self, path: &Path) -> bool {
+        if let Some(&cached) = self.dir_exactly.get(path) {
+            return cached;
+        }
+        let listed = self.leaf_listed_exactly_cached(path);
+        let present = match listed {
+            Some(false) => false,
+            Some(true) => match self.followed_is_dir(path) {
+                Ok(is_dir) => {
+                    self.dir_exactly.insert(path.to_path_buf(), is_dir);
+                    is_dir
+                }
+                Err(()) => false,
+            },
+            None => {
+                self.record_io_probe();
+                is_dir_exactly(path)
+            }
+        };
+        if listed.is_none() && present {
+            self.dir_exactly.insert(path.to_path_buf(), true);
+        }
+        present
+    }
+
+    fn cached_plain_dir(&mut self, path: &Path) -> bool {
+        if matches!(self.plain_dir.get(path), Some(&true)) {
+            return true;
+        }
+        if !self.path_is_dir(path) {
+            return false;
+        }
+        self.plain_dir.insert(path.to_path_buf(), true);
+        true
+    }
+
+    fn ensure_directory_listing(&mut self, directory: &Path) {
+        if self.directory_listings.contains_key(directory) {
+            return;
+        }
+        self.record_io_probe();
+        let listing = match read_dir_at(directory) {
+            Ok(entries) => {
+                let mut names = Vec::new();
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        self.directory_listings
+                            .insert(directory.to_path_buf(), DirectoryListing::Unreadable);
+                        return;
+                    };
+                    let file_name = entry.file_name();
+                    let Some(file_name) = file_name.to_str() else {
+                        self.directory_listings
+                            .insert(directory.to_path_buf(), DirectoryListing::Unreadable);
+                        return;
+                    };
+                    names.push(file_name.to_string());
+                }
+                DirectoryListing::Readable(names)
+            }
+            Err(_) => DirectoryListing::Unreadable,
+        };
+        self.directory_listings
+            .insert(directory.to_path_buf(), listing);
+    }
+
+    fn initializer_in(&mut self, directory: &Path) -> bool {
+        self.ensure_directory_listing(directory);
+        match self.directory_listings.get(directory) {
+            None | Some(DirectoryListing::Unreadable) => true,
+            Some(DirectoryListing::Readable(names)) => names.iter().any(|file_name| {
+                file_name.split('.').next() == Some("__init__")
+                    && [".py", ".pyc", ".so", ".pyd"]
+                        .iter()
+                        .any(|suffix| file_name.ends_with(suffix))
+            }),
+        }
+    }
+
+    fn compiled_entry(&mut self, directory: &Path, name: &str) -> bool {
+        self.ensure_directory_listing(directory);
+        match self.directory_listings.get(directory) {
+            None | Some(DirectoryListing::Unreadable) => true,
+            Some(DirectoryListing::Readable(names)) => names.iter().any(|file_name| {
+                let module = file_name.split('.').next().unwrap_or_default();
+                (module == name || module == "__init__")
+                    && (file_name.ends_with(".so")
+                        || file_name.ends_with(".pyd")
+                        || file_name.ends_with(".pyc"))
+            }),
+        }
+    }
+
+    fn initializer_in_package(&mut self, path: &Path) -> bool {
+        self.cached_dir_exactly(path) && self.initializer_in(path)
+    }
+}
+
 /// Whether a package directory below an import root, along a dotted path
 /// the owner `file` can be imported by, holds compiled code (`.so`, `.pyd`,
 /// sourceless `.pyc`) for the next component of that path or for the
@@ -1265,6 +1582,7 @@ pub(super) fn shadowed_by_extension(
 /// own compiled entries are left to `extension_names`. An unreadable
 /// directory or name counts as one (#9226).
 pub(super) fn compiled_package_shadow(
+    probe: &mut CompiledPackageShadowProbe,
     root: &Path,
     roots: &std::collections::BTreeSet<&Path>,
     file: &Path,
@@ -1295,7 +1613,7 @@ pub(super) fn compiled_package_shadow(
                 .map(|(index, _)| index + 1),
         )
         .collect();
-    let own_ancestors: Vec<std::path::PathBuf> = file
+    let own_ancestors: HashSet<PathBuf> = file
         .ancestors()
         .skip(1)
         .map(|ancestor| root.join(ancestor))
@@ -1304,12 +1622,12 @@ pub(super) fn compiled_package_shadow(
         // pytest's prepend mode inserts the first directory above a test that
         // has no `__init__.py`, so a package directory below the workspace
         // root is never an import root of its own for the prefix rule.
-        let package_base =
-            !base.as_os_str().is_empty() && root.join(base).join("__init__.py").is_file();
+        let package_base = !base.as_os_str().is_empty()
+            && probe.cached_file_exactly(&root.join(base).join("__init__.py"));
         (0..parts.len()).any(|start| {
             let mut directory = root.join(base);
             for (depth, name) in parts[start..].iter().enumerate() {
-                if depth > 0 && compiled_entry(&directory, name) {
+                if depth > 0 && probe.compiled_entry(&directory, name) {
                     return true;
                 }
                 if !package_base
@@ -1318,31 +1636,51 @@ pub(super) fn compiled_package_shadow(
                 {
                     let path = directory.join(name);
                     if !own_ancestors.contains(&path)
-                        && (path.with_extension("py").is_file() || initializer_in_package(&path))
+                        && (probe.cached_file_exactly(&path.with_extension("py"))
+                            || probe.initializer_in_package(&path))
                     {
                         return true;
                     }
                 }
                 directory.push(name);
-                if !directory.is_dir() {
+                // The owner's own directories are spelled exactly already;
+                // another root's are candidates read in Python's
+                // letter-case rules (#16385).
+                let present = if own_ancestors.contains(&directory) {
+                    probe.cached_plain_dir(&directory)
+                } else {
+                    probe.cached_dir_exactly(&directory)
+                };
+                if !present {
                     return false;
                 }
             }
-            own_package.as_ref() != Some(&directory) && initializer_in(&directory)
+            own_package.as_ref() != Some(&directory) && probe.initializer_in(&directory)
         })
     })
 }
 
+#[cfg(test)]
+pub(super) fn compiled_package_shadow_for_test(
+    root: &Path,
+    roots: &std::collections::BTreeSet<&Path>,
+    file: &Path,
+) -> (bool, CompiledPackageShadowProbe) {
+    let mut probe = CompiledPackageShadowProbe::default();
+    let shadowed = compiled_package_shadow(&mut probe, root, roots, file);
+    (shadowed, probe)
+}
+
 /// Whether `directory` is a directory holding a package initializer of any
 /// kind; a path that is not a directory holds none.
-fn initializer_in_package(directory: &Path) -> bool {
-    directory.is_dir() && initializer_in(directory)
+pub(super) fn initializer_in_package(directory: &Path) -> bool {
+    is_dir_exactly(directory) && initializer_in(directory)
 }
 
 /// Whether `directory` holds a package initializer of any kind (`__init__`
 /// source, bytecode or extension), or cannot be read.
 fn initializer_in(directory: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return true;
     };
     entries.into_iter().any(|entry| {
@@ -1360,38 +1698,16 @@ fn initializer_in(directory: &Path) -> bool {
     })
 }
 
-/// Whether `directory` holds compiled code named `name` or `__init__`, or
-/// cannot be read.
-fn compiled_entry(directory: &Path, name: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return true;
-    };
-    entries.into_iter().any(|entry| {
-        let Ok(entry) = entry else {
-            return true;
-        };
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            return true;
-        };
-        let module = file_name.split('.').next().unwrap_or_default();
-        (module == name || module == "__init__")
-            && (file_name.ends_with(".so")
-                || file_name.ends_with(".pyd")
-                || file_name.ends_with(".pyc"))
-    })
-}
-
 /// Whether the top-level name of the dotted module `module` is a standard
 /// library module. `sys.meta_path` tries the built-in and frozen importers
 /// before any path entry, and pytest has imported many pure-Python stdlib
 /// modules before a test runs, so `from math import floor` never loads a
 /// workspace `math.py` (#9226).
 pub(super) fn names_stdlib_module(module: &str) -> bool {
-    let top = module.split('.').next().unwrap_or_default();
-    STDLIB_MODULE_NAMES
-        .split_whitespace()
-        .any(|name| name == top)
+    // Asked once per import of every test, so the names are split only once.
+    static NAMES: LazyLock<HashSet<&str>> =
+        LazyLock::new(|| STDLIB_MODULE_NAMES.split_whitespace().collect());
+    NAMES.contains(module.split('.').next().unwrap_or_default())
 }
 
 /// Every top-level standard-library module name from CPython 3.9 to 3.14:
@@ -1540,6 +1856,17 @@ impl ForeignWrites {
         self.forwarders = forwarders;
     }
 
+    /// Records the view the environment-default reading uses (#13723).
+    pub(super) fn set_environment_view(&mut self, view: ForeignWrites) {
+        self.environment_view = Some(std::sync::Arc::new(view));
+    }
+
+    /// The view without environment-only `monkeypatch` writers, when the
+    /// workspace pass built one.
+    pub(super) fn environment_view(&self) -> Option<&ForeignWrites> {
+        self.environment_view.as_deref()
+    }
+
     /// Whether some other workspace file may bind names it does not spell
     /// byte for byte (a non-ASCII name, or a non-UTF-8 source encoding).
     pub(super) fn names_may_differ_elsewhere(&self) -> bool {
@@ -1560,6 +1887,20 @@ impl ForeignWrites {
     /// reader is evaluated, not for plain names such as `version_info`.
     pub(super) fn may_replace_reader_code(&self) -> bool {
         CODE_SLOTS.iter().any(|slot| self.attributes.contains(slot))
+    }
+
+    /// The table-specific part of [`Self::may_mutate_table`]: another file
+    /// rebinds, writes or names `name`, or any file spells a construct that
+    /// writes a namespace under a runtime name. Unlike it, a file whose only
+    /// reflective spelling is a `sys.path` edit does not count, so a reach-only
+    /// consumer (#16975) is not disabled by a Sphinx `conf.py`.
+    pub(super) fn may_rewrite_named(&self, name: &str, module_file: &Path) -> bool {
+        self.unknown
+            || self.name_reflection_elsewhere
+            || self.may_rebind(name, module_file)
+            || self.reflective_opaque
+            || self.table_unsafe.contains(name)
+            || self.reflective_words.contains(name)
     }
 
     /// Whether another file may change the contents of the dict-literal
@@ -2004,7 +2345,7 @@ fn scan_source<'a>(
         || DYNAMIC_WRITERS.iter().any(|writer| mentions(writer))
         || source.contains("sys.modules");
     let lexes = prior.and_then(|facts| facts.lexes.as_ref());
-    let table_unsafe: Vec<String> = if tables.is_empty() || !mentions_any_table(words, tables) {
+    let mut table_unsafe: Vec<String> = if tables.is_empty() || !mentions_any_table(words, tables) {
         Vec::new()
     } else if let Some(lexes) = lexes {
         let supplied: Vec<String> = lexes
@@ -2015,18 +2356,31 @@ fn scan_source<'a>(
             .collect();
         debug_assert_eq!(
             supplied,
-            unsafe_table_uses(source, &|word| tables.contains(word), None)
-                .into_iter()
-                .collect::<Vec<_>>(),
+            unsafe_foreign_table_uses(source, &LexedSource::new(source), &|word| {
+                tables.contains(word)
+            })
+            .into_iter()
+            .collect::<Vec<_>>(),
             "{}: supplied unsafe table uses differ from the source's",
             file.display()
         );
         supplied
     } else {
-        unsafe_table_uses(source, &|word| tables.contains(word), None)
-            .into_iter()
-            .collect()
+        unsafe_foreign_table_uses(source, &LexedSource::new(source), &|word| {
+            tables.contains(word)
+        })
+        .into_iter()
+        .collect()
     };
+    // CPython installs the shared builtin mapping without a dict literal
+    // in the source. Another module can change a constructor in place via
+    // `__builtins__["str"]` or an alias of the mapping (#19111).
+    if hides_import
+        && mentions("__builtins__")
+        && let Err(index) = table_unsafe.binary_search_by(|name| name.as_str().cmp("__builtins__"))
+    {
+        table_unsafe.insert(index, "__builtins__".to_string());
+    }
     // Reflection reaches a module's dict without naming it, or with a name
     // built at runtime (`getattr(module, n)`, `dir(module)`,
     // `inspect.getmembers`, `locals()`, `fn.__globals__`).
@@ -2059,6 +2413,7 @@ fn scan_source<'a>(
             }
         },
         reflects: mentions_reflection_with(&mentions),
+        reflects_names: mentions_name_reflection_with(&mentions) && reflects_names_in_code(source),
         loose_names: match lexes {
             Some(lexes) => {
                 debug_assert_eq!(
@@ -2217,11 +2572,11 @@ fn reflective_reaches<'a>(files: &[IndexedSource<'a>]) -> Vec<(&'a Path, Reach)>
 
 fn source_words(source: &str) -> impl Iterator<Item = &str> {
     source
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 
-/// One assertion that fails when the constant takes its new value.
+/// One assertion that distinguishes the constant's old and new values.
 pub(super) struct ModuleValueCredit<'a> {
     pub(super) test: &'a PythonTest,
     pub(super) assertion: &'a PythonAssertion,
@@ -2232,6 +2587,47 @@ pub(super) struct ModuleValueCredit<'a> {
     /// The module function the assertion reads the constant through, when it
     /// does not read the constant directly.
     pub(super) reader: Option<String>,
+}
+
+/// A reached string reader whose membership assertion holds for both values.
+/// This is a missing discriminator, never a strong module-value credit.
+pub(super) struct ModuleValueRead<'a> {
+    pub(super) test: &'a PythonTest,
+    pub(super) assertion: &'a PythonAssertion,
+    pub(super) constant: String,
+    pub(super) reader: String,
+    pub(super) call: String,
+    pub(super) old: String,
+    pub(super) new: String,
+    pub(super) sink: FlowSinkFact,
+}
+
+/// A fully evaluated string comparison owns the reader's return sink even
+/// after its assertion becomes discriminating and needs no repair guidance.
+pub(super) struct ModuleStringPin<'a> {
+    pub(super) assertion: &'a PythonAssertion,
+    pub(super) sink: FlowSinkFact,
+}
+
+#[derive(Default)]
+pub(super) struct ModuleConstantEvidence<'a> {
+    pub(super) credits: Vec<ModuleValueCredit<'a>>,
+    /// Fully evaluated direct string comparisons retain their oracle kind
+    /// while gaining strong discrimination; other consumers keep their rows.
+    pub(super) string_pins: Vec<ModuleStringPin<'a>>,
+    /// Current-side string assertions reject the old value. Only an exact
+    /// equality pin may be edited in the diff.
+    pub(super) current_pins: Vec<&'a PythonAssertion>,
+    pub(super) weak_reads: Vec<ModuleValueRead<'a>>,
+    pub(super) unresolved_string_read: bool,
+}
+
+impl<'a> ModuleConstantEvidence<'a> {
+    pub(super) fn string_pin(&self, assertion: &PythonAssertion) -> Option<&ModuleStringPin<'a>> {
+        self.string_pins
+            .iter()
+            .find(|pin| std::ptr::eq(pin.assertion, assertion))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2250,6 +2646,27 @@ pub(super) enum Value {
 /// Floats are compared and combined exactly as Python does only while an
 /// integer converts to one without rounding.
 const FLOAT_EXACT_LIMIT: i128 = 1 << 53;
+
+/// The most decimal places `round(x, digits)` evaluates. Twenty keeps the
+/// fixed-point rendering of every finite double small; larger counts are
+/// outside the model rather than approximated.
+const MAX_ROUND_DIGITS: i128 = 20;
+
+/// `round(value, digits)` for a finite double. Rust's fixed-point formatter
+/// rounds the exact binary value to decimal digits with ties to even, and
+/// parsing the spelled decimal selects the nearest double, matching the
+/// bounded positive-digit cases this evaluator admits.
+fn round_float_digits(value: f64, digits: i128) -> Option<Value> {
+    if !value.is_finite() {
+        return None;
+    }
+    let digits = usize::try_from(digits).ok()?;
+    format!("{:.*}", digits, value)
+        .parse::<f64>()
+        .ok()
+        .filter(|rounded| rounded.is_finite())
+        .map(Value::Float)
+}
 
 impl Value {
     pub(super) fn truthy(&self) -> bool {
@@ -2320,6 +2737,19 @@ pub(super) struct Reader {
     pub(super) expression: Expr,
 }
 
+fn reader_return_sink(owner: &PythonOwner, reader: &Reader, source: &str) -> FlowSinkFact {
+    FlowSinkFact {
+        kind: FlowSinkKind::ReturnValue,
+        text: format!(
+            "return {}",
+            super::source_utils::text_for_range(source, reader.expression.range())
+        ),
+        line: SourceText::new(source)
+            .line_for_offset(usize::from(reader.expression.range().start())),
+        owner: Some(owner.symbol_id()),
+    }
+}
+
 /// What an expression's names and calls mean while it is evaluated.
 pub(super) struct Scope<'a> {
     pub(super) constant: &'a str,
@@ -2336,7 +2766,7 @@ pub(super) struct Scope<'a> {
     pub(super) model: Option<&'a super::dataclass_default::ClassModel>,
     /// Reader mode of a dataclass method: the receiver name and its fields.
     pub(super) receiver: Option<(&'a str, &'a [(String, Value)])>,
-    /// Floats and `round` are modelled: a dataclass default read only.
+    /// Floats and `round` are modelled in this scope.
     pub(super) floats: bool,
     /// A forwarder's call scope (#9619): its local name for an owner-module
     /// reader, which runs with the owner's constant in scope.
@@ -2367,15 +2797,41 @@ pub(super) struct ModuleEdit<'a> {
     pub(super) new_source: &'a str,
 }
 
-/// The credits for an edit of a module-level constant. Empty when the edit is
-/// not a certain constant replacement or no assertion distinguishes the values.
-pub(super) fn module_constant_credits<'a>(
+/// Discriminating credits and weak string-reader observations for a certain
+/// module constant replacement. An unresolved string edit explicitly retains
+/// unknown consumer reach rather than claiming there is no path. Every string
+/// route requires the workspace producer's positive module-import identity.
+pub(super) fn module_constant_evidence<'a>(
     edit: &ModuleEdit<'_>,
     module_owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
-) -> Vec<ModuleValueCredit<'a>> {
-    credits(edit, module_owner, owners, all_tests).unwrap_or_default()
+    module_import_unshadowed: bool,
+) -> ModuleConstantEvidence<'a> {
+    let string_edit = match (
+        constant_line(edit.line_text),
+        edit.old_line_text.and_then(constant_line),
+    ) {
+        (Some((name, Value::Str(new))), Some((old_name, Value::Str(old)))) => {
+            name == old_name && new != old
+        }
+        _ => false,
+    };
+    if string_edit
+        && (!module_import_unshadowed
+            || module_owner.foreign_writes.reflection_elsewhere()
+            || module_owner.foreign_writes.names_may_differ_elsewhere()
+            || module_owner.foreign_writes.writes_dunder())
+    {
+        return ModuleConstantEvidence {
+            unresolved_string_read: true,
+            ..ModuleConstantEvidence::default()
+        };
+    }
+    let mut evidence = credits(edit, module_owner, owners, all_tests).unwrap_or_default();
+    evidence.unresolved_string_read =
+        string_edit && evidence.credits.is_empty() && evidence.weak_reads.is_empty();
+    evidence
 }
 
 fn credits<'a>(
@@ -2383,7 +2839,7 @@ fn credits<'a>(
     module_owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
-) -> Option<Vec<ModuleValueCredit<'a>>> {
+) -> Option<ModuleConstantEvidence<'a>> {
     let ModuleEdit {
         file,
         line,
@@ -2397,7 +2853,11 @@ fn credits<'a>(
             (&name, &parameters, &new_body),
             module_owner,
             all_tests,
-        );
+        )
+        .map(|credits| ModuleConstantEvidence {
+            credits,
+            ..ModuleConstantEvidence::default()
+        });
     }
     let (name, new_value) = constant_line(line_text)?;
     let (old_name, old_value) = constant_line(old_line_text?)?;
@@ -2489,12 +2949,22 @@ fn credits<'a>(
 
     let forwarders = forwarders_of(module_owner, file, new_source, &readers, owners);
 
-    let mut out = Vec::new();
+    let mut out = ModuleConstantEvidence::default();
+    let string_values = matches!((&old_value, &new_value), (Value::Str(_), Value::Str(_)));
+    let read_assertion = |assertion: &PythonAssertion| {
+        if string_values {
+            // The generic oracle extractor may retain only a strong `and`
+            // conjunct in gate_text. A module string reader must be observed
+            // by the actual source condition, including its short circuits.
+            assertion_text_expression(&assertion.text)
+        } else {
+            assertion_expression(assertion)
+        }
+    };
     for test in all_tests {
-        // A test file edited in the same diff may assert the new value; only
-        // an assertion the diff leaves alone is read as a pre-existing oracle.
+        // An edited test can contribute only the current-side exact string
+        // pin below. It cannot lend a pre-existing oracle or weak repair route.
         if super::test_activation::activation_control(test).is_some()
-            || test.constant_rebinding.edited_in_diff
             || test.constant_rebinding.assigns_attribute(&name)
         {
             continue;
@@ -2506,7 +2976,7 @@ fn credits<'a>(
             constant_spellings(test, module_owner, &name)
         };
         for assertion in &test.assertions {
-            let Some(expression) = assertion_expression(assertion) else {
+            let Some(expression) = read_assertion(assertion) else {
                 continue;
             };
             if !straight_line_assertion(test, assertion) {
@@ -2516,13 +2986,14 @@ fn credits<'a>(
                 .assertions
                 .iter()
                 .filter(|prior| prior.line < assertion.line)
-                .map(assertion_expression)
+                .map(read_assertion)
                 .collect::<Option<Vec<_>>>()
             else {
                 continue;
             };
             // The constant read directly.
-            if !constant_spellings.is_empty()
+            if !test.constant_rebinding.edited_in_diff
+                && !constant_spellings.is_empty()
                 && flips(
                     &expression,
                     &name,
@@ -2533,7 +3004,7 @@ fn credits<'a>(
                     &preceding,
                 )
             {
-                out.push(credit(
+                out.credits.push(credit(
                     test,
                     assertion,
                     &name,
@@ -2548,9 +3019,34 @@ fn credits<'a>(
                 if test.constant_rebinding.assigns_attribute(&owner.name) {
                     continue;
                 }
-                let spellings = reader_spellings(test, owner, &module_owner.foreign_writes);
-                if spellings.is_empty()
-                    || !flips(
+                let spellings = if string_values {
+                    direct_reader_spellings(test, owner, &module_owner.foreign_writes)
+                } else {
+                    reader_spellings(test, owner, &module_owner.foreign_writes)
+                };
+                if spellings.is_empty() {
+                    continue;
+                }
+                let reading = string_values
+                    .then(|| {
+                        string_reader_assertion(
+                            &expression,
+                            &name,
+                            (&old_value, &new_value),
+                            &constant_spellings,
+                            &spellings,
+                            (old_reader, new_reader),
+                            &preceding,
+                        )
+                    })
+                    .flatten();
+                let current_pin = reading.as_ref().is_some_and(|reading| {
+                    !reading.old_holds
+                        && reading.new_holds
+                        && (!test.constant_rebinding.edited_in_diff || reading.exact)
+                });
+                let old_pin = !test.constant_rebinding.edited_in_diff
+                    && (flips(
                         &expression,
                         &name,
                         (&old_value, &new_value),
@@ -2558,11 +3054,52 @@ fn credits<'a>(
                         &spellings,
                         [(Some(old_reader), None), (Some(new_reader), None)],
                         &preceding,
-                    )
-                {
+                    ) || reading
+                        .as_ref()
+                        .is_some_and(|reading| reading.old_holds && !reading.new_holds));
+                if !old_pin && !current_pin {
+                    // A single, selected assertion avoids lending another
+                    // row's oracle or repair placement to this read.
+                    if !test.constant_rebinding.edited_in_diff
+                        && test.assertions.len() == 1
+                        && let Some(reading) = reading
+                        && reading.old_holds
+                        && reading.new_holds
+                        && reading.old != reading.new
+                    {
+                        let call = super::source_utils::text_for_range(
+                            assertion.text.trim(),
+                            reading.call_range,
+                        );
+                        let (Ok(old), Ok(new)) = (
+                            serde_json::to_string(&reading.old),
+                            serde_json::to_string(&reading.new),
+                        ) else {
+                            continue;
+                        };
+                        out.weak_reads.push(ModuleValueRead {
+                            test,
+                            assertion,
+                            constant: name.clone(),
+                            reader: owner.name.clone(),
+                            call,
+                            old,
+                            new,
+                            sink: reader_return_sink(owner, new_reader, new_source),
+                        });
+                    }
                     continue;
                 }
-                out.push(credit(
+                if current_pin {
+                    out.current_pins.push(assertion);
+                }
+                if reading.is_some() {
+                    out.string_pins.push(ModuleStringPin {
+                        assertion,
+                        sink: reader_return_sink(owner, new_reader, new_source),
+                    });
+                }
+                out.credits.push(credit(
                     test,
                     assertion,
                     &name,
@@ -2578,6 +3115,11 @@ fn credits<'a>(
             // The constant read through a reader a sibling module's function
             // forwards to (#9619).
             for forwarder in &forwarders {
+                // The positive string-import fact covers the changed file,
+                // not this additional module's import identity.
+                if string_values || test.constant_rebinding.edited_in_diff {
+                    continue;
+                }
                 let (_, old_reader, new_reader) = &readers[forwarder.reader];
                 if test
                     .constant_rebinding
@@ -2635,7 +3177,7 @@ fn credits<'a>(
                 {
                     continue;
                 }
-                out.push(credit(
+                out.credits.push(credit(
                     test,
                     assertion,
                     &name,
@@ -3062,6 +3604,115 @@ fn credit<'a>(
     }
 }
 
+struct StringReaderAssertion {
+    call_range: rustpython_parser::text_size::TextRange,
+    old: String,
+    new: String,
+    old_holds: bool,
+    new_holds: bool,
+    exact: bool,
+}
+
+/// One direct reader call compared with an independent string literal.
+/// No outer boolean, branch, chain or wrapper can lend an unexecuted call.
+fn string_reader_assertion(
+    expression: &Expr,
+    name: &str,
+    values: (&Value, &Value),
+    constant_spellings: &[String],
+    reader_spellings: &[String],
+    readers: (&Reader, &Reader),
+    preceding: &[Expr],
+) -> Option<StringReaderAssertion> {
+    let Expr::Compare(compare) = expression else {
+        return None;
+    };
+    let [operator] = compare.ops.as_slice() else {
+        return None;
+    };
+    let [right] = compare.comparators.as_slice() else {
+        return None;
+    };
+    let (subject, literal) = match operator {
+        ast::CmpOp::Eq => match (compare.left.as_ref(), right) {
+            (subject @ Expr::Call(_), Expr::Constant(literal))
+            | (Expr::Constant(literal), subject @ Expr::Call(_)) => (subject, literal),
+            _ => return None,
+        },
+        ast::CmpOp::In | ast::CmpOp::NotIn => match (compare.left.as_ref(), right) {
+            (Expr::Constant(literal), subject @ Expr::Call(_)) => (subject, literal),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let ast::Constant::Str(expected) = &literal.value else {
+        return None;
+    };
+    let returned = |value, reader| {
+        let scope = Scope {
+            constant: name,
+            value,
+            parameters: None,
+            constant_spellings,
+            reader_spellings,
+            reader: Some(reader),
+            model: None,
+            receiver: None,
+            floats: false,
+            callee: None,
+        };
+        if !preceding
+            .iter()
+            .all(|prior| module_condition(prior, &scope) == Some(true))
+        {
+            return None;
+        }
+        let Value::Str(value) = evaluate(subject, &scope)? else {
+            return None;
+        };
+        (value.len() <= 64 * 1024).then_some(value)
+    };
+    let old = returned(values.0, readers.0)?;
+    let new = returned(values.1, readers.1)?;
+    let holds = |value: &str| match operator {
+        ast::CmpOp::Eq => value == expected.as_str(),
+        ast::CmpOp::In => value.contains(expected.as_str()),
+        ast::CmpOp::NotIn => !value.contains(expected.as_str()),
+        _ => false,
+    };
+    Some(StringReaderAssertion {
+        call_range: subject.range(),
+        old_holds: holds(&old),
+        new_holds: holds(&new),
+        old,
+        new,
+        exact: *operator == ast::CmpOp::Eq,
+    })
+}
+
+/// Prefix assertions still have to pass on both sides. String membership is
+/// local to the module-reader path; the shared evaluator is unchanged.
+fn module_condition(expression: &Expr, scope: &Scope<'_>) -> Option<bool> {
+    if let Some(value) = evaluate(expression, scope) {
+        return Some(value.truthy());
+    }
+    let Expr::Compare(compare) = expression else {
+        return None;
+    };
+    let [operator @ (ast::CmpOp::In | ast::CmpOp::NotIn)] = compare.ops.as_slice() else {
+        return None;
+    };
+    let [right] = compare.comparators.as_slice() else {
+        return None;
+    };
+    let (Value::Str(left), Value::Str(right)) =
+        (evaluate(&compare.left, scope)?, evaluate(right, scope)?)
+    else {
+        return None;
+    };
+    Some(right.contains(&left) == (*operator == ast::CmpOp::In))
+}
+
 /// Whether the assertion holds under the old value and fails under the new
 /// one, with every part of both evaluations decided.
 fn flips(
@@ -3344,6 +3995,28 @@ pub(super) fn reader_spellings(
     keep_unshadowed(test, callees)
 }
 
+/// The string-import fact proves the owner's physical module paths. A
+/// package re-export has its own import identity and cannot borrow that fact.
+fn direct_reader_spellings(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    module_foreign: &ForeignWrites,
+) -> Vec<String> {
+    let modules = owner_module_paths(&owner.file);
+    let mut direct = std::collections::BTreeSet::new();
+    for import in &test.imports {
+        if import.imported == owner.name && modules.contains(&import.source_module) {
+            direct.insert(import.alias.clone());
+        }
+        for receiver in submodule_receivers(import, owner, &test.file) {
+            direct.insert(format!("{receiver}.{}", owner.name));
+        }
+    }
+    let mut callees = reader_spellings(test, owner, module_foreign);
+    callees.retain(|callee| direct.contains(callee));
+    callees
+}
+
 pub(super) fn keep_unshadowed(test: &PythonTest, mut spellings: Vec<String>) -> Vec<String> {
     spellings.retain(|spelling| {
         let root = spelling.split('.').next().unwrap_or(spelling);
@@ -3358,7 +4031,11 @@ pub(super) fn keep_unshadowed(test: &PythonTest, mut spellings: Vec<String>) -> 
 
 /// The condition of a bare `assert <condition>` assertion.
 pub(super) fn assertion_expression(assertion: &PythonAssertion) -> Option<Expr> {
-    let text = assertion.gate_text.trim();
+    assertion_text_expression(&assertion.gate_text)
+}
+
+pub(super) fn assertion_text_expression(text: &str) -> Option<Expr> {
+    let text = text.trim();
     if !text.starts_with("assert ") {
         return None;
     }
@@ -3400,15 +4077,17 @@ const LEAVING_CALLS: [&str; 12] = [
 /// context or calls a skipping function.
 pub(super) fn straight_line_assertion(test: &PythonTest, assertion: &PythonAssertion) -> bool {
     // A call of a generator test does not execute its body.
-    if rustpython_parser::lexer::lex(&test.body_text, rustpython_parser::Mode::Module).any(
-        |token| match token {
-            Ok((rustpython_parser::Tok::Yield, _)) | Err(_) => true,
-            // The lexer keeps formatted expressions inside a string token;
-            // they may contain `yield` before or after this assertion.
-            Ok((rustpython_parser::Tok::String { kind, .. }, _)) => kind.is_any_fstring(),
-            _ => false,
-        },
-    ) {
+    if crate::analysis::language::python::rustpython_substrate::lexer::lex(
+        &test.body_text,
+        rustpython_parser::Mode::Module,
+    )
+    .any(|token| match token {
+        Ok((rustpython_parser::Tok::Yield, _)) | Err(_) => true,
+        // The lexer keeps formatted expressions inside a string token;
+        // they may contain `yield` before or after this assertion.
+        Ok((rustpython_parser::Tok::String { kind, .. }, _)) => kind.is_any_fstring(),
+        _ => false,
+    }) {
         return false;
     }
     let lines: Vec<&str> = test.body_text.lines().collect();
@@ -3468,7 +4147,7 @@ pub(super) fn straight_line_assertion(test: &PythonTest, assertion: &PythonAsser
             let first_word: String = part
                 .trim_start()
                 .chars()
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();
             GUARDING_STATEMENTS.contains(&first_word.as_str())
         });
@@ -3638,18 +4317,32 @@ pub(super) fn evaluate(expr: &Expr, scope: &Scope<'_>) -> Option<Value> {
                 scope,
             )
         }
-        // The builtin `round(x)`, unshadowed.
+        // The builtin `round(x)` and `round(x, digits)`, unshadowed. The
+        // decimal-digit form is bounded so its fixed-point rendering stays
+        // small; an unsupported digit count is unknown, not zero digits.
         Expr::Call(call) if scope.floats() && is_builtin_round(call) => {
-            let [argument] = call.args.as_slice() else {
-                return None;
+            let (argument, digits) = match call.args.as_slice() {
+                [argument] => (argument, None),
+                [argument, digits] => match evaluate(digits, scope)? {
+                    Value::Int(digits @ 0..=MAX_ROUND_DIGITS) => (argument, Some(digits)),
+                    // bool is an int subclass accepted by Python's `__index__`
+                    // protocol.
+                    Value::Bool(digits) => (argument, Some(i128::from(digits))),
+                    _ => return None,
+                },
+                _ => return None,
             };
-            match evaluate(argument, scope)? {
-                Value::Float(value) => {
+            match (evaluate(argument, scope)?, digits) {
+                (Value::Float(value), None) => {
                     let rounded = value.round_ties_even();
                     (rounded.is_finite() && rounded.abs() < FLOAT_EXACT_LIMIT as f64)
                         .then_some(Value::Int(rounded as i128))
                 }
-                other => other.number().map(Value::Int),
+                (Value::Float(value), Some(digits)) => round_float_digits(value, digits),
+                (other, None) => other.number().map(Value::Int),
+                // Non-negative decimal digits do not change a Python int;
+                // bool is an int subclass here.
+                (other, Some(_)) => other.number().map(Value::Int),
             }
         }
         Expr::Call(call) if scope.parameters.is_none() => {

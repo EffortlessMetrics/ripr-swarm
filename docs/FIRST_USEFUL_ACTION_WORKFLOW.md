@@ -19,8 +19,11 @@ run mutation testing, change gate policy, or make CI blocking by default.
 
 ## Start In GitHub
 
-In generated CI, start with the `Recommended next test` job-summary section when
-it exists. It is meant to answer:
+In generated CI, a pull request with readable guidance lists the
+`first-useful-action.md` path in the job summary; open it from the
+`ripr-reports` artifact. The `Recommended next test` job-summary section appears
+when guidance is missing, on non-PR runs, or in
+`ripr reports ci-summary --root . --full`. The report is meant to answer:
 
 - what action should happen next;
 - which seam or artifact drove that action;
@@ -37,8 +40,8 @@ target/ripr/reports/first-useful-action.json
 target/ripr/reports/first-useful-action.md
 ```
 
-The GitHub summary is the first-screen view. The Markdown artifact is the
-deeper reviewer view. The JSON artifact is for tools and coding agents.
+The GitHub summary points to the reports. The Markdown artifact is the
+reviewer view. The JSON artifact is for tools and coding agents.
 
 If no first-action inputs exist, generated CI logs that no inputs were
 available and leaves pass/fail behavior unchanged.
@@ -80,6 +83,11 @@ ripr first-action \
   --out-md target/ripr/reports/first-useful-action.md
 ```
 
+The block lists the artifact flags. Drop each flag whose file does not exist,
+since a named file that cannot be read makes the status
+`missing_required_artifact`. Keep at least one: with none, the command exits
+`2`.
+
 Use the command fields in the generated report for follow-up work. Do not
 hand-roll a broader agent task when the report already names one seam, one
 target, and one verify path.
@@ -111,12 +119,16 @@ configured, remain the pass/fail authority.
 
 For a developer, the preferred action is one focused test:
 
+- before editing, run the report's `Repair start` command
+  (`ripr agent repair ... --phase before`) when it has one; after the test edit,
+  run the after-phase command it prints, which verifies movement and writes the
+  receipt;
 - target the selected seam;
 - assert the missing discriminator or observation;
 - imitate the related test when supplied;
 - avoid unrelated refactors;
-- run the report's verify command;
-- emit or update the receipt.
+- without a repair start, run the report's verify command and then emit or
+  update the receipt.
 
 For a reviewer, use the first action to ask for one concrete change:
 
@@ -138,13 +150,17 @@ do that before assigning a focused-test task.
 
 ## Verify Movement
 
-Run the verify command from the first-action report or from the linked assistant
-packet. The command should compare before and after static evidence and write a
-machine-readable result such as:
+The after-phase command of a repair attempt verifies movement itself. A
+report's `ripr agent verify` command works only if you took the before snapshot
+before editing the test. Either way, the before and after static evidence are compared
+and the machine-readable result is written to:
 
 ```text
-target/ripr/agent/agent-verify.json
+target/ripr/workflow/agent-verify.json
 ```
+
+A report routed from a gap ledger can instead name a project test or fixture
+command; that command does not write this file.
 
 Read movement conservatively:
 
@@ -154,6 +170,8 @@ Read movement conservatively:
 | `resolved` | The selected visible gap no longer appears under current evidence. |
 | `unchanged` | Static evidence did not move; inspect the test, inputs, or analyzer limits. |
 | `regressed` | Static evidence got weaker. Treat this as review evidence, not runtime mutation proof. |
+| `changed` | Evidence changed without a ranked direction. |
+| `new` | A seam appears only in the after evidence. |
 | `unknown` | Required before or after evidence is missing or not comparable. |
 
 Static movement is not runtime adequacy. Do not use mutation-runtime outcome

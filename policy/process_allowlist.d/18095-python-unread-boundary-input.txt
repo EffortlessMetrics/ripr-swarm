@@ -1,0 +1,1 @@
+crates/ripr/tests/python_unread_boundary_input.rs|Command::new|1|python-preview|#18095: integration test runs the worktree-built ripr binary against isolated temporary Python fixtures to check that a changed comparison whose test calls pass only unread inputs fails closed; no shell, network, or user-repository mutation.

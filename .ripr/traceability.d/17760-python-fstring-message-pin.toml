@@ -1,0 +1,20 @@
+# A Python raise-message edit whose message is an f-string or a literal
+# `%` / `str.format` template reads the #9185 / #16972 message-pattern gates
+# with each interpolated value as unknown text (#17760).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::message_expr_reads_fstrings_and_literal_templates_with_plain_values",
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::changed_message_reads_an_interpolated_edit_only_when_its_values_are_unchanged",
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::changed_message_reads_a_multiline_raise_message_that_closes_the_call",
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::pattern_reading_misses_text_only_when_no_match_can_cover_a_literal_character",
+]
+fixtures = [
+  "fixtures/python_fstring_sibling_raise_message_no_credit",
+  "fixtures/python_fstring_message_pin_no_exposed_credit",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17760-python-fstring-sibling-raise-message-pattern.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17760-python-fstring-message-pattern-fits-both.json",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin.rs",
+]

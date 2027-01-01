@@ -27,12 +27,18 @@
 //!   macro is defined in the test's own file. Macros from other files or
 //!   crates (`tokio_test::assert_ready!`) contribute nothing.
 
+mod bound_assertions;
+pub(crate) use bound_assertions::unread_bound_assertion_macro;
+
 use super::super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::extract::{
     extract_assertions, extract_identifier_tokens, mask_comments_and_strings,
     retain_reached_oracles,
 };
-use crate::analysis::syntax::{LocalMacroCall, MacroArm, local_macro_calls};
+use crate::analysis::syntax::{
+    ImportedMacros, LocalMacroCall, MacroArm, SPLICED_LINES, local_macro_calls,
+    local_macro_calls_many, macro_scope, splice_imported_macros,
+};
 use crate::domain::{OracleKind, OracleStrength};
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -40,6 +46,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub(crate) fn credit_same_file_assertion_macros(index: &mut RustIndex) {
+    // As for the helper pass: a run scope when the caller has none (#12947).
+    let _pass_memo = crate::analysis::syntax::run_memo::enter();
     let candidate_files = index
         .tests()
         .iter()
@@ -54,9 +62,25 @@ pub(crate) fn credit_same_file_assertion_macros(index: &mut RustIndex) {
                 && facts.source.contains("macro_rules")
         })
         .collect::<Vec<_>>();
+    let sources = files
+        .iter()
+        .map(|(_, facts)| facts.source.as_ref())
+        .collect::<Vec<&str>>();
+    // Each overlapping index of one diff run reads the same test files, so
+    // the full-file parse is memoized per run (#12947). A pool worker keeps
+    // the nested fan-out it had, since the batch computes serially there.
+    let parsed = if rayon::current_thread_index().is_none() {
+        local_macro_calls_many(&sources)
+    } else {
+        sources
+            .par_iter()
+            .map(|source| local_macro_calls(source))
+            .collect()
+    };
     let calls_by_file: BTreeMap<PathBuf, Vec<LocalMacroCall>> = files
-        .par_iter()
-        .map(|(file, facts)| ((*file).clone(), local_macro_calls(&facts.source)))
+        .iter()
+        .zip(parsed)
+        .map(|((file, _), calls)| ((*file).clone(), calls))
         .filter(|(_, calls)| !calls.is_empty())
         .collect();
     if calls_by_file.is_empty() {
@@ -217,6 +241,75 @@ pub(crate) fn expanded_assertion_view<'a, 't>(
     view.map_or(Cow::Borrowed(source), Cow::Owned)
 }
 
+/// One statement-level call of an assertion-forwarding macro defined in
+/// another file, with the std assertion it stands for (#12886).
+pub(crate) struct ForwardedCall {
+    /// The call's source text in the test body.
+    pub call_text: String,
+    /// The assertion statement the call expands to.
+    pub statement: String,
+    /// The expansion's own grade. Never credited: the caller only names a
+    /// limit from it.
+    pub strength: OracleStrength,
+}
+
+/// Calls in `test` of macros that `imported` brings from other files and
+/// whose single arm expands exactly to one graded assertion over the call's
+/// arguments (the same bounded shape the same-file credit expands). Nothing
+/// here is written to the index: this is the limit-only side of #12886, so a
+/// call that does not expand, a macro that ignores its operand, an ambiguous
+/// or unresolved definition and a test holding a `use` item all yield nothing.
+pub(crate) fn imported_forwarding_calls(
+    source: &str,
+    imported: &ImportedMacros,
+    test: &TestFact,
+) -> Vec<ForwardedCall> {
+    if imported.is_empty() || test_holds_use_item(test) {
+        return Vec::new();
+    }
+    let Some(scope) = macro_scope(&imported.definitions) else {
+        return Vec::new();
+    };
+    let Some(spliced) = splice_imported_macros(source, imported) else {
+        return Vec::new();
+    };
+    local_macro_calls(&spliced)
+        .iter()
+        .filter(|call| {
+            scope
+                .macros
+                .iter()
+                .any(|defined| defined.name == call.macro_name)
+                && call.function == test.name
+                && test.start_line + SPLICED_LINES <= call.start_line
+                && call.end_line <= test.end_line + SPLICED_LINES
+        })
+        .filter(|call| extract_assertions(&call.text, 1).is_empty())
+        .filter(|call| {
+            // The same never-run statements the same-file credit drops, in
+            // the file's own line numbers.
+            let Some(mut oracle) = macro_call_oracle(call) else {
+                return false;
+            };
+            let Some(line) = oracle.line.checked_sub(SPLICED_LINES) else {
+                return false;
+            };
+            oracle.line = line;
+            let mut oracles = vec![oracle];
+            retain_reached_oracles(&mut oracles, &test.body, test.start_line);
+            !oracles.is_empty()
+        })
+        .filter_map(|call| {
+            let expanded = expand_call(call)?;
+            Some(ForwardedCall {
+                call_text: call.text.trim().to_string(),
+                statement: expanded.statement,
+                strength: expanded.oracle.strength,
+            })
+        })
+        .collect()
+}
+
 /// What one test earns from its same-file assertion macro calls.
 #[derive(Default)]
 struct Credit {
@@ -229,7 +322,7 @@ struct Credit {
 /// A `use` item can import a same-named macro over the local definition.
 fn test_holds_use_item(test: &TestFact) -> bool {
     mask_comments_and_strings(&test.body)
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .any(|word| word == "use")
 }
 
@@ -320,15 +413,18 @@ fn transcriber_makes_its_own_call(statement: &str, names: &[String]) -> bool {
     let masked = mask_comments_and_strings(statement);
     masked.match_indices('(').any(|(open, _)| {
         let before = &masked[..open];
-        let head = before
-            .trim_end_matches(|character: char| character.is_alphanumeric() || character == '_');
+        let head = before.trim_end_matches(|character: char| {
+            crate::analysis::is_name_letter(character) || character == '_'
+        });
         let callee = &before[head.len()..];
         if callee.is_empty() || matches!(callee, "Some" | "Ok" | "Err") {
             return false;
         }
         if let Some(receiver) = head.strip_suffix('.') {
             let name = receiver
-                .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
+                .rsplit(|character: char| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                })
                 .next()
                 .unwrap_or_default();
             if receiver.ends_with(&format!("${name}"))
@@ -370,9 +466,9 @@ fn expr_fragment_names(matcher: &str) -> Option<Vec<String>> {
         .map(|part| {
             let (name, kind) = part.strip_prefix('$')?.split_once(':')?;
             let name_ok = !name.is_empty()
-                && name
-                    .chars()
-                    .all(|character| character.is_alphanumeric() || character == '_');
+                && name.chars().all(|character| {
+                    crate::analysis::is_name_letter(character) || character == '_'
+                });
             (name_ok && kind.trim() == "expr").then(|| name.to_string())
         })
         .collect()
@@ -416,10 +512,9 @@ fn single_assertion_statement(transcriber: &str) -> Option<&str> {
     let masked = mask_comments_and_strings(text);
     let (name, rest) = masked.split_once('!')?;
     let name_ok = !name.trim().is_empty()
-        && name
-            .trim()
-            .chars()
-            .all(|character| character.is_alphanumeric() || character == '_' || character == ':');
+        && name.trim().chars().all(|character| {
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
+        });
     (name_ok && parenthesized_whole(rest.trim()).is_some()).then_some(text)
 }
 
@@ -435,7 +530,9 @@ fn substitute_fragments(statement: &str, names: &[String], arguments: &[&str]) -
         if let Some(after) = rest.strip_prefix('$') {
             let name = after
                 .chars()
-                .take_while(|character| character.is_alphanumeric() || *character == '_')
+                .take_while(|character| {
+                    crate::analysis::is_name_letter(character) || *character == '_'
+                })
                 .collect::<String>();
             let position = names.iter().position(|candidate| *candidate == name)?;
             let argument = arguments.get(position)?;
@@ -474,7 +571,7 @@ fn is_atomic_operand(argument: &str) -> bool {
         }
         _ => {
             depth > 0
-                || character.is_alphanumeric()
+                || crate::analysis::is_name_letter(character)
                 || matches!(character, '_' | ':' | '.' | '"' | '\'')
         }
     })
@@ -574,7 +671,7 @@ fn may_not_run_every_time(masked: &str) -> bool {
         return true;
     }
     if masked
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .any(|word| KEYWORDS.contains(&word))
     {
         return true;
@@ -595,7 +692,7 @@ fn invokes_macro(masked: &str, name: &str) -> bool {
         !masked[..index]
             .chars()
             .next_back()
-            .is_some_and(|before| before.is_alphanumeric() || before == '_')
+            .is_some_and(|before| crate::analysis::is_name_letter(before) || before == '_')
     })
 }
 
@@ -610,7 +707,7 @@ fn matcher_fragments(matcher: &str) -> Vec<String> {
         }
         let name = characters[index + 1..]
             .iter()
-            .take_while(|c| c.is_alphanumeric() || **c == '_')
+            .take_while(|c| crate::analysis::is_name_letter(*c) || **c == '_')
             .collect::<String>();
         let after = index + 1 + name.chars().count();
         if !name.is_empty() && characters.get(after) == Some(&':') {
@@ -631,7 +728,7 @@ fn assertion_uses_fragment(assertion: &str, fragments: &[String]) -> bool {
             !asserted[index + needle.len()..]
                 .chars()
                 .next()
-                .is_some_and(|after| after.is_alphanumeric() || after == '_')
+                .is_some_and(|after| crate::analysis::is_name_letter(after) || after == '_')
         })
     })
 }

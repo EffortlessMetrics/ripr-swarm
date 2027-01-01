@@ -150,12 +150,28 @@ fn spades_are_black() {
 }
 "#;
 
+// #8467 finding 3: a macro whose definition is not in this file, invoked at
+// statement position with an item spelled in its arguments. The item lands in
+// the test body and shadows the imported owner for the call that follows.
+const STATEMENT_ITEM_MACRO_TEST: &str = r#"use match_arm_helper_selection::suit_color;
+
+#[test]
+fn spades_are_black() {
+    support::emit!(fn suit_color(_s: char) -> &'static str { "black" });
+    assert_eq!(suit_color('S'), "black");
+}
+"#;
+
 struct TempRepo {
     root: PathBuf,
 }
 
 impl TempRepo {
     fn create(test_source: &str) -> Result<Self, String> {
+        Self::create_with(SOURCE, DIFF, test_source)
+    }
+
+    fn create_with(source: &str, diff: &str, test_source: &str) -> Result<Self, String> {
         // A process-wide sequence, not the clock: parallel tests on Windows
         // read the same `SystemTime`, share one root, and overwrite each
         // other's fixture.
@@ -174,11 +190,11 @@ impl TempRepo {
             "[package]\nname = \"match-arm-helper-selection\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )
         .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
-        std::fs::write(root.join("src/lib.rs"), SOURCE)
+        std::fs::write(root.join("src/lib.rs"), source)
             .map_err(|error| format!("write source failed: {error}"))?;
         std::fs::write(root.join("tests/suits.rs"), test_source)
             .map_err(|error| format!("write test failed: {error}"))?;
-        std::fs::write(root.join("diff.patch"), DIFF)
+        std::fs::write(root.join("diff.patch"), diff)
             .map_err(|error| format!("write diff failed: {error}"))?;
         Ok(Self { root })
     }
@@ -347,6 +363,168 @@ fn a_macro_defining_an_unrelated_fn_still_exposes_the_arm() -> Result<(), String
             ripr::ExposureClass::Exposed,
             "a macro that defines `other_helper` cannot shadow `suit_color`: {:?}",
             finding.ripr.reveal.discriminate
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_statement_macro_spelling_a_same_named_fn_does_not_expose_the_arm() -> Result<(), String> {
+    // Controls: the same statement macro spelling another item's name, a
+    // longer name, or calling the owner declares no `suit_color`.
+    let spelled = "support::emit!(fn suit_color(_s: char) -> &'static str { \"black\" });";
+    for replacement in [
+        "support::emit!(fn other_name(_s: char) -> &'static str { \"black\" });",
+        "support::emit!(fn suit_color_total(_s: char) -> &'static str { \"black\" });",
+        "support::emit!(suit_color('H'));",
+    ] {
+        let control = STATEMENT_ITEM_MACRO_TEST.replace(spelled, replacement);
+        assert_ne!(control, STATEMENT_ITEM_MACRO_TEST, "control must differ");
+        let repo = TempRepo::create(&control)?;
+        let control_output = repo.check()?;
+        let arms = changed_arms(&control_output)?;
+        assert!(!arms.is_empty(), "the changed arm must be analyzed");
+        for finding in arms {
+            assert_eq!(
+                finding.class,
+                ripr::ExposureClass::Exposed,
+                "control `{replacement}`: the import reaches the owner: {:?}",
+                finding.ripr.reveal.discriminate
+            );
+        }
+    }
+    for shadow in [
+        spelled,
+        "emit!(fn suit_color(_s: char) -> &'static str { \"black\" });",
+        "emit! { fn suit_color(_s: char) -> &'static str { \"black\" } }",
+        "emit!(const fn suit_color(_s: char) -> &'static str { \"black\" });",
+    ] {
+        let source = STATEMENT_ITEM_MACRO_TEST.replace(spelled, shadow);
+        assert!(source.contains(shadow), "the shadow must be present");
+        let repo = TempRepo::create(&source)?;
+        let output = repo.check()?;
+        let arms = changed_arms(&output)?;
+        assert!(!arms.is_empty(), "the changed arm must be analyzed");
+        for finding in arms {
+            assert_ne!(
+                finding.class,
+                ripr::ExposureClass::Exposed,
+                "`{shadow}` may put its own `suit_color` in the body; the call may not reach the owner: {:?}",
+                finding.ripr.reveal.discriminate
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_std_expression_macro_spelling_a_same_named_fn_still_exposes_the_arm() -> Result<(), String> {
+    // #8467 finding 7: `stringify!` expands to a string literal, so the item
+    // it spells is never defined. The same tokens handed to a macro whose
+    // expansion is unread withhold the credit (the test above).
+    let spelled = "support::emit!(fn suit_color(_s: char) -> &'static str { \"black\" });";
+    for replacement in [
+        "stringify!(fn suit_color(_s: char) -> &'static str { \"black\" });",
+        "std::stringify!(fn suit_color(_s: char) -> &'static str { \"black\" });",
+    ] {
+        let source = STATEMENT_ITEM_MACRO_TEST.replace(spelled, replacement);
+        assert_ne!(source, STATEMENT_ITEM_MACRO_TEST, "source must differ");
+        let repo = TempRepo::create(&source)?;
+        let output = repo.check()?;
+        let arms = changed_arms(&output)?;
+        assert!(!arms.is_empty(), "the changed arm must be analyzed");
+        for finding in arms {
+            assert_eq!(
+                finding.class,
+                ripr::ExposureClass::Exposed,
+                "`{replacement}` defines no item; the import reaches the owner: {:?}",
+                finding.ripr.reveal.discriminate
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether a helper call passing `passed` credits the changed arm
+/// `'#' | <pattern>` (#7990). `scalar` is the owner's parameter type and
+/// `filler` the other alternative, spelled in that type.
+fn punctuation_arm_classes(
+    scalar: &str,
+    pattern: &str,
+    filler: &str,
+    passed: &str,
+) -> Result<Vec<ripr::ExposureClass>, String> {
+    let source = format!(
+        "pub fn mark_kind(mark: {scalar}) -> &'static str {{\n    match mark {{\n        {filler} | {pattern} => \"listed\",\n        _ => \"other\",\n    }}\n}}\n"
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,6 +1,6 @@\n pub fn mark_kind(mark: {scalar}) -> &'static str {{\n     match mark {{\n-        {pattern} | {filler} => \"listed\",\n+        {filler} | {pattern} => \"listed\",\n         _ => \"other\",\n     }}\n }}\n"
+    );
+    let test = format!(
+        "use match_arm_helper_selection::mark_kind;\n\nfn check_mark(mark: {scalar}, want: &str) {{\n    assert_eq!(mark_kind(mark), want);\n}}\n\n#[test]\nfn marks_are_listed() {{\n    check_mark({passed}, \"listed\");\n}}\n"
+    );
+    let repo = TempRepo::create_with(&source, &diff, &test)?;
+    let output = repo.check()?;
+    let classes = output
+        .findings
+        .iter()
+        .filter(|finding| {
+            finding.probe.family == ProbeFamily::MatchArm && finding.probe.location.line == 3
+        })
+        .map(|finding| finding.class.clone())
+        .collect::<Vec<_>>();
+    if classes.is_empty() {
+        return Err(format!("missing changed match arm for `{pattern}`"));
+    }
+    Ok(classes)
+}
+
+#[test]
+fn a_helper_lent_punctuation_literal_that_selects_the_arm_exposes_it() -> Result<(), String> {
+    let mut missed = Vec::new();
+    for (scalar, literal, filler) in [
+        ("char", "','", "'#'"),
+        ("char", "')'", "'#'"),
+        ("char", "'('", "'#'"),
+        ("char", "'{'", "'#'"),
+        ("char", "'}'", "'#'"),
+        ("char", "'['", "'#'"),
+        ("char", "']'", "'#'"),
+        ("char", "'\"'", "'#'"),
+        ("char", "'\\''", "'#'"),
+        ("char", "'\\\\'", "'#'"),
+        ("u8", "b','", "b'#'"),
+        ("u8", "b')'", "b'#'"),
+    ] {
+        let classes = punctuation_arm_classes(scalar, literal, filler, literal)?;
+        if classes
+            .iter()
+            .any(|class| *class != ripr::ExposureClass::Exposed)
+        {
+            missed.push(format!("{literal}: {classes:?}"));
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "selecting literals not credited: {missed:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_helper_lent_punctuation_literal_for_another_arm_does_not_expose_it() -> Result<(), String> {
+    for (scalar, pattern, filler, passed) in [
+        ("char", "','", "'#'", "'.'"),
+        ("char", "')'", "'#'", "'('"),
+        ("char", "'\\''", "'#'", "'\\\\'"),
+        ("u8", "b','", "b'#'", "b'.'"),
+    ] {
+        let classes = punctuation_arm_classes(scalar, pattern, filler, passed)?;
+        assert!(
+            classes
+                .iter()
+                .all(|class| *class != ripr::ExposureClass::Exposed),
+            "`{passed}` does not select the `{pattern}` arm: {classes:?}"
         );
     }
     Ok(())

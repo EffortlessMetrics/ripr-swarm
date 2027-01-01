@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
 import { firstPrCommandIsSafe, validateFirstPrPacket } from '../../src/firstPrProjection';
-import { hasUnsafeShellMetacharacter } from '../../src/packetJson';
+import { hasUnsafeShellMetacharacter, testRunnerCommandLeavesScope } from '../../src/packetJson';
 
 suite('First-PR command safety', () => {
   const workspaceRoot = path.resolve('first-pr workspace');
@@ -21,6 +21,56 @@ suite('First-PR command safety', () => {
       });
     }
   }
+
+  test('rejects control and invisible characters, quoted or not', () => {
+    for (const character of ['\u001b', '\u0007', '\u007f', '\u009b', '\u202e', '\u200b']) {
+      for (const command of [
+        `ripr agent receipt --root 'repo${character}root' --json`,
+        `ripr agent receipt --root . --json ${character}`
+      ]) {
+        assert.strictEqual(firstPrCommandIsSafe(command, [workspaceRoot]), false, JSON.stringify(command));
+      }
+    }
+  });
+
+  test('reads the recovery ripr writes as blocked and offers none of its commands (#22585)', () => {
+    const root = workspaceRoot.replace(/\\/g, '/');
+    for (const command of [
+      `ripr check --root '${root}' --base HEAD~1 --json > '${root}/target/ripr/reports/check.json' && ripr first-pr --root '${root}' --base HEAD~1`,
+      `git -C '${root}' fetch --all --prune`,
+      'Regenerate the gap ledger with `ripr reports gap-ledger` before assigning repair work.',
+      'ripr check; rm -rf target'
+    ]) {
+      const write = (status: string, state: string) => validateFirstPrPacket(JSON.stringify({
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'first_pr_start_here',
+        root: '.',
+        status,
+        posture: 'advisory',
+        inputs: { check_output: '/outside/check.json' },
+        selected: { state, next_command: command, verify_command: command, receipt_command: command },
+        commands: { next: command }
+      }), workspaceRoot, 'start-here.json', 'start-here.md', 'start-here.json', 'start-here.md');
+      const packet = write('blocked', 'missing_artifact');
+      assert.strictEqual(packet.state, 'blocked', command);
+      assert.strictEqual(packet.selectedState, 'missing_artifact');
+      assert.ok(!JSON.stringify(packet).includes(command.slice(0, 9)), command);
+      assert.strictEqual(packet.verifyCommand, undefined);
+      assert.strictEqual(packet.receiptCommand, undefined);
+      // Control: a packet that offers a repair still refuses them.
+      assert.strictEqual(write('actionable', 'top_gap').state, 'unsafeCommand', command);
+      assert.strictEqual(write('blocked', 'top_gap').state, 'unsafeCommand', command);
+    }
+  });
+
+  test('reads a quoted test runner word as the runner receives it', () => {
+    for (const word of ["''-p", "'-p'", "-''p", "''/etc", "'..'"]) {
+      const command = `python -m pytest ${word} tests/test_pricing.py`;
+      assert.strictEqual(testRunnerCommandLeavesScope(command), true, command);
+    }
+    assert.strictEqual(testRunnerCommandLeavesScope("python -m pytest 'tests/test_a.py'"), false);
+  });
 
   test('rejects line breaks at command edges before trimming', () => {
     for (const command of [

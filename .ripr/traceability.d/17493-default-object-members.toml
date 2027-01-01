@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::renamed_default_member_compound_return_requires_a_separating_assertion",
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::another_use_of_the_default_object_retains_only_the_possible_member_path",
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::default_export_object_key_ties_boundary_credit_to_the_called_member",
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::a_renamed_member_with_an_unresolved_binding_credits_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/returned_value_witness.rs",
+  "crates/ripr/src/analysis/language/typescript/owners/default_object.rs",
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/relation_index.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]

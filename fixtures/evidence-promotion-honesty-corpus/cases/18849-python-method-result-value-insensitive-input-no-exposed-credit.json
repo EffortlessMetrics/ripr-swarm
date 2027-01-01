@@ -1,0 +1,23 @@
+{
+  "id": "python_method_result_value_insensitive_input_no_exposed_credit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_method_result_value_insensitive_input_no_exposed_credit",
+  "vector": "changed_return_value_at_an_input_both_versions_map_alike_cannot_credit_through_the_result",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

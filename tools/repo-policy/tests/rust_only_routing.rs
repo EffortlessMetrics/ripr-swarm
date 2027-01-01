@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
@@ -14,6 +14,10 @@ const WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yml");
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+
+/// Limit on a step that can only exceed it by hanging. It is not a speed
+/// limit: healthy steps finish in milliseconds and return at once (#11602).
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn job(name: &str) -> TestResult<&str> {
     let marker = format!("\n  {name}:\n");
@@ -79,15 +83,28 @@ impl Fixture {
     }
 
     fn command(&self, executable: &str) -> TestResult<Command> {
-        self.command_with_deadline(executable, "15s")
+        let hang_guard = format!("{}s", HANG_GUARD.as_secs());
+        self.command_with_timeout_options(executable, &hang_guard, &[])
     }
 
-    fn command_with_deadline(&self, executable: &str, deadline: &str) -> TestResult<Command> {
+    fn command_with_timeout_options(
+        &self,
+        executable: &str,
+        deadline: &str,
+        options: &[&str],
+    ) -> TestResult<Command> {
         // GNU timeout owns the whole subprocess group, including Bash's Git
         // children. Killing only the direct shell can leave a fixture in use.
-        let mut command = Command::new(gnu_timeout()?);
+        let mut command = self.owned_command(gnu_timeout()?)?;
         command
-            .args(["--kill-after=1s", deadline, executable])
+            .args(options)
+            .args(["--kill-after=1s", deadline, executable]);
+        Ok(command)
+    }
+
+    fn owned_command(&self, executable: impl AsRef<std::ffi::OsStr>) -> TestResult<Command> {
+        let mut command = Command::new(executable);
+        command
             .current_dir(&self.root)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").ok_or("PATH is available")?)
@@ -225,7 +242,7 @@ fn verify_guarded_rust_only_steps(source: &str) -> TestResult {
     let steps = source.split("\n      - ").collect::<Vec<_>>();
     for (header, command) in [
         (
-            "uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0",
+            "uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1",
             None,
         ),
         (
@@ -238,10 +255,17 @@ fn verify_guarded_rust_only_steps(source: &str) -> TestResult {
                 "cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml",
             ),
         ),
+        ("name: Install nextest", None),
         (
             "name: Test --no-default-features --features lang-rust",
             Some(
-                "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast",
+                "cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci",
+            ),
+        ),
+        (
+            "name: Doctest --no-default-features --features lang-rust",
+            Some(
+                "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc",
             ),
         ),
     ] {
@@ -257,7 +281,14 @@ fn verify_guarded_rust_only_steps(source: &str) -> TestResult {
             .map(str::trim)
             .filter(|line| line.starts_with("if:"))
             .collect::<Vec<_>>();
-        if guards != ["if: steps.surface.outputs.rust == 'true'"] {
+        // nextest runs no doctests, so the doctest step also reports after a
+        // test failure; `!cancelled()` widens nothing about the surface guard.
+        let guard = if header.starts_with("name: Doctest ") {
+            "if: ${{ !cancelled() && steps.surface.outputs.rust == 'true' }}"
+        } else {
+            "if: steps.surface.outputs.rust == 'true'"
+        };
+        if guards != [guard] {
             return Err(format!("Rust surface guard must belong to step: {header}").into());
         }
         if let Some(command) = command {
@@ -279,9 +310,10 @@ fn rust_step_contract_refuses_missing_guards_and_misplaced_commands() -> TestRes
     let source = job("rust-only-features")?;
     verify_guarded_rust_only_steps(source)?;
     for header in [
-        "uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0",
+        "uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1",
         "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2",
         "name: Prepare locked owner-return fixture dependencies",
+        "name: Install nextest",
         "name: Test --no-default-features --features lang-rust",
     ] {
         let prefix =
@@ -307,7 +339,7 @@ fn rust_step_contract_refuses_missing_guards_and_misplaced_commands() -> TestRes
     }
     for command in [
         "cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml",
-        "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast",
+        "cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci",
     ] {
         let moved = source.replacen(
             &format!("        run: {command}"),
@@ -316,6 +348,17 @@ fn rust_step_contract_refuses_missing_guards_and_misplaced_commands() -> TestRes
         ) + &format!("\n      - name: Unrelated step\n        run: {command}\n");
         assert!(verify_guarded_rust_only_steps(&moved).is_err(), "{command}");
     }
+    // Losing the doctest step, or the guard that reports it after a test
+    // failure, is refused.
+    let doctest = "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc";
+    let dropped = source.replacen(&format!("        run: {doctest}"), "        run: true", 1);
+    assert!(verify_guarded_rust_only_steps(&dropped).is_err());
+    let narrowed = source.replacen(
+        "if: ${{ !cancelled() && steps.surface.outputs.rust == 'true' }}",
+        "if: steps.surface.outputs.rust == 'true'",
+        1,
+    );
+    assert!(verify_guarded_rust_only_steps(&narrowed).is_err());
     Ok(())
 }
 
@@ -422,14 +465,14 @@ fn gated_jobs(workflow: &str) -> &[&str] {
         "ci.yml" => &["release-proof", "rust-only-features", "msrv"],
         "coverage.yml" => &["coverage"],
         "future-clippy.yml" => &["future-clippy", "stable-repo-policy"],
-        "macos-advisory.yml" => &["macos-advisory"],
+        "macos-advisory.yml" => &["macos-advisory", "macos-advisory-lib-tests"],
         "npm-launcher.yml" => &["launcher"],
         "pilot-ranking.yml" => &["ranking"],
         "printed-command-paste.yml" => &["paste"],
         "public-proof.yml" => &["drift"],
         "security.yml" => &["cargo-deny", "dependency-review"],
         "test-analytics.yml" => &["rust-tests"],
-        "windows-advisory.yml" => &["windows-advisory"],
+        "windows-advisory.yml" => &["windows-advisory-integration", "windows-advisory"],
         "zed-extension.yml" => &["zed-extension"],
         _ => &[],
     }
@@ -1007,43 +1050,6 @@ fn witness_is_live(stat: Result<&str, &std::io::Error>, pid: u32, start: u64) ->
     }
 }
 
-/// Launch-to-decision budget: the witness sleeps 8s from launch, so a dead
-/// witness read later than this could have expired naturally instead of being
-/// terminated.
-const DECISION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(6);
-
-/// `live_at_decision` is the decisive liveness read; `age` is measured after it,
-/// from launch, so it bounds the read's age. A dead witness is only evidence of
-/// termination when read before natural expiry was possible.
-fn termination_verdict(live_at_decision: bool, age: std::time::Duration) -> TestResult<bool> {
-    if live_at_decision {
-        return Ok(true);
-    }
-    if age > DECISION_DEADLINE {
-        return Err(format!(
-            "inconclusive: dead witness observed {age:?} after launch, past the {DECISION_DEADLINE:?} \
-             decision deadline, so natural expiry cannot be ruled out"
-        )
-        .into());
-    }
-    Ok(false)
-}
-
-#[test]
-fn delayed_observation_cannot_turn_self_expiry_into_termination() -> TestResult {
-    let secs = std::time::Duration::from_secs;
-    assert!(termination_verdict(true, secs(9))?);
-    assert!(termination_verdict(true, secs(1))?);
-    assert!(!termination_verdict(false, secs(2))?);
-    assert!(!termination_verdict(false, DECISION_DEADLINE)?);
-    for delayed in [secs(7), secs(8), secs(30)] {
-        if let Ok(verdict) = termination_verdict(false, delayed) {
-            return Err(format!("dead witness at {delayed:?} accepted as {verdict}").into());
-        }
-    }
-    Ok(())
-}
-
 #[test]
 fn witness_observer_distinguishes_identity_state_and_incomplete_evidence() -> TestResult {
     let stat = |pid, state, start| {
@@ -1143,88 +1149,242 @@ fn runner_diagnostics() -> String {
     )
 }
 
+// Only the reexecuted single-test process becomes a subreaper. It owns no
+// unrelated children; orphaned fixture descendants are adopted and reaped here.
+struct TimeoutTree {
+    primary: std::process::Child,
+    signaled: bool,
+    cleaned: bool,
+}
+
+impl TimeoutTree {
+    fn cleanup(&mut self) -> TestResult {
+        use rustix::process::{Pid, Signal, WaitOptions, kill_process_group, waitpid};
+        if self.cleaned {
+            return Ok(());
+        }
+        if !self.signaled {
+            // The unreaped primary reserves the private group's numeric ID.
+            // Never signal this group again after releasing that custody.
+            let group = Pid::from_raw(i32::try_from(self.primary.id())?).ok_or("group PID")?;
+            match kill_process_group(group, Signal::KILL) {
+                Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                Err(error) => return Err(error.into()),
+            }
+            self.signaled = true;
+        }
+        let end = std::time::Instant::now() + HANG_GUARD;
+        loop {
+            // Reap the primary through Child first, then every adopted descendant.
+            if self.primary.try_wait()?.is_some() {
+                match waitpid(None, WaitOptions::NOHANG) {
+                    Err(rustix::io::Errno::CHILD) => {
+                        self.cleaned = true;
+                        return Ok(());
+                    }
+                    Ok(_) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if std::time::Instant::now() >= end {
+                return Err("owned timeout tree did not reap within cleanup cap".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for TimeoutTree {
+    fn drop(&mut self) {
+        if !self.cleaned {
+            let _ = self.cleanup();
+        }
+    }
+}
+
+/// Whether the witness shells and GNU timeout are all ready for the expiry.
+///
+/// `child-stat` is complete once it ends in a newline, and `shell-ready` follows
+/// the primary shell's trap. timeout itself sleeps only in its final signal
+/// wait, after it has recorded the child and armed its own timer.
+fn witness_tree_is_ready(git_dir: &Path, timeout_pid: u32) -> TestResult<bool> {
+    let child_ready =
+        fs::read_to_string(git_dir.join("child-stat")).is_ok_and(|stat| stat.ends_with('\n'));
+    if !child_ready || !git_dir.join("shell-ready").exists() {
+        return Ok(false);
+    }
+    let (_, _, state) =
+        witness_identity(&fs::read_to_string(format!("/proc/{timeout_pid}/stat"))?)?;
+    Ok(state == 'S')
+}
+
+fn observe_timeout_descendant(stubborn: bool, primary_only: bool) -> TestResult {
+    use rustix::process::{
+        Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process, set_child_subreaper, waitid,
+    };
+    set_child_subreaper(Some(getpid()))?;
+    let mut fixture = Fixture::new()?;
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        fixture.root.join(".git/witness-lifetime"),
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )?;
+    let trap = if stubborn { "trap \"\" TERM; " } else { "" };
+    // Opening both FIFO ends prevents EOF. This shell has no natural expiry and
+    // spawns no further children: only a signal can terminate the live witness.
+    let script = format!(
+        "{trap}bash -c '{trap}exec 3<> .git/witness-lifetime; IFS= read -r stat < /proc/$BASHPID/stat; printf \"%s\\n\" \"$stat\" > .git/child-stat; while :; do IFS= read -r line <&3 || exit 93; done' </dev/null >/dev/null 2>&1 & child=$!; {}: > .git/shell-ready; wait \"$child\"",
+        if stubborn {
+            ""
+        } else {
+            "trap 'wait \"$child\"; exit 0' TERM; "
+        }
+    );
+    // The witness must exist before the deadline expires, so the expiry is an
+    // event: GNU timeout handles SIGALRM, its timer's own signal, by running the
+    // ordinary TERM and --kill-after path. A short real deadline instead raced
+    // Bash startup on a loaded runner (#11602). The nominal deadline is longer
+    // than every guard below and is never reached.
+    //
+    // Mutant: a real wrong implementation where timeout signals only the primary
+    // shell, leaving its descendant untouched, including on KILL escalation.
+    let options: &[&str] = if primary_only { &["--foreground"] } else { &[] };
+    let mut command = fixture.command_with_timeout_options("bash", "600s", options)?;
+    command.args(["-c", &script]).process_group(0);
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut tree = TimeoutTree {
+        primary: command.spawn()?,
+        signaled: false,
+        cleaned: false,
+    };
+    let observation = (|| -> TestResult<bool> {
+        let primary = Pid::from_raw(i32::try_from(tree.primary.id())?).ok_or("primary PID")?;
+        let end = std::time::Instant::now() + HANG_GUARD;
+        while !witness_tree_is_ready(&fixture.root.join(".git"), tree.primary.id())? {
+            if std::time::Instant::now() >= end {
+                return Err("timeout witness never became ready".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        kill_process(primary, Signal::ALARM)?;
+        let end = std::time::Instant::now() + HANG_GUARD;
+        loop {
+            // Observe without reaping: cleanup must retain group-ID custody.
+            if waitid(
+                WaitId::Pid(primary),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )?
+            .is_some()
+            {
+                break;
+            }
+            if std::time::Instant::now() >= end {
+                return Err("timeout primary exceeded containment cap".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let original = fs::read_to_string(fixture.root.join(".git/child-stat"))?;
+        let (pid, start, _) = witness_identity(&original)?;
+        let process = Path::new("/proc").join(pid.to_string()).join("stat");
+        // A healthy witness ends this wait by exiting. The mutant's witness never
+        // exits, so that row always spends its whole window and keeps it short.
+        let window = if primary_only {
+            std::time::Duration::from_secs(5)
+        } else {
+            HANG_GUARD
+        };
+        let end = std::time::Instant::now() + window;
+        loop {
+            let stat = fs::read_to_string(&process);
+            if !witness_is_live(stat.as_deref(), pid, start)? {
+                return Ok(false);
+            }
+            if std::time::Instant::now() >= end {
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    })();
+    // Cleanup precedes all assertions and propagating observation errors. The
+    // verdict was captured before this independent containment kill.
+    if let Err(error) = tree.cleanup() {
+        fixture.retained = true;
+        return Err(format!("{error}; fixture retained at {}", fixture.root.display()).into());
+    }
+    eprintln!("owned timeout tree reaped");
+    let failed_termination = observation?;
+    let status = tree.primary.wait()?;
+    assert!(
+        !failed_termination,
+        "timeout left a live owned descendant (stubborn={stubborn}); {}",
+        runner_diagnostics()
+    );
+    if stubborn {
+        assert_eq!(
+            status.signal(),
+            Some(9),
+            "timeout escalated to group SIGKILL: {status:?}"
+        );
+    } else {
+        assert_eq!(status.code(), Some(124), "actual timeout: {status:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn timeout_terminates_shell_descendants() -> TestResult {
-    let mut fixture = Fixture::new()?;
-    for stubborn in [false, true] {
-        // Record the shell's birth identity before exec, which preserves it.
-        // Null streams prevent a leaked child from holding Command::output open
-        // until its natural exit and falsely passing the termination observation.
-        let trap = if stubborn { "trap \"\" TERM; " } else { "" };
-        let script = format!(
-            "{trap}bash -c '{trap}IFS= read -r stat < /proc/$BASHPID/stat; printf \"%s\\n\" \"$stat\" > .git/child-stat; exec sleep 8' </dev/null >/dev/null 2>&1 & child=$!; {}wait \"$child\"",
-            if stubborn {
-                ""
-            } else {
-                "trap 'wait \"$child\"; exit 0' TERM; "
-            }
+    const MODE: &str = "RIPR_TIMEOUT_WITNESS_CASE";
+    if let Ok(mode) = std::env::var(MODE) {
+        return observe_timeout_descendant(
+            mode.contains("stubborn"),
+            mode.contains("primary-only"),
         );
-        let started = std::time::Instant::now();
+    }
+    let fixture = Fixture::new()?;
+    let executable = std::env::current_exe()?;
+    for mode in [
+        "ordinary",
+        "stubborn",
+        "ordinary-primary-only",
+        "stubborn-primary-only",
+    ] {
+        // The helper's observation/cleanup loops and its setup commands have
+        // finite caps. An outer timeout could kill the subreaper before it
+        // cleans the nested timeout's separate group, so do not wrap it again.
         let output = fixture.output(
             fixture
-                .command_with_deadline("bash", "0.2s")?
-                .args(["-c", &script]),
-        );
-        let elapsed = started.elapsed();
-        let observation = (|| -> TestResult<bool> {
-            let original = fs::read_to_string(fixture.root.join(".git/child-stat"))?;
-            let (pid, start, _) = witness_identity(&original)?;
-            let process = Path::new("/proc").join(pid.to_string()).join("stat");
-            let live = || -> TestResult<bool> {
-                let stat = fs::read_to_string(&process);
-                witness_is_live(stat.as_deref(), pid, start)
-            };
-            let observed = std::time::Instant::now();
-            // Wider than the SIGKILL teardown a loaded hosted runner can take, but
-            // bounded from launch (`started`), not from this observation, so the
-            // decision stays inside the witness's own 8s sleep.
-            while live()? && started.elapsed() < std::time::Duration::from_secs(5) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            let failed_termination = termination_verdict(live()?, started.elapsed())?;
-            // No numeric-PID signal: even checking start time before kill races
-            // PID reuse. Let this finite witness expire, preserving the failure.
-            while live()? && observed.elapsed() < std::time::Duration::from_secs(10) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            if live()? {
-                return Err("witness still live after finite-expiration bound".into());
-            }
-            Ok(failed_termination)
-        })();
-        let failed_termination = match observation {
-            Ok(failed) => failed,
-            Err(error) => {
-                let retained = fixture.root.clone();
-                // Uncertain ownership/liveness is not permission to delete an
-                // in-use fixture. Preserve it for diagnosis instead of signaling.
-                fixture.retained = true;
-                return Err(format!("{error}; fixture retained at {}", retained.display()).into());
-            }
-        };
-        // Assert only after the witness is no longer live. An orphan zombie may
-        // await PID 1; this test promises termination, not that we reaped it.
-        let output = output?;
-        assert!(
-            !failed_termination,
-            "timeout left a live owned descendant (stubborn={stubborn}); {}",
-            runner_diagnostics()
+                .owned_command(&executable)?
+                .args([
+                    "--exact",
+                    "timeout_terminates_shell_descendants",
+                    "--nocapture",
+                ])
+                .env(MODE, mode),
+        )?;
+        let diagnostics = format!(
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
         assert!(
-            elapsed < std::time::Duration::from_secs(3),
-            "timeout observation waited for natural witness expiry: {elapsed:?}"
+            diagnostics.contains("owned timeout tree reaped"),
+            "cleanup receipt ({mode}): {diagnostics}"
         );
-        if stubborn {
-            assert_eq!(
-                output.status.signal(),
-                Some(9),
-                "timeout escalated to group SIGKILL: {output:?}"
+        if mode.contains("primary-only") {
+            assert!(
+                !output.status.success(),
+                "primary-only mutant passed: {diagnostics}"
+            );
+            assert!(
+                diagnostics.contains("timeout left a live owned descendant"),
+                "mutant must fail the liveness assertion: {diagnostics}"
             );
         } else {
-            assert_eq!(
-                output.status.code(),
-                Some(124),
-                "actual timeout: {output:?}"
+            assert!(
+                output.status.success(),
+                "healthy timeout ({mode}): {diagnostics}"
             );
         }
     }

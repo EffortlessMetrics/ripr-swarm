@@ -18,7 +18,7 @@
 //! alias, a mention inside an f-string) is a possible write. The scan reads
 //! tokens, so a lexing error marks every mentioned name unsafe.
 
-use rustpython_parser::{Mode, Tok, lexer::lex};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use std::collections::BTreeSet;
 
 /// One lex of a source, shared by the table scans and the foreign index's
@@ -36,6 +36,15 @@ impl LexedSource {
         let mut tokens = Vec::new();
         let mut depths = Vec::new();
         let mut depth = 0usize;
+        if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+            return Self {
+                tokens,
+                depths,
+                complete: false,
+            };
+        }
+        #[cfg(test)]
+        super::rustpython_substrate::record_substrate_lex_invocation();
         for token in lex(source, Mode::Module) {
             match token {
                 Ok((Tok::Indent, _)) => depth += 1,
@@ -69,6 +78,58 @@ impl LexedSource {
     }
 }
 
+/// [`unsafe_table_uses`] in a file other than the table's own module. A name
+/// the file itself binds to a dict literal at module scope, and never imports
+/// or reads through another object, is the file's own table: nothing it does
+/// there touches a same-named table elsewhere (#21439). A star import may
+/// bring the other table in before the binding, so a file with one keeps
+/// every use.
+pub(super) fn unsafe_foreign_table_uses(
+    source: &str,
+    lexed: &LexedSource,
+    watched: &dyn Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    let mut unsafe_names = unsafe_table_uses_lexed(source, lexed, watched, None);
+    if !unsafe_names.is_empty() {
+        let own = own_table_names(source, lexed);
+        unsafe_names.retain(|name| !own.contains(name));
+    }
+    unsafe_names
+}
+
+/// See [`unsafe_foreign_table_uses`].
+fn own_table_names(source: &str, lexed: &LexedSource) -> BTreeSet<String> {
+    let mut own = dict_literal_names_lexed(lexed);
+    if !lexed.complete || own.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut import = false;
+    let mut line_start = true;
+    let mut previous_is_dot = false;
+    for (tok, start, end) in &lexed.tokens {
+        if line_start && !matches!(tok, Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent) {
+            line_start = false;
+            import = matches!(tok, Tok::From | Tok::Import);
+        }
+        match tok {
+            Tok::Newline | Tok::Semi | Tok::Colon => line_start = true,
+            Tok::Star if import => return BTreeSet::new(),
+            Tok::Name { name } if import || previous_is_dot => {
+                own.remove(name.as_str());
+            }
+            // A name spelled as data can reach another module's attribute.
+            Tok::String { .. } => {
+                for word in all_mentioned(&source[*start..*end], &|_| true) {
+                    own.remove(&word);
+                }
+            }
+            _ => {}
+        }
+        previous_is_dot = matches!(tok, Tok::Dot);
+    }
+    own
+}
+
 /// The names of `watched` that `source` may mutate or alias. `defining_line`
 /// is the 1-indexed line of the one `NAME = {...}` statement the owning module
 /// is allowed to contain.
@@ -89,6 +150,36 @@ pub(super) fn unsafe_table_uses_lexed(
     watched: &dyn Fn(&str) -> bool,
     defining_line: Option<usize>,
 ) -> BTreeSet<String> {
+    unsafe_table_uses_with(source, lexed, watched, defining_line, false)
+}
+
+/// [`unsafe_table_uses`] for a table that functions may also iterate or test
+/// membership in (`for row in NAME`, `x in NAME`, #16975): `in NAME` followed
+/// by no attribute access is a read that cannot mutate or alias the table, and
+/// `insert`, `append` and `extend` only add rows, so an existing row is still
+/// the value a reader sees (an added row may shadow it, which keeps a reached
+/// edit weak, never exposed).
+pub(super) fn unsafe_table_uses_iterated(
+    source: &str,
+    watched: &dyn Fn(&str) -> bool,
+    defining_line: Option<usize>,
+) -> BTreeSet<String> {
+    unsafe_table_uses_with(
+        source,
+        &LexedSource::new(source),
+        watched,
+        defining_line,
+        true,
+    )
+}
+
+fn unsafe_table_uses_with(
+    source: &str,
+    lexed: &LexedSource,
+    watched: &dyn Fn(&str) -> bool,
+    defining_line: Option<usize>,
+    iteration_is_read: bool,
+) -> BTreeSet<String> {
     if !lexed.complete {
         return all_mentioned(source, watched);
     }
@@ -105,6 +196,7 @@ pub(super) fn unsafe_table_uses_lexed(
             &tokens[start..end],
             watched,
             defining_line,
+            iteration_is_read,
             &mut unsafe_names,
         );
         start = end + 1;
@@ -114,7 +206,7 @@ pub(super) fn unsafe_table_uses_lexed(
 
 fn all_mentioned(source: &str, watched: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
     source
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty() && watched(word))
         .map(str::to_string)
         .collect()
@@ -125,6 +217,7 @@ fn scan_line(
     line: &[(Tok, usize, usize)],
     watched: &dyn Fn(&str) -> bool,
     defining_line: Option<usize>,
+    iteration_is_read: bool,
     unsafe_names: &mut BTreeSet<String>,
 ) {
     let imports = matches!(line.first(), Some((Tok::From | Tok::Import, _, _)));
@@ -156,15 +249,22 @@ fn scan_line(
         let next = line.get(index + 1).map(|(tok, _, _)| tok);
         let safe = if imports {
             !matches!(next, Some(Tok::As))
-        } else if index == 0
+        } else if (index == 0
             && defining_line.is_some_and(|defining| defining == line_number(line[0].1))
-            && matches!(next, Some(Tok::Equal | Tok::Colon))
+            && matches!(next, Some(Tok::Equal | Tok::Colon)))
+            || (iteration_is_read
+                && index > 0
+                && matches!(line.get(index - 1), Some((Tok::In, _, _)))
+                && !matches!(next, Some(Tok::Dot | Tok::Lsqb | Tok::Lpar | Tok::Equal)))
         {
             true
         } else if matches!(next, Some(Tok::Dot)) {
             matches!(
                 (line.get(index + 2), line.get(index + 3)),
-                (Some((Tok::Name { name: method }, _, _)), Some((Tok::Lpar, _, _))) if method.as_str() == "get"
+                (Some((Tok::Name { name: method }, _, _)), Some((Tok::Lpar, _, _)))
+                    if method.as_str() == "get"
+                        || (iteration_is_read
+                            && matches!(method.as_str(), "insert" | "append" | "extend"))
             )
         } else if matches!(next, Some(Tok::Lsqb)) {
             // A method call on the subscripted value (`NAME[k].append(x)`)

@@ -1,0 +1,11 @@
+# agent brief answers diff, base and file working sets from the diff-scoped
+# seam inventory, so a file past the repo seam limit is still briefed (#17504).
+[[extend]]
+id = "RIPR-SPEC-0010"
+tests = [
+  "crates/ripr/tests/cli_smoke/agent_brief_scoped_inventory.rs::files_brief_reaches_a_file_past_the_repo_seam_limit",
+]
+code = [
+  "crates/ripr/src/cli/commands/agent.rs",
+  "crates/ripr/src/app/agent_brief/bounded.rs",
+]

@@ -100,6 +100,8 @@ fn diff_json_outcomes_preserve_report_and_exit_contract() -> TestResult {
                 "diff",
                 "--relative",
                 "--unified=0",
+                // The analyzed patch carries full blob ids (#15954).
+                "--full-index",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-color",
@@ -136,9 +138,31 @@ fn diff_json_outcomes_preserve_report_and_exit_contract() -> TestResult {
         let outcome = &report["analysis_outcome"]["outcome"];
         assert_eq!(outcome["kind"], kind, "{case}");
         assert_eq!(outcome["counts"]["changed_file_count"], files, "{case}");
+        // The identity is over git's patch without the text after a hunk
+        // header's closing `@@` (#14230). Cut it here by this test's own
+        // reading, so the digest stays an independent check of the loader.
+        let mut analyzed_patch = Vec::with_capacity(patch.stdout.len());
+        let mut headings = 0;
+        for line in patch.stdout.split_inclusive(|&byte| byte == b'\n') {
+            let closing = line
+                .starts_with(b"@@ -")
+                .then(|| line.windows(4).position(|window| window == b" @@ "))
+                .flatten();
+            match closing {
+                Some(at) => {
+                    headings += 1;
+                    analyzed_patch.extend_from_slice(&line[..at + 3]);
+                    analyzed_patch.push(b'\n');
+                }
+                None => analyzed_patch.extend_from_slice(line),
+            }
+        }
+        if matches!(case, "complete" | "partial" | "mixed") {
+            assert!(headings > 0, "{case}: git printed no heading to cut");
+        }
         assert_eq!(
             outcome["identity"]["input_identity"],
-            format!("sha256:{:x}", Sha256::digest(&patch.stdout)),
+            format!("sha256:{:x}", Sha256::digest(&analyzed_patch)),
             "{case}"
         );
         let seams = report["changed_seams"]
@@ -215,7 +239,10 @@ fn diff_human_unsupported_and_usage_keep_stream_contracts() -> TestResult {
         &["diff", "--json", "--unknown-diff-exit-option"],
     )?;
     assert_eq!(usage.status.code(), Some(2));
-    assert!(usage.stdout.is_empty());
+    // #11584: an explicit JSON request gets the minimal cli_refusal document.
+    let usage_doc: Value = serde_json::from_slice(&usage.stdout)?;
+    assert_eq!(usage_doc["status"], "refused");
+    assert_eq!(usage_doc["error"]["code"], "unknown_argument");
     assert!(!usage.stderr.is_empty());
     let refused = run_command(
         env!("CARGO_BIN_EXE_ripr"),
@@ -295,6 +322,8 @@ fn edited_binary_rename_is_unsupported_for_check_and_diff() -> TestResult {
                 "diff",
                 "--relative",
                 "--find-renames",
+                // The analyzed patch carries full blob ids (#15954).
+                "--full-index",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-color",

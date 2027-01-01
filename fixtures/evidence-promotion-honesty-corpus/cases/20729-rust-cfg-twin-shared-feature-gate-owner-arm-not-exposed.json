@@ -1,0 +1,25 @@
+{
+  "id": "rust_cfg_twin_shared_feature_gate_owner_arm_not_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_cfg_twin_shared_feature_gate_owner_arm_not_exposed",
+  "vector": "a_feature_gate_both_twins_share_rules_out_the_other_twin_but_not_in_the_changed_one",
+  "control": "must_stay_below_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

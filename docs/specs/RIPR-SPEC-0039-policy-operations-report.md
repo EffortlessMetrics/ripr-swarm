@@ -410,7 +410,18 @@ Malformed required input:
 
 ## Test Mapping
 
-Follow-up implementation should include:
+`ripr policy operations`, `policy history`, `policy promote`, `policy waiver-aging` and `policy suppression-health` resolve the workspace root the way `ripr check` does when `--root` is
+omitted, and write the default and relative `--out` / `--out-md` paths under
+that root, never the invocation directory (#18181). Supplied input paths are
+read as typed.
+
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_report_commands_anchor_outputs_to_the_resolved_root` (#18181)
+- `crates/ripr/src/output/policy_operations/tests.rs::policy_operations_malformed_readiness_blocks_all_modes`
+- `crates/ripr/src/output/policy_operations/tests.rs::policy_operations_acknowledgeable_ceiling_blocks_baseline`
+- `crates/ripr/src/output/policy_operations/tests.rs::policy_operations_scans_nested_preview_records`
+- `crates/ripr/src/cli/commands/tests.rs::policy_operations_command_writes_reports`
+
+The original coverage plan called for the following checks.
 
 - CLI option parsing tests for `ripr policy operations`.
 - JSON and Markdown fixture cases for advisory-only, visible-only,

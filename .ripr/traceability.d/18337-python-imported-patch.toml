@@ -1,0 +1,11 @@
+# Registers `patch` read off an imported name (#18337) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/module_constants/tests.rs::patch_read_off_an_imported_name_is_a_dynamic_write",
+  "crates/ripr/src/analysis/language/python/module_constants/tests.rs::patch_called_the_way_mock_is_called_is_a_dynamic_write_off_any_receiver",
+  "crates/ripr/src/analysis/language/python/module_constants/tests.rs::a_module_own_patch_beside_imports_is_not_a_dynamic_write",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/module_constants/imported_patch.rs",
+]

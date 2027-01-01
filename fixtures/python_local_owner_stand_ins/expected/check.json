@@ -49,12 +49,19 @@
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
       "evidence_path": ["reach yes: 7 related Python test(s) found for owner `fee`", "infection yes: Changed Python return expression can alter the owner return value: `return amount * 3`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return amount * 3 (line 2)", "related test tests/test_aliased_mock.py:5 test_local_aliased_mock uses strong exact value oracle: assert fee(10) == 30", "related test tests/test_def.py:4 test_local_def uses strong exact value oracle: assert fee(10) == 30", "related test tests/test_lambda.py:4 test_local_lambda uses strong exact value oracle: assert fee(10) == 30", "related test tests/test_match.py:4 test_match_capture_stand_in uses strong exact value oracle: assert fee(10) == 30", "related test tests/test_mock.py:5 test_local_mock uses strong exact value oracle: assert fee(10) == 30", "missing discriminator return value == <expected value>: changed Python returned-value at line 2 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return amount * 3","line":2}
       ],
       "evidence": ["owner: fee", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_aliased_mock.py", "suggested_test_name: test_local_aliased_mock", "suggested_test_node_id: tests/test_aliased_mock.py::test_local_aliased_mock", "suggested_verify_command: python -m pytest tests/test_aliased_mock.py::test_local_aliased_mock", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_local_aliased_mock)", "test_verify_command: python -m pytest tests/test_aliased_mock.py::test_local_aliased_mock (test_local_aliased_mock)", "related_test_relation: syntactic_call (test_local_aliased_mock)", "test_oracle: exact_value strong (test_local_aliased_mock)", "test_framework: pytest (test_local_def)", "test_verify_command: python -m pytest tests/test_def.py::test_local_def (test_local_def)", "related_test_relation: syntactic_call (test_local_def)", "test_oracle: exact_value strong (test_local_def)", "test_framework: pytest (test_local_lambda)", "test_verify_command: python -m pytest tests/test_lambda.py::test_local_lambda (test_local_lambda)", "related_test_relation: syntactic_call (test_local_lambda)", "test_oracle: exact_value strong (test_local_lambda)", "test_framework: pytest (test_match_capture_stand_in)", "test_verify_command: python -m pytest tests/test_match.py::test_match_capture_stand_in (test_match_capture_stand_in)", "related_test_relation: syntactic_call (test_match_capture_stand_in)", "test_oracle: exact_value strong (test_match_capture_stand_in)", "test_framework: pytest (test_local_mock)", "test_verify_command: python -m pytest tests/test_mock.py::test_local_mock (test_local_mock)", "related_test_relation: syntactic_call (test_local_mock)", "test_oracle: exact_value strong (test_local_mock)", "test_framework: pytest (test_module_level_stand_in)", "test_verify_command: python -m pytest tests/test_module_level.py::test_module_level_stand_in (test_module_level_stand_in)", "related_test_relation: syntactic_call (test_module_level_stand_in)", "test_oracle: exact_value strong (test_module_level_stand_in)", "test_framework: pytest (test_walrus_stand_in)", "test_verify_command: python -m pytest tests/test_walrus.py::test_walrus_stand_in (test_walrus_stand_in)", "related_test_relation: syntactic_call (test_walrus_stand_in)", "test_oracle: exact_value strong (test_walrus_stand_in)"],
-      "missing": ["A strong Python oracle reaches `fee`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `fee`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_local_aliased_mock` (tests/test_aliased_mock.py:5); if it still passes, check that a test runs `fee`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {
@@ -189,8 +196,8 @@
         "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
        },
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
       "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
       "language": "python",

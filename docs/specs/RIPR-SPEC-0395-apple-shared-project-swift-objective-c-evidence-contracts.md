@@ -1,6 +1,6 @@
 # RIPR-SPEC-0395: Apple shared project facts and separate Swift and Objective-C evidence contracts
 
-Status: proposed
+Status: accepted
 
 Owner: language-adapter / apple epic
 
@@ -31,7 +31,8 @@ Linked specs:
 Follow-on implementation graph (out of scope for this document):
 
 - #5683 ADR substrate boundaries
-- #5684–#5694 analysis, evidence, output, and eval slices in epic #5590
+- #5828, #5829, #5831–#5837 analysis, evidence, output, and eval slices in epic
+  #5590
 
 Support-tier impact:
 
@@ -45,7 +46,7 @@ Policy impact:
 
 - Register in `policy/doc-artifacts.d/`, `docs/spec-index.d/`, and
   `.ripr/traceability.d/`.
-- Register planned capability cells in Appendix B (machine-readable TOML); #5684
+- Register planned capability cells in Appendix B (machine-readable TOML); #5828
   copies them into `domain/language_capability.rs` without widening semantics.
 - No adapter, parser, routing, or Rust producer code in the spec PR.
 
@@ -70,8 +71,8 @@ dependencies, or launch Xcode merely to obtain passive facts.
 ### Contract posture
 
 This spec defines **evidence law and portable fact shapes** only. Producers named in
-#5683–#5690 must emit facts that validate against the schemas below. RIPR consumes
-them through the existing language-neutral spine ([RIPR-SPEC-0026](RIPR-SPEC-0026-language-adapter-contract.md))
+#5683, #5828, #5829, #5831 and #5832 must emit facts that validate against the schemas
+below. RIPR consumes them through the existing language-neutral spine ([RIPR-SPEC-0026](RIPR-SPEC-0026-language-adapter-contract.md))
 with `language` ∈ `{swift, objective_c}` and `language_status = "preview"`.
 
 Initial disposition for every capability cell in Appendix B is `not_proven`. A cell
@@ -324,11 +325,11 @@ Representative limits:
 
 Appendix B registers every language × framework × analysis mode × capability family ×
 platform context cell for the Apple epic. Cells use `support_state = "not_proven"` and
-`tier_ceiling = "preview"` until #5694 adjudication.
+`tier_ceiling = "preview"` until #5837 adjudication.
 
 Doc/traceability registration for this spec:
 
-- Appendix B TOML is the authoritative planned cell list for #5684.
+- Appendix B TOML is the authoritative planned cell list for #5828.
 - `docs/spec-index.d/RIPR-SPEC-0395.md` indexes this spec.
 - `.ripr/traceability.d/5682-apple-evidence-contract.toml` links the spec to format gates.
 
@@ -343,12 +344,12 @@ This spec PR proves registration only:
 - `cargo xtask check-traceability`
 - `cargo xtask precommit` (docs/policy delta)
 
-Follow-on producers (#5685–#5690) must add:
+Follow-on producers (#5828, #5829, #5831, #5832) must add:
 
 - fixture corpora with positive/negative examples listed under Acceptance Examples;
 - registry unit tests for Appendix schemas;
 - capability cell pins copying Appendix B into the binary registry;
-- judged corpora (#5694) before any promotion discussion.
+- judged corpora (#5836) before any promotion discussion.
 
 ## Non-Goals
 
@@ -360,6 +361,8 @@ Follow-on producers (#5685–#5690) must add:
 
 ## Acceptance Examples
 
+<a id="intent-positive-swiftpm-target-and-configuration-facts"></a>
+
 ### Positive — SwiftPM target and configuration facts
 
 Given a `Package.swift` declaring iOS 17 and a library target `Core` with a test target
@@ -367,11 +370,15 @@ Given a `Package.swift` declaring iOS 17 and a library target `Core` with a test
 does not execute the manifest. A changed Swift function in `Sources/Core/Foo.swift`
 under target `Core` carries owner id digest including `Core` and iOS 17 context.
 
+<a id="intent-negative-manifest-execution-refused"></a>
+
 ### Negative — manifest execution refused
 
 Given analysis configured for SwiftPM facts, the producer must not spawn `swift package
 resolve` or write `.build`. Missing static parse of a manifest emits
 `apple_package_manifest_unexecuted` plus `partial` packet status rather than invented targets.
+
+<a id="intent-positive-bridging-header-edge"></a>
 
 ### Positive — bridging header edge (#5559)
 
@@ -380,11 +387,15 @@ registered edge linking `swift:…::AppClient` to `objc:…::AppClient` with sel
 `doWork:`, a cross-language relation may cite the edge. Header co-location without
 registration yields `apple_bridge_edge_missing`.
 
+<a id="intent-non-claim-target-membership-is-not-reach"></a>
+
 ### Negative — target membership is not reach
 
 Given `FooTests` listing `Foo.swift` only because it shares a target, no test oracle
 may credit `Foo.swift` owners unless a registered test method statically references the
 owner with bound sink.
+
+<a id="intent-positive-swift-overload-pin"></a>
 
 ### Positive — Swift overload pin
 
@@ -392,11 +403,15 @@ Given two `func compute(_ x: Int)` and `func compute(_ x: String)` and a change 
 Int overload body, probes attach to the Int signature digest; the String overload remains
 unrelated.
 
+<a id="intent-negative-protocol-witness-unresolved"></a>
+
 ### Negative — protocol witness unresolved
 
 Given a protocol extension default implementation and a conforming type without explicit
 witness provenance, changed behavior in the default issues `swift_witness_unresolved`
 rather than `exposed`.
+
+<a id="intent-positive-objective-c-category-replacement"></a>
 
 ### Positive — Objective-C category replacement
 
@@ -404,10 +419,14 @@ Given a category `- (void)send` on `Client` replacing class behavior, owner id i
 category name and implementation span; static dispatch assumptions fail with
 `objc_category_replacement_unresolved` when replacement cannot be resolved.
 
+<a id="intent-negative-dynamic-selector"></a>
+
 ### Negative — dynamic selector
 
 Given `performSelector:` or `objc_msgSend` without static selector target, emit
 `objc_selector_dispatch_unresolved`; no owner reach through name similarity.
+
+<a id="intent-positive-swift-testing-parameterized-row"></a>
 
 ### Positive — Swift Testing parameterized row
 
@@ -415,25 +434,35 @@ Given `@Test(arguments: [1, 2, 3])` and `#expect(f(x) == g(x))` binding the chan
 registration state is `parameterized_generated` until row binding is static; eligible rows
 with bound sink may reach strong exact.
 
+<a id="intent-negative-known-issue-before-oracle"></a>
+
 ### Negative — known issue before oracle
 
 Given `withKnownIssue { … }` wrapping a failing `#expect` on the changed sink, state is
 `known_issue`; oracle eligibility follows #5542 (not treated as ordinary failure).
+
+<a id="intent-positive-swift-async-expectation"></a>
 
 ### Positive — Swift async expectation
 
 Given an async test awaiting a changed `async` function and `XCTAssertEqual` on the result
 after `await`, credit requires `async_expectation_bound` plus established activation.
 
+<a id="intent-negative-unavailable-platform"></a>
+
 ### Negative — unavailable platform
 
 Given `@available(iOS 18, *)` guarding changed code and analysis context pinned to iOS 17
 SDK facts, emit `apple_sdk_availability_unresolved`; do not universalize the claim.
 
+<a id="intent-non-claim-objective-cpp-unpromoted"></a>
+
 ### Negative — Objective-C++ unpromoted
 
 Given changed logic in a `.mm` file using C++ templates, emit `apple_objcpp_mode_unpromoted`
 unless the Objective-C++ cell is explicitly promoted.
+
+<a id="intent-non-claim-ui-test-boundary"></a>
 
 ### Negative — UI test boundary
 
@@ -446,14 +475,14 @@ Planned mappings (implementation slices):
 
 | Slice | Proof owner |
 | --- | --- |
-| #5685 SwiftPM/Xcode packet parse | `fixtures/apple-project-facts-v1/` |
-| #5686 Swift owners/probes | `fixtures/apple-swift-verdict-corpus/` |
-| #5687 Objective-C owners/probes | `fixtures/apple-objc-verdict-corpus/` |
-| #5688 Swift Testing oracles | framework corpus + spec-scope rows |
-| #5689 Swift XCTest oracles | framework corpus + spec-scope rows |
-| #5690 Objective-C XCTest oracles | framework corpus + spec-scope rows |
-| #5691 cross-language relations | `fixtures/cross-language-edge-registry-corpus/` extensions |
-| #5694 judged corpora | `metrics/apple-verdict-corpus/` |
+| #5828 SwiftPM/Xcode packet parse | `fixtures/apple-project-facts-v1/` |
+| #5829 Swift owners/probes | `fixtures/apple-swift-verdict-corpus/` |
+| #5832 Objective-C owners/probes | `fixtures/apple-objc-verdict-corpus/` |
+| #5831 Swift Testing oracles | framework corpus + spec-scope rows |
+| #5831 Swift XCTest oracles | framework corpus + spec-scope rows |
+| #5832 Objective-C XCTest oracles | framework corpus + spec-scope rows |
+| #5833 cross-language relations | `fixtures/cross-language-edge-registry-corpus/` extensions |
+| #5836 judged corpora | `metrics/apple-verdict-corpus/` |
 
 Spec PR mapping:
 
@@ -467,21 +496,21 @@ Spec PR mapping:
 | --- | --- | --- |
 | Spec | #5682 | This document + indexes |
 | ADR | #5683 | Producer substrate choice |
-| Scaffold | #5684 | `LanguageId`, routing, Appendix B cells in registry |
-| Project facts | #5685 | `apple-project-facts-v1` producer |
-| Swift owners | #5686 | Swift adapter owners/probes |
-| ObjC owners | #5687 | Objective-C adapter owners/probes |
-| Framework oracles | #5688–#5690 | Separate test/oracle producers |
-| Relations | #5691 | Bridge/async/runtime limits |
-| Repo mode | #5692 | Multi-platform completeness |
-| Output | #5693 | Shared surfaces |
-| Eval | #5694 | Judged corpora and support adjudication |
+| Scaffold | #5828 | `LanguageId`, routing, Appendix B cells in registry |
+| Project facts | #5828 | `apple-project-facts-v1` producer |
+| Swift owners | #5829 | Swift adapter owners/probes |
+| ObjC owners | #5832 | Objective-C adapter owners/probes |
+| Framework oracles | #5831, #5832 | Separate test/oracle producers |
+| Relations | #5833 | Bridge/async/runtime limits |
+| Repo mode | #5834 | Multi-platform completeness |
+| Output | #5835 | Shared surfaces |
+| Eval | #5836, #5837 | Judged corpora and support adjudication |
 
 ## Metrics
 
 - `spec_contract_registered` for this PR.
 - Later: packet parse success, limitation distribution, false bridge rate, framework
-  oracle precision, corpus adjudication pass rates (#5694).
+  oracle precision, corpus adjudication pass rates (#5836).
 
 ---
 
@@ -526,7 +555,7 @@ apple_performance_test_unpromoted
 
 Machine-readable registry for #5531. All cells start `not_proven` / `preview`.
 `proof_refs = ["RIPR-SPEC-0395"]`. Implementation copies into
-`domain/language_capability.rs` in #5684 without semantic widening.
+`domain/language_capability.rs` in #5828 without semantic widening.
 
 Registry identity law: each `id` MUST match the four-axis
 `{language}/{framework}/{mode}/{family}` shape consumed by

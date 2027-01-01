@@ -4,20 +4,37 @@
 //! document is byte-value identical to `json`. `json-terse` goes one layer
 //! further for LLM/agent consumers that pay per token on findings:
 //!
-//! 1. Repeated prose templates in `evidence_path`, `evidence`, `missing` and
-//!    `assertion_texts` are replaced by stable short codes (`E0001`, ...), and
+//! 1. Repeated prose templates in `evidence_path`, `evidence`, `missing`,
+//!    `assertion_texts`, the `ripr.<stage>.summary` strings,
+//!    `related_tests[].oracle` / `related_tests[].why` strings,
+//!    `flow_sinks[].text` strings and repeated repair-card guidance (#13673)
+//!    are replaced by stable short codes (`E0001`, ...), and
 //!    the full templates are emitted once in an `evidence_legend` block at the
 //!    document head. Expanding the codes through the legend reconstructs the
 //!    exact original strings, in order.
-//! 2. The known `suggested_next_action` alias is omitted when it equals
-//!    `recommended_next_step`; the document records the alias once in
-//!    `dropped_aliases`. Other fields remain verbatim even when values match.
+//! 2. Known aliases are omitted when they equal their owner:
+//!    `suggested_next_action` (owner `recommended_next_step`), and the
+//!    finding-level `observed_values` / `missing_discriminators` (owner: the
+//!    same-named arrays inside `activation`, #13673), `canonical_gap_id` (owner
+//!    `canonical_gap.id`) and basis-free `evidence_stages` (owner: the `ripr`
+//!    stage objects, in reach..discriminate order). The document records each
+//!    dropped alias once in `dropped_aliases`. Other fields remain verbatim even
+//!    when values match.
+//!
+//! 3. A related-test row core (`name`, `file`, `line`, `oracle`,
+//!    `oracle_kind`, `oracle_strength`) that repeats across rows is emitted
+//!    once in a document-level `related_test_table` (#13673). Each row that
+//!    used it keeps `table_row` (the table index) and its per-finding fields.
+//! 4. An observed-value or flow-sink object row that repeats within or across
+//!    findings is emitted once in the document-level `observed_value_table` or
+//!    `flow_sink_table` (#13673). Each use becomes the row's zero-based table
+//!    index; restoring replaces the index by that object.
 //!
 //! What terse does *not* do: it never drops a finding, never changes a
-//! verdict/classification/severity/confidence, and never touches nested
-//! prose outside the four coded surfaces (ripr stage summaries,
-//! related-test oracle lines, repair cards stay inline). See
-//! `docs/OUTPUT_SCHEMA.md` "json-terse" for the consumer-facing contract.
+//! verdict/classification/severity/confidence or `ripr` stage state and
+//! confidence, and never touches nested values outside the coded or indexed
+//! surfaces. See `docs/OUTPUT_SCHEMA.md` "json-terse" for the consumer-facing
+//! contract.
 
 use serde_json::Value;
 #[cfg(test)]
@@ -33,12 +50,81 @@ const PROSE_ARRAYS: [&str; 3] = ["evidence_path", "evidence", "missing"];
 /// Map field whose values (assertion source lines) are coded the same way.
 const ASSERTION_TEXTS: &str = "assertion_texts";
 
+/// Key of the prose summary inside each `ripr` stage object, coded like the
+/// prose arrays (#13673).
+const RIPR_SUMMARY_KEY: &str = "summary";
+
+/// Related-test rows whose prose fields are coded (#13673): the oracle line
+/// repeats the finding's `assertion_texts` value and the same test row in
+/// every other finding, and the `why` sentence repeats across rows.
+const RELATED_TESTS: &str = "related_tests";
+const RELATED_TEST_PROSE: [&str; 2] = ["oracle", "why"];
+
+/// Related-test row fields that describe the test itself, not its relation to
+/// the finding (#13673). A core repeated across rows is emitted once in the
+/// document-level [`RELATED_TEST_TABLE_KEY`] array, and each row that used it
+/// keeps only [`TABLE_ROW_KEY`] plus its per-finding fields.
+const RELATED_TEST_CORE: [&str; 6] = [
+    "name",
+    "file",
+    "line",
+    "oracle",
+    "oracle_kind",
+    "oracle_strength",
+];
+const RELATED_TEST_TABLE_KEY: &str = "related_test_table";
+const TABLE_ROW_KEY: &str = "table_row";
+
+/// Indexed object-row surfaces (#13673). A repeated row moves to the named
+/// document-level table; each use becomes its zero-based integer index.
+const ACTIVATION: &str = "activation";
+const OBSERVED_VALUES: &str = "observed_values";
+const OBSERVED_VALUE_TABLE_KEY: &str = "observed_value_table";
+const FLOW_SINKS: &str = "flow_sinks";
+const FLOW_SINK_TABLE_KEY: &str = "flow_sink_table";
+const FLOW_SINK_TEXT: &str = "text";
+
+/// Repair-card surfaces whose repeated explanatory strings are coded (#13673).
+/// Identifiers, commands, file names, enum-like states, verification commands,
+/// discriminator expressions and assertion drafts stay verbatim: an agent
+/// reads those as routes or machine-actionable test inputs, not prose.
+const REPAIR_CARDS: [&str; 2] = ["python_repair_card", "typescript_repair_packet"];
+const REPAIR_CARD_TEXT_FIELDS: [&str; 3] = [
+    "changed_behavior",
+    "current_test_evidence",
+    "recommended_test_shape",
+];
+const REPAIR_CARD_TEXT_ARRAYS: [&str; 3] = ["stop_conditions", "limits", "must_not_change"];
+
 /// Marker stamped at the document head so consumers can key on the rendering
 /// profile without sniffing for the legend.
 const RENDERING_MODE_KEY: &str = "rendering";
 const RENDERING_MODE_VALUE: &str = "terse";
 const LEGEND_KEY: &str = "evidence_legend";
 const DROPPED_ALIASES_KEY: &str = "dropped_aliases";
+/// Every alias terse may omit, in `dropped_aliases` emission order.
+const KNOWN_ALIASES: [&str; 5] = [
+    "suggested_next_action",
+    "observed_values",
+    "missing_discriminators",
+    "canonical_gap_id",
+    "evidence_stages",
+];
+/// Indices into [`KNOWN_ALIASES`]; the const block below pins them to the names.
+const GAP_ID_ALIAS: usize = 3;
+const STAGES_ALIAS: usize = 4;
+const _: () = {
+    assert!(matches!(
+        KNOWN_ALIASES[GAP_ID_ALIAS].as_bytes(),
+        b"canonical_gap_id"
+    ));
+    assert!(matches!(
+        KNOWN_ALIASES[STAGES_ALIAS].as_bytes(),
+        b"evidence_stages"
+    ));
+};
+/// The `ripr` stage keys in the order `evidence_stages` rows are emitted.
+const STAGE_ORDER: [&str; 5] = ["reach", "infect", "propagate", "observe", "discriminate"];
 // Entry costs include a comma each. The outer comma replaces the final one,
 // leaving the field's key quotes, colon and braces as shared overhead.
 const LEGEND_FIELD_OVERHEAD: usize = LEGEND_KEY.len() + 5;
@@ -55,9 +141,17 @@ pub(crate) fn render_terse(rendered: &str) -> Result<String, String> {
         return Err("failed to render terse JSON: check document is not an object".to_string());
     };
 
+    let mut table = hoist_related_test_cores(root);
+    let observed_value_table = hoist_indexed_object_rows(root, IndexedRowKind::ObservedValue)?;
+    let mut flow_sink_table = hoist_indexed_object_rows(root, IndexedRowKind::FlowSink)?;
     let mut coder = LegendCoder::default();
     if let Some(Value::Array(findings)) = root.get("findings") {
         for finding in findings.iter().filter_map(Value::as_object) {
+            // The full renderer writes `ripr` before the prose arrays, so its
+            // stage summaries are observed first to keep first-appearance order.
+            for text in ripr_stage_summaries(finding) {
+                coder.observe(text);
+            }
             for key in PROSE_ARRAYS {
                 if let Some(Value::Array(entries)) = finding.get(key) {
                     for text in entries.iter().filter_map(Value::as_str) {
@@ -70,6 +164,38 @@ pub(crate) fn render_terse(rendered: &str) -> Result<String, String> {
                     coder.observe(text);
                 }
             }
+            for text in related_test_prose(finding) {
+                coder.observe(text);
+            }
+            if let Some(Value::Array(rows)) = finding.get(FLOW_SINKS) {
+                for text in rows
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .filter_map(|row| row.get(FLOW_SINK_TEXT))
+                    .filter_map(Value::as_str)
+                {
+                    coder.observe(text);
+                }
+            }
+            for key in REPAIR_CARDS {
+                if let Some(card) = finding.get(key) {
+                    observe_repair_card_texts(card, &mut coder);
+                }
+            }
+        }
+    }
+    // A table core carries no `why`; its `oracle` is still a coded surface,
+    // so a literal code-shaped oracle reserves that code. Indexed rows are
+    // single authoritative copies in their tables, while unique rows still
+    // inline count toward the repeated-prose threshold.
+    for core in table.iter().filter_map(Value::as_object) {
+        if let Some(text) = core.get("oracle").and_then(Value::as_str) {
+            coder.observe(text);
+        }
+    }
+    for row in flow_sink_table.iter().filter_map(Value::as_object) {
+        if let Some(text) = row.get(FLOW_SINK_TEXT).and_then(Value::as_str) {
+            coder.observe(text);
         }
     }
     coder.select_legend()?;
@@ -77,6 +203,32 @@ pub(crate) fn render_terse(rendered: &str) -> Result<String, String> {
         for finding in findings.iter_mut().filter_map(Value::as_object_mut) {
             compact_finding(finding, &mut coder);
         }
+    }
+    for core in table.iter_mut().filter_map(Value::as_object_mut) {
+        code_related_test_prose(core, &coder);
+    }
+    for row in flow_sink_table.iter_mut().filter_map(Value::as_object_mut) {
+        if let Some(text) = row
+            .get_mut(FLOW_SINK_TEXT)
+            .filter(|value| value.is_string())
+        {
+            coder.code_exact_value(text);
+        }
+    }
+    if !table.is_empty() {
+        root.insert(RELATED_TEST_TABLE_KEY.to_string(), Value::Array(table));
+    }
+    if !observed_value_table.is_empty() {
+        root.insert(
+            OBSERVED_VALUE_TABLE_KEY.to_string(),
+            Value::Array(observed_value_table),
+        );
+    }
+    if !flow_sink_table.is_empty() {
+        root.insert(
+            FLOW_SINK_TABLE_KEY.to_string(),
+            Value::Array(flow_sink_table),
+        );
     }
 
     if !coder.legend.is_empty() {
@@ -86,11 +238,14 @@ pub(crate) fn render_terse(rendered: &str) -> Result<String, String> {
         }
         root.insert(LEGEND_KEY.to_string(), Value::Object(legend));
     }
-    if coder.dropped_next_action_alias {
-        root.insert(
-            DROPPED_ALIASES_KEY.to_string(),
-            Value::Array(vec![Value::String("suggested_next_action".to_string())]),
-        );
+    let mut dropped = Vec::new();
+    for (alias, was_dropped) in KNOWN_ALIASES.iter().zip(coder.dropped_aliases) {
+        if was_dropped {
+            dropped.push(Value::String((*alias).to_string()));
+        }
+    }
+    if !dropped.is_empty() {
+        root.insert(DROPPED_ALIASES_KEY.to_string(), Value::Array(dropped));
     }
     root.insert(
         RENDERING_MODE_KEY.to_string(),
@@ -103,6 +258,188 @@ pub(crate) fn render_terse(rendered: &str) -> Result<String, String> {
     Ok(minified)
 }
 
+#[derive(Clone, Copy)]
+enum IndexedRowKind {
+    ObservedValue,
+    FlowSink,
+}
+
+impl IndexedRowKind {
+    fn table_key(self) -> &'static str {
+        match self {
+            Self::ObservedValue => OBSERVED_VALUE_TABLE_KEY,
+            Self::FlowSink => FLOW_SINK_TABLE_KEY,
+        }
+    }
+
+    fn rows(self, finding: &serde_json::Map<String, Value>) -> Option<&Vec<Value>> {
+        match self {
+            Self::ObservedValue => finding.get(ACTIVATION)?.get(OBSERVED_VALUES)?.as_array(),
+            Self::FlowSink => finding.get(FLOW_SINKS)?.as_array(),
+        }
+    }
+
+    fn rows_mut(self, finding: &mut serde_json::Map<String, Value>) -> Option<&mut Vec<Value>> {
+        match self {
+            Self::ObservedValue => finding
+                .get_mut(ACTIVATION)?
+                .get_mut(OBSERVED_VALUES)?
+                .as_array_mut(),
+            Self::FlowSink => finding.get_mut(FLOW_SINKS)?.as_array_mut(),
+        }
+    }
+}
+
+/// Moves object rows repeated at least twice into a document-level table when
+/// doing so is byte-profitable. Every use of a selected row is replaced by its
+/// zero-based table index; unique rows stay inline. A non-object row leaves the
+/// surface unindexed (fail closed: the integer-index encoding would otherwise
+/// become ambiguous for that document).
+fn hoist_indexed_object_rows(
+    root: &mut serde_json::Map<String, Value>,
+    kind: IndexedRowKind,
+) -> Result<Vec<Value>, String> {
+    if root.contains_key(kind.table_key()) {
+        return Ok(Vec::new());
+    }
+    let Some(Value::Array(findings)) = root.get_mut("findings") else {
+        return Ok(Vec::new());
+    };
+
+    let mut counts: Vec<(Value, usize)> = Vec::new();
+    let mut count_positions: HashMap<Value, usize> = HashMap::new();
+    for finding in findings.iter().filter_map(Value::as_object) {
+        if matches!(kind, IndexedRowKind::ObservedValue)
+            && let Some(Value::Array(rows)) = finding.get(OBSERVED_VALUES)
+            && rows.iter().any(|row| !row.is_object())
+        {
+            return Ok(Vec::new());
+        }
+        let Some(rows) = kind.rows(finding) else {
+            continue;
+        };
+        if rows.iter().any(|row| !row.is_object()) {
+            return Ok(Vec::new());
+        }
+        for row in rows {
+            if let Some(position) = count_positions.get(row).copied() {
+                counts[position].1 += 1;
+            } else {
+                count_positions.insert(row.clone(), counts.len());
+                counts.push((row.clone(), 1));
+            }
+        }
+    }
+
+    let field_overhead = kind.table_key().len() + 5;
+    let mut table = Vec::new();
+    let mut total_savings = 0usize;
+    for (row, count) in counts {
+        if count < 2 {
+            continue;
+        }
+        let index = table.len();
+        let encoded_len = serde_json::to_string(&row)
+            .map_err(|err| format!("failed to measure terse indexed row: {err}"))?
+            .len();
+        let replacement_savings = count * encoded_len.saturating_sub(index.to_string().len());
+        let entry_cost = encoded_len + 1;
+        // An integer reference is cheaper in tokens as well as bytes, so a row
+        // needs only a positive marginal byte saving. The shared table field is
+        // charged once to the complete selected set below.
+        if replacement_savings <= entry_cost {
+            continue;
+        }
+        total_savings += replacement_savings.saturating_sub(entry_cost);
+        table.push(row);
+    }
+    if total_savings <= field_overhead {
+        return Ok(Vec::new());
+    }
+
+    let table_positions: HashMap<Value, usize> = table
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(index, row)| (row, index))
+        .collect();
+    for finding in findings.iter_mut().filter_map(Value::as_object_mut) {
+        if let Some(rows) = kind.rows_mut(finding) {
+            for row in rows.iter_mut() {
+                if let Some(index) = table_positions.get(row) {
+                    *row = Value::from(*index);
+                }
+            }
+        }
+        // The compatibility alias starts as the same value as
+        // `activation.observed_values` in the full document. Encode its rows
+        // with the same indexes before alias comparison, so an exact alias is
+        // still recognized and omitted. If it is not an alias, the same table
+        // reference remains lossless and is restored before comparison.
+        if matches!(kind, IndexedRowKind::ObservedValue)
+            && let Some(Value::Array(rows)) = finding.get_mut(OBSERVED_VALUES)
+        {
+            for row in rows.iter_mut() {
+                if let Some(index) = table_positions.get(row) {
+                    *row = Value::from(*index);
+                }
+            }
+        }
+    }
+    Ok(table)
+}
+
+/// Counts only the explanatory repair-card fields the producer owns. Routes
+/// and verification commands are intentionally not candidates for prose coding.
+fn observe_repair_card_texts(card: &Value, coder: &mut LegendCoder) {
+    let Some(entries) = card.as_object() else {
+        return;
+    };
+    for key in REPAIR_CARD_TEXT_FIELDS {
+        if let Some(text) = entries.get(key).and_then(Value::as_str) {
+            coder.observe(text);
+        }
+    }
+    for key in REPAIR_CARD_TEXT_ARRAYS {
+        if let Some(items) = entries.get(key).and_then(Value::as_array) {
+            for text in items.iter().filter_map(Value::as_str) {
+                coder.observe(text);
+            }
+        }
+    }
+    if let Some(text) = entries
+        .get("receipt")
+        .and_then(|receipt| receipt.get("guidance"))
+        .and_then(Value::as_str)
+    {
+        coder.observe(text);
+    }
+}
+
+fn code_repair_card_texts(card: &mut Value, coder: &LegendCoder) {
+    let Some(entries) = card.as_object_mut() else {
+        return;
+    };
+    for key in REPAIR_CARD_TEXT_FIELDS {
+        if let Some(value) = entries.get_mut(key) {
+            coder.code_exact_value(value);
+        }
+    }
+    for key in REPAIR_CARD_TEXT_ARRAYS {
+        if let Some(items) = entries.get_mut(key).and_then(Value::as_array_mut) {
+            for text in items.iter_mut().filter(|entry| entry.is_string()) {
+                coder.code_exact_value(text);
+            }
+        }
+    }
+    if let Some(guidance) = entries
+        .get_mut("receipt")
+        .and_then(|receipt| receipt.get_mut("guidance"))
+    {
+        coder.code_exact_value(guidance);
+    }
+}
+
 #[derive(Default)]
 struct LegendCoder {
     /// Code -> template, in first-appearance order. Emitted at document head.
@@ -113,8 +450,9 @@ struct LegendCoder {
     counts: HashMap<String, usize>,
     /// Distinct templates in first-appearance order, independent of map order.
     order: Vec<String>,
-    /// The known alias is recorded once, regardless of the finding count.
-    dropped_next_action_alias: bool,
+    /// Each known alias (indexed like [`KNOWN_ALIASES`]) is recorded once,
+    /// regardless of the finding count.
+    dropped_aliases: [bool; KNOWN_ALIASES.len()],
 }
 
 impl LegendCoder {
@@ -172,6 +510,12 @@ impl LegendCoder {
     fn code_for(&self, text: &str) -> Option<String> {
         self.by_text.get(text).cloned()
     }
+
+    fn code_exact_value(&self, value: &mut Value) {
+        if let Some(code) = value.as_str().and_then(|text| self.code_for(text)) {
+            *value = Value::String(code);
+        }
+    }
 }
 
 fn compact_finding(finding: &mut serde_json::Map<String, Value>, coder: &mut LegendCoder) {
@@ -196,22 +540,418 @@ fn compact_finding(finding: &mut serde_json::Map<String, Value>, coder: &mut Leg
             }
         }
     }
+    // #13673: a stage summary usually repeats an `evidence` entry verbatim,
+    // so the two share one legend code.
+    if let Some(Value::Object(ripr)) = finding.get_mut("ripr") {
+        for stage in STAGE_ORDER {
+            if let Some(Value::Object(stage)) = ripr.get_mut(stage)
+                && let Some(summary) = stage.get_mut(RIPR_SUMMARY_KEY)
+                && let Some(code) = summary.as_str().and_then(|text| coder.code_for(text))
+            {
+                *summary = Value::String(code);
+            }
+        }
+    }
+    if let Some(Value::Array(rows)) = finding.get_mut(RELATED_TESTS) {
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            code_related_test_prose(row, coder);
+        }
+    }
+    if let Some(Value::Array(rows)) = finding.get_mut(FLOW_SINKS) {
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(text) = row.get_mut(FLOW_SINK_TEXT) {
+                coder.code_exact_value(text);
+            }
+        }
+    }
+    for key in REPAIR_CARDS {
+        if let Some(card) = finding.get_mut(key) {
+            code_repair_card_texts(card, coder);
+        }
+    }
     drop_same_value_aliases(finding, coder);
 }
 
-/// Omit only the documented alias: equal text in unrelated fields does not
-/// establish an alias relationship. The kept field is the decoding authority,
-/// independent of map order or other coincidentally identical string values.
-fn drop_same_value_aliases(finding: &mut serde_json::Map<String, Value>, coder: &mut LegendCoder) {
-    let Some(action) = finding.get("suggested_next_action").and_then(Value::as_str) else {
-        return;
+fn code_related_test_prose(row: &mut serde_json::Map<String, Value>, coder: &LegendCoder) {
+    for key in RELATED_TEST_PROSE {
+        if let Some(value) = row.get_mut(key)
+            && let Some(code) = value.as_str().and_then(|text| coder.code_for(text))
+        {
+            *value = Value::String(code);
+        }
+    }
+}
+
+/// Moves every related-test core (the [`RELATED_TEST_CORE`] fields a row
+/// carries) that appears in two or more rows into one document-level table,
+/// in first-appearance order. Each such row drops those fields and records the
+/// table index under [`TABLE_ROW_KEY`]; restoring merges the indexed core back
+/// into the row. A core seen once and a row without core fields stay
+/// verbatim. A `table_row` key is a reference only when the table is present,
+/// so a document in which any row already carries a literal `table_row` is
+/// left wholly unhoisted (fail closed: no table, every row verbatim).
+fn hoist_related_test_cores(root: &mut serde_json::Map<String, Value>) -> Vec<Value> {
+    let core_of = |row: &serde_json::Map<String, Value>| -> Option<serde_json::Map<String, Value>> {
+        let core: serde_json::Map<String, Value> = RELATED_TEST_CORE
+            .iter()
+            .filter_map(|key| {
+                row.get(*key)
+                    .map(|value| ((*key).to_string(), value.clone()))
+            })
+            .collect();
+        (!core.is_empty()).then_some(core)
     };
-    if action.len() >= MIN_LEGEND_TEXT_LEN
+    let Some(Value::Array(findings)) = root.get_mut("findings") else {
+        return Vec::new();
+    };
+    let literal_reference = findings
+        .iter()
+        .filter_map(|finding| finding.get(RELATED_TESTS).and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_object)
+        .any(|row| row.contains_key(TABLE_ROW_KEY));
+    if literal_reference {
+        return Vec::new();
+    }
+    let mut counts: Vec<(serde_json::Map<String, Value>, usize)> = Vec::new();
+    for finding in findings.iter().filter_map(Value::as_object) {
+        let Some(Value::Array(rows)) = finding.get(RELATED_TESTS) else {
+            continue;
+        };
+        for core in rows.iter().filter_map(Value::as_object).filter_map(core_of) {
+            match counts.iter_mut().find(|(seen, _)| *seen == core) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((core, 1)),
+            }
+        }
+    }
+    let table: Vec<serde_json::Map<String, Value>> = counts
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .map(|(core, _)| core)
+        .collect();
+    if table.is_empty() {
+        return Vec::new();
+    }
+    for finding in findings.iter_mut().filter_map(Value::as_object_mut) {
+        let Some(Value::Array(rows)) = finding.get_mut(RELATED_TESTS) else {
+            continue;
+        };
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            let Some(index) =
+                core_of(row).and_then(|core| table.iter().position(|seen| *seen == core))
+            else {
+                continue;
+            };
+            for key in RELATED_TEST_CORE {
+                row.remove(key);
+            }
+            row.insert(TABLE_ROW_KEY.to_string(), Value::from(index));
+        }
+    }
+    table.into_iter().map(Value::Object).collect()
+}
+
+/// The `related_tests[].oracle` and `.why` strings, in row order.
+fn related_test_prose(finding: &serde_json::Map<String, Value>) -> Vec<&str> {
+    let Some(Value::Array(rows)) = finding.get(RELATED_TESTS) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(Value::as_object)
+        .flat_map(|row| {
+            RELATED_TEST_PROSE
+                .iter()
+                .filter_map(|key| row.get(*key).and_then(Value::as_str))
+        })
+        .collect()
+}
+
+/// The five `ripr.<stage>.summary` strings, a coded surface since #13673.
+fn ripr_stage_summaries(finding: &serde_json::Map<String, Value>) -> Vec<&str> {
+    let Some(Value::Object(ripr)) = finding.get("ripr") else {
+        return Vec::new();
+    };
+    STAGE_ORDER
+        .iter()
+        .filter_map(|stage| ripr.get(*stage))
+        .filter_map(|stage| stage.get(RIPR_SUMMARY_KEY))
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// Omit only the documented aliases: equal values in unrelated fields do not
+/// establish an alias relationship. The kept field is the decoding authority,
+/// independent of map order or other coincidentally identical values.
+fn drop_same_value_aliases(finding: &mut serde_json::Map<String, Value>, coder: &mut LegendCoder) {
+    if let Some(action) = finding.get("suggested_next_action").and_then(Value::as_str)
+        && action.len() >= MIN_LEGEND_TEXT_LEN
         && finding.get("recommended_next_step").and_then(Value::as_str) == Some(action)
     {
         finding.remove("suggested_next_action");
-        coder.dropped_next_action_alias = true;
+        coder.dropped_aliases[0] = true;
     }
+    // #13673: the finding-level arrays repeat `activation` verbatim. An empty
+    // array costs less than its legend entry, so only non-empty copies drop.
+    for (index, key) in [(1, "observed_values"), (2, "missing_discriminators")] {
+        let owner = finding
+            .get("activation")
+            .and_then(|activation| activation.get(key));
+        let alias = finding.get(key);
+        if let (Some(owner), Some(alias)) = (owner, alias)
+            && owner == alias
+            && alias.as_array().is_some_and(|items| !items.is_empty())
+        {
+            finding.remove(key);
+            coder.dropped_aliases[index] = true;
+        }
+    }
+    // #13673: `canonical_gap_id` is the same string as `canonical_gap.id`.
+    let gap_id = finding.get("canonical_gap_id").and_then(Value::as_str);
+    let owner_id = finding
+        .get("canonical_gap")
+        .and_then(|gap| gap.get("id"))
+        .and_then(Value::as_str);
+    if gap_id.is_some() && gap_id == owner_id {
+        finding.remove("canonical_gap_id");
+        coder.dropped_aliases[GAP_ID_ALIAS] = true;
+    }
+    // #13673: `evidence_stages` rows restate `ripr` (stage, state, confidence).
+    // A row carrying `basis` (or any extra key) is not a pure restatement, so
+    // the whole array stays inline then.
+    if finding
+        .get("evidence_stages")
+        .is_some_and(|rows| stage_rows_restate_ripr(rows, finding.get("ripr")))
+    {
+        finding.remove("evidence_stages");
+        coder.dropped_aliases[STAGES_ALIAS] = true;
+    }
+}
+
+/// True only when `rows` is exactly the five `{stage,state,confidence}` rows
+/// rebuilt from `ripr` in [`STAGE_ORDER`], so restoring is lossless.
+fn stage_rows_restate_ripr(rows: &Value, ripr: Option<&Value>) -> bool {
+    let (Some(rows), Some(ripr)) = (rows.as_array(), ripr) else {
+        return false;
+    };
+    rows.len() == STAGE_ORDER.len()
+        && rows.iter().zip(STAGE_ORDER).all(|(row, stage)| {
+            let owner = ripr.get(stage);
+            row.as_object().is_some_and(|obj| {
+                obj.len() == 3
+                    && obj.get("stage").and_then(Value::as_str) == Some(stage)
+                    && obj.get("state").is_some()
+                    && obj.get("state") == owner.and_then(|o| o.get("state"))
+                    && obj.get("confidence").is_some()
+                    && obj.get("confidence") == owner.and_then(|o| o.get("confidence"))
+            })
+        })
+}
+
+/// Rewrites a parsed `json-terse` document into the `json` form it encodes, so
+/// a command that reads a saved check file sees the same strings and rows in
+/// either form. A document without the terse marker is left as it is.
+///
+/// This is the one production decoder. It refuses a reference it cannot
+/// resolve: a table index with no row, and a legend code with no entry in a
+/// field that holds only ripr's own sentences or repair instructions. In fields
+/// that quote source text (`assertion_texts`, a related test's `oracle`,
+/// `flow_sinks[].text`) a code-shaped string may be the original literal, so it
+/// stays verbatim there.
+pub(crate) fn restore_terse_document(document: &mut Value) -> Result<(), String> {
+    if document.get(RENDERING_MODE_KEY).and_then(Value::as_str) != Some(RENDERING_MODE_VALUE) {
+        return Ok(());
+    }
+    let mut findings = match document.get_mut("findings") {
+        Some(findings) if findings.is_array() => findings.take(),
+        // The caller owns the refusal of a document without findings.
+        _ => return Ok(()),
+    };
+    restore_related_rows_in(&mut findings, document).map_err(|err| unresolved_reference(&err))?;
+    for kind in [IndexedRowKind::ObservedValue, IndexedRowKind::FlowSink] {
+        restore_indexed_rows_in(&mut findings, document, kind)
+            .map_err(|err| unresolved_reference(&err))?;
+    }
+    let Some(root) = document.as_object_mut() else {
+        return Ok(());
+    };
+    let legend = match root.remove(LEGEND_KEY) {
+        Some(Value::Object(legend)) => legend,
+        _ => serde_json::Map::new(),
+    };
+    let dropped = root.remove(DROPPED_ALIASES_KEY).unwrap_or(Value::Null);
+    if let Some(findings) = findings.as_array_mut() {
+        for finding in findings.iter_mut().filter_map(Value::as_object_mut) {
+            expand_finding(finding, &legend).map_err(|err| unresolved_reference(&err))?;
+            restore_dropped_aliases(finding, &dropped);
+        }
+    }
+    for key in [
+        RENDERING_MODE_KEY,
+        RELATED_TEST_TABLE_KEY,
+        OBSERVED_VALUE_TABLE_KEY,
+        FLOW_SINK_TABLE_KEY,
+    ] {
+        root.remove(key);
+    }
+    root.insert("findings".to_string(), findings);
+    Ok(())
+}
+
+fn unresolved_reference(detail: &str) -> String {
+    format!(
+        "json-terse check document cannot be restored: {detail}; regenerate the input with the command that wrote it, then rerun"
+    )
+}
+
+/// Whether a coded field can hold a code-shaped string of its own.
+#[derive(Clone, Copy)]
+enum CodedField {
+    /// ripr's own sentences and repair instructions: never a bare code.
+    Prose,
+    /// Text quoted from the analyzed source.
+    SourceText,
+}
+
+/// The shape `LegendCoder::select_legend` assigns: `E` and four or more digits.
+fn is_legend_code(text: &str) -> bool {
+    text.strip_prefix('E')
+        .is_some_and(|digits| digits.len() >= 4 && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn expand_value(
+    value: &mut Value,
+    legend: &serde_json::Map<String, Value>,
+    field: CodedField,
+    name: &str,
+) -> Result<(), String> {
+    let Some(text) = value.as_str() else {
+        return Ok(());
+    };
+    match legend.get(text) {
+        Some(template) if template.is_string() => *value = template.clone(),
+        None if matches!(field, CodedField::SourceText) || !is_legend_code(text) => {}
+        _ => {
+            return Err(format!(
+                "`{name}` holds the code `{text}`, which has no text in `{LEGEND_KEY}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Expands every surface [`compact_finding`] and the tables code.
+fn expand_finding(
+    finding: &mut serde_json::Map<String, Value>,
+    legend: &serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    use CodedField::{Prose, SourceText};
+    for key in PROSE_ARRAYS {
+        if let Some(Value::Array(entries)) = finding.get_mut(key) {
+            for entry in entries {
+                expand_value(entry, legend, Prose, key)?;
+            }
+        }
+    }
+    if let Some(Value::Object(assertions)) = finding.get_mut(ASSERTION_TEXTS) {
+        for value in assertions.values_mut() {
+            expand_value(value, legend, SourceText, ASSERTION_TEXTS)?;
+        }
+    }
+    if let Some(Value::Object(ripr)) = finding.get_mut("ripr") {
+        for stage in STAGE_ORDER {
+            if let Some(summary) = ripr
+                .get_mut(stage)
+                .and_then(|stage| stage.get_mut(RIPR_SUMMARY_KEY))
+            {
+                expand_value(summary, legend, Prose, RIPR_SUMMARY_KEY)?;
+            }
+        }
+    }
+    if let Some(Value::Array(rows)) = finding.get_mut(RELATED_TESTS) {
+        for row in rows {
+            for (key, field) in RELATED_TEST_PROSE.into_iter().zip([SourceText, Prose]) {
+                if let Some(value) = row.get_mut(key) {
+                    expand_value(value, legend, field, key)?;
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(rows)) = finding.get_mut(FLOW_SINKS) {
+        for row in rows {
+            if let Some(text) = row.get_mut(FLOW_SINK_TEXT) {
+                expand_value(text, legend, SourceText, FLOW_SINKS)?;
+            }
+        }
+    }
+    for card_key in REPAIR_CARDS {
+        let Some(card) = finding.get_mut(card_key) else {
+            continue;
+        };
+        for key in REPAIR_CARD_TEXT_FIELDS {
+            if let Some(value) = card.get_mut(key) {
+                expand_value(value, legend, Prose, &format!("{card_key}.{key}"))?;
+            }
+        }
+        for key in REPAIR_CARD_TEXT_ARRAYS {
+            if let Some(Value::Array(items)) = card.get_mut(key) {
+                for item in items {
+                    expand_value(item, legend, Prose, &format!("{card_key}.{key}"))?;
+                }
+            }
+        }
+        if let Some(guidance) = card
+            .get_mut("receipt")
+            .and_then(|receipt| receipt.get_mut("guidance"))
+        {
+            let name = format!("{card_key}.receipt.guidance");
+            expand_value(guidance, legend, Prose, &name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Puts back each declared alias a finding omits, from the owner
+/// [`drop_same_value_aliases`] compared it with. A finding without that owner
+/// never had the alias dropped, so nothing is invented for it.
+fn restore_dropped_aliases(finding: &mut serde_json::Map<String, Value>, dropped: &Value) {
+    let declared = dropped.as_array().map(Vec::as_slice).unwrap_or_default();
+    for alias in KNOWN_ALIASES {
+        if finding.contains_key(alias) || !declared.iter().any(|name| name == alias) {
+            continue;
+        }
+        let owner = match alias {
+            "suggested_next_action" => finding.get("recommended_next_step").cloned(),
+            "canonical_gap_id" => finding
+                .get("canonical_gap")
+                .and_then(|gap| gap.get("id"))
+                .cloned(),
+            "evidence_stages" => finding.get("ripr").and_then(stage_rows_from_ripr),
+            _ => finding
+                .get(ACTIVATION)
+                .and_then(|activation| activation.get(alias))
+                .cloned(),
+        };
+        if let Some(owner) = owner {
+            finding.insert(alias.to_string(), owner);
+        }
+    }
+}
+
+/// The five rows [`stage_rows_restate_ripr`] accepts, rebuilt from `ripr`.
+fn stage_rows_from_ripr(ripr: &Value) -> Option<Value> {
+    STAGE_ORDER
+        .iter()
+        .map(|stage| {
+            let owner = ripr.get(*stage)?;
+            Some(serde_json::json!({
+                "stage": stage,
+                "state": owner.get("state")?,
+                "confidence": owner.get("confidence")?,
+            }))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Value::Array)
 }
 
 /// Test-only: expands every terse-coded string back to its full template, so
@@ -226,415 +966,98 @@ pub(crate) fn expand_terse_string(text: &str, legend: &BTreeMap<String, String>)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FULL_DOC: &str = r#"{
-  "schema_version": "0.2",
-  "tool": "ripr",
-  "mode": "draft",
-  "root": ".",
-  "summary": {"findings": 2},
-  "findings": [
-    {
-      "id": "probe:a",
-      "classification": "weakly_exposed",
-      "severity": "warn",
-      "confidence": 0.8,
-      "probe": {"id": "probe:a"},
-      "evidence_path": [
-        "reach yes: Related tests appear to reach the changed behavior",
-        "infection yes: Reachable tests can plausibly activate this changed behavior"
-      ],
-      "evidence": [
-        "Related tests appear to reach the changed behavior",
-        "Reachable tests can plausibly activate this changed behavior"
-      ],
-      "assertion_texts": {"10": "assert_eq!(masked(2)(3), 2);"},
-      "recommended_next_step": "Add a focused assertion that discriminates the changed behavior.",
-      "suggested_next_action": "Add a focused assertion that discriminates the changed behavior.",
-      "language": "rust"
-    },
-    {
-      "id": "probe:b",
-      "classification": "exposed",
-      "severity": "error",
-      "confidence": 0.9,
-      "probe": {"id": "probe:b"},
-      "evidence_path": [
-        "reach yes: Related tests appear to reach the changed behavior"
-      ],
-      "evidence": [
-        "Related tests appear to reach the changed behavior"
-      ],
-      "assertion_texts": {"12": "assert_eq!(masked(2)(3), 2);"},
-      "language": "rust"
-    }
-  ]
+/// Test-only decoder: merges each `table_row` reference back into its
+/// row from `related_test_table`, leaving legend codes unexpanded.
+pub(crate) fn restore_related_test_rows(terse: &Value) -> Result<Value, String> {
+    let mut findings = terse["findings"].clone();
+    restore_related_rows_in(&mut findings, terse)?;
+    Ok(findings)
 }
-"#;
 
-    fn legend_of(terse: &Value) -> BTreeMap<String, String> {
-        let mut legend = BTreeMap::new();
-        if let Some(entries) = terse.get(LEGEND_KEY).and_then(Value::as_object) {
-            for (code, text) in entries {
-                if let Some(text) = text.as_str() {
-                    legend.insert(code.clone(), text.to_string());
-                }
-            }
-        }
-        legend
-    }
+#[cfg(test)]
+/// Test-only decoder: restores every indexed object-row table, leaving legend
+/// codes unexpanded.
+pub(crate) fn restore_terse_row_tables(terse: &Value) -> Result<Value, String> {
+    let mut findings = terse["findings"].clone();
+    restore_related_rows_in(&mut findings, terse)?;
+    restore_indexed_rows_in(&mut findings, terse, IndexedRowKind::ObservedValue)?;
+    restore_indexed_rows_in(&mut findings, terse, IndexedRowKind::FlowSink)?;
+    Ok(findings)
+}
 
-    fn expand_array(
-        terse_finding: &Value,
-        key: &str,
-        legend: &BTreeMap<String, String>,
-    ) -> Vec<String> {
-        terse_finding
-            .get(key)
-            .and_then(Value::as_array)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|text| expand_terse_string(text, legend))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    #[test]
-    fn terse_aliases_keep_their_named_owner_and_record_once() -> Result<(), String> {
-        let text = "Long coincidentally equal values are not all semantic aliases.";
-        let different = "Keep a distinct suggested next action verbatim.";
-        let full = serde_json::json!({"findings": [
-            {"id": text, "alignment_reason": text, "recommended_next_step": text,
-             "suggested_next_action": text, "static_limit_kind": text},
-            {"recommended_next_step": text, "suggested_next_action": text},
-            {"recommended_next_step": text, "suggested_next_action": different},
-            {"recommended_next_step": "short", "suggested_next_action": "short"}
-        ]});
-        let input = serde_json::to_string(&full).map_err(|error| error.to_string())?;
-        let output = super::render_terse(&input)?;
-        let terse: Value = serde_json::from_str(&output).map_err(|error| error.to_string())?;
-        assert_eq!(
-            terse["dropped_aliases"],
-            serde_json::json!(["suggested_next_action"])
-        );
-        for key in [
-            "id",
-            "alignment_reason",
-            "recommended_next_step",
-            "static_limit_kind",
-        ] {
-            assert_eq!(terse["findings"][0][key], full["findings"][0][key], "{key}");
-        }
-        for index in [0, 1] {
-            assert!(
-                terse["findings"][index]
-                    .get("suggested_next_action")
-                    .is_none()
-            );
-            assert_eq!(terse["findings"][index]["recommended_next_step"], text);
-        }
-        for index in [2, 3] {
-            assert_eq!(terse["findings"][index], full["findings"][index]);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn terse_round_trips_prose_and_drops_only_alias_fields() -> Result<(), String> {
-        let full: Value = serde_json::from_str(FULL_DOC).map_err(|error| error.to_string())?;
-        let terse_text = super::render_terse(FULL_DOC)?;
-        let terse: Value = serde_json::from_str(&terse_text).map_err(|error| error.to_string())?;
-        let legend = legend_of(&terse);
-
-        // Head block: rendering marker, legend, dropped-alias record.
-        assert_eq!(
-            terse.get(RENDERING_MODE_KEY).and_then(Value::as_str),
-            Some(RENDERING_MODE_VALUE)
-        );
-        assert!(
-            !legend.is_empty(),
-            "repeated prose must be coded: {terse_text}"
-        );
-        assert_eq!(
-            terse
-                .get(DROPPED_ALIASES_KEY)
-                .and_then(Value::as_array)
-                .map(|keys| keys.len()),
-            Some(1),
-            "only suggested_next_action duplicates a same-level value: {terse_text}"
-        );
-
-        // No finding dropped, verdicts and identity fields untouched.
-        let full_findings = full
-            .get("findings")
-            .and_then(Value::as_array)
-            .cloned()
-            .ok_or("full document has no findings array")?;
-        let terse_findings = terse
-            .get("findings")
-            .and_then(Value::as_array)
-            .cloned()
-            .ok_or("terse document has no findings array")?;
-        assert_eq!(full_findings.len(), terse_findings.len());
-        for (full_finding, terse_finding) in full_findings.iter().zip(terse_findings.iter()) {
-            for key in [
-                "id",
-                "classification",
-                "severity",
-                "confidence",
-                "probe",
-                "language",
-            ] {
-                assert_eq!(full_finding[key], terse_finding[key], "{key} moved");
-            }
-            for key in super::PROSE_ARRAYS {
-                let original: Vec<String> = full_finding
-                    .get(key)
-                    .and_then(serde_json::Value::as_array)
-                    .map(|entries| {
-                        entries
-                            .iter()
-                            .filter_map(|entry| entry.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                assert_eq!(
-                    expand_array(terse_finding, key, &legend),
-                    original,
-                    "{key} did not round-trip"
-                );
-            }
-            // assertion_texts values round-trip through the legend.
-            let full_asserts = full_finding
-                .get(ASSERTION_TEXTS)
-                .and_then(serde_json::Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            let terse_asserts = terse_finding
-                .get(ASSERTION_TEXTS)
-                .and_then(serde_json::Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            assert_eq!(full_asserts.len(), terse_asserts.len());
-            for (line, text) in &terse_asserts {
-                let terse_text = text
-                    .as_str()
-                    .ok_or("terse assertion_texts value not a string")?;
-                let full_text = full_asserts
-                    .get(line)
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or("full assertion_texts value missing")?;
-                assert_eq!(expand_terse_string(terse_text, &legend), full_text);
-            }
-            // The dropped alias value survives in the kept field.
-            if terse
-                .get(DROPPED_ALIASES_KEY)
-                .and_then(Value::as_array)
-                .is_some_and(|keys| keys.iter().any(|key| key == "suggested_next_action"))
-            {
-                assert_eq!(
-                    terse_finding["suggested_next_action"],
-                    Value::Null,
-                    "alias key must be omitted"
-                );
-                assert_eq!(
-                    terse_finding["recommended_next_step"],
-                    full_finding["recommended_next_step"]
-                );
-            }
-        }
-        // Identity/head fields untouched.
-        for key in ["schema_version", "tool", "mode", "root", "summary"] {
-            assert_eq!(full[key], terse[key], "{key} moved");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn terse_is_smaller_than_compact_on_repeated_prose() -> Result<(), String> {
-        let terse = super::render_terse(FULL_DOC)?;
-        let compact = crate::output::compact_json::finish(
-            FULL_DOC.to_string(),
-            &crate::output::format::OutputFormat::JsonCompact,
-        );
-        assert!(
-            terse.len() < compact.len(),
-            "terse {} must beat compact {} on repeated prose",
-            terse.len(),
-            compact.len()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn terse_codes_only_profitable_repetitions_and_avoids_literal_codes() -> Result<(), String> {
-        let long = "A repeated sentence with enough content to pay for its legend entry.";
-        let unique = "A unique sentence long enough to have been coded before.";
-        let escaped = "Escaped quotes \" and backslashes \\ and Unicode 雪 repeat here.";
-        let input = serde_json::json!({"findings": [{
-            "id": "same-id", "evidence": ["E0001", unique, long, long, escaped, escaped],
-            "missing": ["short", "short"], "assertion_texts": {"1": long}
-        }]});
-        let original = serde_json::to_string(&input).map_err(|error| error.to_string())?;
-        let output = super::render_terse(&original)?;
-        assert_eq!(output, super::render_terse(&original)?);
-        let terse: Value = serde_json::from_str(&output).map_err(|error| error.to_string())?;
-        let legend = legend_of(&terse);
-        assert!(!legend.contains_key("E0001"));
-        assert_eq!(terse["findings"][0]["evidence"][0], "E0001");
-        assert_eq!(terse["findings"][0]["evidence"][1], unique);
-        assert!(legend.values().any(|text| text == long));
-        assert!(legend.values().any(|text| text == escaped));
-        for (original, compact) in input["findings"][0]["evidence"]
-            .as_array()
-            .ok_or("missing original evidence")?
-            .iter()
-            .zip(
-                terse["findings"][0]["evidence"]
-                    .as_array()
-                    .ok_or("missing terse evidence")?,
-            )
-        {
-            let text = compact.as_str().ok_or("non-string evidence")?;
-            assert_eq!(
-                Some(expand_terse_string(text, &legend).as_str()),
-                original.as_str()
-            );
-        }
-        assert_eq!(terse["findings"][0]["id"], "same-id");
-        Ok(())
-    }
-
-    #[test]
-    fn terse_keeps_marginal_repetitions_inline_in_either_order() -> Result<(), String> {
-        let marginal = "123456789012345678901234";
-        let profitable =
-            "A much longer sentence repeated often enough to pay for its legend entry.";
-        let mut sizes = Vec::new();
-        for evidence in [
-            vec![marginal, profitable, profitable, profitable, marginal],
-            vec![profitable, profitable, profitable, marginal, marginal],
-        ] {
-            let input = serde_json::json!({"findings": [{"evidence": evidence}]});
-            let original = serde_json::to_string(&input).map_err(|error| error.to_string())?;
-            let output = super::render_terse(&original)?;
-            let terse: Value = serde_json::from_str(&output).map_err(|error| error.to_string())?;
-            let legend = legend_of(&terse);
-            assert_eq!(terse["rendering"], "terse");
-            assert_eq!(legend.len(), 1);
-            assert!(legend.values().any(|text| text == profitable));
-            assert!(!legend.values().any(|text| text == marginal));
-            let entries = terse["findings"][0]["evidence"]
-                .as_array()
-                .ok_or("missing terse evidence")?;
-            for (entry, expected) in entries.iter().zip(&evidence) {
-                let text = entry.as_str().ok_or("expected string")?;
-                assert_eq!(expand_terse_string(text, &legend), *expected);
-                if *expected == marginal {
-                    assert_eq!(text, marginal);
-                }
-            }
-            sizes.push(output.len());
-        }
-        assert_eq!(sizes[0], sizes[1]);
-        Ok(())
-    }
-
-    #[test]
-    fn terse_requires_a_standalone_margin_for_each_legend_entry() -> Result<(), String> {
-        // Collective byte savings do not override the per-entry admission
-        // margin. A 41-byte repeated value exactly breaks even alone; the
-        // next byte pays the complete field cost and is admitted.
-        for (width, count, codes) in [
-            (24usize, 1usize, false),
-            (26, 4, false),
-            (24, 7, false),
-            (41, 1, false),
-            (42, 1, true),
-        ] {
-            let evidence: Vec<String> = (0..count)
-                .flat_map(|index| {
-                    let text = format!("{index:0width$}");
-                    [text.clone(), text]
-                })
-                .collect();
-            let mut inline = serde_json::json!({"findings": [{"evidence": evidence}]});
-            let original = serde_json::to_string(&inline).map_err(|error| error.to_string())?;
-            let output = super::render_terse(&original)?;
-            let terse: Value = serde_json::from_str(&output).map_err(|error| error.to_string())?;
-            let legend = legend_of(&terse);
-            inline["rendering"] = Value::String("terse".to_string());
-            if codes {
-                assert_eq!(legend.len(), count);
-                let inline_text =
-                    serde_json::to_string(&inline).map_err(|error| error.to_string())?;
-                assert!(output.len() < inline_text.len() + 1);
-                let entries = terse["findings"][0]["evidence"]
-                    .as_array()
-                    .ok_or("missing terse evidence")?;
-                for (entry, expected) in entries.iter().zip(&evidence) {
-                    let code = entry.as_str().ok_or("expected code")?;
-                    assert_eq!(legend.get(code), Some(expected));
-                }
-            } else {
-                assert_eq!(terse, inline);
-                assert!(legend.is_empty());
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn terse_keeps_empty_and_singleton_documents_inline() -> Result<(), String> {
-        for input in [
-            r#"{"findings":[]}"#,
-            r#"{"findings":[{"evidence":["Only one long sentence should stay in the output."]}]}"#,
-            r#"{"findings":[{"evidence":["First unique long sentence remains inline.","Second unique long sentence remains inline."]}]}"#,
-        ] {
-            let output = super::render_terse(input)?;
-            let value: Value = serde_json::from_str(&output).map_err(|error| error.to_string())?;
-            let original: Value = serde_json::from_str(input).map_err(|error| error.to_string())?;
-            assert_eq!(value["findings"], original["findings"]);
-            assert!(value.get(LEGEND_KEY).is_none());
-            // The profile marker is an unavoidable constant overhead.
-            let compact = crate::output::compact_json::finish(
-                input.to_string(),
-                &crate::output::format::OutputFormat::JsonCompact,
-            );
-            assert!(output.len() > compact.len());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn terse_fails_closed_on_non_json_input() -> Result<(), String> {
-        let error = match super::render_terse("not json") {
-            Err(error) => error,
-            Ok(document) => {
-                return Err(format!("non-JSON input must not pass through: {document}"));
-            }
+fn restore_related_rows_in(findings: &mut Value, terse: &Value) -> Result<(), String> {
+    // `table_row` is a reference only when the table is present.
+    let Some(table) = terse.get(RELATED_TEST_TABLE_KEY).and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for finding in findings.as_array_mut().ok_or("findings")? {
+        let Some(rows) = finding.get_mut(RELATED_TESTS).and_then(Value::as_array_mut) else {
+            continue;
         };
-        assert!(error.contains("terse"), "unexpected error: {error}");
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            let Some(index) = row.remove(TABLE_ROW_KEY) else {
+                continue;
+            };
+            let index = index.as_u64().ok_or("table_row is not an index")?;
+            let core = usize::try_from(index)
+                .ok()
+                .and_then(|index| table.get(index))
+                .and_then(Value::as_object)
+                .ok_or("table_row points outside related_test_table")?;
+            for (key, value) in core {
+                if row.insert(key.clone(), value.clone()).is_some() {
+                    return Err(format!("core field {key} was not removed"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn restore_indexed_rows_in(
+    findings: &mut Value,
+    terse: &Value,
+    kind: IndexedRowKind,
+) -> Result<(), String> {
+    let table = terse.get(kind.table_key()).and_then(Value::as_array);
+    fn restore_slice(
+        rows: &mut [Value],
+        table: Option<&Vec<Value>>,
+        kind: IndexedRowKind,
+    ) -> Result<(), String> {
+        for row in rows.iter_mut() {
+            // Without a table the surface was left unindexed, so only an integer
+            // row, which no producer writes, shows that the table was lost.
+            if row.is_object() || (table.is_none() && !row.is_u64()) {
+                continue;
+            }
+            let index = row.as_u64().ok_or_else(|| {
+                format!("{} row is not an object or table index", kind.table_key())
+            })?;
+            let replacement = usize::try_from(index)
+                .ok()
+                .and_then(|index| table?.get(index))
+                .ok_or_else(|| format!("{} row index is outside its table", kind.table_key()))?;
+            *row = replacement.clone();
+        }
         Ok(())
     }
 
-    #[test]
-    fn terse_never_drops_unrelated_fields_even_when_values_repeat() -> Result<(), String> {
-        // Equal values do not make `language` and `note` semantic aliases.
-        let doc = r#"{"schema_version":"0.2","findings":[{"id":"probe:x","language":"Reachable tests can plausibly activate this changed behavior","note":"Reachable tests can plausibly activate this changed behavior"}]}"#;
-        let terse = super::render_terse(doc)?;
-        let terse: Value = serde_json::from_str(&terse).map_err(|error| error.to_string())?;
-        let finding = &terse["findings"][0];
-        assert_eq!(
-            finding["language"].as_str(),
-            Some("Reachable tests can plausibly activate this changed behavior")
-        );
-        assert_eq!(finding["note"], finding["language"]);
-        Ok(())
+    for finding in findings.as_array_mut().ok_or("findings")? {
+        let Some(finding) = finding.as_object_mut() else {
+            continue;
+        };
+        if let Some(rows) = kind.rows_mut(finding) {
+            restore_slice(rows, table, kind)?;
+        }
+        if matches!(kind, IndexedRowKind::ObservedValue)
+            && let Some(Value::Array(rows)) = finding.get_mut(OBSERVED_VALUES)
+        {
+            restore_slice(rows, table, kind)?;
+        }
     }
+    Ok(())
 }
+
+#[cfg(test)]
+mod tests;

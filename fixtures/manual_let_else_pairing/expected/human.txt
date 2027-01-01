@@ -1,0 +1,52 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/manual_let_else_pairing/input
+
+Summary: 26 changed behaviors checked on 11 candidate lines: 3 no test path, 23 unclear (15 base-side evidence, not candidate edit targets)
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 4 changed files, 38 changed lines
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Next step: Trace the changed value to its output or effect, and inspect what the related test
+    actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or
+    tighten a test only if this finds a gap; compare old and new code with the project's configured
+    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+  File: ./src/display.rs:125
+  Static exposure: unknown (severity: note, confidence 0.66)
+  Gap ID (for scripts): gap:rust:src/display.rs:pad:return_value:return_value:let_some_min_width=formatter.width_else
+  Changed behavior: let Some(min_width) = formatter.width() else {
+  Analyzer limit: ripr could not follow the changed value to something a test can check (a return value or side effect)
+  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
+  Evidence: reach yes · infection yes · propagation unknown · observation unknown · assertion weak
+    - reach yes: Related tests appear to reach pad: test_align
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 13 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/manual_let_else_pairing/input --diff <cwd>/fixtures/manual_let_else_pairing/diff.patch --mode fast probe:src_display.rs:return_value:8187c7a2
+  ripr context --root <cwd>/fixtures/manual_let_else_pairing/input --diff <cwd>/fixtures/manual_let_else_pairing/diff.patch --mode fast --at probe:src_display.rs:return_value:8187c7a2
+  no repair start offered: ripr found 52 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+
+Hidden:
+  25 finding(s) omitted: 10 lower-priority, 15 base-side evidence (not candidate edit targets).
+    - ./build.rs:8 (no path)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
+  Not listed: 9 ripr could not judge, 15 in old code (not an edit target)
+  Hidden classes:
+    no path = no test path was found
+  More: rerun with --format human-full (full evidence) or --format json (machine data)

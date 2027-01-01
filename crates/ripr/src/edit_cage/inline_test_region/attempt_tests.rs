@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "edit_cage"))]
 //! Repository-level controls for the inline test-module region bound to a
 //! repair attempt (#5210): the production `capture_attempt_baseline` and
 //! `evaluate_repository_edit_cage_with_head_movement` path over real Git.
@@ -83,6 +84,8 @@ fn inline_policy() -> Result<EditCagePolicy, String> {
         ignored_build_output: None,
         untracked_build_lockfile: None,
         inline_test_module_target: true,
+        external_test_file_target: false,
+        declared_cargo_test_target: false,
         new_test_proposal: None,
     })
 }
@@ -118,6 +121,45 @@ fn inserting_a_test_function_into_the_governed_inline_module_is_compliant() -> R
         .ok_or("a changed confined target must carry its region observation")?;
     assert!(observation.admitted, "{observation:?}");
     assert_eq!(observation.module, "tests");
+    Ok(())
+}
+
+/// #21155: rustc drops a leading byte-order mark, so such a file starts a
+/// repair like any other. The mark itself is outside the test module: an edit
+/// that adds or drops it is refused.
+#[test]
+fn a_leading_byte_order_mark_is_kept_and_does_not_hide_the_test_module() -> Result<(), String> {
+    let marked = |source: &str| format!("\u{feff}{source}");
+    for (name, before, after, admitted) in [
+        ("kept", marked(LIB), marked(&with_new_test(LIB)), true),
+        ("dropped", marked(LIB), with_new_test(LIB), false),
+        ("added", LIB.to_string(), marked(&with_new_test(LIB)), false),
+    ] {
+        let fixture = fixture(&format!("byte-order-mark-{name}"), &before)?;
+        let baseline = capture_attempt_baseline(&fixture.root, &inline_policy()?)
+            .map_err(|error| format!("{name}: {error}"))?;
+        write_lib(&fixture, &after)?;
+        let (delta, verdict) = evaluate_repository_edit_cage_with_head_movement(
+            &baseline,
+            HeadMovement::RequireBaselineHead,
+        )?;
+        let observation = delta
+            .inline_test_region
+            .ok_or("a changed confined target must carry its region observation")?;
+        assert_eq!(observation.admitted, admitted, "{name}: {observation:?}");
+        assert_eq!(
+            verdict.status == EditCageVerdictStatus::Compliant,
+            admitted,
+            "{name}: {verdict:?}"
+        );
+        if !admitted {
+            assert!(
+                inline_violation_reason(&verdict)
+                    .is_some_and(|reason| reason.contains("production_edit")),
+                "{name}: {verdict:?}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -458,6 +500,7 @@ fn a_confined_target_change_without_an_observation_fails_closed() -> Result<(), 
         &AttemptDelta {
             comparable: true,
             inline_test_region: None,
+            external_test_file_region: None,
             changes: vec![AttemptPathChange::modified("src/lib.rs")],
         },
     );

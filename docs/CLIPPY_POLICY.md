@@ -39,8 +39,8 @@ A panic-family call site is acceptable only if it satisfies **both rails**.
   [`clippy.toml`](../clippy.toml) deliberately does not enable
   `allow-unwrap-in-tests`, `allow-expect-in-tests`, `allow-panic-in-tests`,
   `allow-dbg-in-tests`, or `allow-indexing-slicing-in-tests`. The same file
-  pins `msrv = "1.95"` so newer Clippy releases — when run via `rustup` or
-  in an advisory CI lane on a more recent toolchain — do not suggest APIs
+  pins `msrv = "1.95"` so the Rust 1.100 build compiler's Clippy and
+  newer advisory toolchains do not suggest APIs
   that violate the workspace's declared minimum supported Rust version.
 - Every suppression carries a written reason. `clippy::allow_attributes_without_reason`
   is denied at the workspace level, so `#[allow(...)]` and `#[expect(...)]`
@@ -50,6 +50,46 @@ A panic-family call site is acceptable only if it satisfies **both rails**.
   surface. Lints are listed individually so the active set is reviewable.
 - `unsafe_code = "forbid"` workspace-wide. Adding an unsafe island requires
   a separate, dedicated PR and review.
+
+## Required feature coverage
+
+The required Rust lane keeps two strict Clippy invocations, plus a Rust-only
+library lint described below:
+
+```bash
+cargo clippy -p ripr --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+The first lints optional RIPR code, including `lang-perl`, and replaces the
+previous all-features `cargo check` step. Its retained `all_features_check`
+step ID preserves the existing receipt identity; the command now applies
+Clippy diagnostics as well as type checking.
+
+The second retains default-feature workspace coverage. Both are necessary:
+an all-features build omits `#[cfg(not(feature = "lang-perl"))]` branches
+that still need linting in the default build. Warning denial applies to both
+commands, and both include test and example targets.
+
+Neither covers code that only a preview language uses, which compiles in both
+of those builds and goes unused in the supported Rust-only build. That build
+reached 38 warnings before #14263 gated the helpers, so the required run also
+lints its library:
+
+```bash
+cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
+```
+
+Hosted routes run it in shard 2 of `rust-test-shards.yml`, off the gates job's
+critical path; routes that run tests in `rust-gates.yml` run it there.
+`xtask/tests/rust_gate_workflow_contract.rs` pins one step in each workflow and
+its condition. Rust-only test targets are not linted and still warn.
+
+This does not execute optional-feature tests, lint every possible feature
+combination, or establish native-platform coverage beyond the runner used.
+Local impact-selected `precommit`, `check-fast`, and `check-pr` still run
+default-feature Clippy; run the first command above when changing optional
+RIPR code. Advisory future-lint scans retain their separate policy.
 
 ## Active lints
 
@@ -179,7 +219,10 @@ verifies that:
   configured in `[workspace.lints.*]` in `Cargo.toml` at the same level;
 - every `[[planned]]` entry is **not** yet configured in `Cargo.toml`
   (they're future flips, not active);
-- every `[workspace.lints.*]` line has a matching ledger entry;
+- every Rust or Clippy lint in `[workspace.lints.rust]` or
+  `[workspace.lints.clippy]` has a matching ledger entry;
+- every actual Cargo workspace member opts in with `[lints] workspace = true`,
+  without replacing or overriding the shared policy with member-local lint tables;
 - every `[[planned]]` `activate_when_msrv` that is already met by
   `[workspace.package] rust-version` has a remaining non-MSRV `blocked_by`
   (empty or MSRV-only `blocked_by` text fails; `reason` does not satisfy
@@ -189,13 +232,40 @@ verifies that:
   in the past, and a lint that is not already `[[active]]`, `[[planned]]`,
   or present in `Cargo.toml`.
 
+Membership comes from `cargo metadata --format-version 1 --no-deps --locked
+--offline --manifest-path Cargo.toml`, including nondefault members and any
+members Cargo resolves through globs or path dependencies (#13222). The gate
+reads each selected manifest as TOML and rejects missing, false, malformed, or
+member-local lint configuration. It fails if membership discovery is incomplete,
+ambiguous, or unsuccessful; it does not exempt fixture workspaces. This read-only
+metadata command does not build targets, run build scripts, download dependencies,
+or update `Cargo.lock`.
+
+The workspace lint levels are read from parsed TOML. String settings such as
+`panic = "deny"` and table settings such as
+`unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }` participate
+in the same ledger and debt comparisons. Invalid TOML, non-table lint sections,
+missing or non-string table levels, and unsupported levels fail the gate.
+The accepted levels are `allow`, `warn`, `deny`, and `forbid`; Cargo retains
+responsibility for other configuration fields such as `priority` and `check-cfg`.
+
 `activate_when_msrv` on `[[planned]]` entries is compared to
 `[workspace.package] rust-version`. When the recorded MSRV is already
 met, the entry must have a remaining non-MSRV `blocked_by` or be promoted.
 A `blocked_by` that only names an MSRV or Rust version is treated as missing.
 `reason` is narrative and does not satisfy the gate. The values are not
-verified available-since (`clippy::manual_pop_if` records `1.95` while
-`blocked_by` says pinned 1.95.0 Clippy does not recognize the lint).
+verified available-since; historical values may be planned-MSRV guesses.
+
+The lint ledger is decoded as TOML, so comments after table headers and
+multiline strings retain their meaning (#13217). Known fields (`name`,
+`level`, `activate_when_msrv`, `reason`, and `blocked_by`) must be strings;
+the last three remain optional. Invalid TOML, duplicate keys, unsupported
+levels, invalid lint identities, and duplicate identities across active or
+planned rows fail both the lint-policy and debt-policy consumers.
+Each identity is either a bare Rust lint name or a `clippy::<name>`;
+equal bare names in those namespaces still require separate ledger entries.
+Levels are `allow`, `warn`, `deny`, or `forbid`. Unknown documentary fields,
+including `note`, remain supported as established in #3990.
 
 When promoting a planned lint, move the entry from `[[planned]]` to
 `[[active.<group>]]`, add the matching `Cargo.toml` line, and update
@@ -250,6 +320,7 @@ PR 03 promoted these lints after the MSRV 1.95 bump:
 | `clippy::decimal_bitwise_operands` | warn | Make bit masks visually inspectable. |
 | `clippy::manual_checked_ops` | warn | Prefer checked arithmetic over manual guards. |
 | `clippy::manual_take` | warn | Use the standard ownership helper. |
+| `clippy::manual_pop_if` | warn | Prefer conditional pop helpers; promoted with the Rust 1.100 compiler after checking native lint support. |
 | `clippy::duration_suboptimal_units` | warn | Make durations legible without unit conversion. |
 | `clippy::unnecessary_trailing_comma` | warn | Keep format macro calls clean. |
 
@@ -258,7 +329,6 @@ Planned lints retained after PR 03:
 | Lint | Blocker |
 | --- | --- |
 | `clippy::disallowed_fields` | Requires a reviewed `clippy.toml` `disallowed-fields = [...]` protected-seam list; without that config the lint is a no-op. |
-| `clippy::manual_pop_if` | Rust 1.95.0 Clippy does not recognize this lint; promote after the pinned toolchain supports it. |
 | `clippy::indexing_slicing` | Requires per-call `#[expect]` receipts on parser/diff bounded indexing. |
 | `clippy::string_slice` | Pairs with `indexing_slicing`; requires per-call receipts on AST-bounded slicing. |
 

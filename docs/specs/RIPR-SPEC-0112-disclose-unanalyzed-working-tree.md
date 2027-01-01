@@ -148,8 +148,56 @@ the result while the note says it was not analyzed. The note's trigger is the
 adapter-routed subset of that dirty set (`AnalysisResult`
 `uncommitted_source_paths`). If the probe cannot establish committed content,
 the run fails closed with the failing git step named rather than mixing
-committed diff lines with working-tree bytes. Tracked files deleted from the
-working tree are named on stderr, since discovery cannot find them.
+committed diff lines with working-tree bytes. A tracked file deleted from the
+working tree is listed and read as committed.
+
+The files that configure a reading are read as committed too (#21936), and one
+`HEAD` does not hold is absent: Cargo's manifests, `Cargo.lock`,
+`.cargo/config.toml` and toolchain files, pytest's configuration files and
+`conftest.py`, and JSON files such as `tsconfig.json` and `package.json`. They
+are not source files, so they do not trigger the note. A source walk lists what
+`HEAD` holds: it skips untracked and git-ignored files, links and directories,
+linked worktrees and nested repositories, and it lists a deleted regular file.
+
+`cargo metadata` reads the disk. When a Cargo file differs from `HEAD`, a Rust
+source or a directory that could hold a target was added or removed, or a
+`members` glob matches a directory `HEAD` lacks, it runs in a temporary copy of
+the committed Cargo files, with an empty file for each Rust source. The copy is
+removed when the run ends, unless that is killed. It goes to the temporary
+directory, or to `~/.cache`, where no other user can write to a directory above
+it and none holds a Cargo or toolchain file. A `members` glob with `**` uses it
+on a clean tree too.
+
+Limits. In these cases a finding can differ from a clean checkout's, in either
+direction, and can credit a test the commit does not run:
+
+- `cargo metadata` runs in the working tree when the copy would be incomplete:
+  the workspace is declared above the root, a manifest, source or directory is
+  behind a link, a submodule is checked out, a manifest or configuration names a
+  path outside the root or includes another configuration, the toolchain file
+  names a toolchain by path, there are more than 20,000 files, or no private
+  directory is writable. On Windows any committed link has this effect. So does
+  a copy Cargo refuses, as under a `rustup` override. The second probe, which
+  identifies an assertion crate such as `anyhow`, withholds credit instead.
+- Cargo and toolchain files above the analysis root are read from the disk, and
+  do not apply to the copy. A configuration file that a Cargo configuration
+  includes, and files inside a checked-out submodule, are read from the disk.
+- The copy has no directory for a committed one without a Cargo or Rust file.
+  Cargo refuses such a directory under a `members` glob in a clean checkout.
+- An edit hidden with `git update-index --skip-worktree` or
+  `--assume-unchanged` is read from the disk, since Git reports no change.
+- An `include!`d file whose name routes to no language is read from the disk
+  (#21828), and so is a text file pytest collects through `--doctest-glob`.
+- A committed symbolic link the working tree has lost or replaced is missing. A
+  pipe, socket or empty directory that Git does not report is seen on the disk.
+
+Other behavior:
+
+- A git-ignored `Cargo.lock` is read from the disk, as in a clean run beside it.
+- Whether a custom `cfg` is set in the default build is accepted only when the
+  committed and the local Cargo configuration agree, which can withhold credit.
+- `ripr.toml` configures the run itself and is read from the working tree.
+- Verify commands follow the working tree's project layout.
 
 ### Human output
 
@@ -187,6 +235,12 @@ required per the additive field policy in [`docs/OUTPUT_SCHEMA.md`](../OUTPUT_SC
 ### Non-claims
 
 - This spec does NOT change the exit code or gate authority.
+- `ripr check --format agent` discloses the same state with `unanalyzed=`
+  lines (`uncommitted_edits`, `untracked`, `gitignored`) and never prints
+  `done=` after them: the terminal becomes `stop=changes were not analyzed`.
+  The block derives from the shared verification refusals
+  (`unanalyzed_working_tree`, `untracked_source_excluded`), so gitignored-only
+  source is disclosed but does not withhold `done=` (#13926).
 - An empty result with this disclosure does NOT mean the diff is safe; it
   means the committed history had no probes AND uncommitted changes were excluded.
 - This spec does NOT change what the analyzer classifies.
@@ -227,7 +281,7 @@ required per the additive field policy in [`docs/OUTPUT_SCHEMA.md`](../OUTPUT_SC
 ## Required Evidence
 
 - `CheckOutput.unanalyzed_working_tree: bool` field (additive, default `false`).
-- `working_tree_has_tracked_changes(root)` git subprocess helper.
+- `working_tree_has_tracked_changes(root, deadline)` git subprocess helper.
 
 ## Inputs
 
@@ -235,7 +289,7 @@ required per the additive field policy in [`docs/OUTPUT_SCHEMA.md`](../OUTPUT_SC
 | --- | --- | --- |
 | CLI flags `--diff`, `--worktree`, `--candidate-tree` absence | yes | Ensures the analyzed diff is committed history of the live repository |
 | Output format | yes | Repo-scope formats read live files and never disclose |
-| `working_tree_has_tracked_changes(&root)` | yes | Detects uncommitted changes |
+| `working_tree_has_tracked_changes(&root, deadline)` | yes | Detects uncommitted changes |
 
 ## Outputs
 
@@ -251,17 +305,20 @@ required per the additive field policy in [`docs/OUTPUT_SCHEMA.md`](../OUTPUT_SC
 - `crates/ripr/tests/cli_smoke.rs::check_base_head_with_clean_worktree_does_not_show_unanalyzed_working_tree_disclosure`
 - `crates/ripr/tests/cli_smoke.rs::check_default_base_with_uncommitted_edit_analyzes_the_working_tree`
   (`--committed` half)
-- `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_keeps_no_scope_note_only`
-- `crates/ripr/tests/cli_smoke.rs::check_base_names_diff_files_with_uncommitted_edits`
+- `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_names_the_empty_range`
+- `crates/ripr/tests/cli_smoke.rs::check_base_head_with_uncommitted_edit_shows_unanalyzed_working_tree_disclosure`
+- `crates/ripr/src/output/human/agent_tests.rs::empty_report_over_unanalyzed_files_stops_instead_of_done`
+- `crates/ripr/src/output/human/agent_tests.rs::exposed_only_run_with_unanalyzed_files_stops_instead_of_done`
 
 ## Implementation Mapping
 
 | Component | Location |
 |---|---|
 | `CheckOutput::unanalyzed_working_tree` field | `crates/ripr/src/app.rs` |
-| `working_tree_has_tracked_changes` fn | `crates/ripr/src/analysis/diff/load.rs` |
+| `probe_working_tree_tracked_changes_within` and `working_tree_has_tracked_changes(root, deadline)` fns (caller git deadline, #20785) | `crates/ripr/src/analysis/diff/load.rs` |
 | SPEC-0112 disclosure block | `crates/ripr/src/cli/commands/check.rs` |
 | Human rendering | `crates/ripr/src/output/human.rs` |
+| Agent rendering | `crates/ripr/src/output/human/agent.rs` |
 | JSON field | `crates/ripr/src/output/json/report.rs` |
 
 ## CI Proof

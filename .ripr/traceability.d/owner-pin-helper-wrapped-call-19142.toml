@@ -1,0 +1,8 @@
+# Credit an exact owner pin read through one same-file integer helper (#19142).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/owner_pin_helper_wrapped_call.rs::a_pin_through_a_same_file_integer_helper_exposes_the_owner_change",
+  "crates/ripr/tests/owner_pin_helper_wrapped_call.rs::a_helper_that_cannot_carry_the_pin_keeps_the_weak_reading",
+  "crates/ripr/tests/owner_pin_helper_wrapped_call.rs::a_second_mention_or_an_unreadable_helper_signature_never_reads_exposed",
+]

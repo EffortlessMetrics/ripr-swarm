@@ -6,7 +6,7 @@ use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
 use super::owners_tests::{extract_owners, extract_tests};
 use super::{PythonOwner, PythonTest};
 use crate::domain::{ExposureClass, Finding};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type Check = Result<(), String>;
 
@@ -49,8 +49,24 @@ fn classify_edit(
                 .map(|(_, source)| *source)
         }
     });
+    // As in the workspace pass, a skip outside a test's body is read first.
+    let sources = test_files
+        .iter()
+        .map(|(file, text)| (PathBuf::from(file), (*text).to_string()))
+        .collect();
+    super::conditional_defs::mark_tests_that_may_be_skipped(
+        &mut tests,
+        &owners,
+        Path::new("hostile/settings.py"),
+        &sources,
+        &std::collections::BTreeMap::new(),
+        |_| false,
+    );
     let context = PythonNoBehaviorContext {
         sole_line_replacement: sole,
+        // This unit fixture declares its one flat module and all consumers;
+        // physical/configured import custody is exercised by the app tests.
+        module_import_unshadowed: true,
         ..PythonNoBehaviorContext::default()
     };
     classify_change_with_context(
@@ -81,6 +97,51 @@ fn limit_test(body: &str) -> String {
     format!("from hostile.settings import over_limit\n\n\ndef test_it():\n{body}\n")
 }
 
+#[test]
+fn two_argument_round_matches_python_digit_semantics() {
+    use super::module_value::{Scope, Value, evaluate};
+    use rustpython_parser::ast::Mod;
+    use rustpython_parser::{Mode, parse};
+
+    fn run(text: &str) -> Option<Value> {
+        let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
+            return None;
+        };
+        let zero = Value::Int(0);
+        evaluate(
+            expression.body.as_ref(),
+            &Scope {
+                constant: "",
+                value: &zero,
+                parameters: Some(&[]),
+                constant_spellings: &[],
+                reader_spellings: &[],
+                reader: None,
+                model: None,
+                receiver: None,
+                floats: true,
+                callee: None,
+            },
+        )
+    }
+
+    fn float_bits(value: Option<Value>) -> Option<u64> {
+        match value {
+            Some(Value::Float(value)) => Some(value.to_bits()),
+            _ => None,
+        }
+    }
+
+    assert_eq!(float_bits(run("round(2.675, 2)")), Some(2.67f64.to_bits()));
+    assert_eq!(float_bits(run("round(1.005, 2)")), Some(1.0f64.to_bits()));
+    assert_eq!(float_bits(run("round(2.5, 0)")), Some(2.0f64.to_bits()));
+    assert_eq!(run("round(2.5)"), Some(Value::Int(2)));
+    assert_eq!(float_bits(run("round(1.2, True)")), Some(1.2f64.to_bits()));
+    assert_eq!(run("round(123, 2)"), Some(Value::Int(123)));
+    assert_eq!(run("round(1.2, 2.0)"), None);
+    assert_eq!(run("round(1.2, 21)"), None);
+}
+
 fn assert_credited(finding: &Finding) {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     assert!(
@@ -108,7 +169,19 @@ fn assert_abstains(finding: &Finding) {
 #[test]
 fn constant_read_by_a_called_function_with_a_pinning_literal_is_credited() -> Check {
     // 11 > 10 holds, 11 > 12 fails: the assertion notices the edit.
-    assert_credited(&classify_limit(&limit_test("    assert over_limit(11)"))?);
+    let finding = classify_limit(&limit_test("    assert over_limit(11)"))?;
+    assert_credited(&finding);
+    // The string-reader propagation witness does not widen numeric credits.
+    assert_eq!(
+        finding.ripr.propagate.state,
+        crate::domain::StageState::Weak
+    );
+    assert!(
+        finding
+            .flow_sinks
+            .iter()
+            .all(|sink| sink.kind != crate::domain::FlowSinkKind::ReturnValue)
+    );
     assert_credited(&classify_limit(&limit_test(
         "    assert over_limit(11) == True",
     ))?);
@@ -249,6 +322,57 @@ fn the_edit_must_be_the_files_only_changed_line() -> Check {
     Ok(())
 }
 
+pub(crate) fn python_module_fstring_reader_finding(
+    body: &str,
+    test: &str,
+) -> Result<Finding, String> {
+    classify_fstring_reader(body, test)
+}
+
+pub(crate) fn python_module_string_reader_finding(
+    source: &str,
+    old: &str,
+    tests: &[(&str, &str)],
+    edited: bool,
+    others: &[(&str, &str)],
+) -> Result<Finding, String> {
+    classify_string_reader(source, old, tests, edited, others)
+}
+
+pub(crate) fn python_module_value_without_import_identity(
+    source: &str,
+    new: &str,
+    old: &str,
+    test_files: &[(&str, &str)],
+    edited: bool,
+) -> Option<Finding> {
+    let own = Path::new("hostile/settings.py");
+    let owners = owners_of(source);
+    let mut tests = tests_of(test_files);
+    for test in &mut tests {
+        test.constant_rebinding.edited_in_diff = edited;
+    }
+    classify_change_with_context(
+        own,
+        1,
+        new,
+        Some(old),
+        &owners,
+        &tests,
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..PythonNoBehaviorContext::default()
+        },
+        Some(source),
+    )
+}
+
+pub(crate) fn python_module_reader_assertion_parses(source: &str) -> Result<(), String> {
+    super::source_facts::parse_module_result(Path::new("repair.py"), source)
+        .map(|_| ())
+        .map_err(|error| format!("the proposed discriminator must be Python syntax: {error}"))
+}
+
 fn classify_fstring_reader(body: &str, test: &str) -> Result<Finding, String> {
     let source = format!("GREETING = 'hi'\n\n\ndef greet(name):\n{body}\n");
     classify_edit(
@@ -288,23 +412,274 @@ fn fstring_constant_reader_credits_an_exact_old_value_pin() -> Check {
             "assert greet('bob') == '{hello} / bob / hello ☃'",
         ),
     ] {
-        assert_credited(&classify_fstring_reader(body, &fstring_test(assertion))?);
+        let finding = classify_fstring_reader(body, &fstring_test(assertion))?;
+        assert_credited(&finding);
+        assert_eq!(finding.ripr.propagate.state, crate::domain::StageState::Yes);
+        assert!(
+            finding
+                .flow_sinks
+                .iter()
+                .any(|sink| sink.kind == crate::domain::FlowSinkKind::ReturnValue)
+        );
     }
     Ok(())
 }
 
 #[test]
-fn fstring_constant_reader_requires_old_true_new_false() -> Check {
+fn module_string_reader_narrative_stays_with_the_selected_credit() -> Check {
+    use crate::domain::{FlowSinkKind, StageState};
+
+    let imports = "from hostile.settings import GREETING, greet\n\n\n";
+    let direct = "def test_direct():\n    assert GREETING == 'hello'\n";
+    let reader = "def test_reader():\n    assert greet('bob') == 'hello, bob'\n";
+    for reader_first in [false, true] {
+        let (first, second, assertion) = if reader_first {
+            (reader, direct, "assert greet('bob') == 'hello, bob'")
+        } else {
+            (direct, reader, "assert GREETING == 'hello'")
+        };
+        let test = format!("{imports}{first}\n\n{second}");
+        let finding = classify_fstring_reader("    return f'{GREETING}, {name}'", &test)?;
+        assert_credited(&finding);
+        assert_eq!(finding.observed_sink.as_deref(), Some(assertion));
+        assert_eq!(
+            finding
+                .evidence
+                .iter()
+                .filter(|line| line.starts_with("module_value_read:"))
+                .count(),
+            2,
+            "{finding:?}"
+        );
+        let (narrative, kind, text, line, propagation) = if reader_first {
+            (
+                concat!(
+                    "Related Python test reaches a string reader of `<module>` with an ",
+                    "`exact_value` oracle. The evaluated comparison accepts exactly one ",
+                    "of the old and new return values."
+                ),
+                FlowSinkKind::ReturnValue,
+                "return f'{GREETING}, {name}'",
+                5,
+                StageState::Yes,
+            )
+        } else {
+            (
+                concat!(
+                    "Related Python test reaches `<module>` with an `exact_value` oracle. ",
+                    "Static evidence suggests the changed behavior is observed under ",
+                    "an exact-value check."
+                ),
+                FlowSinkKind::Unknown,
+                "GREETING = 'hi'",
+                1,
+                StageState::Weak,
+            )
+        };
+        assert_eq!(finding.missing, vec![narrative.to_string()], "{finding:?}");
+        assert_eq!(finding.flow_sinks.len(), 1, "{finding:?}");
+        let sink = finding.flow_sinks.first().ok_or("the selected sink")?;
+        assert_eq!(sink.kind, kind);
+        assert_eq!(sink.text, text);
+        assert_eq!(sink.line, line);
+        assert_eq!(finding.ripr.propagate.state, propagation);
+    }
+    Ok(())
+}
+
+#[test]
+fn fstring_constant_reader_requires_a_deciding_assertion() -> Check {
     for assertion in [
-        "assert 'bob' in greet('bob')",
-        "assert greet('bob') == 'hi, bob'",
         "assert greet('bob') == 'unrelated'",
+        "assert False and greet('bob') == 'hello, bob'",
+        "assert False and greet('bob') == 'hi, bob'",
         "greet('bob')\n    assert 'bob' == 'bob'",
     ] {
         assert_no_module_value_credit(&classify_fstring_reader(
             "    return f'{GREETING}, {name}'",
             &fstring_test(assertion),
         )?);
+    }
+    Ok(())
+}
+
+fn classify_string_reader(
+    source: &str,
+    old: &str,
+    tests: &[(&str, &str)],
+    edited: bool,
+    others: &[(&str, &str)],
+) -> Result<Finding, String> {
+    let own = Path::new("hostile/settings.py");
+    let mut owners = owners_of(source);
+    let mut extracted = tests_of(tests);
+    let foreign = super::module_value::ForeignWrites::scan(
+        own,
+        others
+            .iter()
+            .chain(tests.iter())
+            .map(|(file, text)| (Path::new(file), *text))
+            .chain([(own, source)]),
+        false,
+    );
+    for owner in owners.iter_mut().filter(|owner| owner.is_module_owner()) {
+        owner.foreign_writes = foreign.clone();
+    }
+    for test in &mut extracted {
+        test.constant_rebinding.edited_in_diff = edited;
+    }
+    let new = source
+        .lines()
+        .next()
+        .ok_or("missing constant declaration")?;
+    classify_change_with_context(
+        own,
+        1,
+        new,
+        Some(old),
+        &owners,
+        &extracted,
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            // This isolated source set has no filesystem/config overrides.
+            // Its scanned foreign modules must still preserve identity.
+            module_import_unshadowed: !foreign.shares_module_name()
+                && !foreign.reflection_elsewhere()
+                && !foreign.names_may_differ_elsewhere(),
+            ..PythonNoBehaviorContext::default()
+        },
+        Some(source),
+    )
+    .ok_or_else(|| "the string edit must yield a finding".to_string())
+}
+
+const STRING_READER: &str =
+    "GREETING = 'hi'\n\n\ndef greet(name):\n    return f'{GREETING}, {name}'\n";
+
+#[test]
+fn module_string_import_identity_guards_direct_and_forwarded_old_pins() -> Check {
+    use super::module_value::{
+        ForeignIndex, ForwarderModule, ModuleEdit, module_constant_evidence,
+    };
+
+    let own = Path::new("hostile/settings.py");
+    let bridge = Path::new("hostile/bridge.py");
+    let bridge_source =
+        "from .settings import greet\n\ndef welcome(name):\n    return greet(name)\n";
+    for (test, credit_count) in [
+        (
+            "from hostile.settings import GREETING\n\ndef test_it():\n    assert GREETING == 'hello'\n",
+            1,
+        ),
+        (
+            "from hostile.bridge import welcome\n\ndef test_it():\n    assert welcome('bob') == 'hello, bob'\n",
+            0,
+        ),
+    ] {
+        let sources = [
+            (own, STRING_READER),
+            (bridge, bridge_source),
+            (Path::new("hostile/__init__.py"), ""),
+            (Path::new("tests/test_settings.py"), test),
+        ];
+        let index = ForeignIndex::build(sources.into_iter(), false);
+        let mut foreign = index.excluding(own);
+        foreign.set_forwarders(vec![ForwarderModule {
+            file: bridge.to_path_buf(),
+            source: bridge_source.to_string(),
+            foreign: index.excluding(bridge),
+        }]);
+        let mut owners = owners_of(STRING_READER);
+        owners.extend(extract_owners(bridge, bridge_source));
+        for owner in owners
+            .iter_mut()
+            .filter(|owner| owner.is_module_owner() && owner.file == own)
+        {
+            owner.foreign_writes = foreign.clone();
+        }
+        let module = owners
+            .iter()
+            .find(|owner| owner.is_module_owner() && owner.file == own)
+            .ok_or("the isolated fixture needs its module owner")?;
+        let tests = tests_of(&[("tests/test_settings.py", test)]);
+        let edit = ModuleEdit {
+            file: own,
+            line: 1,
+            line_text: "GREETING = 'hi'",
+            old_line_text: Some("GREETING = 'hello'"),
+            new_source: STRING_READER,
+        };
+        // The fact admits the direct module. The forwarder is an additional
+        // import route and cannot borrow the changed file's custody proof.
+        let admitted = module_constant_evidence(&edit, module, &owners, &tests, true);
+        assert_eq!(admitted.credits.len(), credit_count, "{test}");
+        assert_eq!(admitted.unresolved_string_read, credit_count == 0, "{test}");
+        let refused = module_constant_evidence(&edit, module, &owners, &tests, false);
+        assert!(refused.unresolved_string_read, "{test}");
+        assert!(refused.credits.is_empty(), "{test}");
+        assert!(refused.string_pins.is_empty(), "{test}");
+        assert!(refused.current_pins.is_empty(), "{test}");
+        assert!(refused.weak_reads.is_empty(), "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn module_string_reader_rejects_opaque_foreign_bindings() -> Check {
+    use super::module_value::{ForeignWrites, ModuleEdit, module_constant_evidence};
+
+    let own = Path::new("hostile/settings.py");
+    for foreign_source in [
+        "import importlib\nsetattr(importlib.import_module('host' + 'ile.set' + 'tings'), 'gr' + 'eet', lambda name: 'hi, bob')\n",
+        "ｇreet = replacement\n",
+        "target.__class__ = Replacement\n",
+    ] {
+        for assertion in [
+            "assert 'bob' in greet('bob')",
+            "assert greet('bob') == 'hi, bob'",
+            "assert greet('bob') == 'hello, bob'",
+        ] {
+            let test = fstring_test(assertion);
+            let tests = tests_of(&[("tests/test_settings.py", &test)]);
+            let mut owners = owners_of(STRING_READER);
+            let edit = ModuleEdit {
+                file: own,
+                line: 1,
+                line_text: "GREETING = 'hi'",
+                old_line_text: Some("GREETING = 'hello'"),
+                new_source: STRING_READER,
+            };
+            let module = owners
+                .iter()
+                .find(|owner| owner.is_module_owner())
+                .ok_or("the isolated reader needs its module owner")?;
+            let admitted = module_constant_evidence(&edit, module, &owners, &tests, true);
+            assert_eq!(admitted.credits.len() + admitted.weak_reads.len(), 1);
+            let foreign = ForeignWrites::scan(
+                own,
+                [
+                    (own, STRING_READER),
+                    (Path::new("conftest.py"), foreign_source),
+                    (Path::new("tests/test_settings.py"), test.as_str()),
+                ]
+                .into_iter(),
+                false,
+            );
+            for owner in owners.iter_mut().filter(|owner| owner.is_module_owner()) {
+                owner.foreign_writes = foreign.clone();
+            }
+            let module = owners
+                .iter()
+                .find(|owner| owner.is_module_owner())
+                .ok_or("the opaque reader needs its module owner")?;
+            // A true physical-module fact must not erase opaque binding facts.
+            let refused = module_constant_evidence(&edit, module, &owners, &tests, true);
+            assert!(refused.unresolved_string_read, "{foreign_source}");
+            assert!(refused.credits.is_empty(), "{foreign_source}");
+            assert!(refused.string_pins.is_empty(), "{foreign_source}");
+            assert!(refused.current_pins.is_empty(), "{foreign_source}");
+            assert!(refused.weak_reads.is_empty(), "{foreign_source}");
+        }
     }
     Ok(())
 }
@@ -1004,7 +1379,16 @@ fn review_9861_replaced_version_guard_or_callable_keeps_module_abstention() -> C
             &[("tests/test_settings.py", test)],
             true,
         )?;
-        assert_abstains(&finding);
+        // Neither arm is certain, so both are owners that name the
+        // ambiguity (#20409) instead of the module-level abstention.
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+        assert!(
+            finding.evidence.iter().any(
+                |line| line.contains("which definition of `versioned` runs is not established")
+            ),
+            "{:?}",
+            finding.evidence
+        );
     }
     Ok(())
 }
@@ -1196,6 +1580,28 @@ fn subtracting_the_excluded_file_matches_rebuilding_every_write_set() {
             "{own:?}"
         );
     }
+}
+
+#[test]
+fn implicit_builtin_mapping_is_guarded_without_a_dict_declaration() {
+    let reader = Path::new("reader.py");
+    let helper = Path::new("helper.py");
+    let sources = [
+        (reader, "def lookup(): return str('before')\n"),
+        (helper, "mapping = __builtins__\nmapping['str'] = stable\n"),
+    ];
+    let index = super::module_value::ForeignIndex::build(sources.iter().copied(), false);
+    assert!(
+        index
+            .excluding(reader)
+            .may_mutate_table("__builtins__", reader)
+    );
+    assert!(
+        !index
+            .excluding(helper)
+            .may_mutate_table("__builtins__", helper)
+    );
+    assert!(!index.excluding(reader).may_mutate_table("TABLE", reader));
 }
 
 #[test]
@@ -3219,4 +3625,77 @@ fn package_init_prefilter_ignores_non_init_files() {
     assert!(shadows.is_empty(), "{shadows:?}");
     assert!(!opaque);
     assert!(!parsed);
+}
+
+#[test]
+fn a_definition_that_may_be_missing_is_credited_only_by_a_test_that_needs_it() -> Check {
+    let platform =
+        "import sys\n\nif sys.platform == 'zz':\n    def scale(x):\n        return x * 3\n";
+    let optional = "try:\n    import nope_\n    def scale(x):\n        return x * 3\nexcept ImportError:\n    pass\n";
+    let read = |source: &str, test: &str| -> Result<Finding, String> {
+        let line = source
+            .lines()
+            .position(|line| line.contains("return x * 3"))
+            .ok_or("changed return must be present")?
+            + 1;
+        classify_edit(
+            source,
+            line,
+            "        return x * 3",
+            "        return x * 2",
+            &[("tests/test_settings.py", test)],
+            true,
+        )
+    };
+    let direct =
+        "from hostile import settings\n\ndef test_it():\n    assert settings.scale(3) == 9\n";
+    for source in [platform, optional] {
+        let finding = read(source, direct)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        for test in [
+            // The name is looked up first.
+            "from hostile import settings\n\ndef test_it():\n    if hasattr(settings, 'scale'):\n        assert settings.scale(3) == 9\n",
+            "from hostile import settings\n\ndef test_it():\n    try:\n        assert settings.scale(3) == 9\n    except AttributeError:\n        pass\n",
+            // The test repeats the platform guard.
+            "import sys\nfrom hostile import settings\n\ndef test_it():\n    if sys.platform == 'zz':\n        assert settings.scale(3) == 9\n",
+            // Something outside the test skips it on another platform.
+            "import sys, pytest\nfrom hostile import settings\n\ndef setup_module():\n    if sys.platform != 'zz':\n        pytest.skip('zz only')\n\ndef test_it():\n    assert settings.scale(3) == 9\n",
+            "import sys, pytest\nfrom hostile import settings\n\ndef on_zz():\n    if sys.platform != 'zz':\n        pytest.skip('zz only')\n\ndef test_it():\n    on_zz()\n    assert settings.scale(3) == 9\n",
+        ] {
+            let finding = read(source, test)?;
+            assert_eq!(
+                finding.class,
+                ExposureClass::StaticUnknown,
+                "{test}: {finding:?}"
+            );
+        }
+    }
+    // A built-in of the same name answers where the definition is missing.
+    let finding = read(
+        &platform.replace("scale", "abs"),
+        "from hostile.settings import *\n\ndef test_it():\n    assert abs(9) == 9\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// A caller a later block may replace still reaches what it calls, but the
+/// reach grades nothing (#20409).
+#[test]
+fn a_caller_a_later_block_may_replace_still_relates_its_test() -> Check {
+    let source = "import os\n\n\ndef helper(a):\n    return a + 2\n\n\ndef f(a):\n    return helper(a)\n\n\nif os.name == 'nt':\n    def f(a):\n        return a\n";
+    let finding = classify_edit(
+        source,
+        5,
+        "    return a + 2",
+        "    return a + 1",
+        &[(
+            "tests/test_settings.py",
+            "from hostile.settings import f\n\n\ndef test_it():\n    assert f(1) == 2\n",
+        )],
+        true,
+    )?;
+    assert_ne!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    Ok(())
 }

@@ -1,0 +1,10 @@
+# #19723: a baseline without a numeric actionable count yields null deltas
+# with a gap_delta_note instead of reporting every current gap as new.
+[[extend]]
+id = "RIPR-SPEC-0075"
+tests = [
+  "crates/ripr/src/app/pr_summary/json/tests.rs::baseline_without_a_numeric_actionable_count_projects_no_deltas",
+]
+code = [
+  "crates/ripr/src/app/pr_summary/json.rs",
+]

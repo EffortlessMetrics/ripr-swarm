@@ -4,12 +4,10 @@
 //!
 //! The command reads recent runs of the routed Rust workflow (default
 //! "Routed Rust Small") through `gh run list` / `gh run view` and makes CI
-//! cost and failure loops visible. The single most important signal it
-//! surfaces is the disk-guard tempfail tax (issue #1058): a poisoned
-//! self-hosted host whose scratch disk is consumed by another swarm's work
-//! dir trips `ci-disk-guard` (exit 75), so routed lanes fail-fast and retry.
-//! Separating those runner-scratch infrastructure failures from real product
-//! (test/gate/build) failures is what this report exists to do.
+//! cost and failure loops visible. Required execution now uses GitHub-hosted
+//! gates and shards (#14200). Historical runs still retain their private-host
+//! and disk-guard tempfail classifications, so retirement does not erase spent
+//! minutes or relabel old infrastructure failures as product failures.
 //!
 //! The report is `advisory-report-only`: it never fails CI, never reruns or
 //! mutates any run, and changes no CI behavior. It calls `gh` exactly the way
@@ -18,6 +16,8 @@
 //! subprocess surface. For offline or sandboxed use it also accepts
 //! `--input <path>`, a JSON file the caller produces (for example
 //! `gh run list --workflow "Routed Rust Small" --json ... > runs.json`).
+
+mod lifecycle;
 
 use crate::run::{run_output_optional, run_output_owned};
 use serde_json::{Value, json};
@@ -32,9 +32,9 @@ const CI_BUDGET_MD: &str = "ci-budget.md";
 const CI_BUDGET_USAGE: &str =
     "usage: cargo xtask ci-budget [--workflow <name>] [--limit <n>] [--input <path>]";
 
-/// The impl lanes a routed run can land on, parsed from job names. The route
-/// and result coordinator jobs are tracked separately and are never counted
-/// as the routed lane of a run.
+/// Implementation lanes observed in current and historical runs. Retain the
+/// retired private-host names to account for old costs; a missing route job is
+/// not a runner-inventory observation. Coordinators are tracked separately.
 const IMPL_LANES: &[&str] = &["cx43", "cpx42", "cx53", "github"];
 
 pub(crate) fn ci_budget(args: &[String]) -> Result<(), String> {
@@ -134,6 +134,9 @@ fn non_empty_arg<'a>(args: &'a [String], index: usize, flag: &str) -> Result<&'a
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct RawJob {
+    database_id: Option<u64>,
+    native_job: Value,
+    annotations: Value,
     name: String,
     conclusion: String,
     status: String,
@@ -143,6 +146,8 @@ struct RawJob {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct RawRun {
+    head_sha: String,
+    observed_attempt: Option<u64>,
     database_id: u64,
     display_title: String,
     conclusion: String,
@@ -170,7 +175,7 @@ fn collect_runs_live(workflow: &str, limit: usize) -> Result<Vec<RawRun>, String
         "--limit".to_string(),
         limit_text,
         "--json".to_string(),
-        "databaseId,displayTitle,conclusion,status,event,headBranch,createdAt,startedAt,updatedAt,attempt,number".to_string(),
+        "databaseId,displayTitle,conclusion,status,event,headBranch,headSha,createdAt,startedAt,updatedAt,attempt,number".to_string(),
     ];
     let list_json = run_output_owned("gh", &list_args)?;
     let mut runs = parse_runs_value(
@@ -179,14 +184,26 @@ fn collect_runs_live(workflow: &str, limit: usize) -> Result<Vec<RawRun>, String
     )?;
     for run in &mut runs {
         let id = run.database_id.to_string();
-        let jobs_json =
-            run_output_optional("gh", &["run", "view", &id, "--json", "jobs"]).unwrap_or_default();
+        let attempt = run.attempt.to_string();
+        let jobs_json = run_output_optional(
+            "gh",
+            &["run", "view", &id, "--attempt", &attempt, "--json", "jobs"],
+        )
+        .unwrap_or_default();
         if !jobs_json.trim().is_empty() {
             run.jobs = parse_jobs(&jobs_json);
+            if lifecycle::terminal_problem(&run.status, &run.conclusion) {
+                for job in &mut run.jobs {
+                    lifecycle::collect(job);
+                }
+            }
         }
         if run.conclusion.eq_ignore_ascii_case("failure") {
-            run.failed_log = run_output_optional("gh", &["run", "view", &id, "--log-failed"])
-                .unwrap_or_default();
+            run.failed_log = run_output_optional(
+                "gh",
+                &["run", "view", &id, "--attempt", &attempt, "--log-failed"],
+            )
+            .unwrap_or_default();
         }
     }
     Ok(runs)
@@ -229,6 +246,8 @@ fn raw_run_from_value(item: &Value) -> Result<RawRun, String> {
         .unwrap_or_default();
     Ok(RawRun {
         database_id,
+        head_sha: json_str(item, "headSha"),
+        observed_attempt: item["attempt"].as_u64().filter(|n| *n > 0),
         display_title: json_str(item, "displayTitle"),
         conclusion: json_str(item, "conclusion"),
         status: json_str(item, "status"),
@@ -256,6 +275,9 @@ fn parse_jobs(text: &str) -> Vec<RawJob> {
 
 fn raw_job_from_value(value: &Value) -> RawJob {
     RawJob {
+        database_id: value["databaseId"].as_u64().filter(|n| *n > 0),
+        native_job: value["native_job"].clone(),
+        annotations: value["annotations"].clone(),
         name: json_str(value, "name"),
         conclusion: json_str(value, "conclusion"),
         status: json_str(value, "status"),
@@ -301,56 +323,107 @@ fn lane_of(job_name: &str) -> &'static str {
 /// gate or never started). Skipped jobs report a `skipped` conclusion.
 fn job_ran(job: &RawJob) -> bool {
     let conclusion = job.conclusion.to_lowercase();
-    !matches!(conclusion.as_str(), "" | "skipped" | "neutral")
+    if matches!(conclusion.as_str(), "skipped" | "neutral") {
+        return false;
+    }
+    job.status.eq_ignore_ascii_case("in_progress") || !conclusion.is_empty()
 }
 
 /// The impl lane a whole run routed to: the impl-lane job that actually ran.
-/// The routed workflow gates every non-selected impl lane behind an `if:`, so
-/// we prefer a job that ran and fall back to the first impl job otherwise.
+/// Never credit a skipped implementation job as an executed lane. Native H
+/// admission, docs-only proof and an early refusal can all skip every impl job;
+/// job presence alone cannot distinguish them or establish product success.
 /// `unknown` when no impl job is present (for example a run whose jobs were
 /// not fetched).
 fn run_routed_lane(run: &RawRun) -> &'static str {
-    let mut fallback = None;
+    let mut implementation_present = false;
     for job in &run.jobs {
         let lane = lane_of(&job.name);
         if IMPL_LANES.contains(&lane) {
             if job_ran(job) {
                 return lane;
             }
-            fallback.get_or_insert(lane);
+            implementation_present = true;
         }
     }
-    fallback.unwrap_or("unknown")
+    if implementation_present {
+        "not_executed"
+    } else {
+        "unknown"
+    }
 }
 
 /// Classify a failed run's failure from its log text. The disk-guard signal
-/// (issue #1058) wins over everything: a "disk guard" message or exit 75 is
-/// always infrastructure, never a product failure.
+/// (issue #1058) takes precedence only in runtime output. GitHub's command
+/// previews contain unexecuted branches and are not failure evidence.
 fn classify_failure(log: &str) -> &'static str {
-    let lower = log.to_lowercase();
+    let runtime = runtime_log(log);
+    let lower = runtime.to_lowercase();
     if lower.contains("disk guard")
         || lower.contains("disk-guard")
         || lower.contains("exit 75")
         || lower.contains("exit code 75")
     {
         "infra_disk_guard"
-    } else if log.trim().is_empty() {
-        "unknown"
-    } else if lower.contains("lost communication")
-        || lower.contains("received a shutdown signal")
-        || lower.contains("the runner has received")
-        || lower.contains("runner_capacity_unavailable")
-        || lower.contains("no_idle_runner")
+    } else if lower.contains("test result: failed")
+        || lower.contains("error: could not compile")
+        || lower.contains("error[e")
     {
+        "product"
+    } else if lower.contains("runner_capacity_unavailable") || lower.contains("no_idle_runner") {
         "infra_other"
     } else {
-        "product"
+        "unknown"
     }
+}
+
+/// Retain runtime output and ordinary diagnostic groups, excluding only the
+/// runner's `Run ...` command-preview groups (including their environment).
+fn runtime_log(log: &str) -> String {
+    let mut preview_depth = 0usize;
+    let mut output = String::new();
+    for line in log.lines() {
+        let message = runner_log_message(line);
+        if preview_depth > 0 {
+            if message.starts_with("##[group]") {
+                preview_depth = preview_depth.saturating_add(1);
+            } else if message == "##[endgroup]" {
+                preview_depth -= 1;
+            }
+        } else if message == "##[group]Run"
+            || message.starts_with("##[group]Run ")
+            || message.starts_with("##[group]Run\t")
+        {
+            // A script whose first line is blank opens as `##[group]Run `
+            // with nothing after the space; trimming yields the bare marker.
+            preview_depth = 1;
+        } else {
+            output.push_str(line);
+            output.push('\n');
+        }
+    }
+    output
+}
+
+fn runner_log_message(line: &str) -> &str {
+    // `gh run view --log-failed` prepends job, step, and UTC timestamp.
+    // Raw/offline logs may omit either prefix. Do not recognize marker text
+    // embedded in an echoed shell statement as an actual runner marker.
+    let payload = line.splitn(3, '\t').nth(2).unwrap_or(line).trim();
+    if let Some((timestamp, message)) = payload.split_once(' ')
+        && timestamp.ends_with('Z')
+        && timestamp.as_bytes().get(4) == Some(&b'-')
+        && timestamp.contains('T')
+    {
+        return message.trim();
+    }
+    payload
 }
 
 /// Extract the GB-free figure reported near a disk-guard message, if present.
 fn extract_disk_guard_gb_free(log: &str) -> Option<f64> {
-    let lines: Vec<&str> = log.lines().collect();
+    let runtime = runtime_log(log);
+    let lines: Vec<&str> = runtime.lines().collect();
     for (index, line) in lines.iter().enumerate() {
         let lower = line.to_lowercase();
         if lower.contains("disk guard")
@@ -476,6 +549,8 @@ struct CiBudgetReport {
     failure_total: usize,
     infra_disk_guard: usize,
     product_failures: usize,
+    runner_interruptions: usize,
+    lifecycle: Vec<lifecycle::Observation>,
     infra_other: usize,
     unknown_failures: usize,
     total_attempts: u64,
@@ -493,6 +568,8 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
     let mut failure_classes: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut lane_durations: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut disk_guard_events = Vec::new();
+    let mut lifecycle = Vec::new();
+    let duplicate_jobs = lifecycle::duplicate_jobs(runs);
     let mut queue_waits = Vec::new();
 
     let mut total_attempts = 0u64;
@@ -532,8 +609,26 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
             }
         }
 
+        let observations = lifecycle::observations(run, &duplicate_jobs);
         if conclusion == "failure" {
-            let class = classify_failure(&run.failed_log);
+            let log_class = classify_failure(&run.failed_log);
+            // A runtime disk-guard signal is a specific infrastructure cause and
+            // keeps precedence; lifecycle evidence refines only the other classes.
+            let class = if log_class == "infra_disk_guard" {
+                log_class
+            } else if log_class == "product"
+                || observations.iter().any(|r| r.category == "product_failed")
+            {
+                "product"
+            } else if !observations.is_empty()
+                && observations
+                    .iter()
+                    .all(|r| r.category == "runner_interruption_reported")
+            {
+                "runner_interruption_reported"
+            } else {
+                log_class
+            };
             *failure_classes.entry(class).or_insert(0) += 1;
             if class == "infra_disk_guard" {
                 disk_guard_events.push(DiskGuardEvent {
@@ -544,6 +639,8 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
                 });
             }
         }
+
+        lifecycle.extend(observations);
 
         for job in &run.jobs {
             let job_lane = lane_of(&job.name);
@@ -589,6 +686,11 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
         failure_total,
         infra_disk_guard: failure_classes
             .get("infra_disk_guard")
+            .copied()
+            .unwrap_or(0),
+        lifecycle,
+        runner_interruptions: failure_classes
+            .get("runner_interruption_reported")
             .copied()
             .unwrap_or(0),
         product_failures: failure_classes.get("product").copied().unwrap_or(0),
@@ -667,7 +769,9 @@ fn report_json(report: &CiBudgetReport) -> Value {
         "total_runs": report.total_runs,
         "by_conclusion": by_conclusion,
         "by_lane": by_lane,
+        "lifecycle": &report.lifecycle,
         "failure_classification": {
+            "runner_interruption_reported": report.runner_interruptions,
             "failure_total": report.failure_total,
             "infra_disk_guard": report.infra_disk_guard,
             "product": report.product_failures,
@@ -710,6 +814,12 @@ fn report_markdown(report: &CiBudgetReport) -> String {
     );
 
     body.push_str("## Runs by conclusion\n\n");
+    body.push_str(
+        "These are workflow conclusions across events and phases, not counts of product \
+         qualifications or landed changes. An admission-only H success still needs full G \
+         proof. Runs whose implementation jobs are all skipped stay in the denominator \
+         under `not_executed`; missing job inventory is `unknown`.\n\n",
+    );
     if report.by_conclusion.is_empty() {
         body.push_str("(no runs)\n\n");
     } else {
@@ -740,6 +850,7 @@ fn report_markdown(report: &CiBudgetReport) -> String {
         body.push('\n');
     }
 
+    lifecycle::markdown(&report.lifecycle, &mut body);
     body.push_str("## Failure classification\n\n");
     body.push_str(&format!("Total failed runs: {}\n\n", report.failure_total));
     body.push_str("| Class | Runs |\n| --- | --- |\n");
@@ -749,6 +860,10 @@ fn report_markdown(report: &CiBudgetReport) -> String {
     ));
     body.push_str(&format!("| `product` | {} |\n", report.product_failures));
     body.push_str(&format!("| `infra_other` | {} |\n", report.infra_other));
+    body.push_str(&format!(
+        "| `runner_interruption_reported` | {} |\n",
+        report.runner_interruptions
+    ));
     body.push_str(&format!("| `unknown` | {} |\n\n", report.unknown_failures));
     if report.infra_disk_guard > 0 {
         body.push_str(&format!(
@@ -847,6 +962,72 @@ fn markdown_cell(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn command_preview_is_not_failure_evidence() -> Result<(), String> {
+        let log = "job\tstep\t2026-11-06T00:00:00Z ##[group]Run status=pass\n\
+                   job\tstep\t2026-11-06T00:00:00Z message=\"disk-guard tempfailed; 12 GB free; exit 75\"\n\
+                   job\tstep\t2026-11-06T00:00:00Z echo runner_capacity_unavailable\n\
+                   job\tstep\t2026-11-06T00:00:00Z ##[endgroup]\n\
+                   job\tstep\t2026-11-06T00:00:01Z test result: FAILED\n";
+        if classify_failure(log) != "product" || extract_disk_guard_gb_free(log).is_some() {
+            return Err("echoed shell source was credited as a disk-guard failure".to_string());
+        }
+        let actual_guard = format!("{log}##[warning]disk guard tempfail; 8 GB free\n");
+        if classify_failure(&actual_guard) != "infra_disk_guard"
+            || extract_disk_guard_gb_free(&actual_guard) != Some(8.0)
+        {
+            return Err("actual disk-guard output was lost after a command preview".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn blank_first_line_command_preview_is_not_failure_evidence() -> Result<(), String> {
+        // A script whose first line is blank opens as `##[group]Run ` with
+        // nothing after the space; trimming must not lose the opener.
+        let log =
+            "##[group]Run \nci-disk-guard /mnt/ci-scratch 35\n##[endgroup]\ntest result: FAILED\n";
+        if classify_failure(log) != "product" || extract_disk_guard_gb_free(log).is_some() {
+            return Err("blank-first-line preview was credited as runtime evidence".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn command_preview_does_not_hide_real_runner_shutdown() -> Result<(), String> {
+        let preview =
+            "##[group]Run echo 'lost communication'\nreceived a shutdown signal\n##[endgroup]\n";
+        if classify_failure(&format!("{preview}test result: FAILED")) != "product" {
+            return Err(
+                "echoed runner diagnostic was credited as infrastructure failure".to_string(),
+            );
+        }
+        if classify_failure(&format!(
+            "{preview}The runner has received a shutdown signal"
+        )) != "unknown"
+        {
+            return Err(
+                "unbound shutdown text was promoted to an infrastructure cause".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_filter_preserves_diagnostic_groups_and_refuses_incomplete_previews()
+    -> Result<(), String> {
+        let log = "##[group]Run shell command\necho ##[endgroup]\n##[group]nested preview\ndisk guard\n##[endgroup]\n##[endgroup]\n##[group]Diagnostics\ntest result: FAILED\n##[endgroup]\n";
+        if runtime_log(log) != "##[group]Diagnostics\ntest result: FAILED\n##[endgroup]\n"
+            || classify_failure(log) != "product"
+        {
+            return Err("preview filtering changed an ordinary diagnostic group".to_string());
+        }
+        if classify_failure("##[group]Run echo disk-guard\nexit 75") != "unknown" {
+            return Err("an incomplete command preview supplied failure evidence".to_string());
+        }
+        Ok(())
+    }
+
     fn run_list_sample() -> &'static str {
         r#"[
             {"databaseId": 101, "displayTitle": "fix: scratch", "conclusion": "failure", "status": "completed", "event": "pull_request", "headBranch": "fix-a", "createdAt": "2026-06-07T10:00:00Z", "startedAt": "2026-06-07T10:00:30Z", "updatedAt": "2026-06-07T10:05:00Z", "attempt": 1},
@@ -866,6 +1047,7 @@ mod tests {
             status: "completed".to_string(),
             started_at: "2026-06-07T10:01:00Z".to_string(),
             completed_at: "2026-06-07T10:11:00Z".to_string(),
+            ..RawJob::default()
         }
     }
 
@@ -888,6 +1070,7 @@ mod tests {
                         status: "completed".to_string(),
                         started_at: "2026-06-07T11:01:00Z".to_string(),
                         completed_at: "2026-06-07T11:19:00Z".to_string(),
+                        ..RawJob::default()
                     }];
                     run.failed_log =
                         "error[E0308]: test assertion failed\nthread 'tests::foo' panicked\ntest result: FAILED. 1 failed".to_string();
@@ -910,6 +1093,70 @@ mod tests {
         assert_eq!(lane_of("Route Ripr Rust Small"), "route");
         assert_eq!(lane_of("Ripr Rust Small Result"), "result");
         assert_eq!(lane_of("something else"), "other");
+    }
+
+    #[test]
+    fn admission_success_does_not_credit_skipped_product_jobs() -> Result<(), String> {
+        let mut runs = sample_runs()?;
+        let admission = runs.first_mut().ok_or("missing admission fixture")?;
+        admission.conclusion = "success".to_string();
+        let mut skipped = jobs_cx43(false);
+        skipped.name = "Ripr Rust Small on GitHub Hosted / Rust gates".to_string();
+        skipped.conclusion = "skipped".to_string();
+        let mut result = skipped.clone();
+        result.name = "Ripr Rust Small Result".to_string();
+        result.conclusion = "success".to_string();
+        admission.jobs = vec![skipped, result];
+        assert_eq!(run_routed_lane(admission), "not_executed");
+
+        let report = build_report("Routed Rust Small", 40, &runs);
+        assert_eq!(report.total_runs, 3, "admission stays in the denominator");
+        assert_eq!(
+            report.total_attempts, 4,
+            "old attempts stay in the denominator"
+        );
+        let not_executed = report
+            .by_lane
+            .iter()
+            .find(|lane| lane.lane == "not_executed")
+            .ok_or("missing not-executed lane")?;
+        assert_eq!(not_executed.total, 1);
+        assert_eq!(not_executed.success, 1);
+        assert!(!report.by_lane.iter().any(|lane| lane.lane == "github"));
+        assert!(!report.durations.iter().any(|lane| lane.lane == "github"));
+
+        let admission = runs.first_mut().ok_or("missing admission fixture")?;
+        admission.jobs.clear();
+        assert_eq!(run_routed_lane(admission), "unknown");
+        admission.jobs = vec![jobs_cx43(true)];
+        assert_eq!(run_routed_lane(admission), "cx43");
+        Ok(())
+    }
+
+    #[test]
+    fn running_product_jobs_are_distinct_from_unstarted_or_skipped() -> Result<(), String> {
+        let mut run = RawRun {
+            jobs: vec![RawJob {
+                name: "Ripr Rust Small on GitHub Hosted / Rust gates".to_string(),
+                ..RawJob::default()
+            }],
+            ..RawRun::default()
+        };
+        for (status, conclusion, lane) in [
+            ("in_progress", "", "github"),
+            ("queued", "", "not_executed"),
+            ("waiting", "", "not_executed"),
+            ("completed", "skipped", "not_executed"),
+            ("completed", "neutral", "not_executed"),
+            ("completed", "success", "github"),
+            ("completed", "failure", "github"),
+        ] {
+            let job = run.jobs.first_mut().ok_or("missing product fixture")?;
+            job.status = status.to_string();
+            job.conclusion = conclusion.to_string();
+            assert_eq!(run_routed_lane(&run), lane, "{status}/{conclusion}");
+        }
+        Ok(())
     }
 
     #[test]

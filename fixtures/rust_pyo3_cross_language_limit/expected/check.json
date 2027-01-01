@@ -29,6 +29,13 @@
         "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
         "discriminate": {"state":"no","confidence":"medium","summary":"No assertion can discriminate the changed behavior without a reachable test"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
       "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No tests were found, so activation/infection cannot be estimated", "propagation yes: Changed behavior appears to influence returned value: 5", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches returned value: 5 (line 6)"],
       "flow_sinks": [
         {"kind":"return_value","text":"5","line":6}
@@ -53,8 +60,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "This owner is exposed across a language boundary (FFI or binding); whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
-      "suggested_next_action": "This owner is exposed across a language boundary (FFI or binding); whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
+      "recommended_next_step": "This owner is exposed across a language boundary (FFI or binding), itself or as part of a library only another language can call; whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
+      "suggested_next_action": "This owner is exposed across a language boundary (FFI or binding), itself or as part of a library only another language can call; whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
       "language": "rust",
       "static_limit_kind": "cross_language_oracle_visibility_unresolved",
       "source_currentness": "candidate_current"
@@ -79,6 +86,13 @@
         "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
         "discriminate": {"state":"no","confidence":"medium","summary":"No assertion can discriminate the changed behavior without a reachable test"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
       "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No tests were found, so activation/infection cannot be estimated", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test"],
       "flow_sinks": [
       ],
@@ -102,8 +116,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "This owner is exposed across a language boundary (FFI or binding); whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
-      "suggested_next_action": "This owner is exposed across a language boundary (FFI or binding); whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
+      "recommended_next_step": "This owner is exposed across a language boundary (FFI or binding), itself or as part of a library only another language can call; whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
+      "suggested_next_action": "This owner is exposed across a language boundary (FFI or binding), itself or as part of a library only another language can call; whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
       "language": "rust",
       "static_limit_kind": "cross_language_oracle_visibility_unresolved",
       "source_currentness": "candidate_current"

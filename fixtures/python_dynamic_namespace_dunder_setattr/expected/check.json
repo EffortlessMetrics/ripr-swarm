@@ -30,9 +30,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+        {"code": "boundary_input_not_established", "summary": "static evidence cannot tell whether a related test input reaches the changed boundary"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; static evidence cannot tell whether a related test input reaches the changed boundary. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:shop_pricing.py:python_preview:b9038d35",
         "family": "predicate",
@@ -49,12 +49,19 @@
         "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
       "evidence_path": ["reach yes: 1 related Python test(s) found for owner `discounted_total`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if amount >= DISCOUNT_THRESHOLD: (line 5)", "related test tests/test_pricing.py:6 test_discount uses strong exact value oracle: assert discounted_total(DISCOUNT_THRESHOLD) == 9_000", "source function argument value amount = 20000 at line 9"],
       "flow_sinks": [
         {"kind":"unknown","text":"if amount >= DISCOUNT_THRESHOLD:","line":5}
       ],
       "evidence": ["owner: discounted_total", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_pricing.py", "suggested_test_name: test_discount", "suggested_test_node_id: tests/test_pricing.py::test_discount", "suggested_verify_command: python -m pytest tests/test_pricing.py::test_discount", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_discount)", "test_fixtures: monkeypatch (test_discount)", "test_verify_command: python -m pytest tests/test_pricing.py::test_discount (test_discount)", "related_test_relation: syntactic_call (test_discount)", "test_oracle: exact_value strong (test_discount)"],
-      "missing": ["A strong Python oracle reaches `discounted_total`, but static evidence does not place a related test input at the changed predicate boundary. Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `amount >= DISCOUNT_THRESHOLD`."],
+      "missing": ["static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target"],
       "assertion_texts": {
         "9": "assert discounted_total(20_000) == 18_000"
       },
@@ -99,8 +106,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "",
-      "suggested_next_action": "",
+      "recommended_next_step": "Inspect the related test inputs to `discounted_total` and run the focused test to check whether it distinguishes this boundary change.",
+      "suggested_next_action": "Inspect the related test inputs to `discounted_total` and run the focused test to check whether it distinguishes this boundary change.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
@@ -137,6 +144,13 @@
         "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `mocked_module` prevents a safe Python discriminator claim."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
+      ],
       "evidence_path": ["reach yes: 1 related Python test(s) found for owner `checkout`", "infection unknown: Static limit `mocked_module` prevents a safe Python infection claim.", "propagation unknown: Static limit `mocked_module` prevents a safe Python propagation claim.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Static limit `mocked_module` prevents a safe Python discriminator claim.", "related test tests/test_route.py:7 test_checkout uses strong exact value oracle: assert response.status_code == 422"],
       "flow_sinks": [
       ],

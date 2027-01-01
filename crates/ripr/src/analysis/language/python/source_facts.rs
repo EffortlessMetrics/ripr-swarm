@@ -1,10 +1,11 @@
 use super::admission::PythonAdmissionContext;
 use super::module_constants::{
-    module_literal_constants, module_object_bindings, with_module_rebinding,
+    module_constants_with_arithmetic, module_object_bindings, with_module_rebinding,
 };
 use super::owners_tests::{
-    TestImportContext, collect_imports_from_statements, collect_owners_from_statements,
-    collect_tests_from_statements, module_owner,
+    TestImportContext, collect_exported_mixin_tests, collect_imports_from_statements,
+    collect_owners_from_statements, collect_tests_from_statements, imported_mixin_uses,
+    module_owner,
 };
 use super::source_utils::{
     SourceText, is_test_file, line_for_range_end, line_for_range_start, text_for_range,
@@ -12,9 +13,7 @@ use super::source_utils::{
 use super::{PythonFramework, PythonOwner, PythonTest, expr_full_name};
 use crate::domain::{LanguageId as DomainLanguageId, OwnerKind, StaticLimitKind};
 use rustpython_parser::{
-    Mode,
     ast::{self, Expr, Mod, Ranged, Stmt},
-    parse,
     text_size::{TextRange, TextSize},
 };
 use std::{
@@ -71,6 +70,38 @@ pub(super) struct PythonSourceFacts {
     /// non-test file that parses, the files whose owners the workspace keeps
     /// (#10914).
     pub(super) star_facts: Option<super::reexports::PrimedStarFacts>,
+    /// The bindings the derived-expectation pass reads, from this parse of
+    /// the file as written; set only by [`extract_workspace_source_facts`] on
+    /// a test file that parses, so a warm run does not parse every test file
+    /// again for them.
+    #[serde(default)]
+    pub(super) derived_bindings: Option<super::derived_expectation::FileBindings>,
+    /// A test file's uncollected top-level classes' `test*` members, read as
+    /// tests of that class for a consumer in a sibling module
+    /// (`imported_mixins.rs`, #17852). Never tests of this file on their own.
+    #[serde(default)]
+    pub(super) exported_mixin_tests: Vec<PythonTest>,
+    /// The classes of `exported_mixin_tests` that override what the runner
+    /// calls (`mixin_run_hooks.rs`).
+    #[serde(default)]
+    pub(super) overriding_mixins: Vec<String>,
+    /// A test file's `TestCase` classes whose first opaque base a `from`
+    /// import binds (`imported_mixins.rs`, #17852).
+    #[serde(default)]
+    pub(super) imported_mixin_uses: Vec<super::imported_mixins::PythonImportedMixinUse>,
+    /// A test file's classes that only an imported base can make a unittest
+    /// case, with their tests (`project_case_bases.rs`, #21496).
+    #[serde(default)]
+    pub(super) imported_base_tests: super::project_case_bases::ImportedBaseTests,
+    /// What this non-test module's own level proves about route
+    /// applications: factories and router inclusions (`route_apps.rs`,
+    /// #14144/#14145). Default for a test file or one that does not parse.
+    #[serde(default)]
+    pub(super) route_apps: super::route_apps::RouteAppFacts,
+    /// Module-level `Name = Machine.TestCase` registrations of Hypothesis
+    /// state machines in a test file (#10761).
+    #[serde(default)]
+    pub(super) generated_machines: Vec<super::generated_machine::PythonGeneratedMachine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -417,7 +448,7 @@ fn find_triple_open(code: &str) -> Option<(char, usize)> {
 }
 
 fn read_framework_evidence_prefix(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    let file = crate::bounded_input::open_repository_file(path).ok()?;
     let mut buf = Vec::new();
     file.take(PYTHON_FRAMEWORK_EVIDENCE_PREFIX_BYTES + 1)
         .read_to_end(&mut buf)
@@ -589,22 +620,17 @@ fn is_top_level_module_import_line(line: &str, module: &str) -> bool {
 
 /// Whether an INI-style file exists and contains the given section header.
 fn ini_section_present(path: &Path, section: &str) -> bool {
-    std::fs::read_to_string(path)
+    crate::bounded_input::read_repository_artifact(path)
         .map(|text| text.lines().any(|line| line.trim() == section))
         .unwrap_or(false)
 }
 
+/// Parse `source` as a Python module, memoized per thread (#17677).
+///
+/// Returns an owned copy of the shared tree; callers that only read the tree
+/// can borrow it through [`super::module_parse::parse_module_shared`] instead.
 pub(super) fn parse_module_result(path: &Path, source: &str) -> Result<Mod, String> {
-    if let Some(reason) = super::parse_budget::nesting_budget_reason(source) {
-        return Err(reason);
-    }
-    let source_path = path.to_string_lossy();
-    let module = parse(source, Mode::Module, source_path.as_ref())
-        .map_err(|err| format!("parse_error: {err}"))?;
-    match module {
-        Mod::Module(_) => Ok(module),
-        _ => Err("parse_error: expected Python module; fix the Python syntax error in the changed file and rerun".to_string()),
-    }
+    super::module_parse::parse_module_shared(path, source).map(|module| (*module).clone())
 }
 
 #[cfg(test)]
@@ -648,19 +674,25 @@ pub(super) fn source_facts_syntax_parse_error(
 /// [`extract_source_facts`] for a workspace file the foreign index will read:
 /// also lexes the source as written for that index (#10914).
 pub(super) fn extract_workspace_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
-    let mut facts = extract_source_facts_with(file, source, true);
-    facts.foreign_lexes = Some(super::module_value::ForeignLexes::of(source));
+    let mut facts = extract_source_facts_with(file, source, true, true);
+    facts.foreign_lexes = super::module_value::ForeignLexes::for_workspace(source);
     facts
 }
 
 pub(super) fn extract_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
-    extract_source_facts_with(file, source, false)
+    extract_source_facts_with(file, source, false, true)
 }
 
 /// `workspace` also answers the star-export questions of the file's public
 /// owners from this parse, which the workspace re-export pass would otherwise
-/// parse the file again for.
-fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> PythonSourceFacts {
+/// parse the file again for. `inline` reads a test's calls of its file's own
+/// helpers as the helpers' statements; a source written that way is final.
+fn extract_source_facts_with(
+    file: &Path,
+    source: &str,
+    workspace: bool,
+    inline: bool,
+) -> PythonSourceFacts {
     let mut snapshot = PythonSourceFacts {
         file: file.to_path_buf(),
         language: DomainLanguageId::Python.as_str(),
@@ -668,7 +700,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         tests: Vec::new(),
         fixtures: Vec::new(),
         fixture_side_effects: super::fixtures::FixtureSideEffects::default(),
-        substitution_scope: super::fixture_substitution::SubstitutionScope::default(),
+        substitution_scope: super::fixture_substitution::SubstitutionScope::unparsed(),
         helper_module: super::helper_assertions::PythonHelperModule::default(),
         conftest_implicit_setup: false,
         conftest_declares_fixture_or_hook: false,
@@ -680,6 +712,13 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         foreign_lexes: None,
         star_facts: None,
         module_attribute_writes: Vec::new(),
+        derived_bindings: None,
+        exported_mixin_tests: Vec::new(),
+        overriding_mixins: Vec::new(),
+        imported_mixin_uses: Vec::new(),
+        imported_base_tests: Default::default(),
+        route_apps: super::route_apps::RouteAppFacts::default(),
+        generated_machines: Vec::new(),
     };
     let module = match parse_module_result(file, source) {
         Ok(Mod::Module(module)) => module,
@@ -705,19 +744,86 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &module.body,
     ));
     let imports = collect_imports_from_statements(file, &module.body);
+    let file_imports = super::shared_list::SharedList::from(imports.as_slice());
     snapshot.module_attribute_writes =
-        super::module_constants::module_attribute_writes(&module.body, &imports);
+        super::module_constants::module_attribute_writes(file, &module.body, &imports);
     // A plain test's calls to a same-file assertion helper read as the
     // helper's asserts (#9636); extract from the rewritten source, which keeps
     // every line number. The foreign index reads the file as written, so the
     // assigned attributes stay those of the original source.
-    if is_test_file(file)
+    if inline
+        && is_test_file(file)
         && let Some(inlined) = super::helper_inline::inline_test_helpers(source, &module.body)
         // Defence in depth: a rewrite that fails to parse degrades to the
         // original source (unknown), never to a file with no tests.
-        && matches!(parse_module_result(file, &inlined), Ok(Mod::Module(_)))
+        && let Ok(Mod::Module(inlined_module)) = parse_module_result(file, &inlined)
     {
-        let mut rewritten = extract_source_facts(file, &inlined);
+        let mut rewritten = extract_source_facts_with(file, &inlined, false, false);
+        // A class of another file that inherits these tests may define their
+        // `self.` helper again.
+        let mixins: std::collections::BTreeSet<String> = rewritten
+            .exported_mixin_tests
+            .iter()
+            .filter_map(|test| test.qualified_name.split_once('.'))
+            .map(|(class, _)| class.to_string())
+            .collect();
+        if !mixins.is_empty() {
+            let kept = super::helper_inline::inline_outside(source, &module.body, &mixins);
+            let kept = kept.as_deref().unwrap_or(source);
+            if kept != inlined {
+                rewritten.exported_mixin_tests =
+                    extract_source_facts_with(file, kept, false, false).exported_mixin_tests;
+            }
+        }
+        // Tests an imported base may add take the same passes as the others.
+        let certain_tests = rewritten.tests.len();
+        rewritten
+            .tests
+            .append(&mut rewritten.imported_base_tests.tests);
+        // A test whose helper call was inlined no longer spells the helper;
+        // read the file as written so it keeps the helper reach (#19567).
+        for test in &mut rewritten.tests {
+            test.constant_rebinding.helper_reach_inlined = !test.constant_rebinding.implicit_reach;
+        }
+        super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
+        // The body of a helper read whole into its tests spells their calls again.
+        let called = super::helper_inline::helpers_read_whole(
+            (source, &module.body),
+            (&inlined, &inlined_module.body),
+        );
+        if !called.is_empty() {
+            let names_outside = |left_out: &std::collections::BTreeSet<String>| {
+                super::constant_arithmetic::names_outside_tests_and(
+                    &inlined,
+                    &inlined_module.body,
+                    left_out,
+                )
+                .map(std::sync::Arc::new)
+            };
+            // A function that nothing runs is left out as well (#22204), and
+            // comes back when something outside the file may run it.
+            let mut read = called.clone();
+            read.extend(super::helper_inline::functions_nothing_runs(
+                &inlined,
+                &inlined_module.body,
+            ));
+            let called_names = names_outside(&called);
+            let names = if read.len() == called.len() {
+                called_names.clone()
+            } else {
+                names_outside(&read)
+            };
+            let others_called = super::admission::module_helpers_but(&inlined_module.body, &called);
+            let others = super::admission::module_helpers_but(&inlined_module.body, &read);
+            for test in &mut rewritten.tests {
+                let bindings = &mut test.constant_rebinding;
+                bindings.names_outside_called_helpers = called_names.clone();
+                bindings.names_outside_read_helpers = names.clone();
+                bindings.helper_reach_inlined |= !others_called;
+                bindings.helper_reach_unrun_only = !bindings.helper_reach_inlined && !others;
+                bindings.helper_reach_inlined |= !others;
+            }
+        }
         rewritten.assigned_attributes = snapshot.assigned_attributes;
         rewritten.module_attribute_writes = snapshot.module_attribute_writes;
         // The re-export pass reads the file as written.
@@ -729,7 +835,20 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut rewritten.tests,
             );
+            super::known_equality_helpers::prove_known_equality_helpers(
+                source,
+                Some(&module.body),
+                &mut rewritten.exported_mixin_tests,
+            );
+            // The names a helper's statements bind in a test are in the
+            // rewritten source alone.
+            rewritten.derived_bindings =
+                Some(super::derived_expectation::FileBindings::read_inlined(
+                    &inlined_module.body,
+                    inlined,
+                ));
         }
+        rewritten.imported_base_tests.tests = rewritten.tests.split_off(certain_tests);
         return rewritten;
     }
     // One line-start index per file; every line lookup below is a binary
@@ -750,24 +869,154 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_range,
     );
 
-    let module_constants = module_literal_constants(source, &module.body);
+    let module_constants = module_constants_with_arithmetic(source, &module.body);
     collect_owners_from_statements(
         file,
         source,
         &module.body,
         None,
         None,
-        &imports,
+        &file_imports,
         &module_constants,
         &mut snapshot.owners,
     );
-    let module_objects = module_object_bindings(source, &module.body);
+    super::module_namesake::mark_module_namesakes(file, &module.body, &mut snapshot.owners);
+    // One list each for the module, shared by every owner of it (#20855).
+    let module_objects = std::sync::Arc::new(module_object_bindings(source, &module.body));
+    let (module_rebound_names, opaque_module_rebound_names) =
+        super::module_constants::module_rebound_names(source, &module.body);
+    let module_rebound_names = std::sync::Arc::new(module_rebound_names);
+    let opaque_module_rebound_names = std::sync::Arc::new(opaque_module_rebound_names);
+    let import_time_called =
+        super::related_tests::import_time_calls::import_time_called_functions(&module.body);
+    let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
+    let attributes_read =
+        super::related_tests::imported_module_calls::attribute_names_read(&module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
+        owner.class_facts.name_read_as_attribute = attributes_read.contains(&owner.name);
         owner.class_facts.module_objects = module_objects.clone();
+        owner.class_facts.module_rebound_names = module_rebound_names.clone();
+        owner.class_facts.opaque_module_rebound_names = opaque_module_rebound_names.clone();
+        owner.class_facts.import_time_called =
+            owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
+        owner.class_facts.literal_setattr_callback =
+            owner.qualified_name == owner.name && callbacks.contains(&owner.name);
+    }
+    let class_ancestors: std::collections::BTreeMap<String, Option<std::sync::Arc<Vec<String>>>> =
+        super::file_class_ancestry::file_class_ancestors(&module.body)
+            .into_iter()
+            .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
+            .collect();
+    let mut class_descendants = std::collections::BTreeMap::new();
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| !owner.class_path.is_empty())
+    {
+        let class = owner.class_path.rsplit('.').next().unwrap_or_default();
+        owner.class_facts.ancestors = class_ancestors.get(class).cloned().flatten();
+        owner.class_facts.descendants = class_descendants
+            .entry(class.to_string())
+            .or_insert_with(|| {
+                std::sync::Arc::new(super::file_class_ancestry::descendants_of(
+                    class,
+                    &class_ancestors,
+                ))
+            })
+            .clone();
+    }
+    // #18358: a name dispatch is read only where `getattr` is the builtin.
+    if snapshot
+        .owners
+        .iter()
+        .any(|owner| !owner.same_class_dispatch.is_empty())
+        && !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("getattr")
+    {
+        for owner in &mut snapshot.owners {
+            owner.same_class_dispatch.clear();
+        }
+    }
+    let value_tables: std::collections::HashMap<String, Vec<String>> =
+        super::module_callees::module_value_tables(&module.body)
+            .into_iter()
+            .collect();
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| !owner.value_refs.is_empty())
+    {
+        let held: Vec<String> = owner
+            .value_refs
+            .iter()
+            .filter_map(|name| value_tables.get(name))
+            .flatten()
+            .cloned()
+            .collect();
+        owner.value_refs.extend(held);
+        owner.value_refs.sort();
+        owner.value_refs.dedup();
+    }
+    // Calls through an attribute of a typed receiver (#19633), for the owners
+    // whose qualified name is theirs alone in this file.
+    let receiver_callees = super::receiver_attribute_calls::receiver_method_callees(
+        &module.body,
+        &module_rebound_names,
+        &imports,
+    );
+    if !receiver_callees.is_empty() {
+        let mut names: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for owner in &snapshot.owners {
+            *names.entry(owner.qualified_name.as_str()).or_default() += 1;
+        }
+        let unique: Vec<bool> = snapshot
+            .owners
+            .iter()
+            .map(|owner| names.get(owner.qualified_name.as_str()) == Some(&1))
+            .collect();
+        for (owner, unique) in snapshot.owners.iter_mut().zip(unique) {
+            let expected = if owner.class_path.is_empty() {
+                owner.name.clone()
+            } else {
+                format!("{}.{}", owner.class_path, owner.name)
+            };
+            if unique
+                && owner.owner_kind.is_some()
+                && owner.qualified_name == expected
+                && let Some(callees) = receiver_callees.get(&owner.qualified_name)
+            {
+                owner.class_facts.receiver_method_callees = callees.clone();
+            }
+        }
+    }
+    // The enclosing class's routes into a nested class's methods (#20581).
+    super::same_class_callees::nested_class::apply_nested_class_entries(
+        &module.body,
+        snapshot.assigned_attributes.as_deref().unwrap_or_default(),
+        &mut snapshot.owners,
+    );
+    super::blueprint_prefix::apply_blueprint_prefixes(
+        &module.body,
+        &module_rebound_names,
+        &mut snapshot.owners,
+    );
+    if !is_test_file(file) {
+        let route_receivers: Vec<&str> = snapshot
+            .owners
+            .iter()
+            .flat_map(|owner| owner.route_receivers.iter().map(String::as_str))
+            .collect();
+        snapshot.route_apps = super::route_apps::route_app_facts(
+            written,
+            &module.body,
+            &imports,
+            &module_rebound_names,
+            &route_receivers,
+        );
     }
     mark_rebound_decorators(source, &mut snapshot.owners);
+    super::decorator_guidance::mark_pydantic_validators(source, &module.body, &mut snapshot.owners);
     super::cli_subcommand::mark_cli_subcommands(
         source,
         &module.body,
@@ -776,28 +1025,111 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     );
     snapshot
         .owners
-        .push(module_owner(file, source, module_range, &imports));
+        .push(module_owner(file, source, module_range, &file_imports));
+    super::shared_list::reshare_owner_imports(&mut snapshot.owners);
     let module_values = super::module_constants::module_stable_names(source, &module.body);
+    let admission = PythonAdmissionContext::of_module(&module.body, &imports, &dotted_dir(file))
+        .with_swallowing_wrappers(source, &module.body, &imports);
+    let module_import_context = TestImportContext {
+        body: &imports,
+        definition: &[],
+        module_values: &module_values,
+        module_statements: &module.body,
+        standard_unittest_root: None,
+        almost_unittest_root: None,
+        subclassed: false,
+        async_case: false,
+        assumed: None,
+        admission: &admission,
+    };
     collect_tests_from_statements(
         file,
         source,
         &module.body,
         None,
         false,
-        TestImportContext {
-            body: &imports,
-            definition: &[],
-            module_values: &module_values,
-            standard_unittest_list: false,
-            subclassed: false,
-            admission: &PythonAdmissionContext::of_module(
-                &module.body,
-                &imports,
-                &dotted_dir(file),
-            ),
-        },
+        module_import_context,
         &mut snapshot.tests,
     );
+    // The tests of classes that only the workspace pass can call unittest
+    // cases (#21496). They take every module-level pass below, then move to
+    // `imported_base_tests` at the end.
+    let certain_tests = snapshot.tests.len();
+    if is_test_file(file) {
+        let (assumed, classes) =
+            super::owners_tests::classes_with_imported_bases(&module.body, &imports);
+        if !classes.is_empty() {
+            collect_tests_from_statements(
+                file,
+                source,
+                &module.body,
+                None,
+                false,
+                TestImportContext {
+                    assumed: Some(&assumed),
+                    ..module_import_context
+                },
+                &mut snapshot.tests,
+            );
+            snapshot.imported_base_tests.classes = classes;
+        }
+    }
+    let assumed_names: Vec<String> = snapshot.tests[certain_tests..]
+        .iter()
+        .map(|test| test.qualified_name.clone())
+        .collect();
+    super::owners_tests::apply_replaced_checks(source, &module.body, &mut snapshot.tests);
+    // A sibling module's class may inherit this module's mixins (#17852).
+    // Their tests take every module-level pass below with this module's own
+    // tests, then move to `exported_mixin_tests` at the end.
+    let own_tests = snapshot.tests.len();
+    let mut exported_names = Vec::new();
+    if is_test_file(file) {
+        collect_exported_mixin_tests(
+            file,
+            source,
+            &module.body,
+            module_import_context,
+            &mut snapshot.tests,
+            &mut snapshot.overriding_mixins,
+        );
+        exported_names = snapshot.tests[own_tests..]
+            .iter()
+            .map(|test| test.qualified_name.clone())
+            .collect();
+        snapshot.imported_mixin_uses = imported_mixin_uses(
+            file,
+            source,
+            &module.body,
+            &module_values,
+            &super::test_activation::module_controls(
+                source,
+                &module.body,
+                &imports,
+                &module_values,
+                super::owners_tests::module_case_ids_unresolved(
+                    file,
+                    &module.body,
+                    super::parametrize::ParametrizeScope {
+                        imports: &[],
+                        module_values: &module_values,
+                        class_names: &[],
+                        class_opaque: false,
+                        module_source: Some(source),
+                        module_statements: Some(&module.body),
+                    },
+                ),
+            ),
+        );
+        snapshot.generated_machines =
+            super::generated_machine::collect_generated_machines(source, &module.body, &imports);
+    }
+    // After the exported mixin tests join: their bodies read this module too.
+    let module_classes =
+        std::sync::Arc::new(super::local_receivers::plain_module_classes(&module.body));
+    for test in &mut snapshot.tests {
+        test.module_classes = std::sync::Arc::clone(&module_classes);
+    }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =
         super::fixtures::collect_fixture_side_effects(source, &module.body, &imports);
@@ -824,15 +1156,104 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                     }
                     _ => false,
                 })));
-    with_module_rebinding(source, &module.body, &module_constants, &mut snapshot.tests);
-    super::test_activation::apply_module_controls(&module.body, &imports, &mut snapshot.tests);
-    let implicit_reach = super::admission::module_implicit_reach(source, &module.body, &imports);
-    let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
-    for test in &mut snapshot.tests {
-        test.constant_rebinding.implicit_reach |= implicit_reach;
-        test.constant_rebinding.header_reach |= header_reach;
+    let module_approx_bands =
+        super::approx_behind_name::module_approx_band_constants(source, &module.body, &imports);
+    with_module_rebinding(
+        source,
+        &module.body,
+        &module_constants,
+        &module_approx_bands,
+        &mut snapshot.tests,
+    );
+    super::test_activation::apply_module_controls(
+        source,
+        &module.body,
+        &imports,
+        &module_values,
+        !snapshot.tests.is_empty()
+            && super::owners_tests::module_case_ids_unresolved(
+                file,
+                &module.body,
+                super::parametrize::ParametrizeScope {
+                    imports: &[],
+                    module_values: &module_values,
+                    class_names: &[],
+                    class_opaque: false,
+                    module_source: Some(source),
+                    module_statements: Some(&module.body),
+                },
+            ),
+        &mut snapshot.tests,
+    );
+    super::test_activation::apply_local_stub_decorators(
+        &module.body,
+        &module_values,
+        &mut snapshot.tests,
+    );
+    super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);
+    // Module-wide reach facts are read only through the tests, so a file
+    // without tests skips the whole-module passes (#19567 review).
+    if !snapshot.tests.is_empty() {
+        let setup_reach = super::admission::module_setup_reach(source, &module.body, &imports);
+        let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
+        let outside_test_names =
+            super::constant_arithmetic::names_outside_tests(source, &module.body)
+                .map(std::sync::Arc::new);
+        // A function of the file that nothing runs holds no call of its own
+        // (#22204); the file as written keeps its names in `outside_test_names`.
+        let unrun = super::helper_inline::functions_nothing_runs(source, &module.body);
+        let names_outside_read_helpers = (!unrun.is_empty())
+            .then(|| {
+                super::constant_arithmetic::names_outside_tests_and(source, &module.body, &unrun)
+            })
+            .flatten()
+            .map(std::sync::Arc::new);
+        let helper_names = std::sync::Arc::new(super::admission::module_helper_names(&module.body));
+        let helpers_wired = super::admission::module_helpers_wired(source, &module.body);
+        let route_clients = std::sync::Arc::new(super::route_client::module_route_clients(
+            source,
+            &module.body,
+        ));
+        let import_parts =
+            std::sync::Arc::new(super::constant_arithmetic::import_parts(file, &module.body));
+        for test in &mut snapshot.tests {
+            test.constant_rebinding.import_parts = import_parts.clone();
+            test.constant_rebinding.module_route_clients = route_clients.clone();
+            test.constant_rebinding.helper_names = helper_names.clone();
+            test.constant_rebinding.helpers_wired |= helpers_wired;
+            test.constant_rebinding.implicit_reach |= setup_reach;
+            test.constant_rebinding.setup_reach |= setup_reach;
+            test.constant_rebinding.header_reach |= header_reach;
+            test.constant_rebinding.outside_test_names = outside_test_names.clone();
+            if names_outside_read_helpers.is_some() {
+                test.constant_rebinding.names_outside_read_helpers =
+                    names_outside_read_helpers.clone();
+            }
+        }
+        super::value_helpers::attach_value_helpers(
+            file,
+            written,
+            &module.body,
+            &imports,
+            &mut snapshot.tests,
+        );
+        // The helper half of `implicit_reach` is per test (#19567).
+        super::admission::mark_helper_reach(source, &module.body, &mut snapshot.tests);
     }
     super::oracles::unittest_list::withhold_modified_oracles(&mut snapshot.tests);
+    super::bound_receiver_guard::attach_replacing_helpers(
+        written,
+        &module.body,
+        &mut snapshot.tests,
+    );
+    if !snapshot.tests.is_empty() {
+        super::bound_receiver_guard::attach_setup_replacements(
+            source,
+            &module.body,
+            &imports,
+            &mut snapshot.tests,
+        );
+    }
     collect_source_facts_from_statements(
         file,
         source,
@@ -842,11 +1263,6 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &mut snapshot.facts,
     );
     collect_docstring_line_ranges(source, &module.body, &mut snapshot.docstring_line_ranges);
-    collect_attribute_docstring_line_ranges(
-        source,
-        &module.body,
-        &mut snapshot.docstring_line_ranges,
-    );
     collect_import_line_ranges(source, &module.body, &mut snapshot.import_line_ranges);
     // The workspace keeps a test file's tests and every other file's owners,
     // so each file answers only the pass that reads what it keeps: star
@@ -859,6 +1275,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut snapshot.tests,
             );
+            snapshot.derived_bindings =
+                Some(super::derived_expectation::FileBindings::read(&module.body));
         } else {
             snapshot.star_facts = Some(super::reexports::primed_star_facts_of(
                 written,
@@ -866,6 +1284,28 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 &super::reexports::star_export_names(&snapshot.owners),
             ));
         }
+    }
+    // Every pass above keeps the tests in place; were that ever to change,
+    // drop the exported tests rather than misfile one (fail closed).
+    let exported = snapshot
+        .tests
+        .split_off(own_tests.min(snapshot.tests.len()));
+    if exported
+        .iter()
+        .map(|test| &test.qualified_name)
+        .eq(exported_names.iter())
+    {
+        snapshot.exported_mixin_tests = exported;
+    }
+    let assumed = snapshot
+        .tests
+        .split_off(certain_tests.min(snapshot.tests.len()));
+    if assumed
+        .iter()
+        .map(|test| &test.qualified_name)
+        .eq(assumed_names.iter())
+    {
+        snapshot.imported_base_tests.tests = assumed;
     }
     snapshot
 }
@@ -934,39 +1374,18 @@ fn collect_import_line_ranges(
     }
 }
 
-/// Collects the line spans of real Python docstrings from parsed scope bodies.
-///
-/// A docstring is the first statement of a module, function, async function, or
-/// class body when that statement is a plain string constant. Assigned strings,
-/// f-strings, and string expressions inside control-flow blocks are deliberately
-/// excluded: they are not docstrings, even when they use triple quotes.
+/// Collects the line spans of plain string statements: docstrings, attribute
+/// docstrings (PEP 257) and any other string that stands as a statement of its
+/// own. Python evaluates such a string to nothing, wherever it stands in a
+/// body. Assigned strings and f-strings are not collected, even when they use
+/// triple quotes: they carry a value or run code.
 fn collect_docstring_line_ranges(
     source: &SourceText<'_>,
-    scope_body: &[Stmt],
+    body: &[Stmt],
     out: &mut Vec<RangeInclusive<usize>>,
 ) {
-    if let Some(Stmt::Expr(expr_stmt)) = scope_body.first()
-        && matches!(
-            expr_stmt.value.as_ref(),
-            Expr::Constant(constant) if matches!(&constant.value, ast::Constant::Str(_))
-        )
-    {
-        push_docstring_only_line_ranges(source, expr_stmt.value.range(), out);
-    }
-    collect_nested_docstring_scopes(source, scope_body, out);
-}
-
-/// Collects attribute docstrings (PEP 257): in a module or class body, a plain
-/// string statement right after an assignment documents it and, like any bare
-/// string statement, has no runtime effect. A function body's second string is
-/// deliberately not one.
-fn collect_attribute_docstring_line_ranges(
-    source: &SourceText<'_>,
-    scope_body: &[Stmt],
-    out: &mut Vec<RangeInclusive<usize>>,
-) {
-    for pair in scope_body.windows(2) {
-        if let [Stmt::Assign(_) | Stmt::AnnAssign(_), Stmt::Expr(expr_stmt)] = pair
+    for statement in body {
+        if let Stmt::Expr(expr_stmt) = statement
             && matches!(
                 expr_stmt.value.as_ref(),
                 Expr::Constant(constant) if matches!(&constant.value, ast::Constant::Str(_))
@@ -974,6 +1393,7 @@ fn collect_attribute_docstring_line_ranges(
         {
             push_docstring_only_line_ranges(source, expr_stmt.value.range(), out);
         }
+        collect_nested_docstrings(source, statement, out);
     }
 }
 
@@ -1020,70 +1440,67 @@ fn push_docstring_only_line_ranges(
     }
 }
 
-fn collect_nested_docstring_scopes(
+fn collect_nested_docstrings(
     source: &SourceText<'_>,
-    statements: &[Stmt],
+    statement: &Stmt,
     out: &mut Vec<RangeInclusive<usize>>,
 ) {
-    for statement in statements {
-        match statement {
-            Stmt::FunctionDef(function) => {
-                collect_docstring_line_ranges(source, &function.body, out);
-            }
-            Stmt::AsyncFunctionDef(function) => {
-                collect_docstring_line_ranges(source, &function.body, out);
-            }
-            Stmt::ClassDef(class) => {
-                collect_docstring_line_ranges(source, &class.body, out);
-                collect_attribute_docstring_line_ranges(source, &class.body, out);
-            }
-            Stmt::If(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-            }
-            Stmt::For(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-            }
-            Stmt::AsyncFor(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-            }
-            Stmt::While(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-            }
-            Stmt::With(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-            }
-            Stmt::AsyncWith(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-            }
-            Stmt::Try(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                for handler in &statement.handlers {
-                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    collect_nested_docstring_scopes(source, &handler.body, out);
-                }
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-                collect_nested_docstring_scopes(source, &statement.finalbody, out);
-            }
-            Stmt::TryStar(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                for handler in &statement.handlers {
-                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    collect_nested_docstring_scopes(source, &handler.body, out);
-                }
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-                collect_nested_docstring_scopes(source, &statement.finalbody, out);
-            }
-            Stmt::Match(statement) => {
-                for case in &statement.cases {
-                    collect_nested_docstring_scopes(source, &case.body, out);
-                }
-            }
-            _ => {}
+    match statement {
+        Stmt::FunctionDef(function) => {
+            collect_docstring_line_ranges(source, &function.body, out);
         }
+        Stmt::AsyncFunctionDef(function) => {
+            collect_docstring_line_ranges(source, &function.body, out);
+        }
+        Stmt::ClassDef(class) => {
+            collect_docstring_line_ranges(source, &class.body, out);
+        }
+        Stmt::If(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+        }
+        Stmt::For(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+        }
+        Stmt::AsyncFor(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+        }
+        Stmt::While(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+        }
+        Stmt::With(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+        }
+        Stmt::AsyncWith(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+        }
+        Stmt::Try(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            for handler in &statement.handlers {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                collect_docstring_line_ranges(source, &handler.body, out);
+            }
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+            collect_docstring_line_ranges(source, &statement.finalbody, out);
+        }
+        Stmt::TryStar(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            for handler in &statement.handlers {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                collect_docstring_line_ranges(source, &handler.body, out);
+            }
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+            collect_docstring_line_ranges(source, &statement.finalbody, out);
+        }
+        Stmt::Match(statement) => {
+            for case in &statement.cases {
+                collect_docstring_line_ranges(source, &case.body, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2059,7 +2476,7 @@ fn is_plain_decorator(text: &str) -> bool {
         && !head.ends_with('.')
         && head
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '.');
     if !plain_head {
         return false;
     }
@@ -2112,8 +2529,9 @@ fn is_typing_import_line(line: &str) -> bool {
     let module_import = ["import typing", "import typing_extensions"]
         .iter()
         .any(|prefix| {
-            line.strip_prefix(prefix)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            line.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+            })
         });
     (line.starts_with("from typing import")
         || line.starts_with("from typing_extensions import")
@@ -2161,7 +2579,7 @@ fn contains_word(line: &str, word: &str) -> bool {
     line.match_indices(word).any(|(start, _)| {
         let before = line[..start].chars().next_back();
         let after = line[start + word.len()..].chars().next();
-        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+        let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
         !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
     })
 }

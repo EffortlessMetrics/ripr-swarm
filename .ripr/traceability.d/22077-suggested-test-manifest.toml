@@ -1,0 +1,14 @@
+# Suggested Rust test command names its owning package manifest and repair finish skips non-regular packet files (#22077).
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/src/output/agent_seam_packets_tests.rs::suggested_test_command_targets_the_owning_package_manifest",
+  "crates/ripr/src/app/test_stub/tests.rs::suggested_new_test_run_command_selects_the_owning_package",
+  "crates/ripr/src/app/test_stub/tests.rs::suggested_new_test_run_command_omits_p_when_defaults_name_root_or_none_exist",
+  "crates/ripr/src/cli/commands/agent_finish_verify_command_tests.rs::a_fifo_packet_is_refused_without_blocking_on_either_route",
+]
+code = [
+  "crates/ripr/src/app/test_stub.rs",
+  "crates/ripr/src/output/agent_seam_packets.rs",
+  "crates/ripr/src/cli/commands/agent_finish_verify_command.rs",
+]

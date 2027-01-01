@@ -16,6 +16,73 @@ fn coverage_failure_capture_preserves_original_command_and_failure() -> Result<(
 }
 
 #[test]
+fn hosted_dev_builds_match_the_test_link_settings() -> Result<(), String> {
+    let root = crate::test_support::workspace_root()?;
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).map_err(|e| e.to_string())?;
+    let manifest: toml::Value = toml::from_str(&workspace).map_err(|e| e.to_string())?;
+    let profile = &manifest["profile"]["test"];
+    assert_eq!(profile["debug"].as_integer(), Some(0));
+    assert_eq!(profile["strip"].as_str(), Some("symbols"));
+
+    for (workflow, name) in [
+        ("routed-rust.yml", "docs-gate"),
+        ("vscode-e2e.yml", "vscode"),
+        ("rust-test-shards.yml", "rust-test-shard"),
+        ("focused-tests.yml", "focused-tests"),
+        ("focused-tests.yml", "focused-checks"),
+    ] {
+        let path = root.join(".github/workflows").join(workflow);
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let documents = yaml_rust2::YamlLoader::load_from_str(&text).map_err(|e| e.to_string())?;
+        let [document] = documents.as_slice() else {
+            return Err(format!("expected one workflow in {workflow}"));
+        };
+        let job = &document["jobs"][name];
+        if job.is_badvalue() {
+            return Err(format!("missing job {name} in {workflow}"));
+        }
+        let steps = job["steps"]
+            .as_vec()
+            .ok_or_else(|| format!("missing steps for job {name} in {workflow}"))?;
+        for (key, test_key, value) in [
+            ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "0"),
+            (
+                "CARGO_PROFILE_DEV_STRIP",
+                "CARGO_PROFILE_TEST_STRIP",
+                "symbols",
+            ),
+        ] {
+            assert_eq!(job["env"][key].as_str(), Some(value), "{name} needs {key}");
+            for step in steps {
+                assert_eq!(
+                    step["env"][key],
+                    yaml_rust2::Yaml::BadValue,
+                    "{name} step shadows {key}"
+                );
+                let setting = [step, job, document]
+                    .into_iter()
+                    .map(|scope| &scope["env"][test_key])
+                    .find(|env| !env.is_badvalue());
+                if let Some(setting) = setting {
+                    assert_eq!(setting.as_str(), Some(value), "{name} overrides {test_key}");
+                }
+            }
+        }
+    }
+    // The gates workflow also runs on scratch hosts, so its two hosted jobs set
+    // the pair in a step before the cache restore and any Cargo build.
+    let gates = fs::read_to_string(root.join(".github/workflows/rust-gates.yml"))
+        .map_err(|e| e.to_string())?;
+    let setting = "run: printf '%s\\n' CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols >> \"$GITHUB_ENV\"\n";
+    assert_eq!(gates.matches(setting).count(), 2);
+    for key in ["CARGO_PROFILE_DEV_", "CARGO_PROFILE_TEST_"] {
+        let expected = if key.contains("DEV") { 4 } else { 0 };
+        assert_eq!(gates.matches(key).count(), expected, "{key}");
+    }
+    Ok(())
+}
+
+#[test]
 fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), String> {
     let root = crate::test_support::workspace_root()?;
     let text = fs::read_to_string(root.join(".github/workflows/coverage.yml"))
@@ -25,6 +92,8 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
         "        id: generate-coverage\n",
         "        env:\n",
         "          CARGO_PROFILE_TEST_STRIP: debuginfo\n",
+        "          RIPR_TEST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/ripr\n",
+        "          LLVM_PROFILE_FILE_NAME: ripr-%1m.profraw\n",
         "        run: target/debug/repo-policy run-coverage"
     );
     let controls = concat!(
@@ -46,6 +115,15 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
             && workflow.find(controls) < workflow.find(generate)
     };
     assert!(retained(&text));
+    assert!(!retained(&text.replace(
+        "target/llvm-cov-target/debug/ripr",
+        "target/debug/ripr"
+    )));
+    // #16128: one profile per test process does not fit on the runner.
+    assert!(!retained(&text.replace(
+        "LLVM_PROFILE_FILE_NAME: ripr-%1m.profraw",
+        "LLVM_PROFILE_FILE_NAME: ripr-%p-%1m.profraw"
+    )));
     for replacement in ["symbols", "true", "none"] {
         assert!(!retained(&text.replace(
             "CARGO_PROFILE_TEST_STRIP: debuginfo",
@@ -107,19 +185,16 @@ fn linux_llvm_proof_routes_prepare_the_pinned_component_before_tests() -> Result
             "coverage.yml",
             "cargo test -p repo-policy --lib coverage_diagnostics",
         ),
-        ("ub-review.yml", "uses: EffortlessMetrics/ub-review@"),
     ];
     for (route, command) in routes {
-        let action = if route == "ub-review.yml" {
-            "e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1"
-        } else if matches!(route, "coverage.yml" | "test-analytics.yml") {
+        let action = if matches!(route, "coverage.yml" | "test-analytics.yml") {
             "683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master"
         } else {
             "683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1"
         };
         let prepared = |text: &str, command: &str| {
             let setup = format!(
-                "      - uses: dtolnay/rust-toolchain@{action}\n        with:\n          toolchain: 1.95.0\n          components: llvm-tools-preview"
+                "      - uses: dtolnay/rust-toolchain@{action}\n        with:\n          toolchain: 1.100.0\n          components: llvm-tools-preview"
             );
             match (text.find(setup.as_str()), text.find(command)) {
                 (Some(setup), Some(test)) => {
@@ -149,14 +224,11 @@ fn linux_llvm_proof_routes_prepare_the_pinned_component_before_tests() -> Result
             command
         ));
         assert!(!prepared(
-            &text.replace("toolchain: 1.95.0", "toolchain: stable"),
+            &text.replace("toolchain: 1.100.0", "toolchain: stable"),
             command
         ));
         let test_first = format!("{command}\n{text}");
         assert!(!prepared(&test_first, command));
-        if route == "ub-review.yml" {
-            assert!(!prepared(&text.replace(action, "v1"), command));
-        }
         assert!(!prepared(
             &text.replace(
                 "components: llvm-tools-preview",
@@ -463,143 +535,19 @@ jobs:
 }
 
 #[test]
-fn routed_rust_workflow_contract_accepts_swarm_shape() {
+fn routed_rust_workflow_contract_rejects_inline_implementation_authority() {
     let workflow = r#"
-on:
-  merge_group:
-    types: [checks_requested]
-env:
-  GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
 jobs:
-  route:
-    name: Route Ripr Rust Small
-    timeout-minutes: 10
-    steps:
-      - name: Select runner
-        env:
-          GH_TOKEN: ${{ secrets.EM_RUNNER_READ_TOKEN || github.token }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPO" != "$REPOSITORY" ]; then
-            reason=fork_or_untrusted_pr
-          fi
-          idle() { printf '%s' "$runners" | jq -s -e --arg model "$1" --arg cap "$2" '[.[].runners[]?] | length > 0'; }
-          gh api --paginate orgs/EffortlessMetrics/actions/runners
-          reason=runner_api_failed
-          reason=no_idle_runner
-          reason=runner_capacity_unavailable
-          reason=cx43_idle
-          reason=cpx42_idle
-          reason=cx53_idle
-          echo rust-medium rust-16gb rust-large
-  detect-docs-only:
-    name: Detect Docs-Only Surface
-    timeout-minutes: 10
-  rust-cx43:
-    if: needs.route.outputs.router_target == 'cx43'
-    with:
-      runner-config: '{"labels":["rust-medium"]}'
-    timeout-minutes: 60
-    outputs:
-      scratch_status: ${{ steps.scratch.outputs.status }}
-    env:
-      CARGO_HOME: /mnt/ci-scratch/cargo-home/${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Prepare toolchain temp
-        run: mkdir -p "$TMPDIR"
-      - name: Prepare scratch
-        run: ci-disk-guard /mnt/ci-scratch 35
-      - name: Proof route dry-run (advisory)
-        run: cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-      - name: Clean scratch
-        run: rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$TMPDIR"
-  rust-cpx42:
-    if: needs.route.outputs.router_target == 'cpx42'
-    with:
-      runner-config: '{"labels":["rust-medium","rust-16gb"]}'
-    timeout-minutes: 60
-    outputs:
-      scratch_status: ${{ steps.scratch.outputs.status }}
-    env:
-      CARGO_HOME: /mnt/ci-scratch/cargo-home/${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Prepare toolchain temp
-        run: mkdir -p "$TMPDIR"
-      - name: Prepare CPX42 scratch
-        run: ci-disk-guard /mnt/ci-scratch 35
-      - name: Proof route dry-run (advisory)
-        run: cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-      - name: Clean scratch
-        run: rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$TMPDIR"
-  rust-cx53:
-    if: needs.route.outputs.router_target == 'cx53'
-    with:
-      runner-config: '{"labels":["rust-large"]}'
-    timeout-minutes: 60
-    outputs:
-      scratch_status: ${{ steps.scratch.outputs.status }}
-    env:
-      CARGO_HOME: /mnt/ci-scratch/cargo-home/${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Prepare toolchain temp
-        run: mkdir -p "$TMPDIR"
-      - name: Prepare scratch
-        run: ci-disk-guard /mnt/ci-scratch 50
-      - name: Proof route dry-run (advisory)
-        run: cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-      - name: Clean scratch
-        run: rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$TMPDIR"
   rust-github:
-    if: >-
-      needs.detect-docs-only.result == 'success' &&
-      needs.route.outputs.router_target == 'github' ||
-      needs.rust-cx43.outputs.scratch_status == 'tempfail' ||
-      needs.rust-cpx42.outputs.scratch_status == 'tempfail' ||
-      needs.rust-cx53.outputs.scratch_status == 'tempfail'
-    timeout-minutes: 90
-    with:
-      runner-config: '"ubuntu-latest"'
+    runs-on: ubuntu-latest
     steps:
-      - name: Proof route dry-run (advisory)
-        run: cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-  docs-gate:
-    name: Ripr Docs Gate
-    timeout-minutes: 20
-    steps:
-      - name: Upload docs-gate reports
-        if: always()
-      - name: Advisory reports
-        if: success() && inputs.run-advisory-reports
-      - name: Upload RIPR reports
-        if: failure() || inputs.upload-success-artifacts
-  result:
-    name: Ripr Rust Small Result
-    timeout-minutes: 10
-    env:
-      DOCS_DETECT_RESULT: ${{ needs.detect-docs-only.result }}
-      CX43_SCRATCH_STATUS: ${{ needs.rust-cx43.outputs.scratch_status }}
-    steps:
-      - run: echo "disk-guard tempfailed; GitHub-hosted fallback succeeded"
-      - run: echo "docs-surface detection result was $DOCS_DETECT_RESULT"
+      - run: echo "inline proof must not replace the shared authority"
 "#;
-    let settings = r#"
-repository:
-  name: ripr-swarm
-branches:
-  - name: main
-    protection:
-      required_status_checks:
-        contexts:
-          - Ripr Rust Small Result
-"#;
-    let lane = r#"
-[[lane]]
-id = "routed-rust-small"
-workflow = ".github/workflows/routed-rust.yml"
-jobs = ["Ripr Rust Small Result"]
-"#;
-
+    let violations = routed_rust_workflow_contract_violations(workflow, None, None);
     assert!(
-        routed_rust_workflow_contract_violations(workflow, Some(settings), Some(lane),).is_empty()
+        violations
+            .iter()
+            .any(|violation| { violation.contains("must delegate the hosted implementation job") })
     );
 }
 
@@ -612,57 +560,38 @@ on:
 env:
   GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
 jobs:
-  route:
-    name: Route Ripr Rust Small
-    timeout-minutes: 10
-    steps:
-      - name: Select runner
-        env:
-          GH_TOKEN: ${{ secrets.EM_RUNNER_READ_TOKEN || github.token }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPO" != "$REPOSITORY" ]; then
-            reason=fork_or_untrusted_pr
-          fi
-          idle() { printf '%s' "$runners" | jq -s -e --arg model "$1" --arg cap "$2" '[.[].runners[]?] | length > 0'; }
-          gh api --paginate orgs/EffortlessMetrics/actions/runners
-          reason=runner_api_failed
-          reason=no_idle_runner
-          reason=runner_capacity_unavailable
-          reason=cx43_idle
-          reason=cpx42_idle
-          reason=cx53_idle
-          echo rust-medium rust-16gb rust-large
   detect-docs-only:
     name: Detect Docs-Only Surface
     timeout-minutes: 10
-  rust-cx43:
-    if: needs.route.outputs.router_target == 'cx43'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"labels":["rust-medium"]}'
-      disk-guard-threshold: 35
-  rust-cpx42:
-    if: needs.route.outputs.router_target == 'cpx42'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"labels":["rust-medium","rust-16gb"]}'
-      disk-guard-threshold: 35
-  rust-cx53:
-    if: needs.route.outputs.router_target == 'cx53'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"labels":["rust-large"]}'
-      disk-guard-threshold: 50
   rust-github:
+    needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
+      !cancelled() &&
+      needs.admission.result == 'success' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
-      needs.route.outputs.router_target == 'github' ||
-      needs.rust-cx43.outputs.scratch_status == 'tempfail' ||
-      needs.rust-cpx42.outputs.scratch_status == 'tempfail' ||
-      needs.rust-cx53.outputs.scratch_status == 'tempfail'
+      needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
+      disk-guard-threshold: 0
+      use-scratch: false
+      test-shards: 2
+  rust-github-tests:
+    needs: [admission, detect-docs-only]
+    if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
+      !cancelled() &&
+      needs.admission.result == 'success' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
+      needs.detect-docs-only.result == 'success' &&
+      needs.admission.outputs.docs_only != 'true'
+      )
+    uses: ./.github/workflows/rust-test-shards.yml
   docs-gate:
     name: Ripr Docs Gate
     timeout-minutes: 20
@@ -675,7 +604,6 @@ jobs:
     env:
       DOCS_DETECT_RESULT: ${{ needs.detect-docs-only.result }}
     steps:
-      - run: echo "disk-guard tempfailed; GitHub-hosted fallback succeeded"
       - run: echo "docs-surface detection result was $DOCS_DETECT_RESULT"
 "#;
     let reusable = r#"
@@ -712,6 +640,12 @@ jobs:
       - name: Advisory reports
         if: success() && inputs.run-advisory-reports
       - name: Upload RIPR reports
+        if: failure() || inputs.upload-success-artifacts
+  pr-evidence:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
 defaults:
   run:
@@ -822,30 +756,29 @@ jobs = ["Ripr Rust Small Result"]
         Some(settings),
         Some(lane),
     );
-    assert!(partial_violations.iter().any(|violation| {
-        violation.contains("must keep all four implementation jobs inline or delegate all four")
-    }));
+    assert!(
+        partial_violations
+            .iter()
+            .any(|violation| { violation.contains("must delegate the hosted implementation job") })
+    );
 
     let wrong_threshold = workflow
-        .replacen("disk-guard-threshold: 35", "disk-guard-threshold: swap", 1)
-        .replacen("disk-guard-threshold: 50", "disk-guard-threshold: 35", 1)
-        .replacen("disk-guard-threshold: swap", "disk-guard-threshold: 50", 1);
+        .replace("disk-guard-threshold: 0", "disk-guard-threshold: 35")
+        .replace("use-scratch: false", "use-scratch: true");
     let threshold_violations = routed_rust_workflow_contract_violations_with_reusable(
         &wrong_threshold,
         Some(reusable),
         Some(settings),
         Some(lane),
     );
-    assert!(
-        threshold_violations
-            .iter()
-            .any(|violation| violation.contains("job `rust-cx43` must pass"))
-    );
-    assert!(
-        threshold_violations
-            .iter()
-            .any(|violation| violation.contains("job `rust-cx53` must pass"))
-    );
+    for expected in ["with.disk-guard-threshold: 0", "with.use-scratch: false"] {
+        assert!(
+            threshold_violations
+                .iter()
+                .any(|violation| violation.contains(expected)),
+            "hosted job must reject `{expected}` drift: {threshold_violations:#?}"
+        );
+    }
 }
 
 #[test]
@@ -870,11 +803,11 @@ fn routed_rust_live_contract_rejects_reviewed_semantic_regressions() {
         (
             "delegated runner-config input",
             workflow.replace(
-                "      runner-config: '{\"group\":\"em-ci-small\",\"labels\":[\"self-hosted\",\"linux\",\"x64\",\"em-ci\",\"cx43\",\"rust-medium\",\"trusted-pr\"]}'",
-                "      runner-config-missing: '{\"group\":\"em-ci-small\",\"labels\":[\"self-hosted\",\"linux\",\"x64\",\"em-ci\",\"cx43\",\"rust-medium\",\"trusted-pr\"]}'",
+                "      runner-config: '\"ubuntu-latest\"'",
+                "      runner-config-missing: '\"ubuntu-latest\"'",
             ),
             reusable.to_string(),
-            "delegated job `rust-cx43`",
+            "delegated job `rust-github`",
         ),
         (
             "delegated JSON-string runner-config count",
@@ -904,13 +837,10 @@ fn routed_rust_live_contract_rejects_reviewed_semantic_regressions() {
             "fromJSON",
         ),
         (
-            "CPX42 label",
-            workflow.replace(
-                "cpx42\",\"rust-medium\",\"rust-16gb",
-                "cpx42\",\"rust-16gb",
-            ),
+            "hosted admission cannot be bypassed",
+            workflow.replace("!cancelled() &&", "!cancelled() ||"),
             reusable.to_string(),
-            "rust-medium capacity",
+            "must keep the admission, docs and cancellation guard",
         ),
         (
             "docs artifact retention",
@@ -991,76 +921,25 @@ jobs = ["Ripr Rust Small Result", "Ripr Rust Small on CX53"]
 
     let violations = routed_rust_workflow_contract_violations(workflow, Some(settings), Some(lane));
 
-    assert!(violations.iter().any(|violation| {
-        violation.contains("organization runner discovery")
-            || violation.contains("repo-local runner discovery")
-    }));
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("slurped idle runner query") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("hosted fallback docs-detection guard") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("self-hosted scratch tempfail output") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("CX43 tempfail fallback predicate") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("CPX42 tempfail fallback predicate") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("CX53 tempfail fallback predicate") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("normalized tempfail fallback result") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("normalized docs detection failure") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("Prepare toolchain temp") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("scratch CARGO_HOME") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("guard pull_request events from forks") })
-    );
-    assert!(violations.iter().any(|violation| {
-        violation.contains("must not require conditional implementation job")
-    }));
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("must list only `Ripr Rust Small Result`") })
-    );
-    assert!(violations.iter().any(|violation| {
-        violation.contains("must set an explicit `timeout-minutes` job deadline")
-    }));
+    for expected in [
+        "must retire runner inventory and private-host routing",
+        "must delegate the hosted implementation job",
+        "must keep the admission, docs and cancellation guard",
+        "self-hosted scratch tempfail output",
+        "normalized docs detection failure",
+        "Prepare toolchain temp",
+        "scratch CARGO_HOME",
+        "must not require conditional implementation job",
+        "must list only `Ripr Rust Small Result`",
+        "must set an explicit `timeout-minutes` job deadline",
+    ] {
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.contains(expected)),
+            "unsafe workflow did not refuse `{expected}`: {violations:#?}"
+        );
+    }
 }
 
 #[test]
@@ -1139,7 +1018,12 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             None,
             RoutedRustEventRoute::WorkflowNotTriggered,
         ),
-        ("push", None, None, RoutedRustEventRoute::LaunchFullGate),
+        (
+            "push",
+            None,
+            None,
+            RoutedRustEventRoute::WorkflowNotTriggered,
+        ),
         (
             "workflow_dispatch",
             None,
@@ -1215,7 +1099,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     );
 
     let no_triggers = workflow
-        .replace("  pull_request:\n    types: [labeled]\n", "")
+        .replace("  pull_request:\n", "  pull_request_removed:\n")
         .replace("  merge_group:\n", "  merge_group_removed:\n");
     assert_ne!(no_triggers, workflow, "fixture must remove both triggers");
     assert!(
@@ -1271,12 +1155,16 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             "pr-labels: ${{ needs.admission.outputs.labels }}",
         ),
         (
-            "fork guard to queued PRs",
-            "|| [ \"$EVENT_NAME\" = \"merge_group\" ]; } && [ \"$HEAD_REPO\"",
+            "retain same-repository head and base requirements",
+            ".head.repo.full_name == $repo and",
         ),
         (
-            "more than one queued PR",
-            "[ \"$parents\" = \"1\" ] && [ \"$parent\" = \"$GROUP_BASE_SHA\" ] && [[ \"$subject\" == *\"(#${pr})\" ]]",
+            "preserve the queue ref PR capture",
+            "ref_pr=\"${BASH_REMATCH[1]}\" ref_sha=\"${BASH_REMATCH[2]}\"",
+        ),
+        (
+            "single-parent linear chain",
+            "[ -n \"${p1:-}\" ] && [ -z \"${p2_extra:-}\" ] && [ \"$p1\" = \"$expected_parent\" ]",
         ),
         (
             "bind the queue ref sha",
@@ -1284,11 +1172,27 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "PR ref to still name the live head",
-            "[ \"$fetched\" = \"$head\" ]",
+            "[ \"$fetched\" = \"$c_head\" ]",
+        ),
+        (
+            "constituent from its own changed paths",
+            "if classify_constituent_docs \"$c_files\"",
+        ),
+        (
+            "keep agent-contract markdown on the full-proof lane for merge-group constituents",
+            ".agents/skills/*|.claude/skills/*|docs/agent-context/*) return 1 ;;",
+        ),
+        (
+            "tip with its own docs-only classification",
+            "docs-only: ${{ steps.entry.outputs.tip_docs_only || needs.detect-docs-only.outputs.docs_only || 'false' }}",
+        ),
+        (
+            "constituents with their own docs-only classifications",
+            "while IFS=$'\\t' read -r c_pr c_head c_docs_only; do",
         ),
         (
             "tree to the live head merged onto the group base",
-            "[ \"${merged%%$'\\n'*}\" = \"$(git rev-parse \"${GROUP_HEAD_SHA}^{tree}\")\" ]",
+            "[ \"${merged%%$'\\n'*}\" = \"$(git rev-parse \"${c_sha}^{tree}\")\" ]",
         ),
         (
             "same-head succession read as the last live eligibility check",
@@ -1348,8 +1252,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     );
 
     let step_level_cleanup = workflow.replace(
-        "    uses: ./.github/workflows/rust-gates.yml\n    with:\n      runner-config: '\"ubuntu-latest\"'",
-        "    uses: ./.github/workflows/rust-gates.yml\n    # cleanup may use always()\n    with:\n      runner-config: '\"ubuntu-latest\"'",
+        "    uses: ./.github/workflows/rust-gates.yml\n",
+        "    uses: ./.github/workflows/rust-gates.yml\n    # cleanup may use always()\n",
     );
     assert_ne!(step_level_cleanup, workflow, "fixture must add the comment");
     assert!(
@@ -1374,8 +1278,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     );
 
     let draft_guard = workflow.replace(
-        "    name: Route Ripr Rust Small",
-        "    if: github.event.pull_request.draft != true\n    name: Route Ripr Rust Small",
+        "    name: Detect Docs-Only Surface",
+        "    if: github.event.pull_request.draft != true\n    name: Detect Docs-Only Surface",
     );
     assert!(
         routed_rust_ready_event_contract_violations(&draft_guard)
@@ -1451,8 +1355,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&any_label_request)
     );
     let skippable_result = workflow.replace(
-        "    if: always()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
-        "    if: success()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (success())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
     );
     assert_ne!(
         skippable_result, workflow,
@@ -1461,7 +1365,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     assert!(
         routed_rust_ready_event_contract_violations(&skippable_result)
             .iter()
-            .any(|violation| violation.contains("job-level `if: always()`")),
+            .any(|violation| violation.contains("result job must keep the job-level")),
         "a skippable result reports success when skipped: {:?}",
         routed_rust_ready_event_contract_violations(&skippable_result)
     );
@@ -1480,7 +1384,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, admission]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),
@@ -1492,7 +1396,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -1537,7 +1441,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             routed_rust_ready_event_contract_violations(&mutated)
         );
     }
-    for job in ["route", "detect-docs-only", "admission"] {
+    for job in ["detect-docs-only", "admission"] {
         let unguarded = workflow.replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'\n",
             "true\n",
@@ -1545,6 +1449,12 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         .replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')\n",
             "true)\n",
+        )
+        // Inside the ripr-swarm repository guard the admission condition
+        // closes two parentheses.
+        .replace(
+            "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))\n",
+            "true))\n",
         );
         assert_ne!(
             unguarded, workflow,
@@ -1557,37 +1467,74 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             "job {job} must be guarded against nonrequest labels: {violations:?}"
         );
     }
+    // #19868: dropping the refusal hygiene, or widening it beyond an admission
+    // failure, must fail the contract so a refused request keeps its label
+    // only by an explicit contract change.
+    let hygiene_dropped =
+        workflow.replace("admission-refusal-hygiene:", "admission-refusal-removed:");
+    assert_ne!(
+        hygiene_dropped, workflow,
+        "fixture must rename the hygiene job"
+    );
+    assert!(
+        routed_rust_ready_event_contract_violations(&hygiene_dropped)
+            .iter()
+            .any(|violation| violation.contains("admission-refusal-hygiene job must")),
+        "removing refusal hygiene must fail the contract: {:?}",
+        routed_rust_ready_event_contract_violations(&hygiene_dropped)
+    );
+    let hygiene_widened = workflow.replacen(
+        "needs.admission.result == 'failure'",
+        "needs.admission.result == 'success'",
+        1,
+    );
+    assert_ne!(
+        hygiene_widened, workflow,
+        "fixture must widen the hygiene guard"
+    );
+    assert!(
+        routed_rust_ready_event_contract_violations(&hygiene_widened)
+            .iter()
+            .any(|violation| violation.contains("only on an admission failure")),
+        "running hygiene on admission success must fail the contract: {:?}",
+        routed_rust_ready_event_contract_violations(&hygiene_widened)
+    );
+}
+
+#[test]
+fn routed_rust_main_replay_retirement_uses_the_actual_event_declaration() {
+    let workflow = include_str!("../../../.github/workflows/routed-rust.yml");
+    assert_eq!(
+        routed_rust_event_route(workflow, "push", None, None),
+        RoutedRustEventRoute::WorkflowNotTriggered
+    );
+    let restored = workflow.replacen("on:\n", "on:\n  push:\n    branches: [main, master]\n", 1);
+    assert_ne!(restored, workflow);
+    assert_eq!(
+        routed_rust_event_route(&restored, "push", None, None),
+        RoutedRustEventRoute::LaunchFullGate
+    );
+    assert!(
+        routed_rust_ready_event_contract_violations(&restored)
+            .iter()
+            .any(|finding| finding.contains("must not replay ordinary main-push"))
+    );
 }
 
 #[test]
 fn routed_rust_contract_catches_deadline_bypass_with_stray_occurrences() {
-    // #2230 review: a global `timeout-minutes:` occurrence count passes even
-    // when a named job lost its deadline but stray tokens (comments, other
-    // jobs, duplicates) keep the total at eight. The per-job check must fire
-    // on the job that lost its deadline.
+    // #2230 review: stray deadline tokens cannot stand in for the Result
+    // deadline, even when they keep the global count at four.
     let workflow = r#"
 name: Routed Rust Small
 jobs:
-  route:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
   detect-docs-only:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-  rust-cx43:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # timeout-minutes: 60 (stray occurrence in a comment)
-  rust-cpx42:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    timeout-minutes: 60
-  rust-cx53:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
   rust-github:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    # timeout-minutes: 90 (stray occurrence in a comment)
   docs-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1598,90 +1545,18 @@ jobs:
     assert!(
         violations.iter().any(|violation| violation
             .contains("job `result` must set an explicit `timeout-minutes` job deadline")),
-        "missing per-job deadline must fire even with 8 stray occurrences: {violations:?}"
+        "missing per-job deadline must fire even with 4 occurrences: {violations:?}"
     );
     assert!(
         !violations
             .iter()
-            .any(|violation| violation.contains("job `route` must set an explicit")),
+            .any(|violation| violation.contains("job `detect-docs-only` must set an explicit")),
         "a job that kept its deadline must not be flagged: {violations:?}"
     );
 }
 
-#[test]
-fn advisory_review_prepares_locked_fixture_before_sensors() -> Result<(), String> {
-    let root = crate::test_support::workspace_root()?;
-    let text = fs::read_to_string(root.join(".github/workflows/ub-review.yml"))
-        .map_err(|error| error.to_string())?;
-    let header = "name: Prepare locked owner-return fixture dependencies";
-    let fetch = "        run: cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml";
-    let preparation = format!("      - {header}\n{fetch}\n");
-    let prepared = |source: &str| {
-        let steps = source.split("\n      - ").collect::<Vec<_>>();
-        let preparations = steps
-            .iter()
-            .enumerate()
-            .filter(|(_, step)| step.lines().next() == Some(header))
-            .collect::<Vec<_>>();
-        let [(index, step)] = preparations.as_slice() else {
-            return false;
-        };
-        // The action sanitizes sensor environments. Both commands must use
-        // the runner default Cargo home, with no workflow override.
-        let lines = step
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .collect::<Vec<_>>();
-        !source.lines().any(|line| {
-            let line = line.trim();
-            line.starts_with("CARGO_HOME:") || line.starts_with("HOME:")
-        }) && lines == [header, fetch]
-            && steps[..*index]
-                .iter()
-                .any(|step| step.starts_with("uses: dtolnay/rust-toolchain@"))
-            && steps[*index + 1..].iter().any(|step| {
-                step.lines().any(|line| {
-                    line.trim()
-                        .starts_with("uses: EffortlessMetrics/ub-review@")
-                })
-            })
-    };
-    assert!(
-        prepared(&text),
-        "advisory sensors require locked fixture preparation"
-    );
-    for wrong in [
-        text.replace(&preparation, ""),
-        text.replace(
-            "cargo fetch --locked --manifest-path",
-            "cargo fetch --manifest-path",
-        ),
-        text.replace(fetch, &format!("        if: false\n{fetch}")),
-        text.replace(fetch, &format!("        continue-on-error: true\n{fetch}")),
-        text.replace(fetch, &format!("{fetch} || true")),
-        text.replace(
-            "--manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml",
-            "--manifest-path Cargo.toml",
-        ),
-        format!("env:\n  CARGO_HOME: other\n{text}"),
-        format!("env:\n  HOME: other\n{text}"),
-        text.replace(
-            fetch,
-            &format!("{fetch}\n        env:\n          CARGO_HOME: other"),
-        ),
-        format!("{}\n{preparation}", text.replace(&preparation, "")),
-        text.replace(&preparation, &format!("{preparation}\n{preparation}")),
-    ] {
-        assert!(
-            !prepared(&wrong),
-            "invalid fixture preparation must be rejected"
-        );
-    }
-    Ok(())
-}
-
 const PINNED_CODECOV: &str =
-    "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1";
+    "codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0";
 
 fn repo_workflow(name: &str) -> Result<String, String> {
     let root = crate::test_support::workspace_root()?;
@@ -1793,7 +1668,6 @@ fn secret_and_write_token_workflows_have_no_unpinned_third_party_actions() -> Re
         "badge-endpoints.yml",
         "coverage.yml",
         "test-analytics.yml",
-        "ub-review.yml",
     ] {
         let path = format!(".github/workflows/{name}");
         assert!(
@@ -1821,10 +1695,13 @@ fn secret_and_write_token_workflows_have_no_unpinned_third_party_actions() -> Re
 fn workflow_level_contents_write_is_rejected_but_job_level_is_allowed() -> Result<(), String> {
     let text = repo_workflow("publish-extension.yml")?;
     assert!(workflow_level_write_permission_violations("p.yml", &text).is_empty());
-    assert!(
-        text.contains("\n    permissions:\n      contents: write\n"),
-        "attach-release-asset must keep its job-level write"
+    let job_level = text.replacen(
+        "    permissions:\n      contents: read\n",
+        "    permissions:\n      contents: write\n",
+        1,
     );
+    assert_ne!(job_level, text, "a job-level block must exist to mutate");
+    assert!(workflow_level_write_permission_violations("p.yml", &job_level).is_empty());
     let widened = text.replacen(
         "permissions:\n  contents: read\n",
         "permissions:\n  contents: write\n",
@@ -2099,4 +1976,851 @@ fn retired_major_is_rejected_when_a_sha_pin_comment_names_it() {
     assert!(!rejects(&format!(
         "      - uses: actions/cache@{sha} # v4.2.0\n"
     )));
+}
+
+const PUBLISHED_COMPARE_STEP: &str = "Compare any published bytes for this version";
+const PROMOTE_STEP: &str = "Download the published VSIX and require the authorized bytes";
+const SERVER_RUN_STEP: &str = "Require the server run to be this candidate's";
+const PUBLISH_ONLY_WHEN_ABSENT: &str = "if: ${{ steps.published.outputs.state == 'absent' }}";
+
+/// The steps of one job, each starting at its `name:`/`uses:` key.
+fn job_steps(block: &str) -> Vec<&str> {
+    block.split("\n      - ").skip(1).collect()
+}
+
+fn named_step<'a>(block: &'a str, name: &str) -> Option<&'a str> {
+    let header = format!("name: {name}");
+    job_steps(block)
+        .into_iter()
+        .find(|step| step.lines().next() == Some(header.as_str()))
+}
+
+/// The one `run:` script of a named step, as the runner would receive it.
+fn named_step_script(text: &str, job: &str, name: &str) -> Result<String, String> {
+    let block = job_block(text, job);
+    let step = named_step(&block, name).ok_or_else(|| format!("{job} has no step `{name}`"))?;
+    let blocks = crate::extract_workflow_run_blocks(step);
+    let [run] = blocks.as_slice() else {
+        return Err(format!(
+            "`{name}` in {job} must have exactly one run block, found {}",
+            blocks.len()
+        ));
+    };
+    Ok(run.text.clone())
+}
+
+/// Step-level conditions and failure overrides in a job, as trimmed lines. A
+/// guard step that is skipped or allowed to fail guards nothing, and a write
+/// step under `always()` runs after a failed guard.
+fn step_execution_overrides(code: &str) -> Vec<&str> {
+    job_steps(code)
+        .into_iter()
+        .flat_map(str::lines)
+        .filter(|line| line.starts_with("        ") && !line.starts_with("         "))
+        .map(str::trim)
+        .filter(|line| line.starts_with("if:") || line.starts_with("continue-on-error:"))
+        .collect()
+}
+
+fn code_lines(block: &str) -> String {
+    block
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// ripr#1646: a publish job may treat a version as already published only
+/// after comparing the channel's bytes, and must not publish otherwise.
+fn publish_duplicate_violations(text: &str, job: &str, pat: &str) -> Vec<String> {
+    let block = job_block(text, job);
+    let code = code_lines(&block);
+    let mut violations = Vec::new();
+    if code.contains("--skip-duplicate") {
+        violations.push(format!("{job} passes --skip-duplicate"));
+    }
+    if code.contains(" show ") {
+        violations.push(format!("{job} reads the published version list"));
+    }
+    let secret = format!("secrets.{pat}");
+    let publish_steps: Vec<&str> = job_steps(&code)
+        .into_iter()
+        .filter(|step| step.contains(&secret))
+        .collect();
+    let [publish] = publish_steps.as_slice() else {
+        violations.push(format!("{job} must have exactly one step holding {pat}"));
+        return violations;
+    };
+    if publish.contains("exit 0") {
+        violations.push(format!(
+            "{job} publish step has a success exit before publishing"
+        ));
+    }
+    if !publish
+        .lines()
+        .any(|line| line.trim() == PUBLISH_ONLY_WHEN_ABSENT)
+    {
+        violations.push(format!(
+            "{job} publish step must run only when the compared state is absent"
+        ));
+    }
+    // The publish gate is the only condition any step of this job may carry.
+    for line in step_execution_overrides(&code) {
+        if line != PUBLISH_ONLY_WHEN_ABSENT {
+            violations.push(format!("{job} has a step execution override `{line}`"));
+        }
+    }
+    let compare = named_step(&code, PUBLISHED_COMPARE_STEP);
+    if !compare.is_some_and(|step| step.lines().any(|line| line.trim() == "id: published")) {
+        violations.push(format!("{job} must compare published bytes as `published`"));
+    }
+    let compare_at = code.find(&format!("name: {PUBLISHED_COMPARE_STEP}"));
+    let compared_first =
+        matches!((compare_at, code.find(&secret)), (Some(compare), Some(pat)) if compare < pat);
+    if !compared_first {
+        violations.push(format!("{job} must compare published bytes before {pat}"));
+    }
+    violations
+}
+
+/// What only the release transaction may do to a GitHub Release, plus any
+/// write permission or credential that would let a job do it.
+fn release_write_violations(text: &str) -> Vec<String> {
+    let code = code_lines(text);
+    let mut violations = Vec::new();
+    for line in code.lines() {
+        for command in ["upload", "create", "edit", "delete", "delete-asset"] {
+            if line.contains(&format!("gh release {command}")) {
+                violations.push(format!("writes the GitHub Release: `{}`", line.trim()));
+            }
+        }
+        if line.trim_end().ends_with(": write") || line.contains("write-all") {
+            violations.push(format!("holds a write permission: `{}`", line.trim()));
+        }
+    }
+    violations
+}
+
+/// ripr#1646: the marketplace workflow promotes the VSIX the release
+/// transaction published. It never builds one or writes to the Release, and
+/// no publish job runs before the authorized bytes were checked.
+fn promoted_vsix_violations(text: &str) -> Vec<String> {
+    let mut violations = release_write_violations(text);
+    let code = code_lines(text);
+    for builder in [
+        "npm run package",
+        "npm run compile",
+        "release-bind-server-descriptor",
+        "vsce package",
+    ] {
+        if code.contains(builder) {
+            violations.push(format!("builds a VSIX with `{builder}`"));
+        }
+    }
+    let package = code_lines(&job_block(text, "package"));
+    if !package.contains("\n    needs: verify-server-assets") {
+        violations.push("package must need verify-server-assets".to_string());
+    }
+    for line in step_execution_overrides(&package) {
+        violations.push(format!("package has a step execution override `{line}`"));
+    }
+    if !package.contains("EXPECTED_VSIX_SHA256: ${{ github.event.inputs.vsix_sha256 }}") {
+        violations.push("package must take the authorized VSIX digest input".to_string());
+    }
+    let promote = named_step(&package, PROMOTE_STEP).unwrap_or("");
+    for (needle, what) in [
+        ("gh release download", "the published VSIX"),
+        (
+            "echo \"${EXPECTED_VSIX_SHA256}  ${vsix}\" | sha256sum -c -",
+            "a VSIX digest check",
+        ),
+        (
+            "grep -Fq \"$MANIFEST_SHA256\" serverDescriptor.js",
+            "an embedded manifest digest check",
+        ),
+    ] {
+        if !promote.contains(needle) {
+            violations.push(format!("package needs {what}"));
+        }
+    }
+    for job in ["publish-vs-marketplace", "publish-open-vsx"] {
+        if !job_block(text, job).contains("\n    needs: package\n") {
+            violations.push(format!("{job} must need package"));
+        }
+    }
+    violations
+}
+
+/// ripr#1646: the VSIX builder keeps an artifact and can publish nothing.
+fn vsix_builder_violations(text: &str) -> Vec<String> {
+    let mut violations = release_write_violations(text);
+    let code = code_lines(text);
+    if code.contains("secrets.") {
+        violations.push("reads a secret".to_string());
+    }
+    for verb in ["vsce publish", "ovsx", "gh release", "cargo publish"] {
+        if code.contains(verb) {
+            violations.push(format!("names the publisher `{verb}`"));
+        }
+    }
+    let block = code_lines(&job_block(text, "build-vsix"));
+    for line in step_execution_overrides(&block) {
+        violations.push(format!("has a step execution override `{line}`"));
+    }
+    // Each step guards the next one, so the order is part of the contract.
+    let mut from = 0;
+    for needle in [
+        "[ \"$RUN_SHA\" = \"$SOURCE_SHA\" ]",
+        "name: Require the server run to be this candidate's",
+        "run-id: ${{ inputs.server_run_id }}",
+        "--manifest-sha256 \"$MANIFEST_SHA256\"",
+        "npm run package",
+        "cargo xtask vscode-verify-vsix",
+        "grep -Fq \"$MANIFEST_SHA256\"",
+        "name: ripr-release-vsix",
+    ] {
+        match block[from..].find(needle) {
+            Some(at) => from += at + needle.len(),
+            None => {
+                violations.push(format!("needs `{needle}` in order"));
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn publish_jobs_decide_duplicates_by_published_bytes_not_version() -> Result<(), String> {
+    let text = repo_workflow("publish-extension.yml")?;
+    let mut scripts = Vec::new();
+    for (job, pat) in [
+        ("publish-vs-marketplace", "VSCE_PAT"),
+        ("publish-open-vsx", "OVSX_PAT"),
+    ] {
+        assert_eq!(
+            publish_duplicate_violations(&text, job, pat),
+            Vec::<String>::new()
+        );
+        scripts.push(named_step_script(&text, job, PUBLISHED_COMPARE_STEP)?);
+        let block = job_block(&text, job);
+        let gate = format!("        {PUBLISH_ONLY_WHEN_ABSENT}\n");
+        let publish_line = block
+            .lines()
+            .find(|line| line.contains(" publish ") && !line.trim_start().starts_with('#'))
+            .ok_or_else(|| format!("{job} has no publish command"))?;
+        let compare_step = named_step(&block, PUBLISHED_COMPARE_STEP)
+            .ok_or_else(|| format!("{job} has no compare step"))?;
+        for (label, mutated_block, expect) in [
+            (
+                "skip-duplicate restored",
+                block.replace(publish_line, &format!("{publish_line} --skip-duplicate")),
+                "--skip-duplicate",
+            ),
+            (
+                "version-only skip restored",
+                block.replace(
+                    publish_line,
+                    &format!(
+                        "          [ \"$(\"$vsce\" show EffortlessMetrics.ripr --json)\" = \"$version\" ] && exit 0\n{publish_line}"
+                    ),
+                ),
+                "published version list",
+            ),
+            (
+                "success exit before publishing",
+                block.replace(publish_line, &format!("          exit 0\n{publish_line}")),
+                "success exit",
+            ),
+            (
+                "publish no longer gated on absent",
+                block.replace(&gate, ""),
+                "only when the compared state is absent",
+            ),
+            (
+                "gate commented out",
+                block.replace(&gate, &format!("        # {PUBLISH_ONLY_WHEN_ABSENT}\n")),
+                "only when the compared state is absent",
+            ),
+            (
+                "compare step removed",
+                block.replace(&format!("      - {compare_step}\n"), ""),
+                "compare published bytes",
+            ),
+            (
+                "compare step disabled",
+                block.replace(
+                    "        id: published\n",
+                    "        id: published\n        if: ${{ false }}\n",
+                ),
+                "step execution override",
+            ),
+            (
+                "compare step allowed to fail",
+                block.replace(
+                    "        id: published\n",
+                    "        id: published\n        continue-on-error: true\n",
+                ),
+                "step execution override",
+            ),
+            (
+                "publish runs regardless of the comparison",
+                block.replace(&gate, "        if: ${{ always() }}\n"),
+                "step execution override",
+            ),
+        ] {
+            assert_ne!(mutated_block, block, "{label} mutation must change {job}");
+            let mutated = text.replace(&block, &mutated_block);
+            let violations = publish_duplicate_violations(&mutated, job, pat);
+            assert!(
+                violations.iter().any(|v| v.contains(expect)),
+                "{label} on {job} must be rejected ({expect}); got {violations:?}"
+            );
+        }
+    }
+    // One decision for both channels: the linux test below executes it.
+    assert_eq!(scripts[0], scripts[1]);
+    Ok(())
+}
+
+fn assert_mutations_rejected(
+    text: &str,
+    violations: fn(&str) -> Vec<String>,
+    mutations: &[(&str, &str, &str, &str)],
+) {
+    assert_eq!(violations(text), Vec::<String>::new());
+    for (label, from, to, expect) in mutations {
+        let mutated = text.replacen(from, to, 1);
+        assert_ne!(mutated, text, "{label} mutation must change the workflow");
+        let found = violations(&mutated);
+        assert!(
+            found.iter().any(|v| v.contains(expect)),
+            "{label} must be rejected ({expect}); got {found:?}"
+        );
+    }
+}
+
+#[test]
+fn marketplace_workflow_promotes_the_released_vsix_and_never_writes_the_release()
+-> Result<(), String> {
+    let promote_header = format!("      - name: {PROMOTE_STEP}\n");
+    let disabled = format!("{promote_header}        if: ${{{{ false }}}}\n");
+    let tolerated = format!("{promote_header}        continue-on-error: true\n");
+    assert_mutations_rejected(
+        &repo_workflow("publish-extension.yml")?,
+        promoted_vsix_violations,
+        &[
+            (
+                "upload restored",
+                "          mkdir -p dist\n",
+                "          gh release upload \"v${version}\" dist/x.vsix\n",
+                "writes the GitHub Release",
+            ),
+            (
+                "write permission restored",
+                "    permissions:\n      contents: read\n",
+                "    permissions:\n      contents: write\n",
+                "write permission",
+            ),
+            (
+                "build restored",
+                "          cargo xtask vscode-verify-vsix",
+                "          npm run package\n          cargo xtask vscode-verify-vsix",
+                "builds a VSIX",
+            ),
+            (
+                "VSIX digest check dropped",
+                "          echo \"${EXPECTED_VSIX_SHA256}  ${vsix}\" | sha256sum -c -\n",
+                "",
+                "VSIX digest check",
+            ),
+            (
+                "manifest digest check dropped",
+                "grep -Fq \"$MANIFEST_SHA256\" serverDescriptor.js",
+                "true",
+                "embedded manifest digest check",
+            ),
+            (
+                "digest taken from elsewhere",
+                "EXPECTED_VSIX_SHA256: ${{ github.event.inputs.vsix_sha256 }}",
+                "EXPECTED_VSIX_SHA256: any",
+                "authorized VSIX digest input",
+            ),
+            (
+                "check disabled",
+                &promote_header,
+                &disabled,
+                "step execution override",
+            ),
+            (
+                "check allowed to fail",
+                &promote_header,
+                &tolerated,
+                "step execution override",
+            ),
+            (
+                "server assets not verified first",
+                "    needs: verify-server-assets\n",
+                "    needs: admit-dispatch\n",
+                "need verify-server-assets",
+            ),
+            (
+                "publish before the check",
+                "    needs: package\n",
+                "    needs: admit-dispatch\n",
+                "must need package",
+            ),
+        ],
+    );
+    Ok(())
+}
+
+#[test]
+fn vsix_builder_keeps_an_artifact_and_publishes_nothing() -> Result<(), String> {
+    let text = repo_workflow("release-vsix.yml")?;
+    let run_header = format!("      - name: {SERVER_RUN_STEP}\n");
+    let disabled = format!("{run_header}        if: ${{{{ false }}}}\n");
+    assert_mutations_rejected(
+        &text,
+        vsix_builder_violations,
+        &[
+            (
+                "write permission added",
+                "      actions: read\n",
+                "      actions: write\n",
+                "write permission",
+            ),
+            (
+                "release upload added",
+                "          npm run package\n",
+                "          npm run package\n          gh release upload v1 dist/x.vsix\n",
+                "writes the GitHub Release",
+            ),
+            (
+                "secret added",
+                "GH_TOKEN: ${{ github.token }}",
+                "GH_TOKEN: ${{ secrets.VSCE_PAT }}",
+                "reads a secret",
+            ),
+            (
+                "server run check disabled",
+                &run_header,
+                &disabled,
+                "step execution override",
+            ),
+            (
+                "digest binding dropped",
+                "--manifest-sha256 \"$MANIFEST_SHA256\"",
+                "",
+                "--manifest-sha256",
+            ),
+            (
+                "commit binding dropped",
+                "[ \"$RUN_SHA\" = \"$SOURCE_SHA\" ]",
+                "true",
+                "$RUN_SHA",
+            ),
+        ],
+    );
+    Ok(())
+}
+
+/// Executes the checked-in step scripts with stand-in `PATH` tools, so the
+/// decisions are observed rather than read. Linux only: the workflow runs on
+/// `ubuntu-latest` and the scripts use GNU `sha256sum`.
+#[cfg(target_os = "linux")]
+mod publish_extension_step_execution {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const BODY: &str = "ripr-vsix-bytes";
+    /// SHA-256 of `BODY`.
+    const BODY_SHA256: &str = "6d4d8f91417d13080bbf66954b225cf6cfc36b619ed1acf1090201fb920c830e";
+    const MANIFEST_SHA256: &str =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// Stand-in fetch tool: records the URL, writes `FAKE_BODY` to the `-o`
+    /// path and prints `FAKE_STATUS`, or exits `FAKE_EXIT` like a failed fetch.
+    const FAKE_FETCH: &str = r#"#!/usr/bin/env bash
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+  esac
+  url="$1"
+  shift
+done
+printf '%s' "$url" > "$FAKE_URL_LOG"
+[ "${FAKE_EXIT:-0}" = 0 ] || exit "$FAKE_EXIT"
+printf '%s' "$FAKE_BODY" > "$out"
+printf '%s' "$FAKE_STATUS"
+"#;
+
+    /// Stand-in `unzip -p`: prints `FAKE_DESCRIPTOR` as the extracted member.
+    const FAKE_UNZIP: &str = r#"#!/usr/bin/env bash
+[ "${FAKE_EXIT:-0}" = 0 ] || exit "$FAKE_EXIT"
+printf '%s' "$FAKE_DESCRIPTOR"
+"#;
+
+    /// Stand-in `gh`: `api` prints `FAKE_RUN`; `release download` writes
+    /// `FAKE_BODY` under the requested pattern, or fails when it is unset.
+    const FAKE_GH: &str = r#"#!/usr/bin/env bash
+if [ "$1" = api ]; then
+  printf '%s' "$FAKE_RUN"
+  exit 0
+fi
+[ "$1 $2" = "release download" ] || exit 9
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --pattern) pattern="$2"; shift ;;
+    --dir) dir="$2"; shift ;;
+  esac
+  shift
+done
+[ -n "${FAKE_BODY:-}" ] || exit 1
+printf '%s' "$FAKE_BODY" > "$dir/$pattern"
+"#;
+
+    struct StepRun {
+        success: bool,
+        output: String,
+        transcript: String,
+        dir: PathBuf,
+    }
+
+    impl Drop for StepRun {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn write_tool(bin: &Path, name: &str, body: &str) -> Result<(), String> {
+        let path = bin.join(name);
+        fs::write(&path, body).map_err(|err| format!("write {}: {err}", path.display()))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+            .map_err(|err| format!("chmod {}: {err}", path.display()))
+    }
+
+    fn run_step(
+        script: &str,
+        label: &str,
+        files: &[(&str, &str)],
+        env: &[(&str, &str)],
+    ) -> Result<StepRun, String> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|err| format!("clock before epoch: {err}"))?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ripr-publish-extension-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).map_err(|err| format!("create {}: {err}", bin.display()))?;
+        write_tool(&bin, crate::shell_fetch_tool_name(), FAKE_FETCH)?;
+        write_tool(&bin, "unzip", FAKE_UNZIP)?;
+        write_tool(&bin, "gh", FAKE_GH)?;
+        fs::write(dir.join("step.sh"), script).map_err(|err| format!("write step: {err}"))?;
+        for (name, body) in files {
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|err| format!("create dir: {err}"))?;
+            }
+            fs::write(&path, body).map_err(|err| format!("write {name}: {err}"))?;
+        }
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").map_err(|err| format!("PATH: {err}"))?
+        );
+        // `shell: bash` semantics, the strictest the runner applies.
+        let result = Command::new("bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "step.sh"])
+            .current_dir(&dir)
+            .env("PATH", path)
+            .env("GITHUB_OUTPUT", dir.join("output"))
+            .env("GITHUB_STEP_SUMMARY", dir.join("summary"))
+            .env("FAKE_URL_LOG", dir.join("url"))
+            .envs(env.iter().copied())
+            .output()
+            .map_err(|err| format!("spawn bash: {err}"))?;
+        let mut transcript = String::from_utf8_lossy(&result.stdout).into_owned();
+        transcript.push_str(&String::from_utf8_lossy(&result.stderr));
+        Ok(StepRun {
+            success: result.status.success(),
+            output: fs::read_to_string(dir.join("output")).unwrap_or_default(),
+            transcript,
+            dir,
+        })
+    }
+
+    fn step_env_value(text: &str, job: &str, step: &str, key: &str) -> Result<String, String> {
+        let block = job_block(text, job);
+        let prefix = format!("{key}: ");
+        named_step(&block, step)
+            .and_then(|step| {
+                step.lines()
+                    .find_map(|line| line.trim().strip_prefix(&prefix))
+            })
+            .map(str::to_string)
+            .ok_or_else(|| format!("{job} `{step}` has no {key}"))
+    }
+
+    #[test]
+    fn published_bytes_decide_publish_skip_or_stop() -> Result<(), String> {
+        let text = repo_workflow("publish-extension.yml")?;
+        for (job, expected_url) in [
+            (
+                "publish-vs-marketplace",
+                "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/EffortlessMetrics/vsextensions/ripr/0.11.0/vspackage",
+            ),
+            (
+                "publish-open-vsx",
+                "https://open-vsx.org/api/EffortlessMetrics/ripr/0.11.0/file/EffortlessMetrics.ripr-0.11.0.vsix",
+            ),
+        ] {
+            let script = named_step_script(&text, job, PUBLISHED_COMPARE_STEP)?;
+            let url = step_env_value(&text, job, PUBLISHED_COMPARE_STEP, "PUBLISHED_VSIX_URL")?;
+            let channel = step_env_value(&text, job, PUBLISHED_COMPARE_STEP, "CHANNEL")?;
+            let run = |label: &str, status: &str, body: &str, expected: &str, exit: &str| {
+                run_step(
+                    &script,
+                    label,
+                    &[],
+                    &[
+                        ("RAW_VERSION", "v0.11.0"),
+                        ("EXPECTED_VSIX_SHA256", expected),
+                        ("PUBLISHED_VSIX_URL", &url),
+                        ("CHANNEL", &channel),
+                        ("FAKE_STATUS", status),
+                        ("FAKE_BODY", body),
+                        ("FAKE_EXIT", exit),
+                    ],
+                )
+            };
+
+            let absent = run("absent", "404", "Not Found", BODY_SHA256, "0")?;
+            assert!(absent.success, "{job}: {}", absent.transcript);
+            assert_eq!(absent.output, "state=absent\n", "{job}");
+            let requested = fs::read_to_string(absent.dir.join("url"))
+                .map_err(|err| format!("read requested url: {err}"))?;
+            assert_eq!(requested, expected_url, "{job}");
+
+            let identical = run("identical", "200", BODY, BODY_SHA256, "0")?;
+            assert!(identical.success, "{job}: {}", identical.transcript);
+            assert_eq!(identical.output, "state=identical\n", "{job}");
+
+            // Same version, other bytes: the version-only skip called this success.
+            let other = run("other-bytes", "200", "other bytes", BODY_SHA256, "0")?;
+            assert!(!other.success, "{job}: {}", other.transcript);
+            assert_eq!(other.output, "", "{job}");
+            assert!(
+                other.transcript.contains("already serves version 0.11.0"),
+                "{job}: {}",
+                other.transcript
+            );
+
+            for (label, status, exit, expected) in [
+                ("server-error", "503", "0", BODY_SHA256),
+                ("rate-limited", "429", "0", BODY_SHA256),
+                ("fetch-failed", "000", "7", BODY_SHA256),
+                // A 404 with no digest to compare against must not publish.
+                ("no-digest", "404", "0", ""),
+            ] {
+                let stopped = run(label, status, BODY, expected, exit)?;
+                assert!(!stopped.success, "{job} {label}: {}", stopped.transcript);
+                assert_eq!(stopped.output, "", "{job} {label}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn promotion_stops_unless_the_released_vsix_is_the_authorized_one() -> Result<(), String> {
+        let text = repo_workflow("publish-extension.yml")?;
+        let script = named_step_script(&text, "package", PROMOTE_STEP)?;
+        let descriptor = format!("exports.manifestSha256 = \"{MANIFEST_SHA256}\";");
+        let run = |label: &str, released: &str, expected: &str, descriptor: &str| {
+            run_step(
+                &script,
+                label,
+                &[],
+                &[
+                    ("RAW_VERSION", "v0.11.0"),
+                    ("MANIFEST_SHA256", MANIFEST_SHA256),
+                    ("EXPECTED_VSIX_SHA256", expected),
+                    ("FAKE_BODY", released),
+                    ("FAKE_DESCRIPTOR", descriptor),
+                ],
+            )
+        };
+        let admitted = run("admitted", BODY, BODY_SHA256, &descriptor)?;
+        assert!(admitted.success, "{}", admitted.transcript);
+        assert_eq!(admitted.output, format!("sha256={BODY_SHA256}\n"));
+        for (label, released, expected, descriptor, why) in [
+            (
+                "not-released",
+                "",
+                BODY_SHA256,
+                descriptor.as_str(),
+                "does not hold",
+            ),
+            (
+                "other-vsix",
+                "other bytes",
+                BODY_SHA256,
+                descriptor.as_str(),
+                "did NOT match",
+            ),
+            ("no-digest", BODY, "", descriptor.as_str(), "sha256sum"),
+            (
+                "other-manifest",
+                BODY,
+                BODY_SHA256,
+                "exports.manifestSha256 = \"bbbb\";",
+                "does not embed",
+            ),
+        ] {
+            let stopped = run(label, released, expected, descriptor)?;
+            assert!(!stopped.success, "{label}: {}", stopped.transcript);
+            assert!(
+                stopped.transcript.contains(why),
+                "{label}: {}",
+                stopped.transcript
+            );
+            assert_eq!(stopped.output, "", "{label}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vsix_builder_takes_only_this_candidates_successful_server_run() -> Result<(), String> {
+        let text = repo_workflow("release-vsix.yml")?;
+        let script = named_step_script(&text, "build-vsix", SERVER_RUN_STEP)?;
+        let head = "1".repeat(40);
+        let path = ".github/workflows/release-server-binaries.yml";
+        for (label, facts, admitted) in [
+            ("exact", [path, &head, "completed", "success"], true),
+            (
+                "other-workflow",
+                [".github/workflows/ci.yml", &head, "completed", "success"],
+                false,
+            ),
+            (
+                "other-commit",
+                [path, &"2".repeat(40), "completed", "success"],
+                false,
+            ),
+            ("running", [path, &head, "in_progress", ""], false),
+            ("failed", [path, &head, "completed", "failure"], false),
+        ] {
+            let result = run_step(
+                &script,
+                label,
+                &[],
+                &[
+                    ("SOURCE_SHA", &head),
+                    ("SERVER_RUN_ID", "42"),
+                    ("GITHUB_REPOSITORY", "EffortlessMetrics/ripr"),
+                    ("FAKE_RUN", &facts.join("\t")),
+                ],
+            )?;
+            assert_eq!(result.success, admitted, "{label}: {}", result.transcript);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn goldens_rebless_refuses_a_judged_fixture_missing_at_the_head() -> Result<(), String> {
+    // #17204: the bless patch is diffed against the merge ref but applied to
+    // the preflight head, so both jobs must name a judged fixture the head
+    // lacks instead of dying on a bare git apply error.
+    let root = crate::test_support::workspace_root()?;
+    let text = fs::read_to_string(root.join(".github/workflows/goldens-rebless.yml"))
+        .map_err(|error| error.to_string())?;
+    assert!(text.contains("name: Require judged fixtures to exist at the preflight head"));
+    assert!(text.contains("git ls-tree 'HEAD^2' -- \"fixtures/$f\""));
+    assert!(text.contains(
+        "judged fixture(s) missing at the preflight head:$missing; the bless patch is diffed against the merge ref and cannot apply to a head that lacks them; rebase the PR onto current main and re-dispatch"
+    ));
+    assert!(text.contains(
+        "bless patch does not apply to the preflight head: judged fixture(s) missing at the head:$missing"
+    ));
+    // The preserved validations stay: judged-only paths and mode refusals.
+    assert!(text.contains("patch touches unjudged fixture $fixture"));
+    assert!(text.contains("patch contains renames, copies, symlinks or mode changes"));
+    Ok(())
+}
+
+#[test]
+fn mcp_pair_receipt_uses_the_subject_build_compiler() -> Result<(), String> {
+    let root = crate::test_support::workspace_root()?;
+    let text = fs::read_to_string(root.join(".github/workflows/python-wheel-qualification.yml"))
+        .map_err(|error| error.to_string())?;
+    assert!(text.contains("(cd pair-source/baseline && rustc -vV) > pair/rustc-version.txt"));
+    assert!(text.contains("(cd pair-source/baseline && cargo -vV) > pair/cargo-version.txt"));
+    assert!(!text.contains("          rustc -vV > pair/rustc-version.txt"));
+    Ok(())
+}
+
+/// #20606: each proof job of the reusable workflow carries its own runner
+/// conversion and failure upload; the other job's copy does not cover it.
+#[test]
+fn routed_rust_live_contract_checks_each_reusable_proof_job() {
+    let workflow = include_str!("../../../.github/workflows/routed-rust.yml");
+    let reusable = include_str!("../../../.github/workflows/rust-gates.yml");
+    let settings = include_str!("../../../.github/settings.yml");
+    let lane = include_str!("../../../policy/ci-lane-whitelist.toml");
+    let violations = |reusable: &str| {
+        routed_rust_workflow_contract_violations_with_reusable(
+            workflow,
+            Some(reusable),
+            Some(settings),
+            Some(lane),
+        )
+    };
+    assert_eq!(violations(reusable), Vec::<String>::new());
+    for (job, from, to, expected) in [
+        (
+            "rust-gates",
+            "  rust-gates:\n    name: Rust gates\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
+            "  rust-gates:\n    name: Rust gates\n    runs-on: ubuntu-latest\n",
+            "must convert the string runner-config input",
+        ),
+        (
+            "pr-evidence",
+            "  pr-evidence:\n    name: PR evidence\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
+            "  pr-evidence:\n    name: PR evidence\n    runs-on: ubuntu-latest\n",
+            "must convert the string runner-config input",
+        ),
+        // The gates job's cache removal carries the same condition; it must not
+        // stand in for the upload either.
+        (
+            "rust-gates",
+            "      - name: Upload RIPR reports\n        if: failure() || inputs.upload-success-artifacts\n",
+            "      - name: Upload RIPR reports\n        if: inputs.upload-success-artifacts\n",
+            "must retain failure artifacts",
+        ),
+        (
+            "pr-evidence",
+            "      - name: Upload PR evidence\n        if: failure() || inputs.upload-success-artifacts\n",
+            "      - name: Upload PR evidence\n        if: inputs.upload-success-artifacts\n",
+            "must retain failure artifacts",
+        ),
+    ] {
+        assert_eq!(
+            reusable.matches(from).count(),
+            1,
+            "control must engage: {from}"
+        );
+        let found = violations(&reusable.replace(from, to));
+        assert!(
+            matches!(found.as_slice(), [only] if only.contains(expected) && only.contains(&format!("job `{job}`"))),
+            "{job}: {found:#?}"
+        );
+    }
 }

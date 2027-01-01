@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::an_exact_predicate_tie_reports_the_row_observer_in_either_order",
+  "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::exact_return_ties_follow_import_credit_and_ignore_failure_messages",
+  "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::two_credited_exact_assertions_keep_the_later_line_and_do_not_lend_credit",
+  "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::a_third_unrelated_assertion_preserves_the_later_of_two_observers",
+]
