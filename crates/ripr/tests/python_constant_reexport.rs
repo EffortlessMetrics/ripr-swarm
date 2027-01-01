@@ -1,5 +1,5 @@
 //! A module constant that a test imports from the package, which imports it
-//! from the module, is the module's constant (#23643, RIPR-SPEC-0238).
+//! from the module, is the module's constant (#23643, RIPR-SPEC-0028).
 #![cfg(feature = "lang-python")]
 
 use ripr::config::RiprConfig;
@@ -217,6 +217,48 @@ fn given_a_package_that_may_hold_another_value_then_no_credit_is_given() -> Resu
             MODULE,
             "from pkg.api import LIMIT\n\n\ndef test_limit():\n    assert LIMIT == 5\n",
             &[("pkg/api.py", "from .limits import LIMIT\nLIMIT = 5\n")],
+        ),
+        (
+            "the import stands in a function and the package answers lazily",
+            "def __getattr__(name):\n    if name == 'LIMIT':\n        return 5\n    raise AttributeError(name)\n\n\ndef load():\n    from .limits import LIMIT\n    return LIMIT\n",
+            MODULE,
+            TEST,
+            &[],
+        ),
+        (
+            "a function of the package declares the name global on one line",
+            "from .limits import LIMIT\n\n\ndef _set(): global LIMIT; LIMIT = 5\n\n\n_set()\n",
+            MODULE,
+            TEST,
+            &[],
+        ),
+        (
+            "the global declaration follows another statement on its line",
+            "from .limits import LIMIT\n\n\ndef _set():\n    pass; global LIMIT\n    LIMIT = 5\n\n\n_set()\n",
+            MODULE,
+            TEST,
+            &[],
+        ),
+        (
+            "a module beside the test has the package's name",
+            "from .limits import LIMIT\n",
+            MODULE,
+            TEST,
+            &[("tests/pkg.py", "LIMIT = 5\n")],
+        ),
+        (
+            "a second package of the workspace has the same name",
+            "from .limits import LIMIT\n",
+            MODULE,
+            TEST,
+            &[("src/pkg/__init__.py", "LIMIT = 5\n")],
+        ),
+        (
+            "a plain module of the workspace has the package's name",
+            "from .limits import LIMIT\n",
+            MODULE,
+            TEST,
+            &[("src/pkg.py", "LIMIT = 5\n")],
         ),
         (
             "the test imports the name from another package",

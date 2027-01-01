@@ -942,14 +942,19 @@ an alias that two imports of the test bind to different things names neither.
 A module constant follows the same paths when a test imports it by name
 (#23643): with `LIMIT = 5` in `pkg/limits.py` and `from .limits import LIMIT`
 in `pkg/__init__.py`, `from pkg import LIMIT` + `assert LIMIT == 5` reads the
-module's `LIMIT`, as `from pkg.limits import LIMIT` does. Only a name that
-some package or module imports explicitly from the constant's own module is
-followed, through at most three modules, under the rules above for the
-importing side. The constant's module must bind the name exactly once, and a
-name that any followed module stores as an attribute (`pkg.LIMIT = 9`) is not
-followed at all. The attribute form (`import pkg` + `pkg.LIMIT`), a star
-import as the first step, and a function that reads the constant are not
-covered and keep their existing reading.
+module's `LIMIT`. Only a name that some package or module imports explicitly
+from the constant's own module is followed, through explicit imports only and
+at most three modules. The constant's module must bind the name exactly once,
+and a name that any followed module stores as an attribute (`pkg.LIMIT = 9`)
+is not followed at all. Nothing is followed when a second file of the
+workspace answers to the importing module's dotted name (another project's
+`pkg`, a `pkg.py` beside `src/pkg/`), when a module beside the test has that
+name, or when the importing module lists more than 2,000 imports. A `global`
+declaration counts wherever it stands on its line (`def f(): global LIMIT`),
+for functions as well. The attribute form (`import pkg` + `pkg.LIMIT`), a
+star import, a function that reads the constant, and a name a nested
+project's own configuration gives the package are not covered and keep their
+existing reading.
 When the initializer also binds the name to something else (a second import
 under that name, a star import from another module that defines it, its own
 definition, an assignment, `del`, a loop or `with` target, or any binding

@@ -47,6 +47,10 @@ use std::sync::OnceLock;
 /// Maximum number of package `__init__.py` hops followed from the owner module.
 const MAX_REEXPORT_HOPS: usize = 3;
 
+/// The longest import list of a module whose imports of constants are
+/// followed (#23643).
+const MAX_CONSTANT_EXPORTER_IMPORTS: usize = 2_000;
+
 /// One module that may re-export names, and the imports it declares.
 struct PackageExporter<'a> {
     file: &'a Path,
@@ -379,7 +383,6 @@ fn apply_with<'s>(
         owners,
         &ExporterIndex {
             exporters: &exporters,
-            by_imported: &by_imported,
             stored: &stored,
             initializers: &initializers,
         },
@@ -394,8 +397,6 @@ fn apply_with<'s>(
 #[derive(Clone, Copy)]
 struct ExporterIndex<'a, 'e> {
     exporters: &'a [PackageExporter<'e>],
-    /// Imported name -> the exporters that import it, in order.
-    by_imported: &'a HashMap<&'a str, Vec<usize>>,
     /// Names some exporter stores as an attribute.
     stored: &'a HashSet<&'a str>,
     /// Package directory -> its initializer.
@@ -406,8 +407,7 @@ struct ExporterIndex<'a, 'e> {
 /// top-level name of the module that is no function or class, the modules
 /// that import it from there by that name. Only a name some exporter imports
 /// explicitly from the module's own path is asked about, and only one the
-/// module binds exactly once; a star import is followed on a later hop under
-/// the rules a function has.
+/// module binds exactly once, and only through explicit imports.
 fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
     owners: &mut [PythonOwner],
     index: &ExporterIndex<'_, '_>,
@@ -417,19 +417,30 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
 ) {
     let ExporterIndex {
         exporters,
-        by_imported,
         stored,
         initializers,
     } = *index;
-    // Source module path -> the names some exporter imports from it as
-    // themselves.
+    // (source module path, name) -> the exporters that import the name from
+    // that path as itself. An exporter with a very long import list is left
+    // out: its bindings are scanned once per name, which would make a
+    // generated initializer cost its imports squared.
+    let mut importers: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     let mut asked: HashMap<&str, Vec<&str>> = HashMap::new();
-    for exporter in exporters {
+    for (at, exporter) in exporters.iter().enumerate() {
+        if exporter.imports.len() > MAX_CONSTANT_EXPORTER_IMPORTS {
+            continue;
+        }
         for import in exporter.imports {
             if import.imported != "*" && import.alias == import.imported {
-                let names = asked.entry(import.source_module.as_str()).or_default();
-                if !names.contains(&import.imported.as_str()) {
-                    names.push(import.imported.as_str());
+                let source = import.source_module.as_str();
+                let name = import.imported.as_str();
+                let at_source = importers.entry((source, name)).or_default();
+                if at_source.last() != Some(&at) {
+                    at_source.push(at);
+                }
+                let names = asked.entry(source).or_default();
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
         }
@@ -437,16 +448,18 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
     if asked.is_empty() {
         return;
     }
-    let defined: HashSet<(PathBuf, String)> = owners
+    let defined: HashSet<(&Path, &str)> = owners
         .iter()
         .filter(|owner| !owner.is_module_owner())
-        .map(|owner| (owner.file.clone(), owner.name.clone()))
+        .map(|owner| (owner.file.as_path(), owner.name.as_str()))
         .collect();
-    for owner in owners.iter_mut() {
+    let mut found: Vec<(usize, String, Vec<String>)> = Vec::new();
+    for (owner_at, owner) in owners.iter().enumerate() {
         if !owner.is_module_owner() || super::is_test_file(&owner.file) {
             continue;
         }
-        let mut names: Vec<&str> = owner_module_paths(&owner.file)
+        let own_paths = owner_module_paths(&owner.file);
+        let mut names: Vec<&str> = own_paths
             .iter()
             .filter_map(|path| asked.get(path.as_str()))
             .flatten()
@@ -458,22 +471,34 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
             // A name some module stores as an attribute (`pkg.LIMIT = 9`)
             // may be another value by the time a test reads it.
             if stored.contains(name)
-                || defined.contains(&(owner.file.clone(), name.to_string()))
+                || defined.contains(&(owner.file.as_path(), name))
                 || !star_exports.binds_once(&owner.file, name)
             {
                 continue;
             }
-            let mut candidates: Vec<usize> = by_imported
-                .get(name)
+            // Only the exporters that import the name from the module, or
+            // from one of those, and so on: each step is one lookup.
+            let mut chain: Vec<usize> = Vec::new();
+            let mut frontier: Vec<&str> = own_paths.iter().map(String::as_str).collect();
+            for _ in 0..MAX_REEXPORT_HOPS {
+                let mut next: Vec<&str> = Vec::new();
+                for path in frontier {
+                    for &at in importers.get(&(path, name)).into_iter().flatten() {
+                        if !chain.contains(&at) {
+                            chain.push(at);
+                            next.extend(exporters[at].module_paths.iter().map(String::as_str));
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+            chain.sort_unstable();
+            let candidates: Vec<&PackageExporter<'_>> = chain
                 .into_iter()
-                .flatten()
-                .copied()
-                .collect();
-            candidates.sort_unstable();
-            candidates.dedup();
-            let candidates: Vec<&PackageExporter<'_>> = candidates
-                .into_iter()
-                .map(|index| &exporters[index])
+                .map(|at| &exporters[at])
                 .filter(|exporter| {
                     exporter.is_init
                         || !*exporter
@@ -489,12 +514,22 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
                 star_exports,
                 project,
             );
-            if !modules.is_empty() {
-                owner
-                    .constant_reexport_modules
-                    .insert(name.to_string(), modules);
+            // A path that a second file of the workspace also answers to
+            // (another project's `pkg`, a `pkg.py` beside a `src/pkg`) may
+            // be that file for the test: nothing is followed then.
+            if !modules.is_empty()
+                && modules
+                    .iter()
+                    .all(|module| definitions.module_files(module).len() <= 1)
+            {
+                found.push((owner_at, name.to_string(), modules));
             }
         }
+    }
+    for (owner_at, name, modules) in found {
+        owners[owner_at]
+            .constant_reexport_modules
+            .insert(name, modules);
     }
 }
 
@@ -578,9 +613,18 @@ fn stores_attribute_of(source: &str, module: &str) -> bool {
 /// What each `global` statement of `source` lists. A call of a function that
 /// declares a name global may replace the module's binding.
 fn global_declarations(source: &str) -> impl Iterator<Item = &str> {
-    source
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("global "))
+    // The word may follow `;` or a `:` on its line (`def f(): global x`), and
+    // any blank may follow it. A mention in a string or a comment reads as a
+    // declaration too, which only withholds.
+    source.lines().flat_map(|line| {
+        line.match_indices("global").filter_map(move |(at, word)| {
+            let before = line.get(..at)?.trim_end();
+            let after = line.get(at + word.len()..)?;
+            let starts = before.is_empty() || before.ends_with([';', ':']);
+            (starts && after.starts_with(char::is_whitespace))
+                .then(|| after.split(';').next().unwrap_or(after))
+        })
+    })
 }
 
 /// Sets `class_reexport_modules` on each method of a top-level class to that
