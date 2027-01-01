@@ -946,12 +946,16 @@ module's `LIMIT`. Only a name that some package or module imports explicitly
 from the constant's own module is followed, through explicit imports only and
 at most three modules. The constant's module must bind the name exactly once,
 and a name that any followed module stores as an attribute (`pkg.LIMIT = 9`)
-is not followed at all. Nothing is followed when a second file of the
-workspace answers to the importing module's dotted name (another project's
-`pkg`, a `pkg.py` beside `src/pkg/`), when a module beside the test has that
-name, or when the importing module lists more than 2,000 imports. A `global`
-declaration counts wherever it stands on its line (`def f(): global LIMIT`),
-for functions as well. The attribute form (`import pkg` + `pkg.LIMIT`), a
+is not followed at all. Nothing is followed when a second file answers to
+the `src`-relative dotted path of a followed module, when any other module or
+package of the workspace has the first name of a followed path (a `pkg.py`
+beside the test, another project's `pkg`, a copy under `examples/`), or when
+the importing module lists more than 2,000 imports. A same-named package that
+a nested project reaches only under a longer path (`vendor/pkg` beside
+`pkg/`) is not seen, as for a direct import. A `global` declaration is read
+from the statements, so it counts wherever it stands (`def f(): global
+LIMIT`, a continued line) and prose in a comment or docstring does not, for
+functions as well. The attribute form (`import pkg` + `pkg.LIMIT`), a
 star import, a function that reads the constant, and a name a nested
 project's own configuration gives the package are not covered and keep their
 existing reading.

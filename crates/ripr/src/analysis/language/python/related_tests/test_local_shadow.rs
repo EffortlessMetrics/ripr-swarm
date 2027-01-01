@@ -193,9 +193,6 @@ impl TestLocalShadowIndex {
             let modules = owner_module_paths(&owner.file)
                 .into_iter()
                 .chain(owner.reexport_modules.iter().cloned())
-                // The packages a constant of this module is imported from
-                // (#23643).
-                .chain(owner.constant_reexport_modules.values().flatten().cloned())
                 .chain(
                     owner
                         .ambiguous_src_modules

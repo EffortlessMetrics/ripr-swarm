@@ -66,8 +66,9 @@ struct PackageExporter<'a> {
     /// [`replaced_in_package`], which asks nothing about the name an owner
     /// wants, so one answer serves every owner.
     replaced: OnceLock<bool>,
-    /// [`global_declarations`] of the source, read once for every name.
-    globals: OnceLock<Vec<&'a str>>,
+    /// Every name a `global` statement of the module lists: a call of a
+    /// function that declares a name global may replace the module's binding.
+    globals: OnceLock<Vec<String>>,
     /// [`walrus_names`] of the statements, read once for every name.
     walrus_names: OnceLock<HashSet<String>>,
     /// The nested project holding the initializer, when project-relative
@@ -142,9 +143,19 @@ impl PackageExporter<'_> {
             .is_none_or(|body| body.iter().any(|stmt| stmt_binds(stmt, name, false)))
             || self.source.is_some_and(|source| {
                 self.globals
-                    .get_or_init(|| global_declarations(source).collect())
+                    .get_or_init(|| {
+                        // Read from the statements: a line reading misses
+                        // `def f(): global x` and a continued line, and
+                        // takes prose in a comment for a declaration.
+                        let mut names = Vec::new();
+                        super::module_constants::collect_global_declarations(
+                            self.body().unwrap_or_default(),
+                            &mut names,
+                        );
+                        names
+                    })
                     .iter()
-                    .any(|names| super::module_constants::mentions_identifier(names, name))
+                    .any(|declared| declared == name)
                     || (source.contains(":=")
                         && self
                             .walrus_names
@@ -453,6 +464,25 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
         .filter(|owner| !owner.is_module_owner())
         .map(|owner| (owner.file.as_path(), owner.name.as_str()))
         .collect();
+    // First name of a dotted path -> every known file that is a module or
+    // package of that name, wherever it lies.
+    let mut top_level: HashMap<&str, Vec<&Path>> = HashMap::new();
+    for file in definitions.files_by_module.values().flatten() {
+        let stem = file.file_stem().and_then(|stem| stem.to_str());
+        let name = if stem == Some("__init__") {
+            file.parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+        } else {
+            stem
+        };
+        if let Some(name) = name {
+            let files = top_level.entry(name).or_default();
+            if !files.contains(&file.as_path()) {
+                files.push(file.as_path());
+            }
+        }
+    }
     let mut found: Vec<(usize, String, Vec<String>)> = Vec::new();
     for (owner_at, owner) in owners.iter().enumerate() {
         if !owner.is_module_owner() || super::is_test_file(&owner.file) {
@@ -479,10 +509,20 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
             // Only the exporters that import the name from the module, or
             // from one of those, and so on: each step is one lookup.
             let mut chain: Vec<usize> = Vec::new();
+            let mut followed: Vec<&str> = Vec::new();
             let mut frontier: Vec<&str> = own_paths.iter().map(String::as_str).collect();
             for _ in 0..MAX_REEXPORT_HOPS {
                 let mut next: Vec<&str> = Vec::new();
                 for path in frontier {
+                    // A module path that a second file of the workspace also
+                    // answers to (another project's `core.m`) may be that
+                    // file for the importing module.
+                    if definitions.module_files(path).len() > 1 {
+                        continue;
+                    }
+                    if importers.contains_key(&(path, name)) && !followed.contains(&path) {
+                        followed.push(path);
+                    }
                     for &at in importers.get(&(path, name)).into_iter().flatten() {
                         if !chain.contains(&at) {
                             chain.push(at);
@@ -516,11 +556,30 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
             );
             // A path that a second file of the workspace also answers to
             // (another project's `pkg`, a `pkg.py` beside a `src/pkg`) may
-            // be that file for the test: nothing is followed then.
+            // be that file for the test: nothing is followed then. The same
+            // holds for a module or package anywhere in the workspace that
+            // has the first name of a followed path and is not on the
+            // followed chain itself (`tests/pkg.py` beside the test).
+            let chain_files = || {
+                std::iter::once(owner.file.as_path())
+                    .chain(candidates.iter().map(|exporter| exporter.file))
+            };
+            let mut roots = modules
+                .iter()
+                .map(String::as_str)
+                .chain(followed.iter().copied())
+                .filter_map(|module| module.split('.').next());
             if !modules.is_empty()
                 && modules
                     .iter()
                     .all(|module| definitions.module_files(module).len() <= 1)
+                && roots.all(|root| {
+                    top_level.get(root).is_none_or(|files| {
+                        files.iter().all(|file| {
+                            chain_files().any(|on_chain| is_module_above(file, on_chain))
+                        })
+                    })
+                })
             {
                 found.push((owner_at, name.to_string(), modules));
             }
@@ -531,6 +590,13 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
             .constant_reexport_modules
             .insert(name, modules);
     }
+}
+
+/// Whether `file` is `on_chain` itself or a package `__init__.py` above it.
+fn is_module_above(file: &Path, on_chain: &Path) -> bool {
+    file == on_chain
+        || (file.file_name().and_then(|name| name.to_str()) == Some("__init__.py")
+            && file.parent().is_some_and(|dir| on_chain.starts_with(dir)))
 }
 
 /// Whether the initializer beside a plain module may bind the module's name to
@@ -607,23 +673,6 @@ fn stores_attribute_of(source: &str, module: &str) -> bool {
                 .replace("<=", "")
                 .replace(">=", "")
                 .contains('=')
-    })
-}
-
-/// What each `global` statement of `source` lists. A call of a function that
-/// declares a name global may replace the module's binding.
-fn global_declarations(source: &str) -> impl Iterator<Item = &str> {
-    // The word may follow `;` or a `:` on its line (`def f(): global x`), and
-    // any blank may follow it. A mention in a string or a comment reads as a
-    // declaration too, which only withholds.
-    source.lines().flat_map(|line| {
-        line.match_indices("global").filter_map(move |(at, word)| {
-            let before = line.get(..at)?.trim_end();
-            let after = line.get(at + word.len()..)?;
-            let starts = before.is_empty() || before.ends_with([';', ':']);
-            (starts && after.starts_with(char::is_whitespace))
-                .then(|| after.split(';').next().unwrap_or(after))
-        })
     })
 }
 

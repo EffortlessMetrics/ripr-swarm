@@ -129,6 +129,18 @@ fn given_a_constant_imported_from_the_package_then_its_test_is_credited() -> Res
             &[("pkg/inner/__init__.py", "from ..limits import LIMIT\n")],
         ),
         (
+            "a comment of the package mentions a global",
+            "# NOTE: global LIMIT is used by all clients\nfrom .limits import LIMIT\n",
+            TEST,
+            &[],
+        ),
+        (
+            "through another package",
+            "",
+            "from app import LIMIT\n\n\ndef test_limit():\n    assert LIMIT == 5\n",
+            &[("app/__init__.py", "from pkg.limits import LIMIT\n")],
+        ),
+        (
             "through a module beside it",
             "",
             "from pkg.api import LIMIT\n\n\ndef test_limit():\n    assert LIMIT == 5\n",
@@ -238,6 +250,30 @@ fn given_a_package_that_may_hold_another_value_then_no_credit_is_given() -> Resu
             MODULE,
             TEST,
             &[],
+        ),
+        (
+            "the global declaration is continued on the next line",
+            "from .limits import LIMIT\n\n\ndef _set():\n    global \\\n        LIMIT\n    LIMIT = 5\n\n\n_set()\n",
+            MODULE,
+            TEST,
+            &[],
+        ),
+        (
+            "a second module answers to the constant's module path",
+            "from .limits import LIMIT\n",
+            MODULE,
+            TEST,
+            &[("other/src/pkg/limits.py", "LIMIT = 5\n")],
+        ),
+        (
+            "a module beside the test has the other package's name",
+            "",
+            MODULE,
+            "from app import LIMIT\n\n\ndef test_limit():\n    assert LIMIT == 5\n",
+            &[
+                ("app/__init__.py", "from pkg.limits import LIMIT\n"),
+                ("tests/app.py", "LIMIT = 5\n"),
+            ],
         ),
         (
             "a module beside the test has the package's name",
