@@ -19,15 +19,21 @@
 //! #20159 adds one more receiver: a number the test wrote (`5u32`, or a local
 //! bound once to a number literal) whose primitive defines the method itself,
 //! in an assertion made only of such numbers.
+//!
+//! [`same_named_type`] adds a value of another file's type that has the
+//! same name as the owner's.
 
 use super::super::rust_index::{RustIndex, TestSummary};
-use super::helper_transfer::{impl_self_type, receiver_expression};
+use super::helper_transfer::{self, impl_self_type};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 use ra_ap_syntax::{
     AstNode,
     ast::{self, HasAttrs, HasName},
 };
+
+mod same_named_type;
+pub(super) use same_named_type::{test_calls_only_the_owner, test_runs_only_another_type};
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the
@@ -58,6 +64,16 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     if assertion_calls_bind_other_type(index, test, owner, &owner_type, assertion, reaches_owner) {
         return true;
     }
+    if same_named_type::assertion_reads_it(
+        index,
+        test,
+        owner,
+        &owner_type,
+        assertion,
+        reaches_owner,
+    ) {
+        return true;
+    }
     let masked = mask_comments_and_strings(assertion_text);
     let name = owner.name.as_str();
     let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
@@ -84,7 +100,14 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         let Some(receiver) = receiver_expression(&masked, dot) else {
             return false;
         };
-        let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver) else {
+        let other = other_type_method(index, test, owner, &owner_type, &receiver).or_else(|| {
+            assertion_is_written_in_test(test, assertion)
+                .then(|| number_scope.get_or_init(|| SoleLets::of_test(test)))
+                .and_then(|lets| {
+                    written_value_method(index, test, owner, &owner_type, lets, &receiver)
+                })
+        });
+        let Some(other) = other else {
             // #20159: a receiver the test wrote as a primitive number runs
             // that primitive's own method, which wins over any trait's.
             // The names are read in the test function, so the assertion
@@ -109,6 +132,220 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         calls += 1;
     }
     calls > 0
+}
+
+/// #21039: whether a value the owner returned may reach `assertion` through the
+/// test's locals, so that it compares the other type's result with the
+/// owner's (`let got = m.discount(100); assert_eq!(got, f.discount(100));`).
+/// Calls shown to run another type's method are no source; every other mention
+/// of the owner is, a function value (`Meta::discount`) included. An assertion
+/// written outside the test reads names this does not follow: the answer is
+/// "may".
+pub(in crate::analysis) fn owner_result_may_reach_assertion(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    assertion: &OracleFact,
+    reaches_owner: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some(owner_type) = impl_self_type(owner) else {
+        return true;
+    };
+    if !assertion_is_written_in_test(test, assertion) {
+        return true;
+    }
+    let name = owner.name.as_str();
+    let lets = std::cell::OnceCell::new();
+    let runs_another_method = |receiver: &str| {
+        other_type_method(index, test, owner, &owner_type, receiver)
+            .or_else(|| {
+                let lets = lets.get_or_init(|| SoleLets::of_test(test));
+                written_value_method(index, test, owner, &owner_type, lets, receiver)
+            })
+            .is_some_and(|other| !method_may_run_owner(other, name, reaches_owner))
+            || primitive_receiver(lets.get_or_init(|| SoleLets::of_test(test)), receiver)
+                .is_some_and(|primitive| primitive_defines_method(primitive, name))
+    };
+    let is_source = |called: &str| called == name || reaches_owner(called);
+    let carrying = super::derived_value::carrying_locals(
+        &spell_owner_calls(&test.body, name, &runs_another_method),
+        &is_source,
+    );
+    super::derived_value::asserted_value_may_derive(
+        &carrying,
+        &spell_owner_calls(&assertion.text, name, &runs_another_method),
+        &is_source,
+    )
+}
+
+/// #22672: `text` with each call that runs another workspace type's method of
+/// the owner's name blanked, every other byte in its place. `None` when no call
+/// is shown to do that.
+pub(in crate::analysis::classify) fn without_other_receiver_calls(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    text: &str,
+) -> Option<String> {
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
+        return None;
+    }
+    let owner_type = impl_self_type(owner)?;
+    let name = owner.name.as_str();
+    let masked = mask_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let lets = std::cell::OnceCell::new();
+    let mut blanked = text.to_string();
+    for (at, _) in masked.match_indices(name) {
+        let end = at + name.len();
+        if masked[..at].chars().next_back().is_some_and(is_word)
+            || !masked[end..].trim_start().starts_with('(')
+        {
+            continue;
+        }
+        let runs_another = masked[..at]
+            .trim_end()
+            .strip_suffix('.')
+            .and_then(|before| receiver_expression(&masked, before.len()))
+            .and_then(|receiver| {
+                other_type_method(index, test, owner, &owner_type, &receiver).or_else(|| {
+                    let lets = lets.get_or_init(|| SoleLets::of_test(test));
+                    written_value_method(index, test, owner, &owner_type, lets, &receiver)
+                })
+            })
+            .is_some_and(|other| {
+                !method_may_run_owner(other, name, &|called| {
+                    may_run_by_name(index, called, name, &mut std::collections::BTreeSet::new())
+                })
+            });
+        if runs_another && blanked.is_char_boundary(at) && blanked.is_char_boundary(end) {
+            blanked.replace_range(at..end, &"_".repeat(name.len()));
+        }
+    }
+    (blanked != text).then_some(blanked)
+}
+
+/// `text` with each call of a one-line closure of the test written as what it
+/// runs: `run(10)` reads `(l.over(10))` for `let run = |x| l.over(x);`. Only an
+/// immutable, once-bound closure of one plain parameter, called with one name
+/// or literal, is read. `None` when there is no such call.
+pub(in crate::analysis::classify) fn with_closure_calls_written(
+    text: &str,
+    body: &str,
+) -> Option<String> {
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    };
+    let mut written = text.to_string();
+    for line in mask_comments_and_strings(body).lines() {
+        let Some((name, rest)) = line
+            .trim()
+            .strip_prefix("let ")
+            .and_then(|rest| rest.split_once(" = |"))
+        else {
+            continue;
+        };
+        let Some((parameter, value)) = rest.strip_suffix(';').and_then(|rest| rest.split_once('|'))
+        else {
+            continue;
+        };
+        let parameter = parameter
+            .split_once(':')
+            .map_or(parameter, |(name, _)| name)
+            .trim();
+        if !plain(name)
+            || !plain(parameter)
+            || value.contains(['{', ';', '|', '"', '\''])
+            || body.matches(&format!("let {name} ")).count() != 1
+        {
+            continue;
+        }
+        let call = format!("{name}(");
+        let Some((before, after)) = written.split_once(&call) else {
+            continue;
+        };
+        let Some((argument, after)) = after.split_once(')') else {
+            continue;
+        };
+        if !plain(argument)
+            || before.ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.' | ':'))
+            || after.contains(&call)
+        {
+            continue;
+        }
+        let runs = super::owner_value::replace_word(value.trim(), parameter, "", argument);
+        written = format!("{before}({runs}){after}");
+    }
+    (written != text).then_some(written)
+}
+
+/// Whether a workspace function named `called` may run one named `owner_name`:
+/// a body that calls it, directly or through other workspace functions, or
+/// holds a macro. A name the workspace does not define runs nothing of it.
+fn may_run_by_name(
+    index: &RustIndex,
+    called: &str,
+    owner_name: &str,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    if called == owner_name {
+        return true;
+    }
+    if !seen.insert(called.to_string()) {
+        return false;
+    }
+    let functions = index.functions();
+    let bodies: Vec<String> = index
+        .call_identity_memos
+        .function_positions_named(index, called)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .map(|function| mask_comments_and_strings(&function.body))
+        .collect();
+    bodies.iter().any(|body| {
+        body.find('{').is_some_and(|open| {
+            let block = &body[open..];
+            block.contains('!')
+                || super::reveal::called_names(block)
+                    .iter()
+                    .any(|next| may_run_by_name(index, next, owner_name, seen))
+        })
+    })
+}
+
+/// `text` with the calls of `name` that run another type's method renamed, and
+/// each mention of `name` that is not a call written as one.
+fn spell_owner_calls(text: &str, name: &str, runs_another_method: &dyn Fn(&str) -> bool) -> String {
+    let masked = mask_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut spelled = String::with_capacity(masked.len());
+    let mut from = 0;
+    for (at, _) in masked.match_indices(name) {
+        let after = &masked[at + name.len()..];
+        if masked[..at].chars().next_back().is_some_and(is_word)
+            || after.chars().next().is_some_and(is_word)
+        {
+            continue;
+        }
+        spelled.push_str(&masked[from..at]);
+        from = at + name.len();
+        let called = after.trim_start().starts_with(['(', ':']);
+        let another = called
+            && masked[..at]
+                .trim_end()
+                .strip_suffix('.')
+                .and_then(|before| receiver_expression(&masked, before.len()))
+                .is_some_and(|receiver| runs_another_method(&receiver));
+        spelled.push_str(if another { OTHER_CALL } else { name });
+        if !called {
+            spelled.push_str("()");
+        }
+    }
+    spelled.push_str(&masked[from..]);
+    spelled
 }
 
 /// Whether every call of the owner's name in `assertion` is a method call
@@ -211,6 +448,117 @@ fn other_type_method<'a>(
             .is_some_and(|named| named == candidate_type)
             && sole_method_of_type(index, candidate, &candidate_type)
     })
+}
+
+/// [`other_type_method`] for a value the test writes in a form the receiver
+/// reader does not type: behind a borrow or in a `Box` (`&Other { m: 1 }`),
+/// under a module path (`k::Other { m: 1 }`), or a unit struct (`Free`).
+/// `receiver` is that value, or a local the test binds once to it.
+fn written_value_method<'a>(
+    index: &'a RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    owner_type: &str,
+    lets: &SoleLets,
+    receiver: &str,
+) -> Option<&'a FunctionSummary> {
+    let written = match lets.get(receiver.trim()) {
+        Some((_, initializer)) => initializer,
+        None => receiver,
+    };
+    let value = plain_value(written);
+    if value != receiver.trim()
+        && let Some(method) = other_type_method(index, test, owner, owner_type, value)
+    {
+        return Some(method);
+    }
+    let named = value;
+    if named == owner_type
+        || named.is_empty()
+        || !named
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        || test.body.contains(&format!("let {named}"))
+        || !sole_unit_struct_value(index, test, owner_type, named)
+        || super::owner_pin::workspace_type_name_count(named, index) != 1
+    {
+        return None;
+    }
+    let functions = index.functions();
+    index
+        .call_identity_memos
+        .function_positions_named(index, &owner.name)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .find(|function| {
+            function.id != owner.id
+                && function.item.has_self_param
+                && matches!(function.item.container, FunctionContainer::Inherent { .. })
+                && impl_self_type(function).as_deref() == Some(named)
+        })
+        .filter(|function| sole_method_of_type(index, function, named))
+}
+
+/// `written` without borrows, a `Box::new(..)` around it and the module path
+/// in front of its type.
+fn plain_value(written: &str) -> &str {
+    let mut value = written.trim();
+    loop {
+        let inner = value
+            .strip_prefix('&')
+            .map(|rest| rest.strip_prefix("mut ").unwrap_or(rest))
+            .or_else(|| value.strip_prefix("Box::new(")?.strip_suffix(')'));
+        let Some(inner) = inner else {
+            break;
+        };
+        value = inner.trim();
+    }
+    while let Some((module, rest)) = value.split_once("::")
+        && module.starts_with(|ch: char| ch.is_ascii_lowercase())
+        && module
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        value = rest;
+    }
+    value
+}
+
+/// Whether `named` as a value in the test's file is the workspace's unit struct
+/// of that name: one file declares `struct Free;`, no file declares a constant
+/// of the name, and the test's file imports it from no other crate and as no
+/// variant of the owner's type.
+fn sole_unit_struct_value(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner_type: &str,
+    named: &str,
+) -> bool {
+    let mut declared = 0usize;
+    for (_, facts) in index.files().iter() {
+        if !facts.source.contains(named) {
+            continue;
+        }
+        let masked = mask_comments_and_strings(&facts.source);
+        let spelled = |text: String| masked.contains(&text);
+        declared += masked.matches(&format!("struct {named};")).count();
+        if spelled(format!("const {named}:")) || spelled(format!("static {named}:")) {
+            return false;
+        }
+    }
+    declared == 1
+        && index.files().get(&test.file).is_some_and(|facts| {
+            let source: &str = facts.data().source.as_ref();
+            !source.contains(&format!("{owner_type}::{{"))
+                && !source.contains(&format!("{owner_type}::*"))
+                && !source.contains(&format!("{owner_type}::{named}"))
+                && !super::reveal::indexed_file_imports_foreign_callee_name(
+                    &test.file,
+                    source,
+                    named,
+                    &index.package_names,
+                )
+        })
 }
 
 /// The primitive number types a receiver can be read as.
@@ -589,6 +937,60 @@ fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bo
         start = end;
     }
     true
+}
+
+/// What a call of another type's method is spelled as: one no code writes, so
+/// it is never the owner's own name (#21739).
+const OTHER_CALL: &str = "__ripr_call_of_another_type";
+
+/// The receiver of the `.` at `dot` in `masked`, `f` for `(&f)` and `(f)` too:
+/// a borrow in brackets calls the same inherent method (#21739).
+fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
+    if let Some(receiver) = helper_transfer::receiver_expression(masked, dot) {
+        return Some(receiver);
+    }
+    let before = masked[..dot].trim_end().strip_suffix(')')?;
+    let open = opening_bracket(before)?;
+    // Brackets that follow a name or a value hold arguments, not a receiver.
+    if before[..open]
+        .trim_end()
+        .ends_with(|ch: char| ch.is_alphanumeric() || "_)]>!?".contains(ch))
+    {
+        return None;
+    }
+    whole_receiver(&before[open + 1..])
+}
+
+/// The one receiver that all of `text` is, a borrow and brackets around it
+/// aside: `f` for `&(f)`, nothing for `(m) + f`.
+fn whole_receiver(text: &str) -> Option<String> {
+    let text = text.trim();
+    let borrowed = text.trim_start_matches('&').trim_start();
+    let borrowed = borrowed
+        .strip_prefix("mut ")
+        .filter(|_| borrowed.len() < text.len())
+        .unwrap_or(borrowed)
+        .trim();
+    if let Some(before) = borrowed.strip_suffix(')')
+        && opening_bracket(before) == Some(0)
+    {
+        return whole_receiver(&before[1..]);
+    }
+    helper_transfer::receiver_expression(borrowed, borrowed.len())
+        .filter(|receiver| receiver.trim() == borrowed)
+}
+
+/// Where the bracket opens that a `)` right after `before` closes.
+fn opening_bracket(before: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    before.char_indices().rev().find_map(|(at, ch)| {
+        match ch {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })
 }
 
 /// Whether `candidate` is the only function named like it in an `impl` of

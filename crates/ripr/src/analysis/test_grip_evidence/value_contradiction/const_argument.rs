@@ -29,6 +29,12 @@
 //!   the name in any scope without spelling a declaration, and its code is
 //!   ASCII with no raw identifier, so no other spelling declares the name.
 //!
+//! #21740: a `const` that the test `fn` or its module brings in by an item
+//! is read by Rust's item lookup instead, in any case of name (`{ use k::x;
+//! assert_eq!(dbl(x), 4) }`), by [`scoped_import`]. It reads only an
+//! unattributed literal integer const and keeps the name otherwise. A `use`
+//! path that starts with a plain name needs edition 2018 or later.
+//!
 //! The literal is the const's value in the analyzed tree. A diff that also
 //! retunes the const does not change the question asked of the owner's
 //! change: with the const as it now is, would the test notice the owner's
@@ -48,9 +54,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// `arguments` with each plain const-style name replaced by the integer
-/// literal the test file's one `const` of that name holds. A name the rule in
-/// the module documentation does not settle is kept as it is.
+mod scoped_import;
+
+/// `arguments` with each plain name replaced by the integer literal of the
+/// `const` it names. A name the rules in the module documentation do not
+/// settle is kept as it is.
 pub(super) fn with_test_file_constants(
     test: &TestSummary,
     index: Option<&RustIndex>,
@@ -58,34 +66,55 @@ pub(super) fn with_test_file_constants(
 ) -> Vec<String> {
     if !arguments
         .iter()
-        .any(|argument| is_constant_name(argument.trim()))
+        .any(|argument| is_plain_name(argument.trim()))
     {
         return arguments;
     }
-    let Some(entry) = index.and_then(|index| index.files().get(test.file.as_path())) else {
+    let Some(index) = index else {
+        return arguments;
+    };
+    let Some(entry) = index.files().get(test.file.as_path()) else {
         return arguments;
     };
     if test.generated.is_some() {
         return arguments;
     }
-    let reading = FileReading::of(&test.file, &entry.data().source);
-    let Some((items, scope)) = reading
-        .items
-        .as_ref()
-        .and_then(|items| Some((items, items.test_scope(test)?)))
-    else {
+    let reading = FileReading::of(
+        &test.file,
+        &entry.data().source,
+        index.has_relative_imports(&test.file),
+    );
+    let Some(items) = reading.items.as_ref() else {
         return arguments;
     };
+    let function = items.test_function(test);
+    // Reading the scope walks the test `fn`; only a const-style name asks.
+    let scope = std::cell::OnceCell::new();
     arguments
         .into_iter()
         .map(|argument| {
             let name = argument.trim();
-            if !is_constant_name(name) {
+            if !is_plain_name(name) {
                 return argument;
             }
-            items.constant(&scope, name).unwrap_or(argument)
+            let imported = function.and_then(|function| items.scoped.value(function, name));
+            let test_file = || {
+                if !is_constant_name(name) {
+                    return None;
+                }
+                let scope = scope.get_or_init(|| items.test_scope(test)).as_ref()?;
+                items.constant(scope, name)
+            };
+            imported.or_else(test_file).unwrap_or(argument)
         })
         .collect()
+}
+
+fn is_plain_name(text: &str) -> bool {
+    text.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 /// An identifier in const style: an upper-case letter first, then upper-case
@@ -121,6 +150,7 @@ const ITEM_FREE_MACROS: &[&str] = &[
 struct FileReading {
     path: PathBuf,
     source: Arc<str>,
+    relative_imports: bool,
     /// `None` when the file's text leaves every name open.
     items: Option<FileItems>,
 }
@@ -137,6 +167,8 @@ struct FileItems {
     /// Each `mod` item list a test was read in, with whether it reads the
     /// file's items (see [`module_reads_file_items`]).
     modules: RefCell<HashMap<SyntaxNode, bool>>,
+    /// What [`scoped_import`] has read of the file: each asserted call asks.
+    scoped: scoped_import::Cache,
 }
 
 /// Test files kept per thread. One owner's tests sit in few files.
@@ -147,14 +179,16 @@ thread_local! {
 }
 
 impl FileReading {
-    fn of(path: &Path, source: &Arc<str>) -> Rc<Self> {
+    fn of(path: &Path, source: &Arc<str>, relative_imports: bool) -> Rc<Self> {
         FILE_READINGS.with(|readings| {
             let mut readings = readings.borrow_mut();
-            // The text decides: a long-lived process sees a file change.
-            if let Some(hit) = readings
-                .iter()
-                .find(|reading| reading.path == path && reading.source == *source)
-            {
+            // The text and the edition decide: a long-lived process sees a
+            // file or its manifest change.
+            if let Some(hit) = readings.iter().find(|reading| {
+                reading.path == path
+                    && reading.source == *source
+                    && reading.relative_imports == relative_imports
+            }) {
                 return Rc::clone(hit);
             }
             readings.retain(|reading| reading.path != path);
@@ -164,7 +198,8 @@ impl FileReading {
             let reading = Rc::new(Self {
                 path: path.to_path_buf(),
                 source: Arc::clone(source),
-                items: FileItems::read(source),
+                relative_imports,
+                items: FileItems::read(source, relative_imports),
             });
             readings.push(Rc::clone(&reading));
             reading
@@ -173,7 +208,7 @@ impl FileReading {
 }
 
 impl FileItems {
-    fn read(source: &str) -> Option<Self> {
+    fn read(source: &str, relative_imports: bool) -> Option<Self> {
         let masked = mask_comments_and_strings(source);
         // A raw identifier (`r#A`) or one that only normalizes to the name
         // (`\u{212A}` is `K`) declares the name without spelling it.
@@ -214,6 +249,7 @@ impl FileItems {
             declarations,
             imports,
             modules: RefCell::new(HashMap::new()),
+            scoped: scoped_import::Cache::new(relative_imports),
         })
     }
 
@@ -222,9 +258,8 @@ impl FileItems {
         self.line_starts.partition_point(|start| *start <= offset)
     }
 
-    /// The scope of the test `fn`, or `None` when the test is not one whose
-    /// own text leaves the file's names alone.
-    fn test_scope(&self, test: &TestSummary) -> Option<TestScope> {
+    /// The one authored `fn` of the file that is `test`.
+    fn test_function(&self, test: &TestSummary) -> Option<&ast::Fn> {
         let name = test.name.rsplit("::").next().unwrap_or(&test.name);
         let mut found = self.functions.get(name)?.iter().filter(|function| {
             let range = function.syntax().text_range();
@@ -232,9 +267,13 @@ impl FileItems {
                 && test.start_line <= self.line_of(usize::from(range.end()))
         });
         let function = found.next()?;
-        if found.next().is_some() {
-            return None;
-        }
+        found.next().is_none().then_some(function)
+    }
+
+    /// The scope of the test `fn`, or `None` when the test is not one whose
+    /// own text leaves the file's names alone.
+    fn test_scope(&self, test: &TestSummary) -> Option<TestScope> {
+        let function = self.test_function(test)?;
         // An item written inside a macro argument is tokens, not a node.
         let range = function.syntax().text_range();
         let written = self
@@ -282,33 +321,39 @@ impl FileItems {
     fn constant(&self, scope: &TestScope, name: &str) -> Option<String> {
         let only = self.declarations.get(name)?.as_ref()?;
         let item = ast::Const::cast(only.syntax().parent()?)?;
-        if item.attrs().next().is_some() {
-            return None;
-        }
         let holder = item.syntax().parent()?;
         let visible = holder == scope.home
             || (scope.reads_file_items && ast::SourceFile::can_cast(holder.kind()));
         if !visible || self.imports.iter().any(|import| has_word(import, name)) {
             return None;
         }
-        let (Some(ty), Some(ast::Expr::Literal(literal))) = (item.ty(), item.body()) else {
-            return None;
-        };
-        let ty = ty.syntax().text().to_string();
-        let ty = ty.trim();
-        let max = integer_max(ty)?;
-        let text = literal.syntax().text().to_string();
-        let digits = text.strip_suffix(ty).unwrap_or(&text);
-        let well_formed = digits.starts_with(|ch: char| ch.is_ascii_digit())
-            && !digits.ends_with('_')
-            && digits.chars().all(|ch| ch.is_ascii_digit() || ch == '_');
-        if !well_formed {
-            return None;
-        }
-        let digits: String = digits.chars().filter(|ch| *ch != '_').collect();
-        let value: u128 = digits.parse().ok()?;
-        (value <= max).then_some(digits)
+        literal_of(&item)
     }
+}
+
+/// The decimal literal of an unattributed `const NAME: <integer type> =
+/// <literal>;` that fits its type.
+fn literal_of(item: &ast::Const) -> Option<String> {
+    if item.attrs().next().is_some() {
+        return None;
+    }
+    let (Some(ty), Some(ast::Expr::Literal(literal))) = (item.ty(), item.body()) else {
+        return None;
+    };
+    let ty = ty.syntax().text().to_string();
+    let ty = ty.trim();
+    let max = integer_max(ty)?;
+    let text = literal.syntax().text().to_string();
+    let digits = text.strip_suffix(ty).unwrap_or(&text);
+    let well_formed = digits.starts_with(|ch: char| ch.is_ascii_digit())
+        && !digits.ends_with('_')
+        && digits.chars().all(|ch| ch.is_ascii_digit() || ch == '_');
+    if !well_formed {
+        return None;
+    }
+    let digits: String = digits.chars().filter(|ch| *ch != '_').collect();
+    let value: u128 = digits.parse().ok()?;
+    (value <= max).then_some(digits)
 }
 
 /// The scope a test `fn` is a direct item of.
@@ -335,6 +380,11 @@ fn module_reads_file_items(module: &ast::Module, items: &ast::ItemList) -> bool 
             .collect();
         text == "usesuper::*;"
     });
+    glob && module_adds_no_item(module, items)
+}
+
+/// Whether nothing in `module` can expand to an item of it.
+fn module_adds_no_item(module: &ast::Module, items: &ast::ItemList) -> bool {
     // A macro call outside every `fn` body can expand to an item of the
     // module, also from inside an `extern` block.
     let macros = items.syntax().descendants().any(|node| {
@@ -351,7 +401,7 @@ fn module_reads_file_items(module: &ast::Module, items: &ast::ItemList) -> bool 
         .descendants()
         .filter_map(ast::Attr::cast)
         .any(|attribute| !is_inert_attribute(&attribute));
-    glob && !macros && !generated
+    !macros && !generated
 }
 
 /// Whether `attribute` is one the compiler itself reads and that adds no

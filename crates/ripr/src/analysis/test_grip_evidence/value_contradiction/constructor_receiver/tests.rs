@@ -321,6 +321,7 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
             discriminants: None,
             constructors: constructors.as_ref(),
             helpers: None,
+            old_owner: None,
         };
         assert_eq!(
             change_is_invisible_at_receiver(
@@ -350,5 +351,207 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
             "{body}"
         );
     }
+    Ok(())
+}
+
+/// The constructors of `source`, with the ones of `old` as their baseline.
+fn constructors_across(
+    source: &str,
+    old: &str,
+    owner: &crate::analysis::facts::FunctionSummary,
+) -> Result<ReceiverConstructors, String> {
+    let mut constructors =
+        ReceiverConstructors::beside_owner(source, owner).ok_or("constructors of the source")?;
+    let before = ReceiverConstructors::beside_owner(old, owner).ok_or("constructors before")?;
+    constructors.before = Some(Box::new(before));
+    Ok(constructors)
+}
+
+#[test]
+fn a_newly_ok_from_str_arm_does_not_hide_co_changed_size() -> Result<(), String> {
+    const LIB: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            \"x\" => Ok(Self(1)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
+    const BASELINE: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 20\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Err(()),\n            \"x\" => Ok(Self(1)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
+    let body = "        assert_eq!(Size::parse(\"m\").unwrap().size(), 40);";
+    let source = with_test(LIB, body);
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    let constructors = constructors_across(LIB, BASELINE, owner)?;
+    assert_eq!(
+        change_is_invisible_at_receiver(
+            owner,
+            "self.0 * 20",
+            "self.0 * 10",
+            &tests,
+            ReceiverReadings {
+                discriminants: None,
+                constructors: Some(&constructors),
+                helpers: None,
+                old_owner: None,
+            },
+            true,
+            None,
+        ),
+        None,
+        "{body}"
+    );
+    Ok(())
+}
+
+const SIZE_COCHANGE_LIB: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
+const SIZE_STR_PARSE_LIB: &str = "use std::str::FromStr;\n\npub enum Bad {}\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, Bad> {\n        s.parse()\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
+const SIZE_COCHANGE_BASELINE: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 20\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(2)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
+#[test]
+fn co_changed_from_str_parse_receiver_hides_changed_size() -> Result<(), String> {
+    let body = "        assert_eq!(Size::parse(\"m\").unwrap().size(), 40);";
+    let source = with_test(SIZE_COCHANGE_LIB, body);
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner function is indexed")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    let constructors = constructors_across(SIZE_COCHANGE_LIB, SIZE_COCHANGE_BASELINE, owner)?;
+    let receiver = ReceiverReadings {
+        discriminants: None,
+        constructors: Some(&constructors),
+        helpers: None,
+        old_owner: None,
+    };
+    assert_eq!(
+        change_is_invisible_at_receiver(
+            owner,
+            "self.0 * 20",
+            "self.0 * 10",
+            &tests,
+            receiver,
+            true,
+            None,
+        ),
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[test]
+fn co_changed_from_str_parse_receiver_hides_changed_size_through_a_let_binding()
+-> Result<(), String> {
+    let body = "        let v = Size::parse(\"m\").unwrap();\n        assert_eq!(v.size(), 40);";
+    let source = with_test(SIZE_COCHANGE_LIB, body);
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner function is indexed")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    let constructors = constructors_across(SIZE_COCHANGE_LIB, SIZE_COCHANGE_BASELINE, owner)?;
+    let receiver = ReceiverReadings {
+        discriminants: None,
+        constructors: Some(&constructors),
+        helpers: None,
+        old_owner: None,
+    };
+    assert_eq!(
+        change_is_invisible_at_receiver(
+            owner,
+            "self.0 * 20",
+            "self.0 * 10",
+            &tests,
+            receiver,
+            true,
+            None,
+        ),
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[test]
+fn str_parse_body_delegates_parse_to_from_str() -> Result<(), String> {
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), SIZE_STR_PARSE_LIB)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner")?;
+    let constructors =
+        ReceiverConstructors::beside_owner(SIZE_STR_PARSE_LIB, owner).ok_or("constructors")?;
+    assert_eq!(
+        constructors.delegates.get("parse").map(String::as_str),
+        Some("from_str")
+    );
+    Ok(())
+}
+
+#[test]
+fn from_str_constructor_lists_the_m_arm() -> Result<(), String> {
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), SIZE_COCHANGE_LIB)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner")?;
+    let constructors =
+        ReceiverConstructors::beside_owner(SIZE_COCHANGE_LIB, owner).ok_or("constructors")?;
+    assert_eq!(
+        constructors.delegates.get("parse").map(String::as_str),
+        Some("from_str")
+    );
+    let from_str = constructors
+        .constructors
+        .get("from_str")
+        .ok_or("from_str constructor")?;
+    let arms = from_str
+        .string_arms
+        .as_ref()
+        .ok_or("string arms on from_str")?;
+    assert!(arms.contains_key("m"), "{arms:?}");
+    Ok(())
+}
+
+#[test]
+fn parse_m_receiver_call_reads_field_from_from_str() -> Result<(), String> {
+    use super::super::owner_fold::receiver_call;
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), SIZE_COCHANGE_LIB)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner")?;
+    let constructors =
+        ReceiverConstructors::beside_owner(SIZE_COCHANGE_LIB, owner).ok_or("constructors")?;
+    let (receiver, _) = receiver_call(
+        "Size::parse(\"m\").unwrap().size()",
+        "Size",
+        "size",
+        Some(&constructors),
+    )
+    .ok_or("receiver_call")?;
+    assert_eq!(receiver.get("0"), Some(&4));
     Ok(())
 }

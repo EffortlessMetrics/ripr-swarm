@@ -537,7 +537,9 @@ fn a_replaced_export_through_a_tagged_receiver_is_not_credited() -> Result<(), S
             &format!("const lib = require('../src/lib');\n{setup}\nconst s = lib.stringify;"),
             "s({ a: 1 })",
         )?;
-        assert_eq!(class, ExposureClass::NoStaticPath, "{name}");
+        // The code of the test leads to the export (#21293): no gap is
+        // claimed, and no credit is given.
+        assert_eq!(class, ExposureClass::StaticUnknown, "{name}");
     }
     Ok(())
 }
@@ -549,7 +551,7 @@ fn a_replaced_export_through_a_receiver_call_is_not_credited() -> Result<(), Str
         "const lib = require('../src/lib');\nlib.__defineGetter__('stringify', () => () => '{\"a\":1}');\nconst s = lib.stringify;",
         "s({ a: 1 })",
     )?;
-    assert_eq!(class, ExposureClass::NoStaticPath);
+    assert_eq!(class, ExposureClass::StaticUnknown);
     Ok(())
 }
 

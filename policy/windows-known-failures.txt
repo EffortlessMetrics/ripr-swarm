@@ -1,0 +1,8 @@
+# Tests that fail on the nightly Windows run and are not repaired yet.
+# `windows-advisory-summary` compares both samples of the night with this list:
+# a test that failed in both and is not listed fails the lane, and so does a
+# listed test that passed in both or that no sample ran. So the list stays the
+# exact set of known failures.
+#
+# One test on each line: <test program> :: <test name> | #<issue> <reason>
+# The test program is the executable's name without its hash, such as `ripr`.

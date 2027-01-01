@@ -28,9 +28,9 @@ use super::no_behavior::call_arglists_with_offsets;
 use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
 use super::source_utils::SourceText;
 use super::{PythonOracleShape, PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::domain::{OracleKind, OracleStrength, OwnerKind};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, parse};
 use std::cell::LazyCell;
 use std::collections::BTreeMap;
 
@@ -160,7 +160,10 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         owner_source,
         &candidates,
         focus,
-        added,
+        super::boundary::AddedCode {
+            line: None,
+            ..added
+        },
     )?;
     if evidence.activation != BoundaryActivation::Observed {
         return None;

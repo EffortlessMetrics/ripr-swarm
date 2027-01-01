@@ -1,0 +1,7 @@
+# A line of many names is read once, not once for each name (#23384).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/src/analysis/classify/reach/tests.rs::each_name_of_a_line_is_read_at_its_own_place",
+  "crates/ripr/src/analysis/classify/reach/tests.rs::a_line_of_many_names_is_read_once",
+]

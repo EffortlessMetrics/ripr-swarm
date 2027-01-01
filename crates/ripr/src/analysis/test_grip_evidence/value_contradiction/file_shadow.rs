@@ -20,6 +20,9 @@ pub(super) fn test_file_shadows_owner_name(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
+    if crate::analysis::classify::test_body_glob_overrides_file_root_fn_rival(index, owner, test) {
+        return false;
+    }
     match root_binding(test, owner, index) {
         TestFileRootBinding::Rebound => true,
         TestFileRootBinding::Unbound => false,

@@ -474,7 +474,7 @@ fn a_separate_placement_failure_keeps_the_direct_glob_explanation() -> Result<()
             "src/lib.rs",
             "pub mod a;\npub mod b;\npub mod broken;\npub mod gen;\n",
         ),
-        ("src/broken.rs", "fn broken(\n"),
+        ("src/broken.rs", "fn broken(\nmod child;\n"),
         ("src/b.rs", &own_unit()),
         ("src/gen.rs", NESTED),
         ("src/generated/g.rs", "mod y;\n"),

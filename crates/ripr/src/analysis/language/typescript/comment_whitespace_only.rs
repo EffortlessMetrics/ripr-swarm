@@ -18,6 +18,9 @@ use super::*;
 use oxc_ast::ast::{JSXText, StringLiteral, TemplateLiteral};
 use oxc_ast_visit::{Visit, walk};
 
+mod block_comments;
+pub(crate) use block_comments::comment_only_lines;
+
 /// Whether `new` differs from `old` only in a trailing `//` comment or in
 /// trailing whitespace. `multiline` holds the 1-based inclusive line ranges
 /// of constructs spanning several lines (see [`multiline_construct_lines`]);
@@ -167,6 +170,24 @@ fn construct_lines(file: &Path, source: &str, jsx_text: bool) -> Option<Vec<(usi
         collector.visit_program(&ret.program);
         spans.extend(collector.spans);
         Some(lines_of_spans(source, &spans))
+    })
+    .ok()
+    .flatten()
+}
+
+/// The byte ranges of the block comments the parser reports. `None` when the
+/// file does not parse or the worker refuses it.
+pub(super) fn block_comments(file: &Path, source: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let ret = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
+        (ret.errors.is_empty() && !ret.panicked).then(|| {
+            ret.program
+                .comments
+                .iter()
+                .filter(|comment| comment.is_block())
+                .map(|comment| comment.span.start as usize..comment.span.end as usize)
+                .collect()
+        })
     })
     .ok()
     .flatten()

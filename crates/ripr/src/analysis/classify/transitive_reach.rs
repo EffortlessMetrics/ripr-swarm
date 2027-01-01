@@ -1612,6 +1612,9 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<UnboundedReaching<'a>>,
+    /// #23280: set when the change is in what the owner writes while it
+    /// returns the value from before.
+    old_value_returned: Option<super::OldValueReturned>,
 }
 
 /// Every name with a name path to one owner at any depth, and what was read
@@ -1837,8 +1840,9 @@ impl OwnerReach<'_, '_> {
     /// #17875: whether every call of the owner's name in `assertion_text` is
     /// a method call on a value of another workspace type that declares its
     /// own method of that name, none of which can run the owner
-    /// (`other_receiver_method`). Fail closed when the owner may be reached
-    /// implicitly or through a path the name walk does not trace.
+    /// (`other_receiver_method`), or `test` sees nothing of the owner but the
+    /// old value it hands back (#23280). Fail closed when the owner may be
+    /// reached implicitly or through a path the name walk does not trace.
     pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         &self,
         owner: &FunctionSummary,
@@ -1852,12 +1856,48 @@ impl OwnerReach<'_, '_> {
         let closure = self
             .unbounded_reaching
             .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        let may_run_owner = |name: &str| self.reaching.contains(name) || closure.contains(name);
+        if let Some(returned) = &self.old_value_returned
+            && returned.is_all_that(test, &may_run_owner)
+        {
+            return true;
+        }
         super::other_receiver_method::assertion_reads_other_receiver_method(
             self.index,
             test,
             owner,
             assertion,
             assertion_text,
+            &may_run_owner,
+        )
+    }
+
+    /// The same walk for an owner that hands back the value from before the
+    /// changed write.
+    pub(in crate::analysis) fn handing_back_the_old_value(
+        mut self,
+        returned: super::OldValueReturned,
+    ) -> Self {
+        self.old_value_returned = Some(returned);
+        self
+    }
+
+    /// #21039: whether a value the owner returned may reach `assertion`
+    /// through the test's locals (`other_receiver_method`).
+    pub(in crate::analysis) fn owner_result_may_reach_assertion(
+        &self,
+        owner: &FunctionSummary,
+        test: &TestFact,
+        assertion: &OracleFact,
+    ) -> bool {
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        super::other_receiver_method::owner_result_may_reach_assertion(
+            self.index,
+            test,
+            owner,
+            assertion,
             &|name| self.reaching.contains(name) || closure.contains(name),
         )
     }
@@ -3241,6 +3281,7 @@ impl<'a> TransitiveReachIndex<'a> {
             dispatch: self.owner_dispatch(owner_name, &reaching),
             reaching,
             unbounded_reaching: OnceLock::new(),
+            old_value_returned: None,
         }
     }
 

@@ -400,8 +400,13 @@ else if (tool === 'compiler') {
     const target = path.join(root, 'native final output');
     const build = path.join(root, 'native selected intermediate');
     const cargoHome = path.join(root, 'native cargo home');
+    // The toolchain this checkout pins is the installed one. Any other version
+    // makes rustup download it inside the timeout below.
+    const pinned = /^channel = "([^"]+)"$/m.exec(
+      fs.readFileSync(path.resolve(editorSource, '../../rust-toolchain.toml'), 'utf8'))?.[1];
+    assert.ok(pinned, 'rust-toolchain.toml names the installed toolchain');
     const nativeEnv: NodeJS.ProcessEnv = { ...process.env, CARGO_HOME: cargoHome,
-      RUSTUP_TOOLCHAIN: '1.95.0', CARGO_TARGET_DIR: target };
+      RUSTUP_TOOLCHAIN: pinned, CARGO_TARGET_DIR: target };
     for (const name of ['CARGO_BUILD_BUILD_DIR', 'CARGO_BUILD_TARGET_DIR', 'RUSTC', 'CARGO_BUILD_RUSTC',
       'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CARGO_BUILD_RUSTC_WRAPPER', 'CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER']) {
       delete nativeEnv[name];

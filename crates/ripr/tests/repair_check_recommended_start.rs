@@ -116,10 +116,11 @@ fn repo_with(label: &str, base: &str, changed: &str, test: &str) -> Result<Repo,
     repo(label, base, changed, test, true)
 }
 
-const BOUNDARY_BASE: &str = "pub fn is_adult(age: u32) -> bool {\n    age > 18\n}\n";
-const BOUNDARY_NEW: &str = "pub fn is_adult(age: u32) -> bool {\n    age >= 18\n}\n";
-const BOUNDARY_TEST: &str =
-    "use fx::is_adult;\n\n#[test]\nfn adult_far_above() {\n    assert!(is_adult(40));\n}\n";
+// `is_senior` is never changed: it is the second start an unscoped run has to
+// offer, since a returned comparison has one start only (#23030).
+const BOUNDARY_BASE: &str = "pub fn is_adult(age: u32) -> bool {\n    age > 18\n}\n\npub fn is_senior(age: u32) -> bool {\n    age >= 65\n}\n";
+const BOUNDARY_NEW: &str = "pub fn is_adult(age: u32) -> bool {\n    age >= 18\n}\n\npub fn is_senior(age: u32) -> bool {\n    age >= 65\n}\n";
+const BOUNDARY_TEST: &str = "use fx::is_adult;\n\n#[test]\nfn adult_far_above() {\n    assert!(is_adult(40));\n}\n\n#[test]\nfn senior_far_above() {\n    assert!(fx::is_senior(90));\n}\n";
 
 const ERR_BASE: &str = "#[derive(Debug, PartialEq)]\npub enum ParseError {\n    Empty,\n    TooLong,\n}\n\npub fn parse(s: &str) -> Result<usize, ParseError> {\n    if s.is_empty() {\n        return Err(ParseError::Empty);\n    }\n    if s.len() > 10 {\n        return Err(ParseError::Empty);\n    }\n    Ok(s.len())\n}\n";
 const ERR_TEST: &str = "use fx::parse;\n\n#[test]\nfn long_input_is_error() {\n    assert!(parse(\"abcdefghijklmnop\").is_err());\n}\n";

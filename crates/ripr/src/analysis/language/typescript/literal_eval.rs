@@ -8,7 +8,7 @@
 //! comparisons, conditionals and `Math.min` / `Math.max` / `Math.abs` /
 //! `Math.floor` / `Math.ceil` / `Math.trunc`, both sides can be evaluated
 //! exactly. Anything else (a free identifier, a call, a non-literal
-//! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
+//! argument, coercion other than `"a" + 1`) is unsupported and evaluates to `None`, so
 //! the caller keeps the existing verdict. Rule 18 uses it only to withdraw
 //! credit by showing two expressions agree. Two rules grant on `Some(false)`
 //! only, when the two sides are shown to differ on the asserted literal
@@ -652,7 +652,13 @@ fn separated_on_probe_grid(
             // #17985: a flag is flipped and a string re-cased, padded and
             // emptied, so `a && b` against `a || b` and `s.toLowerCase()`
             // against `s` are separated.
-            other => string_methods::probe_axis(other),
+            // #20446: and made longer than each number the edit names, so
+            // `s.slice(0, 100)` is separated from `s`.
+            other => {
+                let mut axis = string_methods::probe_axis(other);
+                axis.extend(string_methods::longer_than_named(other, constants));
+                axis
+            }
         })
         .collect();
     let mut combinations: usize = 1;
@@ -721,9 +727,10 @@ pub(super) fn isolated_floor_return(
 ) -> bool {
     let read = |path: &Path| {
         let bytes = crate::analysis::committed_source::read_source_bytes(root, path).ok()??;
-        String::from_utf8(bytes).ok()
+        super::decode_source_bytes(bytes)
     };
-    let Some(source) = read(&owner.file) else {
+    let judged = super::leading_comments::judged_text(&root.join(&owner.file));
+    let Some(source) = judged.or_else(|| read(&owner.file)) else {
         return false;
     };
     if owner.name == "Math" || param == "Math" || owner.params != [param] {
@@ -786,7 +793,7 @@ fn numeric_literals(text: &str) -> Vec<f64> {
     };
     let mut previous_word = false;
     for c in text.chars().chain(std::iter::once(' ')) {
-        let word = c == '_' || c == '$' || c.is_alphanumeric();
+        let word = c == '_' || c == '$' || crate::analysis::is_name_letter(c);
         if (c.is_ascii_digit() || (c == '.' && !token.is_empty()))
             && (!token.is_empty() || !previous_word)
         {
@@ -801,7 +808,7 @@ fn numeric_literals(text: &str) -> Vec<f64> {
 
 /// `Object.is` equality: `0` and `-0` differ, so a sign-only change is never
 /// reported as agreeing.
-fn same_value(a: &Val, b: &Val) -> bool {
+pub(super) fn same_value(a: &Val, b: &Val) -> bool {
     match (a, b) {
         (Val::Num(x), Val::Num(y)) => !x.is_nan() && x.to_bits() == y.to_bits(),
         // #19680: deep equality, element by element (`toEqual`).
@@ -845,6 +852,10 @@ pub(super) fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> 
     let next = depth + 1;
     match expression {
         Expression::ParenthesizedExpression(inner) => evaluate(&inner.expression, env, next),
+        // TypeScript erases these, so the value is the inner expression's.
+        Expression::TSAsExpression(inner) => evaluate(&inner.expression, env, next),
+        Expression::TSSatisfiesExpression(inner) => evaluate(&inner.expression, env, next),
+        Expression::TSNonNullExpression(inner) => evaluate(&inner.expression, env, next),
         Expression::NumericLiteral(literal) => Some(Val::Num(literal.value)),
         Expression::StringLiteral(literal) => Some(Val::Str(literal.value.to_string())),
         Expression::BooleanLiteral(literal) => Some(Val::Bool(literal.value)),
@@ -991,6 +1002,10 @@ fn binary_value(operator: BinaryOperator, left: Val, right: Val) -> Option<Val> 
     match (operator, left, right) {
         (Op::Addition, Val::Num(a), Val::Num(b)) => finite(a + b),
         (Op::Addition, Val::Str(a), Val::Str(b)) => Some(Val::Str(a + &b)),
+        // `"id-" + 7`: adding to text joins the two as text.
+        (Op::Addition, a @ Val::Str(_), b) | (Op::Addition, a, b @ Val::Str(_)) => {
+            Some(Val::Str(to_text(&a)? + &to_text(&b)?))
+        }
         (Op::Subtraction, Val::Num(a), Val::Num(b)) => finite(a - b),
         (Op::Multiplication, Val::Num(a), Val::Num(b)) => finite(a * b),
         (Op::Division, Val::Num(a), Val::Num(b)) => finite(a / b),
@@ -1024,15 +1039,15 @@ fn same_type(a: &Val, b: &Val) -> bool {
 pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     let bytes = masked.as_bytes();
-    let word = |ch: u8| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$');
+    let word = |at: usize| super::is_js_name_byte_at(bytes, at);
     let mut index = 0;
     while index < bytes.len() {
-        if !word(bytes[index]) {
+        if !word(index) {
             index += 1;
             continue;
         }
         let start = index;
-        while index < bytes.len() && word(bytes[index]) {
+        while word(index) {
             index += 1;
         }
         let token = &masked[start..index];
@@ -1053,7 +1068,7 @@ pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
             continue;
         }
         let previous_word = before
-            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
             .next()
             .unwrap_or("");
         if matches!(

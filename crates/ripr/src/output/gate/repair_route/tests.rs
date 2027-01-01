@@ -67,6 +67,7 @@ fn complete_candidate() -> GateCandidate {
             inspection_command: Some(
                 "ripr agent brief --root . --seam-id seam-a --json".to_string(),
             ),
+            read_against_diff: false,
         },
         assertion_shape: Some("assert_eq!(event, Event::Ready)".to_string()),
         candidate_values: Vec::new(),
@@ -77,6 +78,7 @@ fn complete_candidate() -> GateCandidate {
         suppressed: false,
         configured_off: false,
         suppression_reason: None,
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: false,

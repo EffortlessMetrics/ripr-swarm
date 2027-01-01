@@ -1373,7 +1373,9 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -1395,6 +1397,7 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -2042,6 +2045,86 @@ fn changed_line_owner_lookup_matches_divergent_spellings_of_the_same_file_only()
 }
 
 #[test]
+fn a_files_run_of_owners_gives_every_line_the_same_owner() -> Result<(), String> {
+    use super::workspace::{owner_for_changed_line, owners_around};
+
+    let source = "import os\n\n\nclass Box:\n    def get(self):\n        return 1\n\n\ndef free():\n    return 2\n";
+    let mut all = Vec::new();
+    // `src/svc.py` stands in two spellings with another file between them.
+    for file in [
+        "a/svc.py",
+        "./src/svc.py",
+        "src/mid.py",
+        "src/svc.py",
+        "z/svc.py",
+    ] {
+        all.extend(extract_owners(Path::new(file), source));
+    }
+    for file in [
+        "a/svc.py",
+        "src/svc.py",
+        "src\\svc.py",
+        "src/mid.py",
+        "z/svc.py",
+        "src/none.py",
+    ] {
+        let file = Path::new(file);
+        let run = owners_around(file, &all);
+        assert!(run.len() < all.len(), "{}", file.display());
+        for line in 1..=12 {
+            let read_whole = owner_for_changed_line(file, line, &all);
+            let read_run = owner_for_changed_line(file, line, run);
+            assert_eq!(read_whole.is_some(), read_run.is_some());
+            if let Some((whole, found)) = read_whole.zip(read_run) {
+                assert!(std::ptr::eq(whole, found), "{} {line}", file.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_lines_of_a_file_find_its_owners_once() -> Result<(), String> {
+    use super::classify::classify_change_with_value_origins;
+    use super::workspace::OWNER_RUN_SCANS;
+
+    let source = "def total(n):\n    low = n + 1\n    high = n + 2\n    return low + high\n";
+    let mut owners = extract_owners(Path::new("a.py"), source);
+    owners.extend(extract_owners(Path::new("b.py"), source));
+    let mut memo = super::related_tests::RelatedCandidateMemo::default();
+    let mut origins = crate::value_origins::ValueOrigins::default();
+    for (file, scans) in [("b.py", 1), ("a.py", 1), ("b.py", 1)] {
+        let before = OWNER_RUN_SCANS.with(std::cell::Cell::get);
+        for (line, new, old) in [
+            (2, "    low = n + 1", "    low = n + 5"),
+            (3, "    high = n + 2", "    high = n + 6"),
+            (4, "    return low + high", "    return low - high"),
+        ] {
+            let finding = classify_change_with_value_origins(
+                Path::new(file),
+                line,
+                new,
+                Some(old),
+                &owners,
+                &[],
+                PythonNoBehaviorContext::default(),
+                Some(source),
+                &mut origins,
+                Some(&mut memo),
+            )
+            .ok_or_else(|| format!("{file} line {line} should classify"))?;
+            assert_eq!(finding.probe.location.file, Path::new(file));
+        }
+        assert_eq!(
+            OWNER_RUN_SCANS.with(std::cell::Cell::get) - before,
+            scans,
+            "{file}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn decorator_argument_edit_raises_decorator_indirection() -> Result<(), String> {
     let owners = extract_owners(
         Path::new("src/svc.py"),
@@ -2087,7 +2170,9 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2109,6 +2194,7 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -2179,7 +2265,9 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2201,6 +2289,7 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -2293,7 +2382,9 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2315,6 +2406,7 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -2377,7 +2469,9 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2399,6 +2493,7 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -2465,7 +2560,9 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2487,6 +2584,7 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -2548,7 +2646,9 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2570,6 +2670,7 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -2687,7 +2788,9 @@ fn same_stem_related_handles_missing_stems() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2709,6 +2812,7 @@ fn same_stem_related_handles_missing_stems() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -2732,7 +2836,7 @@ fn same_stem_related_handles_missing_stems() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        django_views: Vec::new(),
+        django_requests: Default::default(),
         name: "test_x".to_string(),
         qualified_name: "test_x".to_string(),
         file: PathBuf::from("tests/test_pricing.py"),
@@ -2748,6 +2852,7 @@ fn same_stem_related_handles_missing_stems() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
         may_be_skipped: false,
         assertions: Vec::new(),
@@ -3115,12 +3220,65 @@ fn analyze_diff_scans_related_tests_once_per_owner() -> Result<(), String> {
 
 #[test]
 fn analyze_diff_suppresses_multiline_docstring_interior_change() -> Result<(), String> {
+    let line_4 = "    Cuts the running total by exactly ten units.";
+    for source in [
+        "def apply_discount(amount):\n    \"\"\"Apply the standard discount.\n\n    Cuts the running total by exactly ten units.\n    \"\"\"\n    if amount >= 100:\n        return amount - 10\n    return amount\n",
+        // A string that follows a statement is no docstring, and does as little.
+        "def apply_discount(amount):\n    cut = 10 if amount >= 100 else 0\n    \"\"\"\n    Cuts the running total by exactly ten units.\n    \"\"\"\n    return amount - cut\n",
+    ] {
+        let findings = findings_of_line_4_edit(source, line_4)?;
+        if findings != 0 {
+            return Err(format!(
+                "an edit inside a string statement must emit no probe, got {findings} findings:\n{source}"
+            ));
+        }
+    }
+    // The same text in an assigned string is a value.
+    let assigned = "def apply_discount(amount):\n    cut = 10 if amount >= 100 else 0\n    note = \"\"\"\n    Cuts the running total by exactly ten units.\n    \"\"\"\n    return amount - cut, note\n";
+    if findings_of_line_4_edit(assigned, line_4)? == 0 {
+        return Err("an edit inside an assigned string must stay analyzable".to_string());
+    }
+    Ok(())
+}
+
+/// How many findings an edit of line 4 of `source`, which holds `text`, gives.
+fn findings_of_line_4_edit(source: &str, text: &str) -> Result<usize, String> {
+    let line = |text: &str| crate::analysis::diff::ChangedLine {
+        line: 4,
+        new_side_line: 4,
+        text: text.to_string(),
+    };
+    findings_of_edit(
+        source,
+        vec![line(text)],
+        vec![line("    Cuts the running total by a flat ten units.")],
+    )
+}
+
+/// Quotes put around code switch it off; the diff shows the quotes alone.
+#[test]
+fn analyze_diff_reads_quotes_put_around_code_as_an_edit() -> Result<(), String> {
+    let source = "def apply_discount(amount):\n    cut = 0\n    \"\"\"\n    cut = 10\n    \"\"\"\n    return amount - cut\n";
+    let quotes = |line| crate::analysis::diff::ChangedLine {
+        line,
+        new_side_line: line,
+        text: "    \"\"\"".to_string(),
+    };
+    if findings_of_edit(source, vec![quotes(3), quotes(5)], Vec::new())? == 0 {
+        return Err("code that became a string must stay analyzable".to_string());
+    }
+    Ok(())
+}
+
+/// How many findings the edit of `source` gives.
+fn findings_of_edit(
+    source: &str,
+    added_lines: Vec<crate::analysis::diff::ChangedLine>,
+    removed_lines: Vec<crate::analysis::diff::ChangedLine>,
+) -> Result<usize, String> {
     let root = unique_tempdir("analyze-diff-docstring-interior")?;
     let production_rel = PathBuf::from("src/pricing.py");
-    write_file(
-        &root.join(&production_rel),
-        "def apply_discount(amount):\n    \"\"\"Apply the standard discount.\n\n    Cuts the running total by exactly ten units.\n    \"\"\"\n    if amount >= 100:\n        return amount - 10\n    return amount\n",
-    )?;
+    write_file(&root.join(&production_rel), source)?;
     write_file(
         &root.join("tests/test_pricing.py"),
         "from src.pricing import apply_discount\n\ndef test_apply_discount():\n    assert apply_discount(100) == 90\n",
@@ -3147,16 +3305,8 @@ fn analyze_diff_suppresses_multiline_docstring_interior_change() -> Result<(), S
     };
     let changed_files = vec![ChangedFile {
         path: production_rel,
-        added_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 4,
-            new_side_line: 4,
-            text: "    Cuts the running total by exactly ten units.".to_string(),
-        }],
-        removed_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 4,
-            new_side_line: 4,
-            text: "    Cuts the running total by a flat ten units.".to_string(),
-        }],
+        added_lines,
+        removed_lines,
     }];
 
     let result = adapter.analyze_diff(&options, &OraclePolicy::default(), &changed_files);
@@ -3164,13 +3314,7 @@ fn analyze_diff_suppresses_multiline_docstring_interior_change() -> Result<(), S
     let result = result?;
     cleanup.map_err(|err| format!("remove_dir_all({}): {err}", root.display()))?;
 
-    if !result.findings.is_empty() {
-        return Err(format!(
-            "a docstring-interior-only change must emit no probe, got {} findings",
-            result.findings.len()
-        ));
-    }
-    Ok(())
+    Ok(result.findings.len())
 }
 
 #[test]
@@ -3328,19 +3472,19 @@ fn docstring_ranges_include_attribute_docstrings() {
         "    size = 1\n",
         "    \"\"\"Size docs.\"\"\"\n",
         "    f(1)\n",
-        "    \"\"\"Not after a call statement.\"\"\"\n",
+        "    \"\"\"After a call statement.\"\"\"\n",
     );
     let facts = extract_source_facts(Path::new("src/box.py"), source);
 
     assert_eq!(
         facts.docstring_line_ranges,
-        vec![3..=5, 7..=7],
-        "a plain string right after an assignment is an attribute docstring"
+        vec![3..=5, 7..=7, 9..=9],
+        "a plain string statement of a class body has no runtime effect"
     );
 }
 
 #[test]
-fn attribute_docstring_ranges_cover_module_and_stay_conservative() {
+fn docstring_ranges_cover_every_plain_string_statement() {
     let source = concat!(
         "LIMIT = 1\n",
         "\"\"\"Module attribute docs.\n",
@@ -3351,16 +3495,21 @@ fn attribute_docstring_ranges_cover_module_and_stay_conservative() {
         "c = 3\n",
         "b\"bytes\"\n",
         "def fn():\n",
-        "    v = 1\n",
-        "    \"\"\"second string\"\"\"\n",
-        "    return v\n",
+        "    var = 1\n",
+        "    \"\"\"second string\n",
+        "    if var is one it applies.\"\"\"\n",
+        "    if var:\n",
+        "        \"\"\"in a block\"\"\"\n",
+        "        var = \"\"\"assigned\n",
+        "        text\"\"\"\n",
+        "    return var\n",
     );
     let facts = extract_source_facts(Path::new("src/mod.py"), source);
 
     assert_eq!(
         facts.docstring_line_ranges,
-        vec![2..=3],
-        "only the plain string after a module assignment counts"
+        vec![2..=3, 11..=12, 14..=14],
+        "a string that shares its line with code, an f-string, bytes and an assigned string stay code"
     );
 }
 
@@ -4684,7 +4833,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        django_views: Vec::new(),
+        django_requests: Default::default(),
         name: "test_x".to_string(),
         qualified_name: "test_x".to_string(),
         file: PathBuf::from("tests/test_x.py"),
@@ -4702,6 +4851,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
         may_be_skipped: false,
         assertions: Vec::new(),
@@ -4723,7 +4873,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        django_views: Vec::new(),
+        django_requests: Default::default(),
         name: "test_y".to_string(),
         qualified_name: "test_y".to_string(),
         file: PathBuf::from("tests/test_y.py"),
@@ -4739,6 +4889,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
         may_be_skipped: false,
         assertions: Vec::new(),
@@ -4760,7 +4911,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        django_views: Vec::new(),
+        django_requests: Default::default(),
         name: "test_z".to_string(),
         qualified_name: "test_z".to_string(),
         file: PathBuf::from("tests/test_z.py"),
@@ -4776,6 +4927,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
         may_be_skipped: false,
         assertions: Vec::new(),
@@ -4998,6 +5150,7 @@ fn visit_workspace_returns_silently_when_directory_is_unreadable() {
         Path::new("/definitely-not-a-real-dir-ripr"),
         &[],
         &[],
+        &mut Default::default(),
         &mut |file| out.push(file),
     );
     assert!(out.is_empty());
@@ -5442,7 +5595,9 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -5464,6 +5619,7 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -5551,7 +5707,9 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -5573,6 +5731,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -5614,7 +5773,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        django_views: Vec::new(),
+        django_requests: Default::default(),
         name: "test_alias".to_string(),
         qualified_name: "test_alias".to_string(),
         file: PathBuf::from("t.py"),
@@ -5635,6 +5794,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
         may_be_skipped: false,
         assertions: Vec::new(),
@@ -5675,7 +5835,9 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -5697,6 +5859,7 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -5744,7 +5907,7 @@ fn align_importing_test(imported: &str, module: &str) -> PythonTest {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        django_views: Vec::new(),
+        django_requests: Default::default(),
         name: "t".to_string(),
         qualified_name: "t".to_string(),
         file: PathBuf::from("t.py"),
@@ -5763,6 +5926,7 @@ fn align_importing_test(imported: &str, module: &str) -> PythonTest {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
         may_be_skipped: false,
         assertions: Vec::new(),
@@ -5806,7 +5970,7 @@ fn sink_alignment_is_alias_when_oracle_uses_import_alias() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        django_views: Vec::new(),
+        django_requests: Default::default(),
         name: "test_alias".to_string(),
         qualified_name: "test_alias".to_string(),
         file: PathBuf::from("t.py"),
@@ -5827,6 +5991,7 @@ fn sink_alignment_is_alias_when_oracle_uses_import_alias() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        file_watches_messages: false,
         doctest_example: false,
         may_be_skipped: false,
         assertions: Vec::new(),
@@ -6541,7 +6706,9 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -6563,6 +6730,7 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -6669,7 +6837,9 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -6691,6 +6861,7 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,

@@ -13,6 +13,7 @@ Linked issues:
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #18691 (shared enum qualifier observes no family, Part B)
 - #21698 (type arguments and discarded elements compare nothing, Part B)
+- #23363 (grouped literals, struct field reads and literal lengths, Part B)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
 - #18664 (`Err(..)` payload shape independent of the error type's name)
 - #20645 (exact error pin on the guard that returns it, Part H)
@@ -108,6 +109,12 @@ an error-constructor call or a fixed payload), is `ExactErrorVariant` /
 Negative assertions, an opaque expected value, an unwrapped `Ok` read and a
 method call on the error (`.unwrap_err().kind()`) are not upgraded.
 
+A call bound first reads the same way (#20742): after `let actual = f(-1);`,
+`assert_eq!(actual.unwrap_err(), MyError::Negative)` is upgraded when `actual`
+is bound once, without `mut`, to a call's own result. A `Result` the test builds
+with `Err(..)` or `Ok(..)`, a second binding of the name, and an adapter that can
+replace the error are not upgraded.
+
 An `Err(..)` constructor that is an argument of a value-supplying adapter
 (`or`, `or_else`, `and`, `and_then`, `ok_or`, `ok_or_else`, `unwrap_or`,
 `unwrap_or_else`, `map_err`, `map_or`, `map_or_else`, as a method or a `Result::`
@@ -178,6 +185,23 @@ only when it touches a type name that no non-std path qualifies and reads as a
 list of types, so `Kind::Vec < k && .. && k > Kind::Box` stays whole. A
 projection is split by the parser, so the comma in `<W as C<A, B>>::f()` does
 not move an element.
+
+A tuple projection reads the same through parentheses that only group its
+literal (`((3, Error::Empty,)).0`), and an array index through an integer
+type suffix written right after its digits (`[a, b][1usize]`). Two more spellings discard what they name
+(#23363): a struct literal read for one field keeps only that field's value
+(`P { n: 3, _e: Error::Empty }.n` reads as `3`), and an array or `vec![..]`
+literal read by `.len()` or `.is_empty()` compares how many elements it has,
+never one of them (`[Error::Empty].len()` reads as `1`).
+
+These stand aside, and keep their earlier reading, when the spelling is not
+that plain: a struct field that a `..base` supplies or that is spelled as a raw
+name (`.r#type`), a struct path with type arguments, a struct literal or a
+counted or indexed array literal inside its own parentheses or block
+(`(P { .. }).n`, `([a]).len()`, `([a, b])[0]`), a repeat (`[x; n].len()`), and a length taken through a slice
+or an iterator. A type argument of a function the test or crate defines
+(`three::<Error>()`) is kept too: its spelling does not say whether the result
+holds the error.
 
 ### Part C — `ok_or(Variant)?` returns the variant from the owner (#6695)
 

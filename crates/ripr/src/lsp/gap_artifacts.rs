@@ -1,3 +1,4 @@
+use super::uri::{CappedArtifactRead, read_artifact_capped};
 use crate::domain::command_tokens;
 use crate::domain::{CommandSpec, LanguageId, LanguageStatus, StaticLimitKind};
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
@@ -5,7 +6,6 @@ use crate::output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT;
 use crate::output::gap_source_subject::{self, SourceSubjectCheck};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::io::ErrorKind;
 use std::path::{Component, Path};
 
 const DEFAULT_ACTIONABLE_GAPS_OUT: &str = "target/ripr/reports/actionable-gaps.json";
@@ -133,6 +133,9 @@ pub(super) enum GapArtifactRejection {
     /// The full analyzed Rust source/test corpus changed, including files
     /// outside the artifact's named repair route.
     StaleCorpus,
+    /// Git tracks the artifact, or could not say whether it does, so no run in
+    /// this checkout has to have written it (#17514).
+    TrackedByGit,
     /// The artifact carries no usable `source_subject` stamp, so it cannot be
     /// matched to the current workspace (#4544). Carries the reason code.
     UnverifiableSubject(&'static str),
@@ -379,6 +382,7 @@ impl GapArtifactRejection {
             Self::StaleArtifact => "stale_artifact",
             Self::StaleSubject(_) => "stale_subject",
             Self::StaleCorpus => "stale_corpus",
+            Self::TrackedByGit => "tracked_by_git",
             Self::UnverifiableSubject(_) => "unverifiable_subject",
             Self::UnavailableLanguage(_) => "unavailable_language",
             Self::UnsupportedSchema(_) => "unsupported_schema",
@@ -419,10 +423,11 @@ fn validate_workspace_gap_artifact(
     relative: &str,
     context: &GapArtifactValidationContext<'_>,
 ) -> Option<Result<ValidatedGapArtifact, GapArtifactRejection>> {
-    let text = match crate::bounded_input::read_repository_artifact(root.join(relative)) {
-        Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return None,
-        Err(_) => {
+    let text = match read_artifact_capped(&root.join(relative)) {
+        CappedArtifactRead::Contents(text) => text,
+        CappedArtifactRead::Missing => return None,
+        CappedArtifactRead::TrackedByGit => return Some(Err(GapArtifactRejection::TrackedByGit)),
+        CappedArtifactRead::Unusable => {
             return Some(Err(GapArtifactRejection::MalformedArtifact(
                 "gap artifact file must be readable",
             )));
@@ -2822,6 +2827,8 @@ fn known_static_limit_kind(kind: &str) -> bool {
         kind,
         crate::output::gap_decision_ledger::PYTHON_PREVIEW_STATIC_LIMIT_KIND
             | crate::output::gap_decision_ledger::PYTHON_REPAIR_CARD_UNAVAILABLE_STATIC_LIMIT_KIND
+            | crate::output::gap_decision_ledger::TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND
+            | crate::output::gap_decision_ledger::TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND
     ) {
         return true;
     }
@@ -2848,6 +2855,7 @@ fn known_static_limit_kind(kind: &str) -> bool {
         StaticLimitKind::PythonTransitiveReachUnresolved,
         StaticLimitKind::RustAssertionContextUnresolved,
         StaticLimitKind::RustLogCaptureUnresolved,
+        StaticLimitKind::RustReceiverStateUnresolved,
         StaticLimitKind::RustPanicOutcomeUnresolved,
         StaticLimitKind::RustDebugAssertionProfileUnresolved,
         StaticLimitKind::RustCallFactBudget,

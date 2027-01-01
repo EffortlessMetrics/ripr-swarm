@@ -58,7 +58,7 @@ fn is_identifier(text: &str) -> bool {
     text.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'))
         && text
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
 }
 
 /// The offset of the bracket closing the one at `open`, in masked text.
@@ -106,8 +106,10 @@ fn whole_word_count(masked: &str, word: &str) -> usize {
         .filter(|(at, _)| {
             let before = masked[..*at].chars().next_back();
             let after = masked[at + word.len()..].chars().next();
-            !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
-                && !after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            !before
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
+                && !after
+                    .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
         })
         .count()
 }
@@ -116,7 +118,7 @@ fn whole_word_count(masked: &str, word: &str) -> usize {
 /// innermost first, resolved to its literal rows.
 #[cfg(test)]
 pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<LoopRows> {
-    let masked = super::ts_mask_literals_and_comments(source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
     enclosing_loop_rows_in(source, &masked, body_text)
 }
 
@@ -136,7 +138,7 @@ pub(crate) fn enclosing_loop_rows_in(
         if masked[..at]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
         {
             continue;
         }
@@ -193,7 +195,7 @@ pub(crate) fn enclosing_loop_rows_in(
     if masked[..declared_at]
         .chars()
         .next_back()
-        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
     {
         return None;
     }

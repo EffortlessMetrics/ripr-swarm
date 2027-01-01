@@ -14,6 +14,7 @@ use super::classify::{
 };
 use super::no_behavior::is_python_no_behavior_line_at;
 use super::related_tests::RelatedCandidateMemo;
+use super::workspace::owners_around;
 use super::{
     ChangedFile, Finding, PythonNoBehaviorContext, PythonOwner, PythonTest, is_python_import_line,
     is_python_structural_line, line_is_in_ranges, normalize_python_expression, normalized_path,
@@ -54,6 +55,9 @@ pub(super) struct OldSideRanges<'a> {
     /// Bodies of `if TYPE_CHECKING:` in the old file: they never ran, so a
     /// line deleted from one deleted no behavior (#14156).
     pub(super) type_checking_only: &'a [RangeInclusive<usize>],
+    /// Lines of a statement that only lost, gained or retyped a `typing.cast`
+    /// (#21934).
+    pub(super) cast_only: &'a BTreeSet<usize>,
     /// Old-side lines that start inside an open bracket, where a bare string
     /// is an argument rather than a docstring (#13875). `None` when the old
     /// file could not be lexed: every line then counts as inside brackets,
@@ -110,6 +114,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
     });
     let identity_context = old_side.source.and_then(super::PythonIdentityContext::new);
     let mut pending: Vec<PendingDeleted> = Vec::new();
+    let file_owners = owners_around(&changed.path, owners);
     for removed in &changed.removed_lines {
         if paired.contains(&removed.line)
             || statement_lines.fragments.contains(&removed.line)
@@ -125,7 +130,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
                 removed,
                 &re_headed,
                 &statement_lines.fragments,
-                owners,
+                file_owners,
             )
         } else {
             deleted_line_owner(
@@ -134,7 +139,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
                 &re_headed,
                 &statement_lines.statement_indent,
                 new_source,
-                owners,
+                file_owners,
             )
         };
         let Some(owner) = owner else {
@@ -143,7 +148,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
         // The classification below gets no source, so an owner that runs
         // again inside a call is marked here from the new file, before the
         // old-side view copies it (#19548).
-        let run_again = super::owner_reentry::marked_if_run_again(owner, owners, new_source);
+        let run_again = related.marked_if_run_again(owner, owners, new_source);
         let owner = run_again.as_ref().unwrap_or(owner);
         // Evidence names the projected new-side coordinate, as the Rust
         // adapter records it; only the owner comes from a live neighbour.
@@ -493,6 +498,7 @@ fn is_removed_behavior_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>)
     if line_is_in_ranges(removed.line, old_side.docstrings)
         || line_is_in_ranges(removed.line, old_side.imports)
         || line_is_in_ranges(removed.line, old_side.type_checking_only)
+        || old_side.cast_only.contains(&removed.line)
     {
         return false;
     }

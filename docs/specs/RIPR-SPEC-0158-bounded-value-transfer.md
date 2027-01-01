@@ -595,6 +595,9 @@ the pre-edit comparison of the same two operands:
   once to a literal, so building the receiver cannot panic. A `..base`, a
   computed or clamped field, a statement in the constructor, and an attribute
   that could rewrite or drop the item (`cfg`, an attribute macro) decline.
+- A tuple struct reads the same way (#23426): `self.0`, built by `Cap(5)` or by
+  `Cap::new(5)` whose whole body is `Self(limit)`. The constructor need not be
+  `const`, and other types may have one of its name.
 - The receiver may be a name that the test's own block binds once, with
   `let quota = Quota::new(10);`. A `mut` binding, a second binding of the name
   (an import in an inner block that mentions it may be one), a pattern, and an

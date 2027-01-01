@@ -16,10 +16,10 @@ use super::owners_tests::{decorator_names, test_imports};
 use super::related_tests::{import_source_module_matches_owner, test_body_binds_local};
 use super::source_utils::{SourceText, text_for_range};
 use super::{PythonFixtureDef, PythonFramework, PythonImport, PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, parse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -1756,9 +1756,6 @@ pub(super) fn record_bare_sibling_imports(
     let mut resolved: BTreeMap<(PathBuf, String), Option<PathBuf>> = BTreeMap::new();
     let mut dirs_by_file: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for test in tests {
-        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike {
-            continue;
-        }
         let dirs = dirs_by_file
             .entry(test.file.clone())
             .or_insert_with(|| {

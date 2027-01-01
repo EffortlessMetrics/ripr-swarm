@@ -34,7 +34,7 @@ use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::test_grip_evidence::{
-    RangeChangeVisibility, ReceiverConstructors, condition_agrees_at_every_call,
+    RangeChangeVisibility, ReceiverConstructors, UnseenCondition, condition_agrees_at_every_call,
     owner_change_visibility_at_receiver, same_wrapped_literal_count,
 };
 use crate::domain::{Confidence, Probe, ProbeFamily, StageEvidence, StageState};
@@ -44,7 +44,7 @@ pub(in crate::analysis) enum OwnerBaseline {
     AgreeingInputs(String),
     /// #21311: the changed condition gives one answer on both versions at every
     /// call the tests make. Carries one such call.
-    AgreeingCondition(String),
+    AgreeingCondition(UnseenCondition),
     EquivalentRangeCount,
     /// The old owner returned this constant from the replaced line (#21011).
     RemovedConstant(RemovedConstant),
@@ -95,7 +95,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         baseline,
         ..
     } = replaced;
-    let constructors = receiver_constructors(owner, index);
+    let constructors = receiver_constructors(owner, index, Some(changed));
     let agreement = if matches!(
         owner_change_visibility_at_receiver(
             owner,
@@ -270,13 +270,14 @@ fn scope_keeps_count_prelude(node: &SyntaxNode) -> bool {
 fn receiver_constructors(
     owner: &FunctionSummary,
     index: &RustIndex,
+    changed: Option<&crate::analysis::diff::ChangedFile>,
 ) -> Option<ReceiverConstructors> {
     // The index read is left alone unless the owner reads a receiver field.
     if !owner.body.as_str().contains("self.") {
         return None;
     }
     let file = index.files().get(&owner.file)?;
-    ReceiverConstructors::beside_owner(&file.source, owner)
+    ReceiverConstructors::across_change(&file.source, changed, owner)
 }
 
 const REMOVED_CONSTANT_PREFIX: &str = "The replaced line returned ";
@@ -313,9 +314,20 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
     index: &RustIndex,
+    owner_file_changed: Option<&crate::analysis::diff::ChangedFile>,
 ) -> Option<StageEvidence> {
     let reason = match baseline {
-        OwnerBaseline::AgreeingCondition(call) if !owner_has_other_callers => {
+        OwnerBaseline::EquivalentRangeCount if !owner_has_other_callers => {
+            "Both versions count the same primitive range after the endpoint literals are converted to their element type, so the return value is unchanged".to_owned()
+        }
+        OwnerBaseline::AgreeingCondition(UnseenCondition::SameResult(call))
+            if !owner_has_other_callers =>
+        {
+            format!("Every related test expects a value that the owner returns with the changed condition and with its baseline (for example `{call}`), so no test input shows the difference")
+        }
+        OwnerBaseline::AgreeingCondition(UnseenCondition::SameAnswer(call))
+            if !owner_has_other_callers =>
+        {
             format!("Every related test calls the owner only with literal inputs at which the changed condition and its baseline give the same answer (for example `{call}`), so no test input reaches a difference")
         }
         OwnerBaseline::AgreeingCondition(_) => return None,
@@ -333,13 +345,14 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
             format!("{REMOVED_CONSTANT_PREFIX}`{spelled}`, and every related test expects that same value (for example `{pin}`), so the tests pass on both versions; no test input reaches a difference")
         }
         OwnerBaseline::AgreeingInputs(baseline) => {
+            let constructors = receiver_constructors(owner, index, owner_file_changed);
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
                 owner_change_visibility_at_receiver(
                     owner,
                     baseline,
                     tests,
                     owner_has_other_callers,
-                    receiver_constructors(owner, index).as_ref(),
+                    constructors.as_ref(),
                     Some(index),
                 )
             else {

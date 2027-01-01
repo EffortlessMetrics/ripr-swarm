@@ -12,10 +12,11 @@ use crate::analysis::syntax::ra::{LineIndex, summarize_file_with_parser};
 use crate::analysis::syntax::{
     TrybuildProfile, TrybuildSelection, parse_clean_source_file, trybuild_selections,
 };
+use crate::analysis::trybuild_fixtures::manifest_declares_trybuild;
 use crate::analysis::workspace::normalize_path;
 use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const SYNTHETIC_PASS_TEST_NAME: &str = "ripr_trybuild_pass";
@@ -35,6 +36,7 @@ pub(super) fn register_trybuild_pass_tests(
     workspace_root: &Path,
 ) -> Result<Vec<TrybuildPassLimitation>, String> {
     let mut limitations = Vec::new();
+    index.trybuild_pass_runners.clear();
     let runners: Vec<PathBuf> = index
         .files
         .keys()
@@ -46,6 +48,9 @@ pub(super) fn register_trybuild_pass_tests(
         .iter()
         .map(|test| (test.file.clone(), test.start_line, test.name.clone()))
         .collect();
+    // Every integration test file is a possible runner, and a package's files
+    // share one manifest, so it is read once per package (#8629).
+    let mut declares_trybuild: BTreeMap<String, bool> = BTreeMap::new();
     for runner in runners {
         crate::analysis::cancellation::checkpoint()?;
         let Some(file) = index.files.get(&runner) else {
@@ -54,10 +59,10 @@ pub(super) fn register_trybuild_pass_tests(
         let Some(crate_dir) = package_crate_dir(&runner) else {
             continue;
         };
-        if !crate::analysis::trybuild_fixtures::manifest_declares_trybuild(
-            workspace_root,
-            &crate_dir,
-        ) {
+        let declares = *declares_trybuild
+            .entry(crate_dir.clone())
+            .or_insert_with(|| manifest_declares_trybuild(workspace_root, &crate_dir));
+        if !declares {
             continue;
         };
         let selections = trybuild_selections(&file.source);
@@ -103,6 +108,11 @@ pub(super) fn register_trybuild_pass_tests(
                                 else {
                                     continue;
                                 };
+                                index
+                                    .trybuild_pass_runners
+                                    .entry(test.file.clone())
+                                    .or_default()
+                                    .insert(runner.clone());
                                 let key = (test.file.clone(), test.start_line, test.name.clone());
                                 if !registered.insert(key) {
                                     continue;
@@ -202,24 +212,9 @@ fn resolve_pass_fixtures(
             "trybuild pass selection `{pattern}` is outside the qualified `tests/ui/` package profile; use a path under `tests/ui/`, such as `tests/ui/pass_*.rs`"
         ));
     }
-    let package_prefix = if crate_dir.is_empty() {
-        String::new()
-    } else {
-        format!("{crate_dir}/")
-    };
     let mut matched = Vec::new();
     for path in index.files.keys() {
-        let normalized = normalize_path(path);
-        if !normalized.starts_with(&package_prefix) {
-            continue;
-        }
-        let relative = normalized
-            .strip_prefix(&package_prefix)
-            .unwrap_or(&normalized);
-        if !relative.starts_with("tests/ui/") || !relative.ends_with(".rs") {
-            continue;
-        }
-        if path_glob_matches(pattern, relative) {
+        if pattern_selects(pattern, crate_dir, path) {
             matched.push(path.clone());
         }
     }
@@ -242,6 +237,63 @@ fn resolve_pass_fixtures(
         }
     }
     Ok(matched)
+}
+
+/// Whether `pattern`, given to a runner of the package at `crate_dir`, names
+/// the file at `path` below that package's `tests/ui/`.
+fn pattern_selects(pattern: &str, crate_dir: &str, path: &Path) -> bool {
+    let normalized = normalize_path(path);
+    let relative = if crate_dir.is_empty() {
+        Some(normalized.as_str())
+    } else {
+        normalized
+            .strip_prefix(crate_dir)
+            .and_then(|rest| rest.strip_prefix('/'))
+    };
+    relative.is_some_and(|relative| {
+        relative.starts_with("tests/ui/")
+            && relative.ends_with(".rs")
+            && path_glob_matches(pattern, relative)
+    })
+}
+
+/// The files of `files` that a trybuild runner among them selects with
+/// `.pass(..)`. trybuild compiles and runs such a file although no Cargo
+/// target's module tree loads it (#23047).
+pub(crate) fn runner_selected_pass_files(
+    workspace_root: &Path,
+    files: &[(&Path, &[u8])],
+) -> BTreeSet<PathBuf> {
+    let mut selected = BTreeSet::new();
+    for (runner, bytes) in files {
+        let Some(crate_dir) = package_crate_dir(runner) else {
+            continue;
+        };
+        let Ok(source) = std::str::from_utf8(bytes) else {
+            continue;
+        };
+        if !source.contains("trybuild")
+            || !crate::analysis::trybuild_fixtures::manifest_declares_trybuild(
+                workspace_root,
+                &crate_dir,
+            )
+        {
+            continue;
+        }
+        for selection in trybuild_selections(source) {
+            let (TrybuildProfile::Pass, Some(pattern)) = (selection.profile, selection.pattern)
+            else {
+                continue;
+            };
+            selected.extend(
+                files
+                    .iter()
+                    .filter(|(path, _)| pattern_selects(&pattern, &crate_dir, path))
+                    .map(|(path, _)| path.to_path_buf()),
+            );
+        }
+    }
+    selected
 }
 
 fn normalize_path_rel(path: &Path, workspace_root: &Path) -> PathBuf {

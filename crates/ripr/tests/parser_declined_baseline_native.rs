@@ -932,19 +932,52 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
     assert_eq!(clear_gate["status"], "advisory", "{clear_gate}");
     assert_eq!(clear.status.code(), Some(0), "{clear_gate}");
 
-    // With a gap ledger the candidates are the ledger's, which the review cap
-    // does not cut, so the review's count is not carried into that decision.
-    write(&root, "records.json", "[]")?;
-    run(
+    // An empty gap ledger decides nothing, so the findings are still judged
+    // from the capped review and its cap still blocks (#21681).
+    write(&root, "empty-ledger.json", r#"{"gap_records": []}"#)?;
+    let beside_empty = [
+        "--baseline",
+        "baseline.json",
+        "--gap-ledger",
+        "empty-ledger.json",
+    ];
+    let (empty, empty_gate) = gate("capped-review.json", "calibrated-gate", &beside_empty)?;
+    assert_eq!(
+        empty_gate["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{empty_gate}"
+    );
+    assert!(
+        empty_gate["warnings"].to_string().contains(&expected),
+        "{empty_gate}"
+    );
+    assert_eq!(empty_gate["status"], "blocked", "{empty_gate}");
+    assert_eq!(empty.status.code(), Some(3), "{empty_gate}");
+
+    // A ledger that decides every finding of the review is not cut by the
+    // review cap, so the review's count is not carried into that decision.
+    let review: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("capped-review.json")).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let records: Vec<serde_json::Value> = ["comments", "summary_only", "suppressed"]
+        .iter()
+        .filter_map(|list| review[*list].as_array())
+        .flatten()
+        .enumerate()
+        .map(|(index, finding)| {
+            serde_json::json!({
+                "gap_id": format!("gap:decided:{index}"),
+                "seam_id": finding["seam_id"],
+                "canonical_gap_id": finding["canonical_gap_id"],
+                "policy_state": "suppressed"
+            })
+        })
+        .collect();
+    assert!(!records.is_empty(), "{review}");
+    write(
         &root,
-        &[
-            "reports",
-            "gap-ledger",
-            "--records",
-            "records.json",
-            "--out",
-            "ledger.json",
-        ],
+        "ledger.json",
+        &serde_json::json!({ "gap_records": records }).to_string(),
     )?;
     let with_ledger = ["--baseline", "baseline.json", "--gap-ledger", "ledger.json"];
     let (ledger, ledger_gate) = gate("capped-review.json", "calibrated-gate", &with_ledger)?;

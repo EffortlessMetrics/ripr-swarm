@@ -616,6 +616,27 @@ fn inline_comment_body_starts_the_repair_when_the_card_carries_it() {
     assert!(!blank.contains("Start the repair"), "{blank}");
 }
 
+/// #20561: a card read against its diff closes with its own check, because
+/// `ripr agent verify` reads the head source alone.
+#[test]
+fn inline_comment_body_verifies_a_diff_read_card_with_its_own_check() {
+    let recheck = "ripr check --root . --base origin/main";
+    let mut card = serde_json::json!({
+        "missing_discriminator": "100 (equality boundary)",
+        "boundary_read_from": "diff",
+        "llm_guidance": { "verify_command": recheck }
+    });
+    let body = comment_body(&card);
+    assert!(body.contains(&format!("Verify:\n`{recheck}`")), "{body}");
+    assert!(!body.contains("ripr agent"), "{body}");
+
+    // Without the marker the verify command belongs to the repair workflow
+    // and the comment names it as before.
+    card["boundary_read_from"] = Value::Null;
+    let body = comment_body(&card);
+    assert!(body.contains("Verify:\n`ripr agent verify`"), "{body}");
+}
+
 #[test]
 fn inline_comment_publish_plan_matches_fixture_corpus() -> Result<(), String> {
     for case in fixture_cases()? {

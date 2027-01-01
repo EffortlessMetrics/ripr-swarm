@@ -37,6 +37,8 @@ pub(crate) struct AgentWorkflowSeam {
     pub(crate) why: Option<String>,
     pub(crate) missing_discriminator: Option<String>,
     pub(crate) assertion_shape: Option<String>,
+    /// The brief's note on a drafted expected value (#20774).
+    pub(crate) assertion_note: Option<String>,
     pub(crate) recommended_test_file: Option<String>,
     pub(crate) recommended_test_name: Option<String>,
     pub(crate) related_test_to_imitate: Option<String>,
@@ -459,6 +461,9 @@ fn workflow_seam_from_brief(
         assertion_shape: seam
             .get("assertion_shape")
             .and_then(|shape| string_field(shape, "example")),
+        assertion_note: seam
+            .get("assertion_shape")
+            .and_then(|shape| string_field(shape, "note")),
         recommended_test_file: seam
             .get("recommended_test")
             .and_then(|test| string_field(test, "file")),

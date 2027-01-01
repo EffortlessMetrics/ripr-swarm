@@ -159,3 +159,53 @@ fn a_readable_list_beside_an_unread_compared_argument_fails_closed() -> Result<(
     );
     Ok(())
 }
+
+/// #23458: a comment after a changed `if`, `elif` or `while` header is no part
+/// of its condition, so the test on the limit keeps its credit and the test
+/// away from it still earns none.
+#[test]
+fn a_comment_after_the_changed_header_leaves_the_reading_alone() -> Result<(), String> {
+    let bodies = [
+        "    if n > 50:@\n        return n - 5\n    return n\n",
+        "    if n < 0:\n        return 0\n    elif n > 50:@\n        return n - 5\n    return n\n",
+        "    if n and n > 50:@\n        return n - 5\n    return n\n",
+        "    while n > 50:@\n        n -= 5\n    return n\n",
+    ];
+    let comments = [
+        "",
+        "  # bulk discount",
+        "  # noqa: E501",
+        "  # it's the \"bulk\" price: 5 off",
+    ];
+    for body in bodies {
+        for comment in comments {
+            let old = format!("def price(n):\n{}", body.replace('@', comment));
+            let new = old.replace("> 50", ">= 50");
+            let line = old
+                .lines()
+                .position(|line| line.contains("> 50"))
+                .ok_or("the body holds no limit")?;
+            let diff = format!(
+                "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -{0} +{0} @@\n-{1}\n+{2}\n",
+                line + 1,
+                old.lines().nth(line).ok_or("no old line")?,
+                new.lines().nth(line).ok_or("no new line")?,
+            );
+            for (input, expected, class) in [(50, 45, "exposed"), (12, 12, "weakly_exposed")] {
+                // A `while` below its limit is a case of its own.
+                if input == 12 && body.contains("while") {
+                    continue;
+                }
+                let test = format!(
+                    "from app import price\n\n\ndef test_price():\n    assert price({input}) == {expected}\n"
+                );
+                let finding = finding(&new, &test, &diff)?;
+                assert_eq!(
+                    finding["classification"], class,
+                    "{new}price({input}): {finding}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,6 @@
+# Registers the proof that a module's own suite is named when it imports through the package (#23121).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::the_suite_that_imports_through_the_package_is_preferred",
+]

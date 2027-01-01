@@ -230,6 +230,84 @@ fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), 
     Ok(())
 }
 
+/// #21039: an exact assertion on the owner far from the boundary, beside an
+/// assertion on another type's same-named method whose argument is the
+/// boundary value. The second call never runs the owner, so its argument is
+/// no boundary input: both tests pass before and after the change.
+#[test]
+fn another_types_same_named_call_cannot_lend_its_argument_as_the_boundary_input()
+-> Result<(), String> {
+    for body in [
+        "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(9), 10);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(9), 10);\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n",
+    ] {
+        assert_eq!(
+            number_class_with("", body)?,
+            ExposureClass::WeaklyExposed,
+            "`u32::wrapping_add(5)` is not a boundary input of the owner:\n{body}"
+        );
+    }
+    for body in [
+        "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n    let f = Flag::new(0);\n    assert_eq!(f.discount(100), 100);\n",
+        "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n    assert_eq!(Flag::new(0).discount(100), 100);\n",
+    ] {
+        assert_eq!(
+            class_with(body)?,
+            ExposureClass::WeaklyExposed,
+            "`Flag::discount(100)` is not a boundary input of the owner:\n{body}"
+        );
+    }
+    // The owner's own call at the boundary still pairs.
+    assert_eq!(
+        number_class_with(
+            "",
+            "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(9), 10);\n    assert_eq!(real.wrapping_add(5), 10);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+        )?,
+        ExposureClass::Exposed,
+    );
+    assert_eq!(
+        class_with(
+            "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n    assert_eq!(m.discount(100), 91);\n    assert_eq!(Flag::new(0).discount(100), 100);\n",
+        )?,
+        ExposureClass::Exposed,
+    );
+    Ok(())
+}
+
+/// #21039 review: the other type's result is compared with the owner's at the
+/// boundary, so the test does notice the change (`Flag::discount` stays
+/// `price > 100`: 100 there, 91 from the changed owner).
+#[test]
+fn another_types_result_compared_with_the_owners_still_pairs() -> Result<(), String> {
+    const FAR: &str = "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n";
+    for rest in [
+        "    let f = Flag::new(0);\n    let got = m.discount(100);\n    assert_eq!(got, f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let got = m.discount(100);\n    assert_eq!(f.discount(100), got);\n",
+        "    let f = Flag::new(0);\n    let got;\n    got = m.discount(100);\n    assert_eq!(got, f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let got = [m.discount(100)];\n    assert_eq!(got[0], f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let run = |x| m.discount(x);\n    assert_eq!(run(100), f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let got = m.discount(100);\n    assert_eq!(f.discount(got), 91);\n",
+    ] {
+        assert_eq!(
+            class_with(&format!("{FAR}{rest}"))?,
+            ExposureClass::Exposed,
+            "the owner's result at the boundary is compared:\n{rest}"
+        );
+    }
+    for rest in [
+        "    let f = Flag::new(0);\n    let got = 100;\n    assert_eq!(got, f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let got = f.discount(100);\n    assert_eq!(got, 100);\n",
+        "    let f = Flag::new(0);\n    let far = m.discount(150);\n    assert_eq!(f.discount(100), 100);\n    assert_eq!(far, 141);\n",
+    ] {
+        assert_eq!(
+            class_with(&format!("{FAR}{rest}"))?,
+            ExposureClass::WeaklyExposed,
+            "nothing reads the owner at the boundary:\n{rest}"
+        );
+    }
+    Ok(())
+}
+
 const FLAG: &str = "\npub struct Flag {\n    k: u32,\n}\n\n\
 impl Flag {\n    pub fn new(k: u32) -> Self {\n        Flag { k }\n    }\n\n    \
 pub fn wrapping_add(&self, x: u32) -> u32 {\n        x + 5 + self.k\n    }\n}\n";
@@ -284,6 +362,52 @@ fn an_assertion_on_another_receiver_raises_nothing_without_an_owner_observer() -
                 ExposureClass::ReachableUnrevealed,
                 "nothing observes the owner's result:\n{body}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// A method and an operator of the owner's type that take the other one.
+const BESIDE: &str = "\nimpl Meta {\n    pub fn beside(&self, _: &Flag) -> &Self {\n        self\n    }\n}\nimpl std::ops::Add<Flag> for Meta {\n    type Output = Meta;\n    fn add(self, _: Flag) -> Meta {\n        self\n    }\n}\n";
+
+/// #21739: the other receiver in brackets, and methods whose name the check
+/// itself once used, read as the plain spelling does.
+#[test]
+fn a_bracketed_receiver_and_any_method_name_lend_no_boundary_input() -> Result<(), String> {
+    let class = |name: &str, body: &str| {
+        class_of(
+            &format!("{LIBRARY}{BESIDE}").replace("discount", name),
+            &DIFF.replace("discount", name),
+            &format!(
+                "use chan::{{Flag, Meta}};\n\n#[test]\nfn method_call() {{\n    let m = Meta::new(1);\n    assert_eq!(m.{name}(150), 141);\n    let f = Flag::new(0);\n{}}}\n",
+                body.replace("NAME", name)
+            ),
+            ProbeFamily::Predicate,
+        )
+    };
+    for name in ["discount", "read", "another_method"] {
+        for receiver in ["f", "(&f)", "(f)", "(&(&f))", "(&Flag::new(0))"] {
+            assert_eq!(
+                class(
+                    name,
+                    &format!("    assert_eq!({receiver}.NAME(100), 100);\n")
+                )?,
+                ExposureClass::WeaklyExposed,
+                "`{receiver}.{name}(100)` never runs the owner"
+            );
+        }
+        // The owner itself in brackets, and its result compared with the
+        // other type's.
+        for body in [
+            "    assert_eq!((&m).NAME(100), 91);\n",
+            "    let got = m.NAME(100);\n    assert_eq!(got, (&f).NAME(100));\n",
+            "    assert_eq!((&m).NAME(100), (&f).NAME(100));\n",
+            // Brackets of a call hold its argument, not the receiver.
+            "    assert_eq!(m.beside(&f).NAME(100), 91);\n",
+            // A sum in brackets is not the operand it ends with.
+            "    assert_eq!(((m) + f).NAME(100), 91);\n",
+        ] {
+            assert_eq!(class(name, body)?, ExposureClass::Exposed, "{name}: {body}");
         }
     }
     Ok(())

@@ -1,8 +1,9 @@
 import * as assert from 'assert';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { readReportFile } from '../../src/reportFile';
+import { readReportFile, readWorkspaceFile } from '../../src/reportFile';
 
 suite('ripr report file reads', () => {
   let root: string;
@@ -57,5 +58,48 @@ suite('ripr report file reads', () => {
       await fs.symlink('/dev/null', link);
       await assert.rejects(readReportFile(link), /is not a regular file/);
     }
+  });
+
+  test('a saved report counts only when Git does not track it', async () => {
+    const reports = path.join(root, 'target', 'ripr', 'reports');
+    const report = path.join(reports, 'start-here.json');
+    const config = path.join(root, 'ripr.toml');
+    await fs.mkdir(reports, { recursive: true });
+    await fs.writeFile(report, '{}');
+    await fs.writeFile(config, '# settings');
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' });
+    };
+    assert.strictEqual(await readWorkspaceFile(report), '{}', 'no repository');
+    git('init');
+    git('add', 'ripr.toml');
+    assert.strictEqual(await readWorkspaceFile(report), '{}', 'untracked');
+    git('add', '--force', '.');
+    await assert.rejects(readWorkspaceFile(report), /Run `git rm --cached` on it/);
+    assert.strictEqual(await readWorkspaceFile(config), '# settings');
+    assert.strictEqual(await readWorkspaceFile(path.join(reports, 'absent.json')), undefined);
+  });
+
+  test('a saved report under another spelling or a repository-like folder is not used', async () => {
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' });
+    };
+    const report = path.join(root, 'target', 'ripr', 'reports', 'start-here.json');
+    await fs.mkdir(path.dirname(report), { recursive: true });
+    await fs.writeFile(report, '{}');
+    git('init');
+    assert.strictEqual(await readWorkspaceFile(report), '{}', 'untracked');
+
+    // The index can spell a folder another way than the disk does.
+    const id = execFileSync('git', ['-C', root, 'hash-object', '-w', report], { encoding: 'utf8' }).trim();
+    git('update-index', '--add', '--cacheinfo', `100644,${id},Target/RIPR/reports/start-here.json`);
+    await assert.rejects(readWorkspaceFile(report), /is not used/, 'other letter case');
+    git('rm', '--cached', '--quiet', 'Target/RIPR/reports/start-here.json');
+    assert.strictEqual(await readWorkspaceFile(report), '{}', 'untracked again');
+
+    for (const entry of ['HEAD', 'objects', 'refs']) {
+      await fs.writeFile(path.join(root, 'target', entry), '');
+    }
+    await assert.rejects(readWorkspaceFile(report), /is not used/, 'repository layout below the work tree');
   });
 });

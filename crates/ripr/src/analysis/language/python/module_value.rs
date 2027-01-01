@@ -38,17 +38,17 @@ use super::related_tests::{
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file};
 use super::table_reads::{
-    LexedSource, dict_literal_names, dict_literal_names_lexed, unsafe_table_uses,
-    unsafe_table_uses_lexed,
+    LexedSource, dict_literal_names, dict_literal_names_lexed, unsafe_foreign_table_uses,
+    unsafe_table_uses,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
-use crate::analysis::committed_source::{read_bytes_at, read_dir_at};
+use crate::analysis::committed_source::{file_presence_at, is_dir_at, read_bytes_at, read_dir_at};
 use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Words that mark a file able to rewrite another module's attribute at
@@ -625,7 +625,7 @@ pub(super) struct ForeignLexes {
     pub(super) dict_literal_names: Vec<String>,
     /// [`import_words`], in source order.
     pub(super) import_words: Vec<String>,
-    /// [`unsafe_table_uses`] of every name, sorted: the uses of the
+    /// [`unsafe_foreign_table_uses`] of every name, sorted: the uses of the
     /// workspace's tables are this list filtered to them.
     pub(super) unsafe_names: Vec<String>,
     /// [`names_may_differ`], which lexes a source holding non-ASCII text.
@@ -633,6 +633,15 @@ pub(super) struct ForeignLexes {
 }
 
 impl ForeignLexes {
+    /// Lex the source for the foreign index, or withhold lexes when the
+    /// substrate budget refuses the file (#20754).
+    pub(super) fn for_workspace(source: &str) -> Option<Self> {
+        if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+            return None;
+        }
+        Some(Self::of(source))
+    }
+
     pub(super) fn of(source: &str) -> Self {
         let lexed = LexedSource::new(source);
         Self {
@@ -641,7 +650,7 @@ impl ForeignLexes {
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
-            unsafe_names: unsafe_table_uses_lexed(source, &lexed, &|_| true, None)
+            unsafe_names: unsafe_foreign_table_uses(source, &lexed, &|_| true)
                 .into_iter()
                 .collect(),
             loose_names: names_may_differ(source),
@@ -994,7 +1003,10 @@ pub(super) fn names_may_differ(source: &str) -> bool {
 }
 
 fn spells_non_ascii_name(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
+    if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+        return true;
+    }
     !source.is_ascii()
         && lex(source, Mode::Module).any(|token| match token {
             Err(_) => true,
@@ -1319,6 +1331,238 @@ pub(super) fn shadowed_by_extension(
             })
 }
 
+/// Per-run memoization for [`compiled_package_shadow`] filesystem probes
+/// (#20760). One instance is reused for every module checked in a workspace
+/// pass so each directory is listed at most once.
+#[derive(Debug, Default)]
+pub(super) struct CompiledPackageShadowProbe {
+    file_exactly: HashMap<PathBuf, bool>,
+    dir_exactly: HashMap<PathBuf, bool>,
+    plain_dir: HashMap<PathBuf, bool>,
+    directory_listings: HashMap<PathBuf, DirectoryListing>,
+    #[cfg(test)]
+    io_probe_count: usize,
+    #[cfg(test)]
+    metadata_probe_count: usize,
+}
+
+#[derive(Debug)]
+enum DirectoryListing {
+    Unreadable,
+    Readable(Vec<String>),
+}
+
+impl CompiledPackageShadowProbe {
+    fn record_io_probe(&mut self) {
+        #[cfg(test)]
+        {
+            self.io_probe_count += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn io_probe_count(&self) -> usize {
+        self.io_probe_count
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_positive_path_cache_len(&self) -> usize {
+        self.file_exactly.len() + self.dir_exactly.len() + self.plain_dir.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn directory_listing_cache_len(&self) -> usize {
+        self.directory_listings.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn metadata_probe_count(&self) -> usize {
+        self.metadata_probe_count
+    }
+
+    #[cfg(test)]
+    fn record_metadata_probe(&mut self) {
+        self.metadata_probe_count += 1;
+    }
+
+    fn path_is_dir(&mut self, path: &Path) -> bool {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        is_dir_at(path)
+    }
+
+    /// Followed metadata read after a readable parent listing already proved
+    /// exact spelling. Errors are not converted into a cacheable `false`
+    /// (#20760).
+    fn followed_is_file(&mut self, path: &Path) -> Result<bool, ()> {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        // The commit answers for a path the working tree has changed.
+        if let Some(committed) = file_presence_at(path) {
+            return Ok(committed);
+        }
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.file_type().is_file()),
+            Err(_) => Err(()),
+        }
+    }
+
+    fn followed_is_dir(&mut self, path: &Path) -> Result<bool, ()> {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        if is_dir_at(path) {
+            return Ok(true);
+        }
+        match std::fs::metadata(path) {
+            // A directory on disk that the commit does not hold is none.
+            Ok(_) => Ok(false),
+            Err(_) => Err(()),
+        }
+    }
+
+    /// Whether the last path component is listed in its parent with exact
+    /// spelling, when the parent's listing is already cached and readable.
+    fn leaf_listed_exactly_cached(&mut self, path: &Path) -> Option<bool> {
+        let parent = path.parent()?;
+        let name = path.file_name()?.to_str()?;
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        self.ensure_directory_listing(parent);
+        match self.directory_listings.get(parent) {
+            Some(DirectoryListing::Readable(names)) => {
+                Some(names.iter().any(|listed| listed == name))
+            }
+            Some(DirectoryListing::Unreadable) => None,
+            None => None,
+        }
+    }
+
+    fn cached_file_exactly(&mut self, path: &Path) -> bool {
+        if let Some(&cached) = self.file_exactly.get(path) {
+            return cached;
+        }
+        let listed = self.leaf_listed_exactly_cached(path);
+        let present = match listed {
+            Some(false) => false,
+            Some(true) => match self.followed_is_file(path) {
+                Ok(is_file) => {
+                    self.file_exactly.insert(path.to_path_buf(), is_file);
+                    is_file
+                }
+                Err(()) => false,
+            },
+            None => {
+                self.record_io_probe();
+                is_file_exactly(path)
+            }
+        };
+        if listed.is_none() && present {
+            self.file_exactly.insert(path.to_path_buf(), true);
+        }
+        present
+    }
+
+    fn cached_dir_exactly(&mut self, path: &Path) -> bool {
+        if let Some(&cached) = self.dir_exactly.get(path) {
+            return cached;
+        }
+        let listed = self.leaf_listed_exactly_cached(path);
+        let present = match listed {
+            Some(false) => false,
+            Some(true) => match self.followed_is_dir(path) {
+                Ok(is_dir) => {
+                    self.dir_exactly.insert(path.to_path_buf(), is_dir);
+                    is_dir
+                }
+                Err(()) => false,
+            },
+            None => {
+                self.record_io_probe();
+                is_dir_exactly(path)
+            }
+        };
+        if listed.is_none() && present {
+            self.dir_exactly.insert(path.to_path_buf(), true);
+        }
+        present
+    }
+
+    fn cached_plain_dir(&mut self, path: &Path) -> bool {
+        if matches!(self.plain_dir.get(path), Some(&true)) {
+            return true;
+        }
+        if !self.path_is_dir(path) {
+            return false;
+        }
+        self.plain_dir.insert(path.to_path_buf(), true);
+        true
+    }
+
+    fn ensure_directory_listing(&mut self, directory: &Path) {
+        if self.directory_listings.contains_key(directory) {
+            return;
+        }
+        self.record_io_probe();
+        let listing = match read_dir_at(directory) {
+            Ok(entries) => {
+                let mut names = Vec::new();
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        self.directory_listings
+                            .insert(directory.to_path_buf(), DirectoryListing::Unreadable);
+                        return;
+                    };
+                    let file_name = entry.file_name();
+                    let Some(file_name) = file_name.to_str() else {
+                        self.directory_listings
+                            .insert(directory.to_path_buf(), DirectoryListing::Unreadable);
+                        return;
+                    };
+                    names.push(file_name.to_string());
+                }
+                DirectoryListing::Readable(names)
+            }
+            Err(_) => DirectoryListing::Unreadable,
+        };
+        self.directory_listings
+            .insert(directory.to_path_buf(), listing);
+    }
+
+    fn initializer_in(&mut self, directory: &Path) -> bool {
+        self.ensure_directory_listing(directory);
+        match self.directory_listings.get(directory) {
+            None | Some(DirectoryListing::Unreadable) => true,
+            Some(DirectoryListing::Readable(names)) => names.iter().any(|file_name| {
+                file_name.split('.').next() == Some("__init__")
+                    && [".py", ".pyc", ".so", ".pyd"]
+                        .iter()
+                        .any(|suffix| file_name.ends_with(suffix))
+            }),
+        }
+    }
+
+    fn compiled_entry(&mut self, directory: &Path, name: &str) -> bool {
+        self.ensure_directory_listing(directory);
+        match self.directory_listings.get(directory) {
+            None | Some(DirectoryListing::Unreadable) => true,
+            Some(DirectoryListing::Readable(names)) => names.iter().any(|file_name| {
+                let module = file_name.split('.').next().unwrap_or_default();
+                (module == name || module == "__init__")
+                    && (file_name.ends_with(".so")
+                        || file_name.ends_with(".pyd")
+                        || file_name.ends_with(".pyc"))
+            }),
+        }
+    }
+
+    fn initializer_in_package(&mut self, path: &Path) -> bool {
+        self.cached_dir_exactly(path) && self.initializer_in(path)
+    }
+}
+
 /// Whether a package directory below an import root, along a dotted path
 /// the owner `file` can be imported by, holds compiled code (`.so`, `.pyd`,
 /// sourceless `.pyc`) for the next component of that path or for the
@@ -1338,6 +1582,7 @@ pub(super) fn shadowed_by_extension(
 /// own compiled entries are left to `extension_names`. An unreadable
 /// directory or name counts as one (#9226).
 pub(super) fn compiled_package_shadow(
+    probe: &mut CompiledPackageShadowProbe,
     root: &Path,
     roots: &std::collections::BTreeSet<&Path>,
     file: &Path,
@@ -1368,7 +1613,7 @@ pub(super) fn compiled_package_shadow(
                 .map(|(index, _)| index + 1),
         )
         .collect();
-    let own_ancestors: Vec<std::path::PathBuf> = file
+    let own_ancestors: HashSet<PathBuf> = file
         .ancestors()
         .skip(1)
         .map(|ancestor| root.join(ancestor))
@@ -1377,12 +1622,12 @@ pub(super) fn compiled_package_shadow(
         // pytest's prepend mode inserts the first directory above a test that
         // has no `__init__.py`, so a package directory below the workspace
         // root is never an import root of its own for the prefix rule.
-        let package_base =
-            !base.as_os_str().is_empty() && is_file_exactly(&root.join(base).join("__init__.py"));
+        let package_base = !base.as_os_str().is_empty()
+            && probe.cached_file_exactly(&root.join(base).join("__init__.py"));
         (0..parts.len()).any(|start| {
             let mut directory = root.join(base);
             for (depth, name) in parts[start..].iter().enumerate() {
-                if depth > 0 && compiled_entry(&directory, name) {
+                if depth > 0 && probe.compiled_entry(&directory, name) {
                     return true;
                 }
                 if !package_base
@@ -1391,8 +1636,8 @@ pub(super) fn compiled_package_shadow(
                 {
                     let path = directory.join(name);
                     if !own_ancestors.contains(&path)
-                        && (is_file_exactly(&path.with_extension("py"))
-                            || initializer_in_package(&path))
+                        && (probe.cached_file_exactly(&path.with_extension("py"))
+                            || probe.initializer_in_package(&path))
                     {
                         return true;
                     }
@@ -1402,17 +1647,28 @@ pub(super) fn compiled_package_shadow(
                 // another root's are candidates read in Python's
                 // letter-case rules (#16385).
                 let present = if own_ancestors.contains(&directory) {
-                    crate::analysis::committed_source::is_dir_at(&directory)
+                    probe.cached_plain_dir(&directory)
                 } else {
-                    is_dir_exactly(&directory)
+                    probe.cached_dir_exactly(&directory)
                 };
                 if !present {
                     return false;
                 }
             }
-            own_package.as_ref() != Some(&directory) && initializer_in(&directory)
+            own_package.as_ref() != Some(&directory) && probe.initializer_in(&directory)
         })
     })
+}
+
+#[cfg(test)]
+pub(super) fn compiled_package_shadow_for_test(
+    root: &Path,
+    roots: &std::collections::BTreeSet<&Path>,
+    file: &Path,
+) -> (bool, CompiledPackageShadowProbe) {
+    let mut probe = CompiledPackageShadowProbe::default();
+    let shadowed = compiled_package_shadow(&mut probe, root, roots, file);
+    (shadowed, probe)
 }
 
 /// Whether `directory` is a directory holding a package initializer of any
@@ -1439,28 +1695,6 @@ fn initializer_in(directory: &Path) -> bool {
             && [".py", ".pyc", ".so", ".pyd"]
                 .iter()
                 .any(|suffix| file_name.ends_with(suffix))
-    })
-}
-
-/// Whether `directory` holds compiled code named `name` or `__init__`, or
-/// cannot be read.
-fn compiled_entry(directory: &Path, name: &str) -> bool {
-    let Ok(entries) = read_dir_at(directory) else {
-        return true;
-    };
-    entries.into_iter().any(|entry| {
-        let Ok(entry) = entry else {
-            return true;
-        };
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            return true;
-        };
-        let module = file_name.split('.').next().unwrap_or_default();
-        (module == name || module == "__init__")
-            && (file_name.ends_with(".so")
-                || file_name.ends_with(".pyd")
-                || file_name.ends_with(".pyc"))
     })
 }
 
@@ -2111,7 +2345,7 @@ fn scan_source<'a>(
         || DYNAMIC_WRITERS.iter().any(|writer| mentions(writer))
         || source.contains("sys.modules");
     let lexes = prior.and_then(|facts| facts.lexes.as_ref());
-    let table_unsafe: Vec<String> = if tables.is_empty() || !mentions_any_table(words, tables) {
+    let mut table_unsafe: Vec<String> = if tables.is_empty() || !mentions_any_table(words, tables) {
         Vec::new()
     } else if let Some(lexes) = lexes {
         let supplied: Vec<String> = lexes
@@ -2122,18 +2356,31 @@ fn scan_source<'a>(
             .collect();
         debug_assert_eq!(
             supplied,
-            unsafe_table_uses(source, &|word| tables.contains(word), None)
-                .into_iter()
-                .collect::<Vec<_>>(),
+            unsafe_foreign_table_uses(source, &LexedSource::new(source), &|word| {
+                tables.contains(word)
+            })
+            .into_iter()
+            .collect::<Vec<_>>(),
             "{}: supplied unsafe table uses differ from the source's",
             file.display()
         );
         supplied
     } else {
-        unsafe_table_uses(source, &|word| tables.contains(word), None)
-            .into_iter()
-            .collect()
+        unsafe_foreign_table_uses(source, &LexedSource::new(source), &|word| {
+            tables.contains(word)
+        })
+        .into_iter()
+        .collect()
     };
+    // CPython installs the shared builtin mapping without a dict literal
+    // in the source. Another module can change a constructor in place via
+    // `__builtins__["str"]` or an alias of the mapping (#19111).
+    if hides_import
+        && mentions("__builtins__")
+        && let Err(index) = table_unsafe.binary_search_by(|name| name.as_str().cmp("__builtins__"))
+    {
+        table_unsafe.insert(index, "__builtins__".to_string());
+    }
     // Reflection reaches a module's dict without naming it, or with a name
     // built at runtime (`getattr(module, n)`, `dir(module)`,
     // `inspect.getmembers`, `locals()`, `fn.__globals__`).
@@ -2894,7 +3141,13 @@ fn credits<'a>(
                 // may be a name the package `__init__` rebinds.
                 if test.imports.iter().any(|import| {
                     (import_source_module_matches_owner(import, forwarder.owner, &test.file)
-                        || !submodule_receivers(import, forwarder.owner, &test.file).is_empty())
+                        || !submodule_receivers(import, forwarder.owner, &test.file).is_empty()
+                        || !super::related_tests::star_export_submodule_receivers(
+                            import,
+                            forwarder.owner,
+                            test,
+                        )
+                        .is_empty())
                         && !(import.imported == forwarder.owner.name
                             && import
                                 .source_module
@@ -3718,7 +3971,14 @@ pub(super) fn constant_spellings(
         {
             spellings.push(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, module_owner, &test.file) {
+        for receiver in submodule_receivers(import, module_owner, &test.file)
+            .into_iter()
+            .chain(super::related_tests::star_export_submodule_receivers(
+                import,
+                module_owner,
+                test,
+            ))
+        {
             if !package_init_refuses_submodule(&module_owner.file, &module_owner.foreign_writes) {
                 spellings.push(format!("{receiver}.{name}"));
             }
@@ -3737,7 +3997,13 @@ pub(super) fn reader_spellings(
         let blocked = test
             .imports
             .iter()
-            .flat_map(|import| submodule_receivers(import, owner, &test.file))
+            .flat_map(|import| {
+                submodule_receivers(import, owner, &test.file)
+                    .into_iter()
+                    .chain(super::related_tests::star_export_submodule_receivers(
+                        import, owner, test,
+                    ))
+            })
             .collect::<std::collections::BTreeSet<_>>();
         callees.retain(|callee| {
             blocked
@@ -3761,7 +4027,12 @@ fn direct_reader_spellings(
         if import.imported == owner.name && modules.contains(&import.source_module) {
             direct.insert(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, owner, &test.file) {
+        for receiver in submodule_receivers(import, owner, &test.file)
+            .into_iter()
+            .chain(super::related_tests::star_export_submodule_receivers(
+                import, owner, test,
+            ))
+        {
             direct.insert(format!("{receiver}.{}", owner.name));
         }
     }
@@ -3830,15 +4101,17 @@ const LEAVING_CALLS: [&str; 12] = [
 /// context or calls a skipping function.
 pub(super) fn straight_line_assertion(test: &PythonTest, assertion: &PythonAssertion) -> bool {
     // A call of a generator test does not execute its body.
-    if rustpython_parser::lexer::lex(&test.body_text, rustpython_parser::Mode::Module).any(
-        |token| match token {
-            Ok((rustpython_parser::Tok::Yield, _)) | Err(_) => true,
-            // The lexer keeps formatted expressions inside a string token;
-            // they may contain `yield` before or after this assertion.
-            Ok((rustpython_parser::Tok::String { kind, .. }, _)) => kind.is_any_fstring(),
-            _ => false,
-        },
-    ) {
+    if crate::analysis::language::python::rustpython_substrate::lexer::lex(
+        &test.body_text,
+        rustpython_parser::Mode::Module,
+    )
+    .any(|token| match token {
+        Ok((rustpython_parser::Tok::Yield, _)) | Err(_) => true,
+        // The lexer keeps formatted expressions inside a string token;
+        // they may contain `yield` before or after this assertion.
+        Ok((rustpython_parser::Tok::String { kind, .. }, _)) => kind.is_any_fstring(),
+        _ => false,
+    }) {
         return false;
     }
     let lines: Vec<&str> = test.body_text.lines().collect();

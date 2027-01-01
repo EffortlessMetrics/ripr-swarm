@@ -711,6 +711,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             fold_helpers: None,
             moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
+            old_owner: None,
         },
         true,
         InputAssertionRebinding::default(),
@@ -762,6 +763,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// same diff moves, read with each version's own value per test row.
     pub(in crate::analysis) moved_constant: Option<&'a super::MovedConstant>,
     pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line.
+    pub(in crate::analysis) old_owner: Option<&'a str>,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -1053,6 +1057,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         receiver_constructors,
         moved_constant,
         index,
+        old_owner,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1531,6 +1536,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
                             helpers: fold_helpers,
+                            old_owner,
                         },
                         !integer_names_rebound,
                         Some(index),
@@ -1541,7 +1547,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         let file = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
-                            (before, &probe.expression),
+                            (before, &probe.expression, old_owner),
                             related_tests,
                             || file.source(),
                             file.changed_lines,
@@ -1559,6 +1565,11 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             |path| Some(&*index.files().get(path)?.data().source),
                         )
                         .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
+                    })
+                    .or_else(|| {
+                        // #23192: the owner takes a `bool` beside its integers.
+                        flagged_owner_change_is_invisible(owner, (before, &probe.expression, old_owner), related_tests, index)
+                            .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
                     })
                 })
             {
@@ -1690,7 +1701,8 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
 }
 
 /// A related test's call at which the old and the new text of a condition with
-/// several parts answer differently, whatever its operands compute.
+/// several parts, or on a field or method of a parameter, answer differently.
+/// A comparison of two plain operands is read by its boundary instead.
 fn call_that_reaches_the_edit(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -1698,7 +1710,7 @@ fn call_that_reaches_the_edit(
     index: &RustIndex,
 ) -> Option<String> {
     let after = probe.expression.trim();
-    ["&&", "||"]
+    ["&&", "||", "."]
         .iter()
         .any(|part| after.contains(part))
         .then_some(())?;
@@ -3239,6 +3251,39 @@ fn is_wildcard_discard(expression: &str) -> bool {
     // `value_is_swallowed` consumes the same authority, so the two stages
     // cannot drift apart on `let _ =` vs `let _=` vs `let _ :` tokenizations.
     super::text::is_wildcard_discard_binding(expression)
+}
+
+/// #23192: whether every related test calls an owner of integers and `bool`
+/// flags where the closed owner reading returns one value on both versions,
+/// although some other input separates them.
+fn flagged_owner_change_is_invisible(
+    owner: &FunctionSummary,
+    (before, after, old_owner): (&str, &str, Option<&str>),
+    tests: &[&TestSummary],
+    index: &RustIndex,
+) -> bool {
+    let current = owner.body.as_str();
+    // The closed reading does not evaluate the payload of an `Err(..)`.
+    if before == after
+        || before.contains("Err")
+        || after.contains("Err")
+        || current.matches(after).count() != 1
+    {
+        return false;
+    }
+    let baseline = old_owner.map_or_else(|| current.replacen(after, before, 1), str::to_string);
+    let Some(change) =
+        super::owner_value::ClosedChange::read_versions(current, &baseline, &owner.name)
+    else {
+        return false;
+    };
+    crate::analysis::test_grip_evidence::flagged_change_is_invisible(
+        owner,
+        &baseline,
+        tests,
+        |path| Some(&*index.files().get(path)?.data().source),
+        |arguments| change.agree_at(arguments),
+    )
 }
 
 mod compared_operand;

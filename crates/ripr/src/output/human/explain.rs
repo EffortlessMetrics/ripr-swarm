@@ -17,8 +17,8 @@
 use crate::domain::{
     ASSERTION_SHAPED_NO_STATIC_PATH_NEXT_STEP, ASSERTION_SHAPED_REACHABLE_UNREVEALED_NEXT_STEP,
     ASSERTION_SHAPED_WEAKLY_EXPOSED_NEXT_STEP, BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP,
-    ExposureClass, Finding, OracleStrength, ProbeFamily, RelatedTest, RelatedTestMiss,
-    StaticLimitKind, StopReason, exact_assertion_fact, input_boundary_fact,
+    ExposureClass, Finding, OracleStrength, PROGRAM_ENTRY_NEXT_STEP, ProbeFamily, RelatedTest,
+    RelatedTestMiss, StaticLimitKind, StopReason, exact_assertion_fact, input_boundary_fact,
 };
 use crate::output::path::display_path;
 use crate::output::related_test_miss::{checked_assertion_text, related_test_miss_reason};
@@ -351,6 +351,7 @@ fn verdict_changers(finding: &Finding, owner_signature: Option<&str>) -> Vec<Str
         finding.recommended_next_step.as_deref(),
         None | Some(
             BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP
+                | PROGRAM_ENTRY_NEXT_STEP
                 | ASSERTION_SHAPED_NO_STATIC_PATH_NEXT_STEP
                 | ASSERTION_SHAPED_REACHABLE_UNREVEALED_NEXT_STEP
                 | ASSERTION_SHAPED_WEAKLY_EXPOSED_NEXT_STEP

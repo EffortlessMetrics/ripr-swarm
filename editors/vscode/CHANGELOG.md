@@ -73,6 +73,11 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- The status, the repair packet and the first-PR actions use a saved report
+  only when a command in this checkout wrote it. A report that Git tracks is
+  named as not used, with the command that stops tracking it
+  ([#17514](https://github.com/EffortlessMetrics/ripr-swarm/issues/17514)).
+
 - `ripr: Show Status` and `ripr: Diagnose Setup` list the enabled languages
   the server reported. With a current server they always said "Enabled
   languages: not reported yet", even after an analysis had finished

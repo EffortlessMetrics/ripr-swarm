@@ -24,34 +24,35 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
-  File: src/ambiguous.ts:4
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  File: src/pricing.ts:2
   Language: typescript
   Language status: preview
   Static exposure: weak (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
   Why weak: test reach to this change is not established
-  Changed behavior: const total = applyDiscount(amount, threshold);
-  Missing check: Only heuristic TypeScript test links were found for `summarize`; verify the
-    suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
+  Changed behavior: if (amount >= threshold) {
+  Missing check (1 of 2): Only heuristic TypeScript test links were found for `discountedTotal`;
+    verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value
+    assertion
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
-  Next step — TypeScript preview advisory: related-test proximity is heuristic only; add a direct owner call before treating this as an actionable repair target
+  Next step — TypeScript preview advisory: replace or augment the smoke-only assertion with an exact-value assertion for the missing check `amount == threshold`
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
-    - reach weak: 1 related test(s) found for owner `summarize`
+    - reach weak: 1 related test(s) found for owner `discountedTotal`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_probe_facts/input --diff <cwd>/fixtures/typescript_probe_facts/diff.patch --mode fast probe:src_ambiguous.ts:typescript_preview:ba5968cd
-  ripr context --root <cwd>/fixtures/typescript_probe_facts/input --diff <cwd>/fixtures/typescript_probe_facts/diff.patch --mode fast --at probe:src_ambiguous.ts:typescript_preview:ba5968cd
+  ripr explain --root <cwd>/fixtures/typescript_probe_facts/input --diff <cwd>/fixtures/typescript_probe_facts/diff.patch --mode fast probe:src_pricing.ts:typescript_preview:eaef2ad8
+  ripr context --root <cwd>/fixtures/typescript_probe_facts/input --diff <cwd>/fixtures/typescript_probe_facts/diff.patch --mode fast --at probe:src_pricing.ts:typescript_preview:eaef2ad8
   no repair start offered: see the Safe next action above for why and what to do
 
 Hidden:
   9 lower-priority finding(s) omitted from default human output (TypeScript preview: 7, JavaScript preview: 2).
-    - src/ambiguous.ts:5 (weak)
+    - src/ambiguous.ts:4-5 (weak)
     - src/notify.js:2 (weak)
-    - src/pricing.ts:2-3 (weak)
+    - src/pricing.ts:3 (weak)
     - src/profile.ts:4-5 (weak)
     - src/view.jsx:2 (weak)
   For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id

@@ -393,3 +393,184 @@ fn one_hop_local_idempotence_is_read_and_its_controls_keep_credit() -> Result<()
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn two_held_results_compared_with_each_other_are_a_relation() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "held-both",
+            "  const a = normalize(\" x \");\n  const b = normalize(\" x \");\n  expect(a).toBe(b);",
+        ),
+        (
+            "held-let",
+            "  let a = normalize(\" x \");\n  let b = normalize(\" x \");\n  expect(a).toEqual(b);",
+        ),
+        (
+            "held-observed",
+            "  const a = normalize(\" x \");\n  expect(a).toBe(normalize(\" x \"));",
+        ),
+        (
+            "held-twice",
+            "  const a = normalize(\" x \");\n  const b = normalize(\" x \");\n  expect(a).toBe(b);\n  expect(b).toEqual(a);",
+        ),
+    ] {
+        // Another rule may see that both sides are one call and say so first
+        // (#20322), or name an input that is missing. Never both reasons.
+        let finding = normalize_finding(label, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        let reasons = finding
+            .missing
+            .iter()
+            .filter(|line| {
+                line.contains("compares one `normalize(...)` call with another")
+                    || line.contains("comes from the same `normalize(...)` call")
+            })
+            .count();
+        assert!(reasons <= 1, "{label}: {:?}", finding.missing);
+        // No other rule reads an owner that calls an imported function.
+        let test = format!(
+            "import {{ normalize }} from \"../src/lib\";\ntest(\"normalize\", () => {{\n{body}\n}});\n"
+        );
+        let finding = finding_for(
+            label,
+            "import { join } from \"./join\";\nexport function normalize(text: string): string {\n  return join(text, \"+\");\n}\n",
+            "  return join(text, \"-\");",
+            "  return join(text, \"+\");",
+            &test,
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        let named = finding
+            .missing
+            .iter()
+            .any(|line| line.contains("compares one `normalize(...)` call with another"));
+        assert!(named, "{label}: {:?}", finding.missing);
+    }
+    let both =
+        "  const a = normalize(\" x \");\n  const b = normalize(\" x \");\n  expect(a).toBe(b);";
+    let pinned = format!("{both}\n  expect(a).toBe(\"x\");");
+    let finding = normalize_finding("held-pinned", &pinned)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // Other rules may still ask for more here; this one has nothing to say.
+    for (label, body) in [
+        ("held-length", format!("{both}\n  expect(a.length).toBe(1);")),
+        (
+            "held-independent",
+            "  const a = normalize(\" x \");\n  const b = reference(\" x \");\n  expect(a).toBe(b);".to_string(),
+        ),
+        // The changed local holds "x" by the time of the comparison.
+        (
+            "held-written",
+            "  let a = normalize(\" x \");\n  const b = normalize(\" x \");\n  a = \"x\";\n  expect(a).toBe(b);".to_string(),
+        ),
+    ] {
+        let finding = normalize_finding(label, &body)?;
+        let named = finding
+            .missing
+            .iter()
+            .any(|line| line.contains("compares one `normalize(...)` call with another"));
+        assert!(!named, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+/// `toBe` between two results of a function that keeps one checks that the
+/// second call hands out the first call's object.
+#[test]
+fn a_kept_result_compared_by_identity_keeps_credit() -> Result<(), String> {
+    let test = "import { client } from \"../src/lib\";\ntest(\"client\", () => {\n  const a = client(1);\n  const b = client(1);\n  expect(a).toBe(b);\n});\n";
+    for (label, owner, old, new) in [
+        (
+            "kept-in-a-map",
+            "const kept = new Map<number, object>();\nexport function client(id: number) {\n  if (!kept.has(id)) kept.set(id, { id });\n  return kept.get(id);\n}\n",
+            "  return kept.get(id);",
+            "  return { ...kept.get(id) };",
+        ),
+        (
+            "kept-in-a-variable",
+            "let last: object;\nexport function client(id: number) {\n  if (!last) last = { id };\n  return last;\n}\n",
+            "  return last;",
+            "  return Object.create(last);",
+        ),
+        // The edit takes the kept object away: only the old line shows it.
+        (
+            "cache-taken-away",
+            "const cache: Record<number, object> = {};\nexport function client(id: number) {\n  return (cache[id] ??= { id });\n}\n",
+            "  return (cache[id] ??= { id });",
+            "  return { id };",
+        ),
+        (
+            "variable-taken-away",
+            "let last: object;\nexport function client(id: number) {\n  return (last = last ?? { id });\n}\n",
+            "  return (last = last ?? { id });",
+            "  return { id };",
+        ),
+        // The edit hands out one object of the file instead of a new one.
+        (
+            "one-object-by-default",
+            "const EMPTY: string[] = [];\nexport function client(s: any) {\n  return s.items ?? EMPTY;\n}\n",
+            "  return s.items ?? new Array();",
+            "  return s.items ?? EMPTY;",
+        ),
+        (
+            "one-object-after-a-guard",
+            "const NONE = Object.freeze({ ok: false });\nexport function client(s: any) {\n  if (s.ready) return s;\n  return NONE;\n}\n",
+            "  return { ok: false };",
+            "  return NONE;",
+        ),
+        (
+            "one-member",
+            "const store = { state: { n: 1 } };\nexport function client(id: number) {\n  return store.state;\n}\n",
+            "  return { ...store.state };",
+            "  return store.state;",
+        ),
+        (
+            "one-function",
+            "const noop = () => undefined;\nexport function client(s: any) {\n  return s.cb || noop;\n}\n",
+            "  return s.cb || (() => {});",
+            "  return s.cb || noop;",
+        ),
+    ] {
+        let finding = finding_for(label, owner, old, new, test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `toBe` between two results says nothing where neither version hands out an
+/// object of the file, or both do.
+#[test]
+fn a_fresh_or_local_result_compared_by_identity_earns_no_credit() -> Result<(), String> {
+    let test = "import { client } from \"../src/lib\";\ntest(\"client\", () => {\n  const a = client(1);\n  const b = client(1);\n  expect(a).toBe(b);\n});\n";
+    for (label, owner, old, new) in [
+        (
+            "both-kept",
+            "const LOW = 1;\nconst HIGH = 2;\nexport function client(id: number) {\n  return HIGH;\n}\n",
+            "  return LOW;",
+            "  return HIGH;",
+        ),
+        (
+            "a-local",
+            "export function client(id: number) {\n  const twice = id * 2;\n  return twice;\n}\n",
+            "  return Math.abs(twice);",
+            "  return twice;",
+        ),
+        (
+            "a-parameter",
+            "export function client(id: number) {\n  return id;\n}\n",
+            "  return Math.abs(id);",
+            "  return id;",
+        ),
+    ] {
+        let finding = finding_for(label, owner, old, new, test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}

@@ -129,9 +129,16 @@ Provable matching is defined for this pattern grammar and no other:
 - a top-level `_` or bare identifier binding, which matches every argument.
   A binding with an `@` subpattern is not a catch-all.
 
-An arm with a guard (`pat if cond`) is not provably matched or provably
-unmatched. When a guarded arm comes before or is the changed arm, the call
-does not provably select any arm at or after the guard.
+An arm with a guard (`pat if cond`) is not provably matched or unmatched
+by an argument its pattern may match: when such an arm comes before
+or is the changed arm, the call does not provably select any arm at or after the
+guard. An argument its pattern provably does not match never reaches the
+guard, so that arm is an ordinary miss (#22773).
+
+An arm's body ends at its top-level `,`, at the end of its block, or, for an
+unbraced `if`, `match`, `unsafe` or loop, where its last block closes and the
+next pattern starts with a name, a number or `_`. When any other text follows, the
+match is not read.
 
 A resolved argument is a literal, an enum path or a constructor call of the
 grammar above written in the test call itself, or an immutable `let` binding
@@ -345,7 +352,9 @@ rejected alternative. Any can be reversed later without touching the rest.
    Only the scalar literals `loan_call_literals` reads are lent, and only
    when every argument of that helper call is one, so
    `check_color('S', want)` lends nothing; a variable, an expression or a
-   call argument lends nothing. This credits
+   call argument lends nothing. A char or byte literal argument is read
+   whole (`','`, `b')'`, `'"'`): its contents never separate or close the
+   call's arguments (#7990). This credits
    only: a helper call still blocks naming an arm as unselected
    (decision 3). A lending test that also names the owner must pass the
    direct path's identity gates (every mention a readable call, no owner
@@ -430,7 +439,8 @@ Implemented:
   variant name with no lowercase letter (`Kind::A`, `Method::GET`) is read
   only as described below;
 - or-patterns of these, and a top-level `_` or bare binding;
-- first-match order: a guarded earlier arm blocks selection, and an earlier
+- first-match order: a guarded earlier arm blocks selection unless its
+  pattern provably misses, and an earlier unguarded
   arm that provably matches means the input selects another arm;
 - a changed pattern names the arm only when neither the original nor the
   changed pattern selects any observed input. It earns selection credit
@@ -875,7 +885,8 @@ the diff changes `None => 1` to `None => 0`.
   the scan ignores order, and costs the arm its name, never credit).
 - `crates/ripr/tests/match_arm_helper_selection.rs` (decision 5): a
   helper-lent char literal that selects the changed arm credits it; a
-  literal for another arm and a variable argument do not. Verdict corpus
+  literal for another arm and a variable argument do not; punctuation char
+  and byte literals are read whole (#7990). Verdict corpus
   case `grid-match-helper`.
   A same-file `macro_rules!` that may define an item of the owner's name
   (#7985) makes the owner call ambiguous, so it credits nothing; a macro
@@ -1038,6 +1049,10 @@ pub fn g(k: Kind) -> u32 { match &k { Kind::Beta => 7, .. } }    // `&p`, p: T
   not `&mut`); `<expr>` is then read like a plain argument. Any other
   argument (a variable, `&&x`, a call, `&mut x`) is unreadable: it selects
   nothing and does not count as selecting another arm.
+- `match p` with the same `p: &T` (#23228): an argument that is exactly
+  `&<expr>` is read as `<expr>`, because a `match` sees through the borrow
+  (`seats(&Plan::Pro)` runs the `Plan::Pro` arm). Any other argument is read
+  as written, so `rate("us")` against `code: &str` keeps its reading.
 - `match &p`: `p` is a by-value, non-`mut` parameter, and no arm pattern of
   the match contains `&` or `ref`, so the arms see `p`'s own variants.
   Arguments are read as for `match p`.
@@ -1061,6 +1076,22 @@ is credited when an input provably reaches it. A discriminating call whose
 argument is not exactly `&<expr>` (`f(&mut Kind::Beta)`, `f(&&Kind::Beta)`) or
 whose input is not readable under the plain rules (`Kind::Beta.clone()`) now
 reads `weakly_exposed`, the same as for a plain parameter.
+
+## A body that gives one number on both versions (#21959)
+
+Selecting the changed arm is not enough when its old and new body agree at the
+tested input. `Some(a) => a * 2` (from `a + 2`) under
+`assert_eq!(f(Some(2)), 4)` passes on both versions, so that call does not
+select the arm for credit. Both one-line bodies are evaluated when they are
+integer arithmetic (`+ - * / %` and parentheses) over literals, the names the
+arm's pattern binds and the owner's parameters, and the call spells each of
+those as a plain integer, with or without one `&`. A field, a call, a cast, a
+constant, a float or a local is not evaluated, and the arm keeps its reading.
+
+Two bodies that no input tells apart (`6` and `2 + 4`, `a * 2` and `a + a`) are
+not a change in this sense: a test that pins the arm cannot do more, and keeps
+its credit. They are compared at a few small and large numbers and around each
+number they spell.
 
 ## Tuple scrutinee component types (#19663)
 

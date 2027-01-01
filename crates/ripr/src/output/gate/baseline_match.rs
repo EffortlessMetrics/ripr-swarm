@@ -5,30 +5,43 @@
 //! because one reviewed entry covers one gap: a second gap that shares the
 //! identity of a baselined one is new (#20365).
 
+mod moved_file;
+
+pub(super) use moved_file::follow_moved_files;
+
 use super::model::GateCandidate;
+use crate::analysis::language::{rust_check_gap_file_agnostic_key, rust_check_gap_location};
+use crate::analysis::rust_gap_qualified_owner_still_in_file_source;
 use crate::output::baseline_delta::{canonical_gap_id_from_value, canonical_identity_divergence};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BaselineIndex {
     pub(super) entries: Vec<BaselineEntry>,
+    /// Items of the `entries` ledger array that name no gap (#21195).
+    pub(super) entries_without_identity: usize,
 }
 
 /// The identity one baseline record carries.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BaselineEntry {
     pub(super) canonical_gap_id: Option<String>,
+    /// The function the gap was in, to follow it to another file (#20369).
+    changed_owner: Option<String>,
     /// Seam, source, item and dedupe ids. A seam id is minted from the file,
     /// owner, kind and byte offset, so it can name different code after an
     /// edit; these join only while no canonical disagreement exists (#20364).
     pub(super) selectors: Vec<String>,
     /// The legacy `path:line:static_class` selector.
     pub(super) fallback: Option<String>,
+    /// The file recorded when the baseline entry was reviewed, for relocation.
+    pub(super) recorded_path: Option<String>,
 }
 
 impl BaselineEntry {
-    fn has_identity(&self) -> bool {
+    pub(super) fn has_identity(&self) -> bool {
         self.canonical_gap_id.is_some() || !self.selectors.is_empty() || self.fallback.is_some()
     }
 
@@ -44,6 +57,10 @@ pub(super) enum BaselineMatch {
     Identity,
     /// Only the legacy `path:line:static_class` selector matched.
     LegacyFallback,
+    /// A baseline entry names this gap in the file its function moved from.
+    MovedFile {
+        gap_id: String,
+    },
     New(NewGap),
 }
 
@@ -63,6 +80,14 @@ impl BaselineMatch {
         matches!(self, Self::New(_))
     }
 
+    /// The baseline entry's own id when the gap moved here from another file.
+    pub(super) fn moved_from_gap_id(&self) -> Option<&str> {
+        match self {
+            Self::MovedFile { gap_id } => Some(gap_id),
+            Self::Identity | Self::LegacyFallback | Self::New(_) => None,
+        }
+    }
+
     /// The clause a new-gap reason adds when the baseline holds a near match.
     pub(super) fn reason_suffix(&self) -> Option<String> {
         match self {
@@ -72,7 +97,29 @@ impl BaselineMatch {
             Self::New(NewGap::ExceedsBaseline { entries, present }) => Some(format!(
                 "; {present} gaps share this identity and the baseline covers {entries}"
             )),
-            Self::New(NewGap::Unlisted) | Self::Identity | Self::LegacyFallback => None,
+            Self::New(NewGap::Unlisted)
+            | Self::Identity
+            | Self::LegacyFallback
+            | Self::MovedFile { .. } => None,
+        }
+    }
+}
+
+/// Head revision sources for relocated-gap joins (#20369).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct BaselineRelocationContext {
+    root: PathBuf,
+}
+
+impl BaselineRelocationContext {
+    pub(super) fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_root(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
         }
     }
 }
@@ -81,11 +128,26 @@ impl BaselineMatch {
 pub(super) fn match_baseline(
     candidates: &[GateCandidate],
     baseline: &BaselineIndex,
+    relocation: &BaselineRelocationContext,
 ) -> Vec<BaselineMatch> {
     let mut matches = vec![None; candidates.len()];
+    let mut paired_entries = BTreeSet::<usize>::new();
     for group in canonical_groups(candidates, baseline).values() {
-        pair_group(group, candidates, baseline, &mut matches);
+        pair_group(
+            group,
+            candidates,
+            baseline,
+            &mut matches,
+            &mut paired_entries,
+        );
     }
+    pair_relocated(
+        candidates,
+        baseline,
+        relocation,
+        &mut matches,
+        &mut paired_entries,
+    );
     let positions = PositionIndex::new(baseline);
     candidates
         .iter()
@@ -135,6 +197,7 @@ fn pair_group(
     candidates: &[GateCandidate],
     baseline: &BaselineIndex,
     matches: &mut [Option<BaselineMatch>],
+    paired_entries: &mut BTreeSet<usize>,
 ) {
     let mut free = group.entries.clone();
     let mut open = group
@@ -148,7 +211,8 @@ fn pair_group(
             .iter()
             .position(|slot| baseline.entries[*slot].shares_selector_with(&candidates[*index]));
         if let Some(position) = exact {
-            free.remove(position);
+            let slot = free.remove(position);
+            paired_entries.insert(slot);
             matches[*index] = Some(BaselineMatch::Identity);
         }
         exact.is_none()
@@ -166,11 +230,15 @@ fn pair_group(
         let covered = ranked.len() <= free.len();
         // An overflowing kind uses up what is left: one of its gaps was
         // reviewed, so a later kind must not take that entry.
-        free.truncate(if covered {
-            free.len() - ranked.len()
+        if covered {
+            let keep = free.len().saturating_sub(ranked.len());
+            for slot in &free[keep..] {
+                paired_entries.insert(*slot);
+            }
+            free.truncate(keep);
         } else {
-            0
-        });
+            free.clear();
+        }
         for index in ranked {
             matches[index] = Some(if covered {
                 BaselineMatch::Identity
@@ -182,6 +250,106 @@ fn pair_group(
             });
         }
     }
+}
+
+/// Join a candidate to a baseline entry at another file when the reviewed gap
+/// moved and its `gap:rust:` owner no longer appears in the recorded file at
+/// the evaluated head (#20369).
+fn pair_relocated(
+    candidates: &[GateCandidate],
+    baseline: &BaselineIndex,
+    relocation: &BaselineRelocationContext,
+    matches: &mut [Option<BaselineMatch>],
+    paired_entries: &mut BTreeSet<usize>,
+) {
+    for (index, candidate) in candidates.iter().enumerate() {
+        if matches[index] == Some(BaselineMatch::Identity) {
+            continue;
+        }
+        let Some(candidate_key) = relocation_key_for_candidate(candidate) else {
+            continue;
+        };
+        let mut matches_entry = None;
+        for (slot, entry) in baseline.entries.iter().enumerate() {
+            if paired_entries.contains(&slot) {
+                continue;
+            }
+            let Some(entry_gap_id) = relocation_source_gap_id(entry) else {
+                continue;
+            };
+            let Some(entry_key) = rust_check_gap_file_agnostic_key(entry_gap_id) else {
+                continue;
+            };
+            if entry_key != candidate_key
+                || !owner_left_recorded_file(relocation, entry, entry_gap_id)
+            {
+                continue;
+            }
+            if matches_entry.is_some() {
+                matches_entry = None;
+                break;
+            }
+            matches_entry = Some(slot);
+        }
+        if let Some(slot) = matches_entry {
+            paired_entries.insert(slot);
+            matches[index] = Some(BaselineMatch::Identity);
+        }
+    }
+}
+
+fn relocation_key_for_candidate(candidate: &GateCandidate) -> Option<String> {
+    candidate
+        .check_gap_id
+        .as_deref()
+        .and_then(rust_check_gap_file_agnostic_key)
+}
+
+fn relocation_source_gap_id(entry: &BaselineEntry) -> Option<&str> {
+    entry
+        .canonical_gap_id
+        .as_deref()
+        .filter(|id| id.starts_with("gap:rust:"))
+        .or_else(|| {
+            entry
+                .selectors
+                .iter()
+                .find(|id| id.starts_with("gap:rust:"))
+                .map(String::as_str)
+        })
+}
+
+fn owner_left_recorded_file(
+    relocation: &BaselineRelocationContext,
+    entry: &BaselineEntry,
+    gap_id: &str,
+) -> bool {
+    let (recorded_file, qualified_owner) = match (
+        entry.recorded_path.as_deref(),
+        rust_check_gap_location(gap_id),
+    ) {
+        (Some(path), Some((_, owner))) => (path, owner),
+        (None, Some((file, owner))) => (file, owner),
+        _ => return false,
+    };
+    let source = match std::fs::read_to_string(relocation.root.join(recorded_file)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    matches!(
+        rust_gap_qualified_owner_still_in_file_source(
+            &source,
+            Path::new(recorded_file),
+            qualified_owner,
+        ),
+        Some(false)
+    )
+}
+
+fn fallback_path(fallback: &str) -> Option<String> {
+    let (path, _) = fallback.split_once(':')?;
+    (!path.is_empty()).then(|| path.to_string())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -283,6 +451,7 @@ fn candidate_ids(candidate: &GateCandidate) -> impl Iterator<Item = &String> {
 
 pub(super) fn baseline_index_from_value(value: &Value) -> BaselineIndex {
     let mut entries = Vec::new();
+    let mut entries_without_identity = 0;
     for (array, selectors) in [
         (
             "entries",
@@ -304,23 +473,33 @@ pub(super) fn baseline_index_from_value(value: &Value) -> BaselineIndex {
             .into_iter()
             .flatten()
         {
+            let fallback = (array == "entries")
+                .then(|| identity_text(item, "/identity/fallback"))
+                .flatten();
             let entry = BaselineEntry {
+                changed_owner: identity_text(item, "/changed_owner")
+                    .or_else(|| identity_text(item, "/repair_route/changed_owner")),
                 // Same lookup and precedence as `ripr baseline diff` (#1964).
                 canonical_gap_id: canonical_gap_id_from_value(item),
                 selectors: selectors
                     .iter()
                     .filter_map(|pointer| identity_text(item, pointer))
                     .collect(),
-                fallback: (array == "entries")
-                    .then(|| identity_text(item, "/identity/fallback"))
-                    .flatten(),
+                fallback: fallback.clone(),
+                recorded_path: identity_text(item, "/path")
+                    .or_else(|| fallback.as_deref().and_then(fallback_path)),
             };
             if entry.has_identity() {
                 entries.push(entry);
+            } else if array == "entries" {
+                entries_without_identity += 1;
             }
         }
     }
-    BaselineIndex { entries }
+    BaselineIndex {
+        entries,
+        entries_without_identity,
+    }
 }
 
 fn identity_text(item: &Value, pointer: &str) -> Option<String> {

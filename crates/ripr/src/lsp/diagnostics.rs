@@ -10,8 +10,8 @@ use super::state::{
     HarnessFactsOnSnapshot, RefreshMetadata,
 };
 use super::uri::{
-    CappedArtifactRead, absolute_join, display_path, file_uri_for_path, path_from_file_uri,
-    path_is_within_root, read_artifact_capped,
+    CappedArtifactRead, TRACKED_REPORT_RECOVERY, absolute_join, display_path, file_uri_for_path,
+    path_from_file_uri, path_is_within_root, read_artifact_capped,
 };
 use crate::agent::command_specs::{command_display_is_nonblank, command_displays_are_complete};
 use crate::analysis::ClassifiedSeam;
@@ -540,6 +540,10 @@ pub(super) struct FindingDiagnosticProjection<'a> {
     /// source instead of the domain's portable `--root .` (#3948): a client
     /// runs it from wherever the editor's terminal happens to be.
     pub navigation: Option<&'a crate::app::FindingNavigation>,
+    /// Findings whose Python repair record `ripr check` would start from
+    /// (#21064). Only these publish `python_repair_card`; without the set no
+    /// finding does.
+    pub startable_python_findings: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 impl<'a> FindingDiagnosticProjection<'a> {
@@ -555,7 +559,16 @@ impl<'a> FindingDiagnosticProjection<'a> {
             origins,
             causal_projection: None,
             navigation: None,
+            startable_python_findings: None,
         }
+    }
+
+    pub(super) fn with_startable_python_findings(
+        mut self,
+        ids: &'a std::collections::BTreeSet<String>,
+    ) -> Self {
+        self.startable_python_findings = Some(ids);
+        self
     }
 
     pub(super) fn with_analysis_outcome(mut self, outcome: Option<&'a AnalysisOutcome>) -> Self {
@@ -633,6 +646,23 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
         );
         if let Some(navigation) = projection.navigation {
             bind_witness_explain_command(&mut diagnostic, navigation, &primary.id);
+        }
+        // #21064: the repair-instructions code action is built from this card.
+        // The shared validator decided readiness on the whole run, so a card
+        // on a finding it refuses stays out of the diagnostic.
+        if projection
+            .startable_python_findings
+            .is_some_and(|ids| ids.contains(&primary.id))
+            && let Some(card) = crate::output::python_repair_card::python_repair_card(&primary)
+            && let Some(data) = diagnostic
+                .data
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            data.insert(
+                "python_repair_card".to_string(),
+                crate::output::python_repair_card::python_repair_card_json_value(&card),
+            );
         }
         // Producer authority: reaching this point means the finding passed
         // `finding_is_visible_in_profile`. The delivery budget consumes this
@@ -1364,8 +1394,9 @@ pub(super) enum AnalysisPendingRecovery {
     /// analysis would be wrong while one is already under way.
     AnalysisRunning,
     /// Configuration invalid: `refresh_diagnostics` returns before
-    /// analysis until the configuration is repaired.
-    FixConfiguration,
+    /// analysis until the configuration is repaired. `detail` is the recorded
+    /// source-free load error, bounded and path-redacted (#21100).
+    FixConfiguration { detail: Option<String> },
     /// The root authority blocks analysis; carries the authority's own
     /// recovery route (`refresh` or `use_single_workspace_root_and_restart`).
     RootBlocked(&'static str),
@@ -1386,7 +1417,7 @@ impl AnalysisPendingRecovery {
         match self {
             Self::SaveOrRefresh => "save_or_refresh",
             Self::AnalysisRunning => "analysis_running",
-            Self::FixConfiguration => "fix_configuration",
+            Self::FixConfiguration { .. } => "fix_configuration",
             Self::RootBlocked(route) => route,
             Self::AnalysisFailed { .. } => "fix_failure_then_refresh",
         }
@@ -1413,6 +1444,14 @@ impl AnalysisPendingRecovery {
                     ]
                 )
             ),
+            // Another load error is another notice, so it must re-render.
+            Self::FixConfiguration {
+                detail: Some(detail),
+            } => format!(
+                "{}:{}",
+                self.recovery_id(),
+                stable_diagnostic_id("ripr-configuration-failed-marker-v1", [detail.as_str()])
+            ),
             _ => self.recovery_id().to_string(),
         }
     }
@@ -1423,7 +1462,19 @@ impl AnalysisPendingRecovery {
                 "Save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to start analysis."
             }
             Self::AnalysisRunning => "Results replace this marker when it finishes.",
-            Self::FixConfiguration => {
+            Self::FixConfiguration {
+                detail: Some(detail),
+            } => {
+                let end = if detail.ends_with(['.', '!', '?', '…']) {
+                    ""
+                } else {
+                    "."
+                };
+                return format!(
+                    "Fix the workspace configuration and save the file. The error is: {detail}{end} `ripr doctor` prints it in full. Analysis is paused until the configuration is valid. If this notice stays after the save, run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
+                );
+            }
+            Self::FixConfiguration { detail: None } => {
                 "Fix the workspace configuration, usually `ripr.toml`, and save it; `ripr doctor` names the error. Analysis is paused until the configuration is valid. If this notice stays after the save, run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
             }
             Self::RootBlocked("refresh") => {
@@ -1993,6 +2044,10 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     // (#14610). Withheld findings are removed before the out-of-scope
     // partition below, so the partition cannot reduce the count.
     let owner_opt_out_findings = output.owner_opt_outs.len();
+    // Read from the whole run, before the findings are split up, because a gap
+    // two findings share is no start (#21064).
+    let startable_python_findings =
+        crate::app::gap_bound_repair::startable_python_finding_ids(&output, config.repo_config());
     // A withheld finding that carries a static limit still limits the run: the
     // analysis was incomplete for that owner, so the status stays `limited`
     // rather than reading `full` just because the finding is not shown.
@@ -2227,7 +2282,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         )
         .with_causal(causal_projection.as_ref())
         .with_analysis_outcome(analysis_outcome.as_ref())
-        .with_navigation(Some(&navigation)),
+        .with_navigation(Some(&navigation))
+        .with_startable_python_findings(&startable_python_findings),
     )?;
 
     let classified_seams = raw_seams
@@ -3616,6 +3672,14 @@ fn cache_component_outcome(rejections: &[GapArtifactRejection]) -> ComponentOutc
             true,
             SOURCE_SUBJECT_RECOVERY,
         )
+    } else if rejections.contains(&GapArtifactRejection::TrackedByGit) {
+        ComponentOutcome::limited(
+            AnalysisComponent::Cache,
+            "tracked_by_git",
+            format!("gap artifact rejections: {kinds}"),
+            true,
+            TRACKED_REPORT_RECOVERY,
+        )
     } else if rejections.contains(&GapArtifactRejection::StaleCorpus) {
         ComponentOutcome::limited(
             AnalysisComponent::Cache,
@@ -3683,6 +3747,19 @@ fn load_gap_ledger_records(
         CappedArtifactRead::Contents(contents) => contents,
         // An absent ledger is a normal state and records no outcome.
         CappedArtifactRead::Missing => return (None, None),
+        CappedArtifactRead::TrackedByGit => {
+            return (
+                None,
+                Some(ComponentOutcome::failed(
+                    AnalysisComponent::GapLedger,
+                    "tracked_by_git",
+                    "gap diagnostics skipped: the gap decision ledger is not from this checkout"
+                        .to_string(),
+                    true,
+                    TRACKED_REPORT_RECOVERY,
+                )),
+            );
+        }
         CappedArtifactRead::Unusable => {
             return failed(
                 "gap_ledger_read_failed",
@@ -5327,6 +5404,53 @@ fn examined_test_related_information(
         .collect()
 }
 
+/// What the editor calls the related test a witness selected.
+///
+/// When a static limit stops ripr, or the finding is not one to edit, the
+/// hover says there is no repair step. The selected test is then only one of
+/// the tests that may run the code, and "fix site" sent the reader to edit it.
+/// The witness data keeps `fix_site` for tools.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FixSiteRole {
+    FixSite,
+    RelatedTest,
+}
+
+impl FixSiteRole {
+    pub(super) fn of(finding: &Finding, witness: &DiagnosticWitness) -> Self {
+        let state = crate::domain::FixInstructionSummary::from_witness(witness).state;
+        if is_static_limit_instruction(state, finding) {
+            Self::RelatedTest
+        } else {
+            Self::FixSite
+        }
+    }
+
+    pub(super) fn hover_label(self) -> &'static str {
+        match self {
+            Self::FixSite => "fix site",
+            Self::RelatedTest => "related test",
+        }
+    }
+
+    fn row_prefix(self) -> &'static str {
+        match self {
+            Self::FixSite => "Fix site: related test",
+            Self::RelatedTest => "Related test",
+        }
+    }
+}
+
+/// Whether the hover's fix instruction reads "this is a limit of static
+/// analysis, so ripr offers no repair step".
+pub(super) fn is_static_limit_instruction(
+    state: crate::domain::FixInstructionState,
+    finding: &Finding,
+) -> bool {
+    state == crate::domain::FixInstructionState::StaticLimitation
+        && (finding.static_limit_kind.is_some() || !finding.is_candidate_actionable())
+}
+
 fn fix_site_related_information(
     root: &Path,
     finding: &Finding,
@@ -5342,14 +5466,20 @@ fn fix_site_related_information(
         .current_oracle
         .as_deref()
         .map_or_else(String::new, |oracle| {
-            format!(": {}", oracle.trim_end_matches(';'))
+            format!(
+                ": {}",
+                crate::output::related_test_miss::single_line_evidence_text(
+                    oracle.trim_end_matches(';')
+                )
+            )
         });
     related_information_row(
         root,
         Path::new(&fix_site.file),
         line,
         format!(
-            "Fix site: related test `{}` has {}{}",
+            "{} `{}` has {}{}",
+            FixSiteRole::of(finding, &witness).row_prefix(),
             fix_site.test_name,
             crate::output::related_test_miss::oracle_projection(
                 &test.oracle_strength,
@@ -5525,6 +5655,15 @@ fn lsp_severity(severity: ConfigSeverity) -> Option<DiagnosticSeverity> {
     }
 }
 
+/// Where a Problems row without a next step sends the reader. The hover shows
+/// the same message without it (#20306).
+const HOVER_POINTER: &str = " Hover the highlighted code to inspect the static evidence.";
+
+/// The diagnostic's message as the hover shows it: the reader is there already.
+pub(super) fn message_in_hover(message: &str) -> String {
+    message.replacen(HOVER_POINTER, "", 1)
+}
+
 fn lsp_message(finding: &Finding) -> String {
     let reconciled = reconcile_next_step(finding);
     let base = if reconciled.is_empty() {
@@ -5551,7 +5690,7 @@ fn lsp_message(finding: &Finding) -> String {
                 "Static analysis could not classify this change"
             }
         };
-        format!("{explanation}. Hover the highlighted code to inspect the static evidence.")
+        format!("{explanation}.{HOVER_POINTER}")
     } else {
         reconciled
     };

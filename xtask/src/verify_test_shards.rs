@@ -28,7 +28,9 @@
 //! With `--by-target-kind` the shards divide the workspace by kind of test target
 //! instead of by hash (`target_kind`), so no shard holds a full workspace list.
 //! The cover is then proved by program: the programs the shards built must be
-//! exactly the test targets of the retained `cargo metadata`.
+//! exactly the test targets of the retained `cargo metadata`. With
+//! `--check-covered-by` the lists also answer the `covered_by` test selectors that
+//! the gates job of the same run left to them (RIPR-SPEC-0280 Rule 12).
 //!
 //! It then writes one combined `junit.xml` and `run-context.txt`, the files the
 //! unpartitioned step retained, so consumers of the `<artifact>-nextest-<attempt>`
@@ -57,6 +59,7 @@ mod target_kind;
 // Whole-receipt budgets for the verifier. See docs/CI.md for the measured
 // workspace reports. A shell exit status has at most three digits plus LF.
 const STATUS_BYTES: usize = 4;
+const FILE_POLICY_LEDGER: &str = "policy/non-rust-allowlist.toml";
 const CONTEXT_BYTES: usize = 8 * 1024;
 const LIST_BYTES: usize = 16 * 1024 * 1024;
 const JUNIT_BYTES: usize = 32 * 1024 * 1024;
@@ -74,6 +77,7 @@ struct Options {
     all_features: bool,
     require_native_list_supervision: bool,
     by_target_kind: bool,
+    check_covered_by: bool,
     producer_id: Option<String>,
     plan_digest: Option<String>,
 }
@@ -119,6 +123,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut require_native_list_supervision = false;
     let mut packed = false;
     let mut by_target_kind = false;
+    let mut check_covered_by = false;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         if flag == "--all-features" {
@@ -134,6 +139,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         }
         if flag == "--by-target-kind" {
             by_target_kind = true;
+            continue;
+        }
+        if flag == "--check-covered-by" {
+            check_covered_by = true;
             continue;
         }
         if flag == "--require-native-list-supervision" {
@@ -195,6 +204,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     if by_target_kind && (packed || !require_native_list_supervision) {
         return Err("shards by target kind require the supervised two-job caller".to_string());
     }
+    if check_covered_by && !by_target_kind {
+        return Err("--check-covered-by requires shards by target kind".to_string());
+    }
     let attempt = take("attempt")?;
     if attempt.parse::<u32>().is_err() {
         return Err(format!(
@@ -213,6 +225,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         all_features,
         require_native_list_supervision,
         by_target_kind,
+        check_covered_by,
         producer_id,
         plan_digest,
     })
@@ -455,6 +468,13 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
 
     if options.by_target_kind {
         summary.push_str(&cover.summary());
+    }
+    if options.check_covered_by {
+        // The gates job left these selectors here (RIPR-SPEC-0280 Rule 12).
+        match crate::policy::check_selectors_in_test_lists(FILE_POLICY_LEDGER, &union_set) {
+            Ok(count) => summary.push_str(&format!("covered_by selectors checked: {count}\n")),
+            Err(found) => problems.extend(found),
+        }
     }
     if !problems.is_empty() {
         summary.push_str(&format!(
@@ -1600,6 +1620,7 @@ mod tests {
             all_features: false,
             require_native_list_supervision: false,
             by_target_kind: false,
+            check_covered_by: false,
             producer_id: None,
             plan_digest: None,
         }

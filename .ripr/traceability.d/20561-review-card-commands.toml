@@ -1,0 +1,11 @@
+# A review card whose moved threshold was read against its diff offers only
+# commands that read the same diff (#20561).
+[[extend]]
+id = "RIPR-SPEC-0068"
+tests = [
+  "crates/ripr/tests/moved_card_commands_20561.rs::a_moved_threshold_card_offers_only_the_check_that_reads_its_diff",
+  "crates/ripr/tests/moved_card_commands_20561.rs::a_card_read_from_the_head_source_keeps_its_agent_commands",
+]
+code = [
+  "crates/ripr/src/output/review_comments/render.rs",
+]

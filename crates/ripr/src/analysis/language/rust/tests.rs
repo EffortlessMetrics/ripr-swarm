@@ -1,4 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
+mod narrowed_chain;
+
 #[test]
 fn skipped_unreadable_path_keeps_the_workspace_index_incomplete() {
     use super::workspace_index_spans_workspace as spans;
@@ -5075,6 +5077,7 @@ fn subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests() 
             paths.iter().map(|p| (p, "")),
         ),
     );
+    index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
     let report = |index: &RustIndex, path: &str| {
         let owner = root.join(path);
         let mentions = super::oracles::PropertyMacroMentionIndex::new(index, &root);
@@ -5101,7 +5104,8 @@ fn subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests() 
     assert_eq!(kind, limit);
     assert_eq!(foreign, local[..local.len() - 1]);
     assert!(is_binary_source_path(Path::new("src/main.rs")));
-    assert_eq!(report(&index, "src/lib.rs").0, None);
+    // #21526: library sources in a binary-building package share the subprocess limit.
+    assert_eq!(report(&index, "src/lib.rs").0, limit);
 
     // The sibling's path sorts before tests/cli.rs. A local witness
     // retains its pointer even in the presence of the earlier foreign test.
@@ -6384,6 +6388,53 @@ fn the_unreached_test_file_pass_stores_its_module_scans() -> Result<(), String> 
     );
     // A file that spells no module edge needs no scan and stores none.
     assert_eq!(stored.get(&module_tree_scan_key(files[4].1)), None);
+    Ok(())
+}
+
+/// #8629: the pass read the workspace manifest three times for every file of
+/// `tests/`, although the edition belongs to the package.
+#[test]
+fn the_unreached_test_file_pass_reads_an_inherited_edition_once() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-inherited-edition-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    fs::create_dir_all(root.join("a/tests")).map_err(|error| error.to_string())?;
+    let mut files = vec![
+        (
+            "Cargo.toml".to_string(),
+            "[workspace]\nmembers = [\"a\"]\n[workspace.package]\nedition = \"2021\"\n",
+        ),
+        (
+            "a/Cargo.toml".to_string(),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition.workspace = true\n\
+             [[test]]\nname = \"t0\"\n",
+        ),
+    ];
+    files.extend((0..6).map(|n| (format!("a/tests/t{n}.rs"), "#[test]\nfn check() {}\n")));
+    for (path, text) in &files {
+        fs::write(root.join(path), text).map_err(|error| error.to_string())?;
+    }
+    let loaded = files[2..]
+        .iter()
+        .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()))
+        .collect::<Vec<_>>();
+    let before = super::EDITION_LOOKUPS.with(std::cell::Cell::get);
+    let kept = super::drop_unreached_test_files(
+        &root,
+        &crate::analysis::workspace::SourceRoleContext::empty(),
+        &[],
+        &[],
+        loaded,
+    );
+    let lookups = super::EDITION_LOOKUPS.with(std::cell::Cell::get) - before;
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(kept.len(), 6, "edition 2021 discovers every test file");
+    assert_eq!(lookups, 1, "one package, one lookup");
     Ok(())
 }
 

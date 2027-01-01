@@ -12,6 +12,7 @@ one says nothing about workloads it does not measure (#12906).
 | Run time, classifier work | `cli_smoke::check_work_budget` | the same five-gap Rust diff, one worker | indexed reads the classifier reports per probe (`RIPR_PROBE_READ_TRACE`), summed (#15049) | with the `ripr` test suite |
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
 | Run time, large test file | `cli_smoke::large_test_file_work` | one changed line beside 300 and 600 Rust tests in one module, one worker | bytes of Rust text parsed, masked or walked for name scopes, from the `ripr_work_counts` trace line (#21393) | with the `ripr` test suite |
+| Run time, changed Python lines | `cli_smoke::python_changed_lines_work` | one Python file of 200 functions with 10 and with 40 changed lines, one worker | bytes of Python text parsed, lexed for strings or scanned whole, from the `ripr_work_counts` trace line (#20592) | with the `ripr` test suite |
 | Run time, agent loop | `cli_smoke::agent_loop_work_budget` | the five-gap Rust diff through check, warm check, `explain` and `context`; the repair-route fixture through `agent card`, `agent repair --phase before` and `ripr continue`; one worker | real Rust parses per step; classifier calls and indexed reads of each single-gap step against the whole check (#17612) | with the `ripr` test suite |
 | Run time, MCP refresh work | `mcp_refresh_work_budget` | one `ripr_refresh` after one edit, in a repository of 10,406 seams (inside the default-cut widen band), one worker | seams handed to evidence passes and to the compact path (`evidence_seams_evaluated`, `compact_evidence_seams_evaluated`) from the `ripr_work_counts` trace line (#18584) | with the `ripr` test suite |
 | Run time, Git processes and file reads | `cli_smoke::repo_growth_work` | one project per language (Rust, TypeScript, Python) at 4 and 24 source files, with 1 and 8 of them changed | Git processes started (`GIT_TRACE`), and on Linux the most times one source or test file is opened (inotify) (#21212) | with the `ripr` test suite |
@@ -128,6 +129,28 @@ still checks the answer on 1,000 tests; its five-minute limit only ends a hang.
 Limits: parses, the comment and string mask and the name-scope walks are
 counted. Any other whole-file pass per test is not, and neither is time spent
 on text already read.
+
+## Changed Python lines
+
+A pass over the whole file that runs once per changed line makes a Python
+check grow with file size times changed lines. Between 25 and 30 December 2026
+several new checks each added one, and a repeat check of pandas went from 13.5
+to 23.7 seconds (#20592). The parse budget did not see it, because it counts
+parses and a one-line snippet counts the same as the file. So this guard counts
+text. One file of 200 functions is checked with 10 and with 40 changed lines,
+cold and on one worker, and `python_text_bytes_read` is compared. It fails when
+an extra changed line reads more than half of the file, or when the smaller
+run reads its source more than 60 times over, or fewer than 4, which means the
+counter stopped. Measured on 2026-12-31 on main: 5% of the file per extra
+line and 28 times over, the same on every run. On 30 December, before #22734,
+it was 405% and 66 times over. Negative experiment, red: with one lex for
+strings that cross a line added to the "can a raise follow" reading, an extra
+line read 105% of the file.
+
+Limits: parses, the string lex, the two scans for namespace writes and the
+reach name walk are counted. Any other whole-file pass per line is not, and
+neither is time spent on text already read, such as a walk of every function
+of the project per caller.
 
 ## Parse work budget
 
@@ -329,6 +352,12 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- agent_loop_work_budget --nocapture`
 prints one `agent-loop-work-budget` line per step.
+
+For an all-no-path Rust change, the human check report can name unlinked
+Python tests (#6340). The single-finding `explain` output never shows that
+note. `cargo test -p ripr --lib -- explain_skips_the_human_check_python_test_walk`
+counts the extra workspace walk on the human check and requires no additional
+walk for that note when explaining the same change (#17656).
 
 ## Local Cargo edit measurements
 

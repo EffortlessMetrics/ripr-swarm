@@ -789,6 +789,21 @@ fn given_seam_with_related_tests_when_hover_is_rendered_then_oracle_kind_and_str
     Ok(())
 }
 
+/// A spot with no bounded repair has no file, name or shape to suggest, and
+/// the hover does not print the machine value that says so.
+#[test]
+fn given_seam_without_a_repair_when_hovered_then_no_empty_test_shape_is_shown() -> Result<(), String>
+{
+    let mut seam = weakly_gripped_classified();
+    seam.class = SeamGripClass::Opaque;
+    let hover = classified_seam_hover_response(&seam, &sample_diagnostic(), None);
+    let md = extract_markup(&hover)?;
+    if md.contains("not_applicable") || md.contains("## Suggested test shape") {
+        return Err(format!("an empty test suggestion is shown:\n{md}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn given_seam_hover_when_rendered_then_suggested_test_shape_is_visible() -> Result<(), String> {
     let seam = weakly_gripped_classified();
@@ -815,6 +830,31 @@ fn given_seam_hover_when_rendered_then_suggested_test_shape_is_visible() -> Resu
     Ok(())
 }
 
+/// #20774: a drafted literal is what the code returns today, and the hover says
+/// what to do when the change is not meant to give it.
+#[test]
+fn seam_hover_puts_the_drafted_note_under_a_drafted_literal() -> Result<(), String> {
+    let mut seam = weakly_gripped_classified();
+    seam.evidence
+        .missing_discriminators
+        .first_mut()
+        .ok_or("the fixture seam has a missing discriminator")?
+        .drafted_boundary = Some(crate::domain::DraftedBoundaryAssertion {
+        arguments: vec!["100".to_string(), "100".to_string()],
+        expected: Some("90".to_string()),
+    });
+    let hover = classified_seam_hover_response(&seam, &sample_diagnostic(), None);
+    let md = extract_markup(&hover)?;
+    let drafted = format!(
+        "- assertion shape: assert_eq!(discounted_total(100, 100), 90)\n  ({})",
+        crate::output::placeholder_assertion::DRAFTED_ASSERTION_NOTE
+    );
+    if !md.contains(&drafted) || !drafted.contains("stop and report it") {
+        return Err(format!("missing {drafted:?} in:\n{md}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn given_seam_hover_with_snapshot_when_rendered_then_verify_and_receipt_commands_match_mode()
 -> Result<(), String> {
@@ -835,6 +875,9 @@ fn given_seam_hover_with_snapshot_when_rendered_then_verify_and_receipt_commands
         "## Handoff, verify, and receipt commands".to_string(),
         format!("- packet: `ripr agent packet --root {root} --seam-id"),
         format!("- brief: `ripr agent brief --root {root} --seam-id"),
+        format!(
+            "- before snapshot (run before adding the test): `ripr pilot --root {root} --mode ready`"
+        ),
         format!(
             "- after snapshot: `ripr check --root {root} --mode ready --format repo-exposure-json > "
         ),
