@@ -156,6 +156,10 @@ still refused (#14307).
    keep its existing tests through a second test-only path. The ordinary
    production route must independently reach the file. The second route
    can neither add files to the walk nor authorize a new test proposal.
+   It can follow a declaration through a regular file left out of the
+   inventory. Such a helper contributes no findings or tests of its own.
+   The cache limit for edits confined to omitted helpers still applies
+   (RIPR-SPEC-0153).
 
    When Draft or Fast narrows the index to the changed packages, a declared
    module name alone cannot create a package boundary. For example, a running

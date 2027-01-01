@@ -787,6 +787,77 @@ fn a_test_path_needs_an_active_parent_and_valid_spelling() -> Result<(), String>
 }
 
 #[test]
+fn only_the_existing_test_survives_a_route_through_an_excluded_helper() -> Result<(), String> {
+    let file = "src/examples/mod.rs";
+    for (declaration, helper) in [
+        ("mod bridge;", "src/bridge.rs"),
+        ("#[path=\"bridge.rs\"] mod checks;", "src/bridge.rs"),
+        (
+            "#[path=\"support/mod.rs\"] mod checks;",
+            "src/support/mod.rs",
+        ),
+        (
+            "#[path=\"target/helper.rs\"] mod checks;",
+            "src/target/helper.rs",
+        ),
+    ] {
+        let f = Fixture::new()?;
+        f.write(
+            "src/lib.rs",
+            &format!("{AFTER}\n#[cfg(not(test))]\nmod examples;\n#[cfg(test)]\n{declaration}\n"),
+        )?;
+        f.write(file, &test("crate::rate"))?;
+        let prefix = if helper == "src/bridge.rs" { "" } else { "../" };
+        let mut body = format!("#[path=\"{prefix}examples/mod.rs\"]\nmod other;\n");
+        if helper == "src/target/helper.rs" {
+            f.write("src/target/CACHEDIR.TAG", "cargo cache")?;
+            body.insert_str(0, "// @generated\n");
+            body.push_str("#[test]\nfn decoy() { assert_eq!(crate::rate(9), 1); }\n");
+        }
+        f.write(helper, &body)?;
+        let result = f.check("src/lib.rs")?;
+        let finding = &result["findings"][0];
+        assert_eq!(finding["classification"], "infection_unknown", "{helper}");
+        let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
+        assert_eq!(rows.len(), 1, "{helper} {rows:?}");
+        assert_eq!(rows[0]["file"], file);
+        assert_eq!(rows[0]["name"], "pins");
+        if helper == "src/target/helper.rs" {
+            assert_eq!(f.inventory()?, json!([file, "src/lib.rs"]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inline_test_path_validates_its_directory_before_the_default_child() -> Result<(), String> {
+    for (dir, runs) in [("bridge", true), ("absent", false)] {
+        let f = Fixture::new()?;
+        let file = "src/benches/child.rs";
+        f.write("src/bridge/marker.txt", "present")?;
+        f.write(
+            "src/lib.rs",
+            &format!(
+                "{AFTER}\n#[cfg(not(test))]\nmod benches;\n#[cfg(test)]\n\
+             #[path=\"{dir}/../benches\"]\nmod checks {{ mod child; }}\n"
+            ),
+        )?;
+        f.write("src/benches/mod.rs", "pub mod child;\n")?;
+        f.write(file, &test("crate::rate"))?;
+        let report = f.check("src/lib.rs")?;
+        let rows = report["findings"][0]["related_tests"]
+            .as_array()
+            .ok_or("missing tests")?;
+        assert_eq!(rows.len(), usize::from(runs), "{dir} {rows:?}");
+        if runs {
+            assert_eq!(rows[0]["file"], file);
+            assert_eq!(rows[0]["name"], "pins");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn proposed_tests_need_a_test_build_even_under_a_custom_root() -> Result<(), String> {
     for name in ["examples", "benches", "target"] {
         for (gate, disabled) in [("", false), ("#[cfg(not(test))]\n", false), ("", true)] {

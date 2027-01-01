@@ -34,6 +34,8 @@ tests = [
   "crates/ripr/tests/module_directory.rs::a_tool_directory_keeps_existing_routes_outside_its_exclusion",
   "crates/ripr/tests/module_directory.rs::a_second_test_route_preserves_existing_evidence_only",
   "crates/ripr/tests/module_directory.rs::a_test_path_needs_an_active_parent_and_valid_spelling",
+  "crates/ripr/tests/module_directory.rs::only_the_existing_test_survives_a_route_through_an_excluded_helper",
+  "crates/ripr/tests/module_directory.rs::an_inline_test_path_validates_its_directory_before_the_default_child",
   "crates/ripr/tests/module_directory.rs::a_second_test_route_checks_the_leaf_and_every_directory",
   "crates/ripr/tests/module_directory.rs::a_test_path_cannot_add_its_children_to_the_production_walk",
   "crates/ripr/tests/module_directory.rs::a_production_only_module_cannot_supply_or_host_a_test",

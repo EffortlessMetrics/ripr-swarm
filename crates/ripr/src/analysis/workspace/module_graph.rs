@@ -2786,18 +2786,8 @@ fn declared_modules(
                     // and the ordinary children declared below it.
                     .filter(|path| {
                         directory.is_none_or(|dir| {
-                            match path {
-                                LibraryModulePath::Default(stem) => {
-                                    dir.starts_with(stem) || stem.starts_with(dir)
-                                }
-                                // Compare identity here. declared_module_file validates
-                                // the original spelling before following any "..".
-                                LibraryModulePath::Literal(file) => {
-                                    matches!(build, ModuleBuild::ExistingTest)
-                                        && requested
-                                            .is_some_and(|known| known.contains(&lexical(file)))
-                                }
-                            }
+                            matches!(path, LibraryModulePath::Default(stem)
+                                if dir.starts_with(stem) || stem.starts_with(dir))
                         })
                     })
                     .filter_map(|path| declared_module_file(package, path)),

@@ -374,21 +374,19 @@ fn preserve_existing_tests(
         return;
     }
     for entry in roots {
+        // A helper, even a generated one, can declare a path back to a
+        // registered test. Follow declarations without a directory filter.
+        // Only the requested endpoints can be returned. Neither the helper
+        // nor its own tests gain membership from this walk.
         let confirmed = declared_modules(
             root,
             &entry,
             Some(&known),
             |file| {
-                file.strip_prefix(floor).is_ok_and(|path| {
-                    // A parent can already be active while its child needs
-                    // a second route. Only requested endpoints are updated.
-                    (!file.starts_with(dir)
-                        || known.contains(file)
-                        || files.get(path).is_some_and(Member::ordinary_test_route))
-                        && is_regular_source_below_root(root, path)
-                })
+                file.strip_prefix(floor)
+                    .is_ok_and(|path| is_regular_source_below_root(root, path))
             },
-            Some(dir),
+            None,
             ModuleBuild::ExistingTest,
         );
         for path in confirmed {
