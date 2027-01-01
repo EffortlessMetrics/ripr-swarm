@@ -19,6 +19,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod plain_objects;
+
+use plain_objects::Built;
+
 /// Nested expressions, aliases and base classes followed before a marker
 /// counts as unresolved.
 const MAX_DEPTH: usize = 12;
@@ -30,6 +34,9 @@ const MAX_FOLLOWED: usize = 64;
 /// What a name of a module was read to give: the module, the name and its
 /// member, or the place of a function's text.
 type Seen = BTreeMap<(PathBuf, String), Option<bool>>;
+
+/// What calling a name of a project module builds.
+type Objects = BTreeMap<(PathBuf, String), Built>;
 
 /// The tests of one file that may carry the keyword.
 #[derive(Default)]
@@ -94,6 +101,7 @@ impl Carriers {
         };
         let followed = Cell::new(0);
         let seen = RefCell::new(Seen::new());
+        let objects = RefCell::new(Objects::new());
         let mut reader = Reader {
             root,
             file,
@@ -101,6 +109,7 @@ impl Carriers {
             partial,
             followed: &followed,
             seen: &seen,
+            objects: &objects,
             source: &source,
             bindings: BTreeMap::new(),
             stars: Vec::new(),
@@ -225,6 +234,8 @@ struct Reader<'a> {
     /// What was followed already, so that many tests behind one decorator
     /// read it once.
     seen: &'a RefCell<Seen>,
+    /// The project classes read for the rows of the test file.
+    objects: &'a RefCell<Objects>,
     source: &'a str,
     bindings: BTreeMap<&'a str, Vec<Binding<'a>>>,
     /// The project modules a star import reads, with their leading dots.
@@ -585,7 +596,14 @@ impl<'a> Reader<'a> {
         // What a call returns may name its row in any way.
         let counts = matches!(&*call.func, Expr::Name(node) if node.id.as_str() == "range")
             && !self.bindings.contains_key("range");
-        (self.partial && !counts) || self.may_mark(&call.func, depth + 1)
+        if self.partial {
+            return !counts || self.may_mark(&call.func, depth + 1);
+        }
+        match self.built_by(&call.func) {
+            Built::Object => false,
+            Built::MayMark => true,
+            Built::Unread => self.may_mark(&call.func, depth + 1),
+        }
     }
 
     /// Whether a name that no statement read here binds (a class's own
@@ -862,6 +880,7 @@ impl<'a> Reader<'a> {
             partial: self.partial,
             followed: self.followed,
             seen: self.seen,
+            objects: self.objects,
             source: &source,
             bindings: BTreeMap::new(),
             stars: Vec::new(),

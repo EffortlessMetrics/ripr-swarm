@@ -34,6 +34,8 @@ mod python_config_fifos;
 mod python_conftest_guarded_collect_ignore;
 #[path = "python_decorator_families.rs"]
 mod python_decorator_families;
+#[path = "python_default_off_option.rs"]
+mod python_default_off_option;
 #[path = "python_deleted_decorator.rs"]
 mod python_deleted_decorator;
 #[path = "python_derived_numeric_local_boundary.rs"]

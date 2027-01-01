@@ -1,0 +1,13 @@
+# Registers what a default pytest run skips (#23303) under the Python oracle
+# and reach rules spec.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_default_off_option.rs::a_test_that_an_option_left_off_would_skip_is_credited",
+  "crates/ripr/tests/python_default_off_option.rs::a_test_the_default_run_skips_is_not_credited",
+  "crates/ripr/tests/python_default_off_option.rs::a_row_that_builds_a_project_object_carries_no_mark",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/collection_config/option_default.rs",
+  "crates/ripr/src/analysis/language/python/collection_item_keywords/plain_objects.rs",
+]
